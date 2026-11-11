@@ -1,0 +1,20 @@
+// [shell] Registers every area's IPC handlers.
+import { registerShellIpc } from './shell'
+import { registerViewsIpc } from './views'
+import { registerCustomIpc } from './custom'
+import { registerWebviewIpc } from '../views/ipc'
+import { registerUsageIpc } from '../usage'
+import { registerClaudeCodeIpc } from '../claudeCode'
+import { registerActivityIpc } from '../activity'
+
+export { trustSender } from './handle'
+
+export function registerIpc(): void {
+  registerShellIpc()
+  registerViewsIpc()
+  registerWebviewIpc()
+  registerUsageIpc()
+  registerCustomIpc()
+  registerClaudeCodeIpc()
+  registerActivityIpc()
+}

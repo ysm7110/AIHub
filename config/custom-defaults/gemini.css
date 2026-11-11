@@ -1,0 +1,4 @@
+/* Gemini: wider chat column (off by default; enable in the custom editor) */
+.conversation-container, .input-area-container {
+  max-width: min(60rem, 95%) !important;
+}

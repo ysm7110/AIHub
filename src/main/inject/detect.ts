@@ -1,0 +1,85 @@
+// [webview] Message detection. An injected script (isolated world 1002) queues events;
+// main polls it (hubSite is MAIN-world only, so the isolated script cannot call it).
+import type { WebContents } from 'electron'
+import { hubEvents } from '../events'
+import { getService } from '../services'
+import { allViews, getWebContents } from '../views/registry'
+import detectScript from './scripts/detect.js?raw'
+
+/** Isolated world shared by the detector and broadcast scripts. */
+export const HUB_WORLD = 1002
+
+const POLL_MS = 2000
+let timer: NodeJS.Timeout | null = null
+
+/** Run a raw "(cfg) => ..." script file with a JSON config in the hub world. */
+export function runScript<T>(wc: WebContents, raw: string, cfg: unknown): Promise<T> {
+  const code = `(${raw}\n)(${JSON.stringify(cfg)})`
+  return wc.executeJavaScriptInIsolatedWorld(HUB_WORLD, [{ code }]) as Promise<T>
+}
+
+/** Detector config = the service selectors. */
+export function selectorsOf(serviceId: string): Record<string, string[]> {
+  const s = getService(serviceId)?.selectors ?? {}
+  return {
+    input: s.input ?? [],
+    send: s.send ?? [],
+    userMessage: s.userMessage ?? [],
+    assistantMessage: s.assistantMessage ?? [],
+    limitText: s.limitText ?? []
+  }
+}
+
+/** Install (idempotent) or refresh the detector in a view. Called on every page load. */
+export async function installDetector(serviceId: string, wc: WebContents): Promise<void> {
+  if (wc.isDestroyed()) return
+  try {
+    await runScript(wc, detectScript, selectorsOf(serviceId))
+  } catch (e) {
+    hubEvents.emit('site:inject-error', {
+      serviceId,
+      message: `메시지 감지 설치 실패: ${(e as Error).message}`,
+      at: Date.now()
+    })
+  }
+}
+
+interface QueuedEvent {
+  type: 'message-sent' | 'response' | 'limit-hit'
+  text?: string
+  at?: number
+}
+
+async function drain(serviceId: string, wc: WebContents): Promise<void> {
+  if (wc.isDestroyed() || wc.isLoading()) return
+  let events: QueuedEvent[] | null = null
+  try {
+    events = (await wc.executeJavaScriptInIsolatedWorld(HUB_WORLD, [
+      { code: 'window.__hubDetect ? window.__hubDetect.drain() : null' }
+    ])) as QueuedEvent[] | null
+  } catch {
+    return
+  }
+  for (const ev of events ?? []) emitSiteEvent(serviceId, ev.type, ev.text ?? '', ev.at ?? Date.now())
+}
+
+export function emitSiteEvent(serviceId: string, type: string, text: string, at: number): void {
+  if (type === 'message-sent') hubEvents.emit('site:message-sent', { serviceId, text: text || undefined, at })
+  else if (type === 'response') hubEvents.emit('site:response', { serviceId, text, at })
+  else if (type === 'limit-hit') hubEvents.emit('site:limit-hit', { serviceId, text, at })
+}
+
+export function startDetectorPolling(): void {
+  if (timer) return
+  timer = setInterval(() => {
+    for (const [id] of allViews()) {
+      const wc = getWebContents(id)
+      if (wc) void drain(id, wc)
+    }
+  }, POLL_MS)
+}
+
+export function stopDetectorPolling(): void {
+  if (timer) clearInterval(timer)
+  timer = null
+}

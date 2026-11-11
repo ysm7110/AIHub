@@ -1,0 +1,46 @@
+/* [usage] Bottom status bar. Left: plan limits (Claude, Codex). Right: today's web counts (dim).
+   Users may edit colours/sizes here. --warn = 경고 색, 막대 폭 = .mini width. */
+.usage-bar { --warn: #e8a93a; container-type: inline-size; display: flex; align-items: center; width: 100%; height: 100%; min-width: 0; font-size: 12px; }
+.usage-cell { --warn: #e8a93a; display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; padding: 0 10px; height: 100%; border: 0; background: none; color: var(--text-dim); cursor: pointer; font: inherit; white-space: nowrap; }
+.usage-cell:hover { background: var(--bg-hover); color: var(--text); }
+.usage-cell + .usage-cell { border-left: 1px solid var(--border); }
+.usage-cell .name { color: var(--text); font-weight: 600; flex: none; }
+.usage-cell .val { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.usage-cell.warn .val { color: var(--warn); }
+.usage-cell.limit .val, .usage-cell.err .val { color: var(--danger); }
+.usage-cell .warn-ico { color: var(--warn); flex: none; }
+.usage-empty { padding: 0 10px; color: var(--text-dim); }
+.usage-spacer { flex: 1 1 auto; }
+
+/* Plan-limit cell: "Claude  5시간 ▬▬ 96% 55분 후   주간 ▬ 21%" */
+.lim-cell { gap: 10px; }
+.usage-cell .lim { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.usage-cell .lim-label { color: var(--text-dim); }
+.usage-cell .pct { font-variant-numeric: tabular-nums; color: var(--text); }
+.usage-cell .lim.warn .pct, .usage-cell .lim.warn .eta { color: var(--warn); }
+.usage-cell .lim.limit .pct, .usage-cell .lim.limit .eta { color: var(--danger); }
+.usage-cell .eta { font-size: 11px; }
+.usage-cell .mini { display: inline-block; width: 32px; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.usage-cell .mini i { display: block; height: 100%; background: var(--accent); }
+.usage-cell .lim.warn .mini i { background: var(--warn); }
+.usage-cell .lim.limit .mini i { background: var(--danger); }
+.usage-cell .stale { color: var(--text-dim); font-size: 11px; }
+
+/* Web counts: one quiet cell on the right */
+.web-cell { gap: 6px; opacity: 0.85; border-left: 1px solid var(--border); }
+.web-cell .today { color: var(--text-dim); }
+.web-cell .web { display: inline-flex; align-items: center; gap: 4px; }
+.web-cell .web b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.web-cell .web.hit { color: var(--danger); }
+.web-cell .sep { opacity: 0.6; margin-right: 2px; }
+
+/* Narrow windows: drop the bars, then the labels, then the web cell */
+@container (max-width: 820px) {
+  .usage-cell .mini { display: none; }
+}
+@container (max-width: 620px) {
+  .web-cell { display: none; }
+  .usage-cell .lim-label { display: none; }
+  .lim-cell { gap: 6px; }
+  .usage-cell .lim + .lim::before { content: '/'; color: var(--text-dim); margin-right: 2px; }
+}

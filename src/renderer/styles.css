@@ -1,0 +1,298 @@
+/* [shell] Base app styles. Theme variables are overridden by customization-dev (Settings > 테마). */
+:root {
+  --bg: #16171d;
+  --bg-elev: #1e1f27;
+  --bg-hover: #2a2b35;
+  --border: #2f303b;
+  --text: #e6e6ec;
+  --text-dim: #9a9bab;
+  --accent: #7c6cf2;
+  --accent-weak: rgba(124, 108, 242, 0.18);
+  --danger: #ef6b73;
+  --radius: 6px;
+  --font: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 var(--font);
+  user-select: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* ---------- Tab bar ---------- */
+.tabbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.tab.visible {
+  color: var(--text);
+}
+.tab.active {
+  background: var(--accent-weak);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.tab .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+}
+.tab.visible .dot {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.split-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  position: relative;
+}
+.seg {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.seg button {
+  border: 0;
+  background: transparent;
+  padding: 4px 9px;
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.seg button + button {
+  border-left: 1px solid var(--border);
+}
+.seg button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.seg button.on {
+  background: var(--accent);
+  color: #fff;
+}
+.seg button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.btn {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.btn:hover {
+  background: var(--bg-hover);
+}
+
+/* ---------- Presets popover ---------- */
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  width: 240px;
+  padding: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.popover .row {
+  display: flex;
+  gap: 6px;
+}
+.popover input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.popover ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.popover li {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius);
+}
+.popover li:hover {
+  background: var(--bg-hover);
+}
+.popover li button {
+  border: 0;
+  background: transparent;
+  padding: 5px 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.popover li .apply {
+  flex: 1;
+}
+.popover li .del {
+  color: var(--text-dim);
+}
+.popover li .del:hover {
+  color: var(--danger);
+}
+.popover .empty {
+  color: var(--text-dim);
+  padding: 6px 2px 0;
+}
+
+/* ---------- Split view ---------- */
+.split {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--bg);
+}
+.pane.focused {
+  border-color: var(--accent);
+}
+.pane-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.pane-header select {
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.pane-header select option {
+  background: var(--bg-elev);
+}
+.pane-header .num {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.pane-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-dim);
+}
+.pane-body strong {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.divider {
+  position: absolute;
+  z-index: 2;
+  border-radius: 3px;
+}
+.divider.x {
+  cursor: col-resize;
+}
+.divider.y {
+  cursor: row-resize;
+}
+.divider:hover,
+.divider.dragging {
+  background: var(--accent);
+}
+
+/* ---------- Status bar slot ---------- */
+.statusbar-slot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 26px;
+  padding: 0 10px;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+/* external-open services (default browser) */
+.ext-mark { opacity: 0.6; font-size: 0.85em; }
+.ext-card { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.ext-card .ext-hint { opacity: 0.5; font-size: 12px; }

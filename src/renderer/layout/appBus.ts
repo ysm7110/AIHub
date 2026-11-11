@@ -1,0 +1,47 @@
+// [shell] Renderer-side event bus between areas (shortcuts -> broadcast bar, prompt library -> tab, ...).
+// Add new events here (one line each).
+import { useEffect, useRef } from 'react'
+
+export interface AppEventMap {
+  /** Show/hide the broadcast (한 번에 보내기) bar. open omitted = toggle */
+  'broadcast:toggle': { open?: boolean }
+  /** Put text into the broadcast input (prompt library) and open the bar */
+  'broadcast:insert': { text: string }
+  /** Select the n-th visible tab (0-based), e.g. Ctrl+1..9 */
+  'tab:selectIndex': { index: number }
+  /** Open an app panel */
+  'panel:open': { panel: 'settings' | 'prompts' | 'customEditor' | 'usage'; section?: string }
+  /** Active (focused) service changed; serviceId may be '' */
+  'tab:active': { serviceId: string }
+  /** [activity] Show this service (focus its pane if already visible, else put it in the focused pane) */
+  'tab:selectService': { serviceId: string }
+  /** [activity] Open this room in the Claude Code / Codex pane showing serviceId (absent = any CLI pane) */
+  'cc:openRoom': { roomId: string; serviceId?: string }
+}
+
+type Key = keyof AppEventMap
+const target = new EventTarget()
+
+export function emitApp<K extends Key>(event: K, payload: AppEventMap[K]): void {
+  target.dispatchEvent(new CustomEvent(event, { detail: payload }))
+}
+
+export function onApp<K extends Key>(event: K, fn: (p: AppEventMap[K]) => void): () => void {
+  const l = (e: Event): void => fn((e as CustomEvent<AppEventMap[K]>).detail)
+  target.addEventListener(event, l)
+  return () => target.removeEventListener(event, l)
+}
+
+/** React hook: subscribe for the component's lifetime (latest callback is always used). */
+export function useAppEvent<K extends Key>(event: K, fn: (p: AppEventMap[K]) => void): void {
+  const ref = useRef(fn)
+  ref.current = fn
+  useEffect(() => onApp(event, (p) => ref.current(p)), [event])
+}
+
+/** Last known active service id (for features like "insert into current tab"). */
+let activeServiceId = ''
+onApp('tab:active', ({ serviceId }) => {
+  activeServiceId = serviceId
+})
+export const getActiveServiceId = (): string => activeServiceId

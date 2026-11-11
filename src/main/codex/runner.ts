@@ -1,0 +1,302 @@
+// [cc/codex] One Codex CLI run (a "turn") for a Codex room via @openai/codex-sdk.
+// Maps Codex thread events into the shared CcMessage / CcLogEntry shapes (see ../claudeCode/runCore.ts).
+// Codex exec mode has no interactive approvals: approvalPolicy is always 'never' and the sandbox decides
+// what is allowed (read-only, or workspace-write for 'edit' rooms). danger-full-access is never used.
+import { basename } from 'node:path'
+import { Codex, type CodexOptions, type ThreadEvent, type ThreadItem, type ThreadOptions } from '@openai/codex-sdk'
+import type { CcRoom } from '../../shared/ipc'
+import * as rooms from '../claudeCode/rooms'
+import {
+  closeThink,
+  emitRoom,
+  endRun,
+  flushDelta,
+  logAdd,
+  logEnd,
+  persist,
+  pushDelta,
+  send,
+  sendLog,
+  type Run
+} from '../claudeCode/runCore'
+import { codexPathDirs } from './exe'
+import { hideConsoleFor } from './hideConsole'
+
+const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
+const UNSAFE_RE = /danger|bypass|yolo|full[-_]?access/i
+
+// ---------- safety guard ----------
+
+/** Throws if options could ever widen the sandbox or skip approvals. */
+export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions): void {
+  if (!t.sandboxMode || !SAFE_SANDBOX.has(t.sandboxMode)) throw new Error(`blocked sandboxMode ${t.sandboxMode}`)
+  if (t.approvalPolicy !== 'never') throw new Error(`blocked approvalPolicy ${t.approvalPolicy}`)
+  // raw config could override sandbox_mode / approval_policy; an API key / base URL is never ours to set
+  if (c.config !== undefined || c.configOverrides !== undefined) throw new Error('blocked config overrides')
+  if (c.apiKey !== undefined || c.baseUrl !== undefined) throw new Error('blocked apiKey/baseUrl')
+  const scan = (o: object, what: string): void => {
+    for (const [k, v] of Object.entries(o)) {
+      if (UNSAFE_RE.test(k) || (typeof v === 'string' && UNSAFE_RE.test(v))) throw new Error(`blocked ${what} ${k}`)
+    }
+  }
+  scan({ ...c, env: undefined }, 'option')
+  scan(t, 'thread option')
+}
+
+/** Default env, plus the folders the npm launcher would prepend to PATH (bundled rg.exe). */
+function childEnv(exe: string): Record<string, string> | undefined {
+  const dirs = codexPathDirs(exe)
+  if (!dirs.length) return undefined // SDK inherits process.env as is
+  const env: Record<string, string> = {}
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'Path'
+  env[key] = [...dirs, env[key] ?? ''].filter(Boolean).join(';')
+  return env
+}
+
+// ---------- event mapping ----------
+
+const oneLine = (s: string, max: number): string => {
+  const t = s.replace(/\s+/g, ' ').trim()
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t
+}
+
+/** `"C:\...\powershell.exe" -Command "Get-ChildItem"` -> `Get-ChildItem` */
+function shortCommand(cmd: string): string {
+  let c = cmd.trim()
+  const m = c.match(
+    /^"?[^"]*?\b(?:powershell|pwsh|cmd|bash|sh)(?:\.exe)?"?\s+(?:-NoLogo\s+|-NoProfile\s+|-NonInteractive\s+)*(?:-Command|-c|-lc|\/d\s+\/c|\/c)\s+([\s\S]*)$/i
+  )
+  if (m) c = m[1].trim().replace(/^"([\s\S]*)"$/, '$1').replace(/^'([\s\S]*)'$/, '$1')
+  return oneLine(c, 120)
+}
+
+const tail = (s: string, max: number): string => {
+  const t = s.trim()
+  return t.length > max ? `…${t.slice(-max)}` : t
+}
+
+const KIND_LABEL = { add: '추가', delete: '삭제', update: '수정' } as const
+
+/** log entry for an item (created on first sight; started/updated/completed share it) */
+function entryFor(run: Run, item: ThreadItem, tool: string, target?: string): ReturnType<typeof logAdd> {
+  const cur = run.toolEntries.get(item.id)
+  if (cur) return cur
+  closeThink(run)
+  const e = logAdd(run, 'tool', { tool, target, status: 'running' })
+  if (e) run.toolEntries.set(item.id, e)
+  return e
+}
+
+/** Show a growing agent_message text as streamed preview (item.updated). */
+function showText(run: Run, text: string): void {
+  const cur = run.live + run.deltaBuf
+  if (text.length > cur.length && text.startsWith(cur)) pushDelta(run, text.slice(cur.length))
+}
+
+function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: ThreadItem): void {
+  const done = phase === 'completed'
+  switch (item.type) {
+    case 'agent_message': {
+      // replies usually arrive only as a completed item; the 'write' step shows "답변 쓰는 중" meanwhile
+      let e = run.toolEntries.get(item.id) ?? null
+      if (!e) {
+        closeThink(run)
+        e = logAdd(run, 'write', { status: 'running' })
+        if (e) run.toolEntries.set(item.id, e)
+      }
+      if (!done) {
+        if (item.text) showText(run, item.text)
+        return
+      }
+      logEnd(run, e, 'ok')
+      flushDelta(run)
+      run.live = ''
+      if (item.text?.trim()) persist(run.roomId, 'assistant', item.text)
+      return
+    }
+    case 'reasoning': {
+      // reasoning text is never shown, only that it happened and how long it took
+      if (!run.thinkOpen) run.thinkOpen = logAdd(run, 'think', { status: 'running' })
+      if (done) closeThink(run)
+      return
+    }
+    case 'command_execution': {
+      const e = entryFor(run, item, 'command', shortCommand(item.command ?? ''))
+      if (!done && item.status === 'in_progress') return
+      const code = item.exit_code
+      const ok = item.status === 'completed' && (code === undefined || code === 0)
+      const out = tail(item.aggregated_output ?? '', 600)
+      const head = code !== undefined ? `종료 코드 ${code}` : item.status === 'failed' ? '실패' : ''
+      logEnd(run, e, ok ? 'ok' : 'error', { result: [head, out].filter(Boolean).join('\n') || undefined })
+      return
+    }
+    case 'file_change': {
+      const changes = Array.isArray(item.changes) ? item.changes : []
+      const names = changes.map((c) => basename(String(c.path ?? '')))
+      const target = names.length > 3 ? `${names.slice(0, 3).join(', ')} 외 ${names.length - 3}개` : names.join(', ')
+      const e = entryFor(run, item, 'file_change', oneLine(target, 120))
+      if (!done) return
+      const result = changes
+        .slice(0, 50)
+        .map((c) => `${KIND_LABEL[c.kind] ?? c.kind}: ${c.path}`)
+        .join('\n')
+      logEnd(run, e, item.status === 'failed' ? 'error' : 'ok', { result: result || undefined })
+      return
+    }
+    case 'web_search': {
+      const e = entryFor(run, item, 'web_search', oneLine(item.query ?? '', 100) || undefined)
+      if (done) logEnd(run, e, 'ok')
+      return
+    }
+    case 'todo_list': {
+      const items = Array.isArray(item.items) ? item.items : []
+      const target = `${items.filter((i) => i.completed).length}/${items.length} 완료`
+      const e = entryFor(run, item, 'todo_list', target)
+      const result = items
+        .slice(0, 30)
+        .map((i) => `${i.completed ? '✓' : '·'} ${i.text}`)
+        .join('\n')
+      if (e && e.status === 'running') {
+        e.target = target
+        e.result = result || undefined
+        sendLog(run, e)
+      }
+      // the list stays open until the turn ends (finishLog closes it)
+      return
+    }
+    case 'mcp_tool_call': {
+      const e = entryFor(run, item, 'mcp', oneLine(`${item.server}.${item.tool}`, 100))
+      if (!done && item.status === 'in_progress') return
+      const failed = item.status === 'failed' || !!item.error
+      logEnd(run, e, failed ? 'error' : 'ok', { result: item.error?.message?.slice(0, 300) })
+      return
+    }
+    case 'error': {
+      // non-fatal notice from Codex
+      if (!done && run.toolEntries.has(item.id)) return
+      const msg = String(item.message ?? '')
+      const e = entryFor(run, item, 'notice', oneLine(msg, 120))
+      logEnd(run, e, 'error', { result: msg.slice(0, 600) || undefined })
+      return
+    }
+    default:
+      return
+  }
+}
+
+function fail(run: Run, message: string): void {
+  run.sawResult = true
+  run.ok = false
+  if (run.error) return // turn.failed after an error event: report once
+  const error = run.stopping ? '중지했어요.' : message.slice(0, 2000) || '알 수 없는 오류'
+  run.error = error
+  persist(run.roomId, run.stopping ? 'system' : 'error', run.stopping ? error : `Codex 오류: ${error}`)
+  send({ roomId: run.roomId, type: 'result', ok: false, error })
+}
+
+function handleEvent(run: Run, ev: ThreadEvent): void {
+  switch (ev.type) {
+    case 'thread.started': {
+      run.gotInit = true
+      if (ev.thread_id && rooms.getRoom(run.roomId)?.sessionId !== ev.thread_id) {
+        try {
+          rooms.setSessionId(run.roomId, ev.thread_id.slice(0, 200))
+          emitRoom(run.roomId)
+        } catch {
+          /* room deleted */
+        }
+      }
+      return
+    }
+    case 'turn.started': {
+      run.gotInit = true
+      const start = run.log[0]
+      if (start?.kind === 'start') logEnd(run, start, 'ok')
+      return
+    }
+    case 'item.started':
+      return onItem(run, 'started', ev.item)
+    case 'item.updated':
+      return onItem(run, 'updated', ev.item)
+    case 'item.completed':
+      return onItem(run, 'completed', ev.item)
+    case 'turn.completed': {
+      flushDelta(run)
+      run.sawResult = true
+      run.ok = true
+      const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+      // OpenAI usage: input_tokens already includes cached_input_tokens; output includes reasoning
+      if (ev.usage) {
+        run.tokensIn = num(ev.usage.input_tokens)
+        run.tokensOut = num(ev.usage.output_tokens)
+      }
+      // no cost estimate for Codex (subscription): tokens only
+      send({ roomId: run.roomId, type: 'result', ok: true })
+      return
+    }
+    case 'turn.failed':
+      flushDelta(run)
+      return fail(run, ev.error?.message ?? '')
+    case 'error':
+      flushDelta(run)
+      return fail(run, ev.message ?? '')
+    default:
+      return
+  }
+}
+
+/** "Codex Exec exited with code 1: <long stderr>" -> first line + last lines of stderr */
+function errorText(e: unknown): string {
+  const raw = (e as Error)?.message || String(e)
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim())
+  const short = lines.length > 6 ? [...lines.slice(0, 2), '…', ...lines.slice(-3)] : lines
+  return short.join('\n').slice(0, 2000)
+}
+
+// ---------- run ----------
+
+export async function driveCodex(run: Run, room: CcRoom, exe: string, text: string): Promise<void> {
+  const threadOpts: ThreadOptions = {
+    workingDirectory: room.cwd,
+    sandboxMode: room.permission === 'edit' ? 'workspace-write' : 'read-only',
+    approvalPolicy: 'never',
+    skipGitRepoCheck: true
+  }
+  if (room.effort !== 'default') threadOpts.modelReasoningEffort = room.effort
+  const codexOpts: CodexOptions = { codexPathOverride: exe }
+  const env = childEnv(exe)
+  if (env) codexOpts.env = env
+
+  try {
+    assertSafeCodexOptions(codexOpts, threadOpts)
+    hideConsoleFor(exe)
+    const codex = new Codex(codexOpts)
+    const thread = room.sessionId ? codex.resumeThread(room.sessionId, threadOpts) : codex.startThread(threadOpts)
+    const { events } = await thread.runStreamed(text, { signal: run.abort.signal })
+    for await (const ev of events) handleEvent(run, ev)
+    if (!run.sawResult && !run.stopping) fail(run, '답변 없이 끝났어요.')
+  } catch (e) {
+    flushDelta(run)
+    if (run.stopping) {
+      if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
+    } else if (!run.error) {
+      const msg = errorText(e)
+      run.ok = false
+      run.error = msg
+      persist(run.roomId, 'error', `Codex 실행 오류: ${msg}`)
+      send({ roomId: run.roomId, type: 'result', ok: false, error: msg })
+    }
+    // Resume target is gone (e.g. ~/.codex/sessions cleaned): start fresh next time
+    if (room.sessionId && !run.gotInit && !run.stopping) {
+      try {
+        rooms.setSessionId(run.roomId, null)
+        persist(run.roomId, 'system', '이전 대화를 이어가지 못해 다음 메시지부터 새 대화로 시작해요.')
+      } catch {
+        /* room deleted */
+      }
+    }
+  } finally {
+    endRun(run)
+  }
+}

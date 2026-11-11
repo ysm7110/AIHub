@@ -1,0 +1,798 @@
+/* [cc] Claude Code tab. Uses theme variables from styles.css only. */
+.pane-body.cc-host {
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  flex-direction: row;
+  min-height: 0;
+  min-width: 0;
+  color: var(--text);
+}
+/* undo the placeholder's big <strong> style for markdown bold text */
+.pane-body.cc-host strong {
+  font-size: inherit;
+  font-weight: 700;
+  color: inherit;
+}
+
+.cc-pane {
+  /* 대화 칸의 최대 너비. 넓은 모니터에서 질문과 답이 멀어지지 않게 가운데로 모아요.
+     원하는 값으로 바꿔도 돼요 (예: 720px, 1000px). 머리줄의 ⇔ 버튼은 이 제한을 끄고 꽉 차게 보여 줘요. */
+  --cc-column-width: 860px;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+.cc-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  padding: 16px;
+  overflow: auto;
+}
+.cc-icon {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 3px 7px;
+  border-radius: var(--radius);
+  flex-shrink: 0;
+}
+.cc-icon:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cc-icon.on {
+  color: var(--accent);
+}
+
+/* ---------- room list ---------- */
+.cc-rooms {
+  width: 170px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.cc-rooms-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 6px 10px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.cc-rooms-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 4px 6px;
+}
+.cc-room {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.cc-room:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cc-room.on {
+  background: var(--accent-weak);
+  color: var(--text);
+}
+.cc-room-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  animation: cc-pulse 1.2s ease-in-out infinite;
+}
+.cc-rooms-empty {
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 8px;
+}
+@keyframes cc-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* ---------- chat ---------- */
+.cc-chat {
+  container: cc-chat / inline-size;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.cc-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.cc-head-main {
+  flex: 1;
+  min-width: 0;
+}
+.cc-head-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-head-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cc-chip.perm-edit {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.cc-chip.perm-read {
+  opacity: 0.8;
+}
+
+.cc-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  user-select: text;
+}
+/* readable centered column shared by the message list and the input */
+.cc-col {
+  width: 100%;
+  max-width: var(--cc-column-width);
+  margin: 0 auto;
+  min-width: 0;
+}
+.cc-chat.wide .cc-col {
+  max-width: none;
+}
+.cc-col-list {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cc-empty {
+  margin: auto;
+  text-align: center;
+  color: var(--text-dim);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 15px;
+}
+.cc-empty small {
+  font-size: 12px;
+}
+
+.cc-msg {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.cc-user {
+  align-self: flex-end;
+  max-width: 85%;
+  white-space: pre-wrap;
+  background: var(--accent-weak);
+  border: 1px solid var(--border);
+  padding: 7px 11px;
+  border-radius: 10px 10px 2px 10px;
+}
+.cc-assistant {
+  align-self: stretch;
+}
+.cc-assistant.streaming {
+  opacity: 0.92;
+}
+.cc-system {
+  align-self: center;
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: pre-wrap;
+  text-align: center;
+}
+.cc-error {
+  white-space: pre-wrap;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+/* ---------- progress log (진행 로그) ---------- */
+.cc-spin {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: cc-rot 0.8s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes cc-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.cc-live {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cc-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 9px;
+  cursor: pointer;
+  text-align: left;
+}
+.cc-status:hover {
+  border-color: var(--accent);
+}
+.cc-status-time {
+  font-family: Consolas, 'Courier New', monospace;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.cc-status-sep {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.cc-status-step {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-status-toggle {
+  color: var(--text-dim);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.cc-log {
+  font-size: 12px;
+  color: var(--text-dim);
+  border-left: 2px solid var(--border);
+  padding-left: 8px;
+}
+.cc-log.error {
+  border-left-color: var(--danger);
+}
+.cc-log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.cc-log-head::-webkit-details-marker {
+  display: none;
+}
+.cc-log-head:hover {
+  color: var(--text);
+}
+.cc-log-caret {
+  display: inline-block;
+  transition: transform 0.15s;
+}
+.cc-log[open] > .cc-log-head .cc-log-caret {
+  transform: rotate(90deg);
+}
+.cc-log.error .cc-log-outcome {
+  color: var(--danger);
+}
+.cc-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 4px;
+}
+.cc-log.live .cc-log-list {
+  margin-top: 0;
+}
+.cc-log-more {
+  font-size: 11px;
+  opacity: 0.8;
+  margin-bottom: 2px;
+}
+.cc-log-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.6;
+}
+.cc-log-at {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 11px;
+  width: 52px;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+.cc-log-icon {
+  width: 12px;
+  display: inline-flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cc-log-row.error .cc-log-icon {
+  color: var(--danger);
+}
+.cc-log-label {
+  color: var(--text);
+  flex-shrink: 0;
+}
+.cc-log-target,
+.cc-log-result {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-log-target {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 11px;
+}
+.cc-log-row.error .cc-log-result {
+  color: var(--danger);
+}
+.cc-log-dur {
+  margin-left: auto;
+  padding-left: 8px;
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.cc-log-item > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.cc-log-item > summary::-webkit-details-marker {
+  display: none;
+}
+.cc-log-item > summary:hover .cc-log-label {
+  text-decoration: underline;
+}
+.cc-log-detail {
+  margin: 2px 0 4px 70px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 11px;
+}
+/* narrow panes (split view): drop the timestamps column */
+@container cc-chat (max-width: 480px) {
+  .cc-log-at {
+    display: none;
+  }
+  .cc-log-detail {
+    margin-left: 18px;
+  }
+  .cc-status-toggle {
+    display: none;
+  }
+}
+
+/* markdown */
+.cc-md > :first-child {
+  margin-top: 0;
+}
+.cc-md > :last-child {
+  margin-bottom: 0;
+}
+.cc-md p,
+.cc-md ul,
+.cc-md ol,
+.cc-md pre,
+.cc-md table,
+.cc-md blockquote {
+  margin: 0 0 8px;
+}
+.cc-md h1,
+.cc-md h2,
+.cc-md h3,
+.cc-md h4 {
+  margin: 12px 0 6px;
+  line-height: 1.3;
+}
+.cc-md h1 {
+  font-size: 18px;
+}
+.cc-md h2 {
+  font-size: 16px;
+}
+.cc-md h3,
+.cc-md h4 {
+  font-size: 14px;
+}
+.cc-md ul,
+.cc-md ol {
+  padding-left: 22px;
+}
+.cc-md code {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.cc-md pre {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  overflow-x: auto;
+}
+.cc-md pre code {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.cc-md blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 10px;
+  color: var(--text-dim);
+}
+.cc-md table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+.cc-md th,
+.cc-md td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+}
+.cc-md a {
+  color: var(--accent);
+  cursor: default;
+}
+.cc-img {
+  color: var(--text-dim);
+}
+
+/* tool lines */
+.cc-tool {
+  font-size: 12px;
+  color: var(--text-dim);
+  border-left: 2px solid var(--border);
+  padding-left: 8px;
+}
+.cc-tool summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.cc-tool summary::-webkit-details-marker {
+  display: none;
+}
+.cc-tool b {
+  color: var(--text);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.cc-tool-sum {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.cc-tool-status {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.cc-tool.error {
+  border-left-color: var(--danger);
+}
+.cc-tool.error .cc-tool-status {
+  color: var(--danger);
+}
+.cc-tool-result {
+  margin: 4px 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Courier New', monospace;
+}
+.cc-tool-result.dim {
+  font-family: inherit;
+  opacity: 0.7;
+}
+
+/* permission card */
+.cc-perm-card {
+  border: 1px solid var(--accent);
+  background: var(--accent-weak);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cc-perm-sum {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.cc-perm-reason {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.cc-perm-detail {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cc-perm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* input */
+.cc-input {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  padding: 8px;
+  background: var(--bg-elev);
+}
+.cc-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.cc-input textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  font: inherit;
+  line-height: 1.45;
+}
+.cc-input textarea:focus {
+  outline: 1px solid var(--accent);
+}
+.cc-send {
+  min-width: 64px;
+}
+.cc-input-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.cc-cost {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+/* welcome / not found */
+.cc-welcome {
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  user-select: text;
+}
+.cc-welcome h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 18px;
+}
+.cc-welcome p {
+  margin: 0;
+  line-height: 1.6;
+}
+.cc-notfound {
+  align-items: stretch;
+  text-align: left;
+}
+.cc-notfound ol {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.7;
+}
+.cc-notfound pre,
+.cc-notfound code {
+  font-family: Consolas, 'Courier New', monospace;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--text);
+}
+.cc-notfound pre {
+  margin: 4px 0;
+  padding: 6px 8px;
+  white-space: pre-wrap;
+}
+.cc-dim {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.cc-row-gap {
+  display: flex;
+  gap: 8px;
+}
+
+/* room dialog */
+.cx-modal.cc-dialog {
+  height: auto;
+  max-height: calc(100vh - 48px);
+  width: min(520px, calc(100vw - 48px));
+}
+.cc-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  overflow-y: auto;
+}
+.cc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cc-field > span {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.cc-folder-row {
+  display: flex;
+  gap: 6px;
+}
+.cc-folder-row .cx-input {
+  flex: 1;
+}
+.cc-perm-opt {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.cc-perm-opt.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.cc-perm-opt input {
+  margin-top: 3px;
+}
+.cc-perm-opt span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cc-perm-opt small {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.cc-dialog-foot {
+  display: flex;
+  gap: 6px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+/* ---- Speaker name tags ("나" / "Claude"), shown when the speaker changes. Edit freely. ---- */
+.cc-speaker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  margin-bottom: -4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.cc-speaker small {
+  font-weight: 400;
+  opacity: 0.8;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.cc-speaker-me {
+  align-self: flex-end;
+}
+.cc-speaker-claude {
+  align-self: flex-start;
+  color: var(--text);
+}
+.cc-speaker-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+}
+/* Codex rooms: neutral avatar so the two engines are easy to tell apart */
+.cc-speaker-codex .cc-speaker-avatar {
+  background: var(--text);
+  color: var(--bg);
+}
+.cc-dialog .cc-perm-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-notfound code {
+  word-break: break-all;
+}

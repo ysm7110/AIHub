@@ -1,0 +1,278 @@
+// [cc] Engine-neutral run state shared by the Claude Code runner (./runner.ts) and the Codex runner
+// (../codex/runner.ts): one run per room, renderer events, persistence, progress log, streamed text.
+import { randomUUID } from 'node:crypto'
+import type { PermissionResult, Query } from '@anthropic-ai/claude-agent-sdk'
+import type {
+  CcDecision,
+  CcEngine,
+  CcEvent,
+  CcLogEntry,
+  CcLogKind,
+  CcMessage,
+  CcPermissionRequest,
+  CcRunLog
+} from '../../shared/ipc'
+import { hubEvents } from '../events'
+import { getMainWindow } from '../windows/mainWindow'
+import * as rooms from './rooms'
+
+const DELTA_FLUSH_MS = 50
+/** progress log cap per run (a runaway loop must not flood the UI/DB) */
+const MAX_LOG = 300
+
+export interface Pending {
+  request: CcPermissionRequest
+  resolve: (r: PermissionResult) => void
+}
+
+export interface Run {
+  roomId: string
+  engine: CcEngine
+  abort: AbortController
+  /** Claude only: the SDK query (graceful interrupt) */
+  q: Query | null
+  /** Claude only: permission cards */
+  pending: Map<string, Pending>
+  /** streamed assistant text not yet persisted */
+  live: string
+  deltaBuf: string
+  deltaTimer?: NodeJS.Timeout
+  tools: Map<string, CcMessage>
+  stopping: boolean
+  /** session (Claude) / thread (Codex) confirmed by the CLI */
+  gotInit: boolean
+  stderr: string
+  sawResult: boolean
+  /** last result was a success (for the activity area) */
+  ok?: boolean
+  // ---- progress log (진행 로그) ----
+  runId: string
+  startedAt: number
+  log: CcLogEntry[]
+  /** Claude: stream content_block index -> think/write entry of the current API message */
+  blocks: Map<number, CcLogEntry>
+  /** tool_use id (Claude) / item id (Codex) -> log entry */
+  toolEntries: Map<string, CcLogEntry>
+  permEntries: Map<string, CcLogEntry>
+  thinkOpen: CcLogEntry | null
+  compactOpen: CcLogEntry | null
+  model?: string
+  tokensIn?: number
+  tokensOut?: number
+  costUsd?: number
+  error?: string
+}
+
+export const runs = new Map<string, Run>()
+rooms.setRunningProbe((id) => runs.has(id))
+
+export function newRun(roomId: string, engine: CcEngine): Run {
+  return {
+    roomId,
+    engine,
+    abort: new AbortController(),
+    q: null,
+    pending: new Map(),
+    live: '',
+    deltaBuf: '',
+    tools: new Map(),
+    stopping: false,
+    gotInit: false,
+    stderr: '',
+    sawResult: false,
+    runId: randomUUID(),
+    startedAt: Date.now(),
+    log: [],
+    blocks: new Map(),
+    toolEntries: new Map(),
+    permEntries: new Map(),
+    thinkOpen: null,
+    compactOpen: null
+  }
+}
+
+export function send(ev: CcEvent): void {
+  const win = getMainWindow()
+  if (win && !win.isDestroyed()) win.webContents.send('cc:event', ev)
+}
+
+export function emitRoom(roomId: string): void {
+  send({ roomId, type: 'room', room: rooms.getRoom(roomId) })
+}
+
+/** Persist + emit, never throwing (the room may have been deleted mid-run). */
+export function persist(
+  roomId: string,
+  role: CcMessage['role'],
+  text: string,
+  tool?: CcMessage['tool']
+): CcMessage | null {
+  try {
+    const m = rooms.addMessage(roomId, role, text, tool)
+    send({ roomId, type: 'message', message: m })
+    return m
+  } catch {
+    return null
+  }
+}
+
+// ---------- progress log ----------
+
+export function sendLog(run: Run, e: CcLogEntry): void {
+  send({ roomId: run.roomId, type: 'log', entry: { ...e } })
+}
+
+export function logAdd(run: Run, kind: CcLogKind, fields: Partial<CcLogEntry> = {}): CcLogEntry | null {
+  if (run.log.length >= MAX_LOG) return null
+  const e: CcLogEntry = {
+    ...fields,
+    id: run.log.length,
+    runId: run.runId,
+    at: Date.now() - run.startedAt,
+    kind
+  }
+  run.log.push(e)
+  sendLog(run, e)
+  return e
+}
+
+/** Close a running step (no-op if already closed). */
+export function logEnd(
+  run: Run,
+  e: CcLogEntry | null | undefined,
+  status: 'ok' | 'error',
+  patch: Partial<CcLogEntry> = {}
+): void {
+  if (!e || e.status !== 'running') return
+  Object.assign(e, patch, {
+    status,
+    durationMs: Math.max(0, Date.now() - run.startedAt - e.at)
+  })
+  sendLog(run, e)
+}
+
+export function closeThink(run: Run): void {
+  logEnd(run, run.thinkOpen, 'ok')
+  run.thinkOpen = null
+}
+
+/** 12345 -> "1.2만", 345 -> "345" */
+const fmtTok = (n: number): string => (n >= 10000 ? `${(n / 10000).toFixed(1)}만` : String(n))
+
+/** Close every open step, add the final step and persist the run's log (after that turn's reply). */
+export function finishLog(run: Run): void {
+  const outcome: CcRunLog['outcome'] = run.stopping ? 'stopped' : run.ok ? 'ok' : 'error'
+  for (const e of run.log) logEnd(run, e, outcome === 'ok' ? 'ok' : 'error')
+  run.thinkOpen = null
+  run.compactOpen = null
+  const durationMs = Date.now() - run.startedAt
+  const parts: string[] = []
+  if (run.tokensIn !== undefined || run.tokensOut !== undefined) {
+    parts.push(`입력 ${fmtTok(run.tokensIn ?? 0)} · 출력 ${fmtTok(run.tokensOut ?? 0)} 토큰`)
+  }
+  if (run.costUsd !== undefined) parts.push(`추정 $${run.costUsd.toFixed(4)}`)
+  const result =
+    outcome === 'error' && run.error ? run.error.split(/\r?\n/)[0].slice(0, 200) : parts.join(' · ') || undefined
+  // the final step is always recorded, even past the cap
+  const e: CcLogEntry = {
+    id: run.log.length,
+    runId: run.runId,
+    at: durationMs,
+    kind: outcome === 'ok' ? 'done' : outcome === 'error' ? 'error' : 'stop',
+    status: outcome === 'ok' ? 'ok' : 'error',
+    durationMs,
+    result
+  }
+  run.log.push(e)
+  sendLog(run, e)
+  try {
+    const m = rooms.addLogMessage(run.roomId, {
+      runId: run.runId,
+      startedAt: run.startedAt,
+      durationMs,
+      outcome,
+      model: run.model,
+      tokensIn: run.tokensIn,
+      tokensOut: run.tokensOut,
+      costUsd: run.costUsd,
+      entries: run.log
+    })
+    send({ roomId: run.roomId, type: 'message', message: m })
+  } catch {
+    /* room deleted */
+  }
+}
+
+// ---------- streaming text ----------
+
+export function flushDelta(run: Run): void {
+  clearTimeout(run.deltaTimer)
+  run.deltaTimer = undefined
+  if (!run.deltaBuf) return
+  const text = run.deltaBuf
+  run.deltaBuf = ''
+  run.live += text
+  send({ roomId: run.roomId, type: 'delta', text })
+}
+
+export function pushDelta(run: Run, text: string): void {
+  run.deltaBuf += text
+  if (!run.deltaTimer) run.deltaTimer = setTimeout(() => flushDelta(run), DELTA_FLUSH_MS)
+}
+
+// ---------- permissions (Claude rooms only; Codex runs never add pending cards) ----------
+
+export function resolvePending(run: Run, requestId: string, decision: CcDecision | 'cancelled'): void {
+  const p = run.pending.get(requestId)
+  if (!p) return
+  run.pending.delete(requestId)
+  const allowed = decision === 'allow' || decision === 'allowAlways'
+  const label = {
+    allow: '허용',
+    allowAlways: '이 방에서 계속 허용',
+    deny: '거절',
+    cancelled: '취소'
+  }[decision]
+  logEnd(run, run.permEntries.get(requestId), allowed ? 'ok' : 'error', {
+    result: label
+  })
+  run.permEntries.delete(requestId)
+  if (allowed) {
+    p.resolve({ behavior: 'allow', updatedInput: undefined })
+  } else {
+    p.resolve({
+      behavior: 'deny',
+      message: decision === 'cancelled' ? '사용자가 작업을 중지했어요.' : '사용자가 이 도구 사용을 거절했어요.'
+    })
+  }
+  send({
+    roomId: run.roomId,
+    type: 'permission-resolved',
+    requestId,
+    decision
+  })
+  hubEvents.emit('cc:permission-resolved', { roomId: run.roomId, requestId })
+}
+
+export function denyAllPending(run: Run): void {
+  for (const id of [...run.pending.keys()]) resolvePending(run, id, 'cancelled')
+}
+
+/** Common end of every run (call from the driver's finally). */
+export function endRun(run: Run): void {
+  flushDelta(run)
+  // A streamed tail that never got a final assistant message: keep it
+  if (run.live.trim()) persist(run.roomId, 'assistant', run.live)
+  run.live = ''
+  denyAllPending(run)
+  finishLog(run)
+  runs.delete(run.roomId)
+  send({ roomId: run.roomId, type: 'run-end' })
+  hubEvents.emit('cc:run-end', {
+    roomId: run.roomId,
+    engine: run.engine,
+    ok: !!run.ok,
+    stopped: run.stopping
+  })
+  emitRoom(run.roomId)
+}

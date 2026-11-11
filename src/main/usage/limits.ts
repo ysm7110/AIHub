@@ -1,0 +1,371 @@
+// [usage] Subscription plan limits (5-hour / weekly) for Claude Code and Codex.
+// Claude: Agent SDK control request (no prompt is sent, no usage spent). EXPERIMENTAL API -> always guarded.
+// Codex: `codex app-server` JSON-RPC (account/rateLimits/read only; never account/read = personal data).
+import { spawn } from 'node:child_process'
+import { app, Notification, type BrowserWindow } from 'electron'
+import { query } from '@anthropic-ai/claude-agent-sdk'
+import { hubEvents } from '../events'
+import { handle } from '../ipc/handle'
+import { settings } from '../storage/settings'
+import { exePath } from '../claudeCode/exe'
+import { codexExePath } from '../codex/exe'
+import type { LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
+
+const MIN_AUTO_GAP_MS = 2 * 60_000
+const MIN_RUN_GAP_MS = 60_000
+const MANUAL_GAP_MS = 60_000
+const HIDDEN_INTERVAL_MIN = 15
+const CLAUDE_TIMEOUT_MS = 30_000
+const CODEX_TIMEOUT_MS = 15_000
+
+type Engine = 'claude' | 'codex'
+
+const state: UsageLimits = {}
+const lastReadAt: Record<Engine, number> = { claude: 0, codex: 0 }
+const notified = new Set<string>()
+const offs: Array<() => void> = []
+let mainWin: BrowserWindow | null = null
+let timer: NodeJS.Timeout | undefined
+let runTimer: NodeJS.Timeout | undefined
+let pushTimer: NodeJS.Timeout | undefined
+let visible = true
+let reading = false
+let lastManualAt = 0
+let disposed = false
+
+const usageSettings = (): { intervalMin: number; alertPct: number; notify: boolean } => {
+  const u = settings().get('usage')
+  return { intervalMin: u?.intervalMin ?? 5, alertPct: u?.alertPct ?? 80, notify: u?.notify ?? true }
+}
+
+export const getLimits = (): UsageLimits => JSON.parse(JSON.stringify(state)) as UsageLimits
+
+function push(): void {
+  if (pushTimer || disposed) return
+  pushTimer = setTimeout(() => {
+    pushTimer = undefined
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('usage:limitsUpdate', getLimits())
+  }, 200)
+}
+
+// ---------- labels / formatting ----------
+export function windowLabel(mins: number): string {
+  if (mins === 300) return '5시간'
+  if (mins === 10080) return '주간'
+  if (mins === 43200) return '30일'
+  if (mins % 1440 === 0) return `${mins / 1440}일`
+  return `${Math.round((mins / 60) * 10) / 10}시간`
+}
+
+function windowKeyFor(mins: number): string {
+  if (mins === 300) return 'five_hour'
+  if (mins === 10080) return 'seven_day'
+  return `w${mins}`
+}
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const pct = (v: unknown): number | null => {
+  const n = num(v)
+  return n === null ? null : Math.min(100, Math.max(0, n))
+}
+
+function fmtResetKo(ms: number | null): string {
+  if (!ms) return ''
+  const d = new Date(ms)
+  const sameDay = d.toDateString() === new Date().toDateString()
+  const t = d.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })
+  return sameDay ? `오늘 ${t}` : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`
+}
+
+// ---------- Claude ----------
+const CLAUDE_LABELS: Record<string, string> = {
+  five_hour: '5시간',
+  seven_day: '주간',
+  seven_day_opus: '주간 Opus',
+  seven_day_sonnet: '주간 Sonnet'
+}
+
+interface RawWin {
+  utilization?: number | null
+  resets_at?: string | null
+}
+
+function claudeWindow(key: string, label: string, w: RawWin | null | undefined): LimitWindow | null {
+  const p = pct(w?.utilization)
+  if (p === null) return null
+  const t = typeof w?.resets_at === 'string' ? Date.parse(w.resets_at) : NaN
+  return { key, label, usedPct: p, resetsAt: Number.isFinite(t) ? t : null }
+}
+
+async function readClaude(): Promise<LimitSource> {
+  const exe = await exePath()
+  if (!exe) throw new Error('claude.exe 없음')
+  const env: Record<string, string | undefined> = { ...process.env }
+  delete env.CLAUDECODE
+  delete env.CLAUDE_CODE_ENTRYPOINT
+  delete env.CLAUDE_CODE_SSE_PORT
+  const abort = new AbortController()
+  // A prompt stream that never yields: the CLI starts but no model call is made.
+  async function* never(): AsyncGenerator<never> {
+    await new Promise<void>(() => {})
+  }
+  const q = query({
+    prompt: never(),
+    options: { pathToClaudeCodeExecutable: exe, env, settingSources: [], abortController: abort }
+  })
+  let timeout: NodeJS.Timeout | undefined
+  try {
+    const u = await Promise.race([
+      q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+      new Promise<never>((_, rej) => {
+        timeout = setTimeout(() => rej(new Error('시간 초과')), CLAUDE_TIMEOUT_MS)
+      })
+    ])
+    if (!u.rate_limits_available || !u.rate_limits) throw new Error('요금제 한도를 제공하지 않는 로그인')
+    const rl = u.rate_limits
+    const windows: LimitWindow[] = []
+    for (const key of Object.keys(CLAUDE_LABELS)) {
+      const w = claudeWindow(key, CLAUDE_LABELS[key], rl[key as 'five_hour'])
+      if (w) windows.push(w)
+    }
+    for (const m of rl.model_scoped ?? []) {
+      const name = String(m.display_name ?? '').slice(0, 40)
+      const w = claudeWindow(`model:${name}`, `${name} 주간`, m)
+      if (name && w) windows.push(w)
+    }
+    if (windows.length === 0) throw new Error('한도 값이 비어 있음')
+    return { plan: typeof u.subscription_type === 'string' ? u.subscription_type : undefined, windows, updatedAt: Date.now() }
+  } finally {
+    clearTimeout(timeout)
+    try {
+      q.close()
+    } catch {
+      /* ignore */
+    }
+    abort.abort()
+  }
+}
+
+// ---------- Codex ----------
+async function readCodex(): Promise<LimitSource> {
+  const exe = await codexExePath()
+  if (!exe) throw new Error('codex.exe 없음')
+  return new Promise<LimitSource>((resolve, reject) => {
+    const cp = spawn(exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    let buf = ''
+    let done = false
+    const finish = (err: Error | null, v?: LimitSource): void => {
+      if (done) return
+      done = true
+      clearTimeout(to)
+      try {
+        cp.stdin.end()
+      } catch {
+        /* ignore */
+      }
+      cp.kill()
+      if (err) reject(err)
+      else resolve(v as LimitSource)
+    }
+    const to = setTimeout(() => finish(new Error('시간 초과')), CODEX_TIMEOUT_MS)
+    const send = (o: object): void => {
+      try {
+        cp.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n')
+      } catch {
+        /* handled by timeout / error */
+      }
+    }
+    cp.on('error', (e) => finish(e))
+    cp.on('exit', () => finish(new Error('codex 가 먼저 종료됨')))
+    cp.stderr.on('data', () => {})
+    cp.stdout.on('data', (d: Buffer) => {
+      buf += d.toString('utf8')
+      if (buf.length > 1_000_000) return finish(new Error('응답이 너무 큼'))
+      let i: number
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i)
+        buf = buf.slice(i + 1)
+        let m: { id?: number; result?: unknown; error?: unknown }
+        try {
+          m = JSON.parse(line)
+        } catch {
+          continue
+        }
+        if (m.id === 1) {
+          if (m.error) return finish(new Error('초기화 실패'))
+          send({ method: 'initialized' })
+          send({ id: 2, method: 'account/rateLimits/read', params: {} })
+        } else if (m.id === 2) {
+          if (m.error) return finish(new Error('한도 조회 실패'))
+          try {
+            finish(null, parseCodex(m.result))
+          } catch (e) {
+            finish(e as Error)
+          }
+        }
+      }
+    })
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'ai-hub', version: app.getVersion() } } })
+  })
+}
+
+function parseCodex(result: unknown): LimitSource {
+  const rl = (result as { rateLimits?: Record<string, unknown> } | null)?.rateLimits
+  if (!rl || typeof rl !== 'object') throw new Error('응답 형식 오류')
+  const windows: LimitWindow[] = []
+  for (const w of [rl.primary, rl.secondary] as Array<Record<string, unknown> | null | undefined>) {
+    if (!w) continue
+    const used = pct(w.usedPercent)
+    const mins = num(w.windowDurationMins)
+    if (used === null) continue
+    const resets = num(w.resetsAt)
+    windows.push({
+      key: mins ? windowKeyFor(mins) : `w${windows.length}`,
+      label: mins ? windowLabel(mins) : '한도',
+      usedPct: used,
+      resetsAt: resets ? resets * 1000 : null
+    })
+  }
+  const plan = typeof rl.planType === 'string' ? rl.planType.slice(0, 30) : undefined
+  return { plan, windows, updatedAt: Date.now() }
+}
+
+// ---------- alerts ----------
+function notify(title: string, body: string): void {
+  if (!usageSettings().notify || !Notification.isSupported()) return
+  try {
+    new Notification({ title, body }).show()
+  } catch {
+    /* ignore */
+  }
+}
+
+function checkAlerts(engine: Engine, src: LimitSource): void {
+  const name = engine === 'claude' ? 'Claude' : 'Codex'
+  const alert = usageSettings().alertPct
+  for (const w of src.windows) {
+    for (const th of new Set([alert, 100])) {
+      const key = `${engine}:${w.key}:${th}`
+      if (w.usedPct >= th) {
+        if (notified.has(key)) continue
+        notified.add(key)
+        const reset = w.resetsAt ? ` · ${fmtResetKo(w.resetsAt)} 초기화` : ''
+        notify(
+          `${name} ${w.label} 한도 ${th >= 100 ? '도달' : '경고'}`,
+          `${name} ${w.label} 한도를 ${Math.round(w.usedPct)}% 썼어요${reset}`
+        )
+      } else notified.delete(key) // below again (new reset period) -> re-arm
+    }
+  }
+}
+
+// ---------- reading ----------
+async function readOne(engine: Engine): Promise<void> {
+  lastReadAt[engine] = Date.now()
+  try {
+    const src = engine === 'claude' ? await readClaude() : await readCodex()
+    if (disposed) return
+    state[engine] = src
+    checkAlerts(engine, src)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message.slice(0, 120) : '읽기 실패'
+    const notFound = /없음$/.test(msg)
+    const prev = state[engine]
+    if (notFound && !prev) {
+      /* CLI not installed: leave the source absent */
+    } else if (prev) state[engine] = { ...prev, stale: true, error: msg }
+    else state[engine] = { windows: [], updatedAt: 0, stale: true, error: msg }
+  }
+}
+
+async function readAll(minGap: number): Promise<void> {
+  if (reading || disposed) return
+  reading = true
+  try {
+    for (const engine of ['claude', 'codex'] as Engine[]) {
+      if (Date.now() - lastReadAt[engine] < minGap) continue
+      await readOne(engine)
+    }
+  } finally {
+    reading = false
+    push()
+  }
+}
+
+function intervalMs(): number {
+  const min = visible ? Math.max(2, usageSettings().intervalMin || 5) : HIDDEN_INTERVAL_MIN
+  return min * 60_000
+}
+
+function scheduleNext(delay: number): void {
+  clearTimeout(timer)
+  if (disposed) return
+  timer = setTimeout(async () => {
+    await readAll(MIN_AUTO_GAP_MS)
+    scheduleNext(intervalMs())
+  }, Math.max(delay, 5_000))
+}
+
+let hintTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * A Claude Code rate_limit_event arrived during a run. Its utilization unit is undocumented (0-1 vs 0-100),
+ * so it is used only as a signal: re-read the official numbers (debounced, at most once per MIN_RUN_GAP_MS).
+ */
+function applyHint(): void {
+  clearTimeout(hintTimer)
+  hintTimer = setTimeout(async () => {
+    if (reading || disposed || Date.now() - lastReadAt.claude < MIN_RUN_GAP_MS) return
+    reading = true
+    try {
+      await readOne('claude')
+    } finally {
+      reading = false
+      push()
+    }
+  }, 3_000)
+}
+
+export function initLimits(win: BrowserWindow): void {
+  mainWin = win
+  disposed = false
+  offs.push(
+    hubEvents.on('limits:claude-hint', applyHint),
+    hubEvents.on('cc:run-end', () => {
+      clearTimeout(runTimer)
+      runTimer = setTimeout(() => void readAll(MIN_RUN_GAP_MS), 5_000)
+    }),
+    hubEvents.on('window:visibility', ({ visible: v }) => {
+      visible = v
+      scheduleNext(Math.max(intervalMs() - (Date.now() - Math.max(lastReadAt.claude, lastReadAt.codex)), 5_000))
+    }),
+    hubEvents.on('settings:changed', ({ key }) => {
+      if (key === 'usage') scheduleNext(intervalMs())
+    })
+  )
+  scheduleNext(10_000)
+}
+
+export function registerLimitsIpc(): void {
+  handle('usage:limits', () => getLimits())
+  handle('usage:limitsRefresh', async () => {
+    const since = Date.now() - lastManualAt
+    if (since < MANUAL_GAP_MS || reading) {
+      return { throttled: true, nextInMs: Math.max(0, MANUAL_GAP_MS - since), limits: getLimits() }
+    }
+    lastManualAt = Date.now()
+    await readAll(0)
+    scheduleNext(intervalMs())
+    return { throttled: false, nextInMs: 0, limits: getLimits() }
+  })
+}
+
+export function disposeLimits(): void {
+  disposed = true
+  clearTimeout(timer)
+  clearTimeout(runTimer)
+  clearTimeout(hintTimer)
+  clearTimeout(pushTimer)
+  offs.splice(0).forEach((f) => f())
+  mainWin = null
+}

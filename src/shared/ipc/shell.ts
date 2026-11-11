@@ -1,0 +1,71 @@
+// [shell] Window, tab and split-layout channels. Owner: electron-shell-dev
+
+/** Minimal service info the shell needs to draw tabs. Full schema lives in the services registry. */
+export interface ServiceInfo {
+  id: string
+  name: string
+  url: string
+  /** 'web' (default when absent) = website in a WebContentsView; 'claude-code' / 'codex' = in-app CLI chat */
+  kind?: ServiceKind
+  /** 'embedded' (default when absent) = in-app web view; 'external' = opens in the default browser, no view */
+  openMode?: OpenMode
+}
+
+export type OpenMode = 'embedded' | 'external'
+
+/** true for a website service that opens in the default browser (never gets a view). */
+export const isExternalMode = (s: { kind?: string; openMode?: string } | undefined): boolean =>
+  !!s && !isCliKind(s.kind) && s.openMode === 'external'
+
+export type ServiceKind = 'web' | 'claude-code' | 'codex'
+
+/** In-app CLI chat tabs (no website, no views/broadcast/usage/custom editor). */
+export const CLI_KINDS: ServiceKind[] = ['claude-code', 'codex']
+export const isCliKind = (kind: string | undefined): boolean => !!kind && (CLI_KINDS as string[]).includes(kind)
+
+/** 'row' = side by side (가로), 'column' = stacked (세로), 'grid' = 2x2 (4분할 only). */
+export type SplitDirection = 'row' | 'column' | 'grid'
+
+export interface LayoutState {
+  /** Number of panes: 1-4 */
+  count: 1 | 2 | 3 | 4
+  direction: SplitDirection
+  /** row/column: one fraction per pane (sum 1). grid: [column split, row split]. */
+  ratios: number[]
+  /** serviceId shown in each pane, index = pane slot */
+  panes: string[]
+  /** Pane that receives a tab click */
+  focused: number
+}
+
+export interface ShellState {
+  services: ServiceInfo[]
+  layout: LayoutState
+  /** Last ratios used per mode key (e.g. "2-row") so switching back keeps them */
+  ratiosByMode: Record<string, number[]>
+  presets: Record<string, LayoutState>
+}
+
+export const ShellChannels = {
+  getState: 'shell:getState',
+  saveLayout: 'shell:saveLayout',
+  savePreset: 'shell:savePreset',
+  deletePreset: 'shell:deletePreset'
+} as const
+
+export interface ShellInvoke {
+  'shell:getState': { req: void; res: ShellState }
+  'shell:saveLayout': {
+    req: { layout: LayoutState; ratiosByMode: Record<string, number[]> }
+    res: void
+  }
+  'shell:savePreset': { req: { name: string; layout: LayoutState }; res: Record<string, LayoutState> }
+  'shell:deletePreset': { req: { name: string }; res: Record<string, LayoutState> }
+}
+
+export interface ShellEvents {
+  /** Main -> renderer: window became visible again (tray / shortcut). */
+  'shell:shown': void
+  /** Main -> renderer: service list / visibility / order changed; re-run shell:getState */
+  'shell:servicesChanged': void
+}

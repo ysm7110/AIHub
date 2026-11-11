@@ -1,0 +1,88 @@
+/* [webview] Broadcast bar styles (uses theme vars from styles.css) */
+.bc-bar {
+  flex: none;
+  padding: 8px 10px;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+}
+.bc-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+.bc-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  padding: 6px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+}
+.bc-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.bc-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bc-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  max-width: 280px;
+}
+.bc-target {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.bc-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.bc-send,
+.bc-close {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+.bc-send {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.bc-send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.bc-close:hover {
+  background: var(--bg-hover);
+}
+.bc-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.bc-chip {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.bc-fail {
+  color: var(--danger);
+  border-color: var(--danger);
+}

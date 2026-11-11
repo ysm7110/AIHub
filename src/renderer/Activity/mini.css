@@ -1,0 +1,123 @@
+/* [activity] Mini status window (transparent frameless window, card drawn here) */
+html.mini-root,
+html.mini-root body,
+html.mini-root #root {
+  background: transparent;
+  height: auto;
+}
+
+.mini {
+  margin: 1px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  color: var(--text);
+}
+
+.mini-head {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 4px 0 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  -webkit-app-region: drag; /* drag the window by this bar */
+  cursor: move;
+}
+.mini-title {
+  flex: 1;
+}
+.mini-x {
+  -webkit-app-region: no-drag;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  width: 22px;
+  height: 20px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 10px;
+}
+.mini-x:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.mini-row {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+.mini-row:hover {
+  background: var(--bg-hover);
+}
+.mini-row.st-approval {
+  box-shadow: inset 3px 0 0 var(--act-approval, #ef4b55);
+}
+.mini-row.st-done {
+  box-shadow: inset 3px 0 0 var(--act-done, #2fbf71);
+}
+.mini-row.st-working {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.mini-ic {
+  font-size: 13px;
+  width: 16px;
+  text-align: center;
+}
+.mini-main {
+  flex: 1;
+  min-width: 0;
+}
+.mini-label {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mini-tag {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.mini-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.mini-act {
+  display: flex;
+  gap: 4px;
+}
+.mini-act button {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  background: var(--bg);
+}
+.mini-act .ok {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.mini-act .no:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.mini-empty {
+  padding: 8px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  border-top: 1px solid var(--border);
+}

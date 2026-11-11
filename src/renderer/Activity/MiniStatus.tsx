@@ -1,0 +1,94 @@
+// [activity] Floating mini status window content (loaded with #mini). Lists AIs that are working,
+// finished, or waiting for approval. Row click = jump to it in the main window.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ActivityTarget } from '../../shared/ipc'
+import { applyTheme } from '../Settings/theme'
+import { STATE_LABEL, useActivity } from './useActivity'
+import './mini.css'
+
+const ICON = { working: '⏳', done: '✅', approval: '🔴', idle: '' } as const
+
+function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(s / 60)
+  return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}:${String(s % 60).padStart(2, '0')}`
+}
+
+function sub(t: ActivityTarget, now: number): string {
+  if (t.state === 'working') return `${STATE_LABEL.working} · ${elapsed(now - t.since)}`
+  if (t.state === 'approval' && t.approval) return `${t.approval.toolName}: ${t.approval.summary}`
+  return `${STATE_LABEL[t.state]} · 눌러서 보기`
+}
+
+export function MiniStatus(): React.JSX.Element {
+  const { targets } = useActivity()
+  const [now, setNow] = useState(() => Date.now())
+  const ref = useRef<HTMLDivElement>(null)
+  const anyWorking = targets.some((t) => t.state === 'working')
+
+  useEffect(() => {
+    document.documentElement.classList.add('mini-root')
+    void window.hub.invoke('custom:getSettings').then((s) => applyTheme(s.theme))
+  }, [])
+
+  useEffect(() => {
+    if (!anyWorking) return
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [anyWorking])
+
+  // Main sizes the window to the card
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const ro = new ResizeObserver(() => void window.hub.invoke('activity:miniResize', { height: el.offsetHeight + 2 }))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const approve = (t: ActivityTarget, decision: 'allow' | 'deny') => (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (t.roomId && t.approval) void window.hub.invoke('activity:approve', { roomId: t.roomId, requestId: t.approval.requestId, decision })
+  }
+
+  return (
+    <div className="mini" ref={ref}>
+      <div className="mini-head">
+        <span className="mini-title">AI Hub</span>
+        <button className="mini-x" title="숨기기 (새 소식이 오면 다시 나타나요)" onClick={() => void window.hub.invoke('activity:miniDismiss')}>
+          ✕
+        </button>
+      </div>
+      {targets.map((t) => (
+        <div
+          key={t.key}
+          className={`mini-row st-${t.state}`}
+          role="button"
+          tabIndex={0}
+          title="눌러서 바로 가기"
+          onClick={() => void window.hub.invoke('activity:jump', { key: t.key })}
+        >
+          <span className="mini-ic">{ICON[t.state]}</span>
+          <div className="mini-main">
+            <div className="mini-label">
+              {t.label}
+              {t.roomId && <span className="mini-tag">{t.key.startsWith('codex:') ? 'Codex' : 'Claude Code'}</span>}
+            </div>
+            <div className="mini-sub">{sub(t, now)}</div>
+          </div>
+          {t.state === 'approval' && t.roomId && t.approval && (
+            <div className="mini-act">
+              <button className="ok" onClick={approve(t, 'allow')}>
+                허용
+              </button>
+              <button className="no" onClick={approve(t, 'deny')}>
+                거절
+              </button>
+            </div>
+          )}
+        </div>
+      ))}
+      {targets.length === 0 && <div className="mini-empty">지금은 쉬는 중이에요</div>}
+    </div>
+  )
+}

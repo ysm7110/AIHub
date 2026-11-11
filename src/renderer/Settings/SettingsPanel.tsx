@@ -1,0 +1,460 @@
+// [custom] Settings modal: general, services, layout presets, shortcuts, usage, theme, API.
+import { Fragment, useCallback, useEffect, useState } from 'react'
+import type { LayoutState, ServiceRow, SettingsKey, SettingsSnapshot } from '../../shared/ipc'
+import { AlertsSection } from './AlertsSection'
+import { Modal } from './Modal'
+import { applyTheme, DARK_VARS, LIGHT_VARS, THEME_FIELDS, withDerived } from './theme'
+
+const SECTIONS = [
+  { id: 'general', label: '일반' },
+  { id: 'services', label: '서비스' },
+  { id: 'layout', label: '레이아웃 프리셋' },
+  { id: 'shortcuts', label: '단축키' },
+  { id: 'alerts', label: '알림·소리' },
+  { id: 'usage', label: '사용량' },
+  { id: 'theme', label: '테마' },
+  { id: 'api', label: 'API' }
+] as const
+type SectionId = (typeof SECTIONS)[number]['id']
+
+interface Props {
+  initialSection?: string
+  onClose: () => void
+}
+
+export function SettingsPanel({ initialSection, onClose }: Props): React.JSX.Element {
+  const [section, setSection] = useState<SectionId>(
+    SECTIONS.some((s) => s.id === initialSection) ? (initialSection as SectionId) : 'general'
+  )
+  const [cfg, setCfg] = useState<SettingsSnapshot | null>(null)
+  const [warnings, setWarnings] = useState<string[]>([])
+
+  useEffect(() => {
+    void window.hub.invoke('custom:getSettings').then(setCfg)
+  }, [])
+
+  const save = useCallback(async (key: SettingsKey, value: Record<string, unknown>) => {
+    const res = await window.hub.invoke('custom:setSettings', { key, value })
+    setCfg(res.settings)
+    setWarnings(res.warnings)
+    return res
+  }, [])
+
+  return (
+    <Modal title="설정" onClose={onClose}>
+      <nav className="cx-nav">
+        {SECTIONS.map((s) => (
+          <button key={s.id} className={section === s.id ? 'on' : ''} onClick={() => setSection(s.id)}>
+            {s.label}
+          </button>
+        ))}
+      </nav>
+      <div className="cx-section">
+        {!cfg ? (
+          <div className="cx-hint">불러오는 중…</div>
+        ) : (
+          <>
+            {section === 'general' && <General cfg={cfg} save={save} />}
+            {section === 'services' && <Services cfg={cfg} save={save} />}
+            {section === 'layout' && <LayoutPresets />}
+            {section === 'shortcuts' && <Shortcuts cfg={cfg} save={save} warnings={warnings} />}
+            {section === 'alerts' && <AlertsSection />}
+            {section === 'usage' && <Usage cfg={cfg} save={save} />}
+            {section === 'theme' && <Theme cfg={cfg} save={save} />}
+            {section === 'api' && <Api cfg={cfg} save={save} />}
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+type Save = (key: SettingsKey, value: Record<string, unknown>) => Promise<{ warnings: string[] }>
+interface SectionProps {
+  cfg: SettingsSnapshot
+  save: Save
+}
+
+function General({ cfg, save }: SectionProps): React.JSX.Element {
+  return (
+    <>
+      <h3>일반</h3>
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input
+            type="checkbox"
+            checked={cfg.general.startup}
+            onChange={(e) => void save('general', { startup: e.target.checked })}
+          />
+          컴퓨터를 켤 때 AI Hub 자동 실행
+        </label>
+      </div>
+      <p className="cx-hint">설치된 앱에서만 적용돼요. 개발 중에는 설정값만 저장됩니다.</p>
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input
+            type="checkbox"
+            checked={cfg.general.closeToTray}
+            onChange={(e) => void save('general', { closeToTray: e.target.checked })}
+          />
+          창을 닫으면 종료하지 않고 트레이(작업 표시줄 오른쪽 아래)로 보내기
+        </label>
+      </div>
+    </>
+  )
+}
+
+function Services({ cfg, save }: SectionProps): React.JSX.Element {
+  const [rows, setRows] = useState<ServiceRow[]>([])
+  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState('')
+  const [url, setUrl] = useState('https://')
+  const [hosts, setHosts] = useState('')
+  const [error, setError] = useState('')
+
+  const reload = useCallback(() => void window.hub.invoke('custom:listServices').then(setRows), [])
+  useEffect(reload, [reload])
+
+  const persist = async (next: ServiceRow[]): Promise<void> => {
+    setRows(next)
+    await save('services', { order: next.map((r) => r.id), hidden: next.filter((r) => r.hidden).map((r) => r.id) })
+  }
+  const move = (i: number, d: -1 | 1): void => {
+    const next = [...rows]
+    const j = i + d
+    if (j < 0 || j >= next.length) return
+    ;[next[i], next[j]] = [next[j], next[i]]
+    void persist(next)
+  }
+  const toggle = (i: number): void => void persist(rows.map((r, k) => (k === i ? { ...r, hidden: !r.hidden } : r)))
+  const remove = async (r: ServiceRow): Promise<void> => {
+    if (!window.confirm(`'${r.name}' 서비스를 삭제할까요?`)) return
+    setRows(await window.hub.invoke('custom:removeService', { id: r.id }))
+  }
+  const setMode = async (r: ServiceRow, openMode: 'embedded' | 'external'): Promise<void> => {
+    setRows(await window.hub.invoke('custom:setOpenMode', { id: r.id, openMode }))
+  }
+  const isGoogle = (u: string): boolean => {
+    try {
+      return /(^|\.)google\.com$/.test(new URL(u).hostname)
+    } catch {
+      return false
+    }
+  }
+  const add = async (): Promise<void> => {
+    const res = await window.hub.invoke('custom:addService', {
+      name,
+      url,
+      allowedHosts: hosts.split(/[\s,]+/).filter(Boolean)
+    })
+    setRows(res.services)
+    if (!res.ok) return setError(res.error ?? '추가하지 못했어요.')
+    setError('')
+    setAdding(false)
+    setName('')
+    setUrl('https://')
+    setHosts('')
+  }
+  void cfg
+
+  return (
+    <>
+      <h3>서비스</h3>
+      {rows.map((r, i) => (
+        <Fragment key={r.id}>
+        <div className="cx-row">
+          <label className="cx-check grow" title={r.url}>
+            <input type="checkbox" checked={!r.hidden} onChange={() => toggle(i)} aria-label={`${r.name} 표시`} />
+            {r.name}
+            {r.userAdded && <span className="cx-tag">직접 추가</span>}
+          </label>
+          <button className="cx-btn cx-small" disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로">
+            ▲
+          </button>
+          <button className="cx-btn cx-small" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로">
+            ▼
+          </button>
+          {r.kind !== 'claude-code' && r.kind !== 'codex' && (
+            <select
+              value={r.openMode ?? 'embedded'}
+              onChange={(e) => void setMode(r, e.target.value as 'embedded' | 'external')}
+              aria-label={`${r.name} 열기 방식`}
+              title="열기 방식"
+            >
+              <option value="embedded">열기: 앱 안</option>
+              <option value="external">열기: 기본 브라우저</option>
+            </select>
+          )}
+          {r.userAdded && (
+            <button className="cx-btn cx-small danger" onClick={() => void remove(r)}>
+              삭제
+            </button>
+          )}
+        </div>
+        {r.kind !== 'claude-code' && r.kind !== 'codex' && isGoogle(r.url) && (
+          <p className="cx-hint">Google 계정 로그인은 앱 안에서 막힐 수 있어요.</p>
+        )}
+        </Fragment>
+      ))}
+      <p className="cx-hint">체크를 끄면 탭에서 숨겨져요. 기본 서비스는 삭제 대신 숨길 수 있어요.</p>
+      {!adding ? (
+        <button className="cx-btn" style={{ marginTop: 10 }} onClick={() => setAdding(true)}>
+          + 새 서비스 추가
+        </button>
+      ) : (
+        <div className="cx-form">
+          <label>
+            이름
+            <input className="cx-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="예: Perplexity" />
+          </label>
+          <label>
+            주소 (https://…)
+            <input className="cx-input" value={url} onChange={(e) => setUrl(e.target.value)} />
+          </label>
+          <label>
+            허용할 사이트 주소 (선택, 띄어쓰기로 구분. 비우면 위 주소의 도메인만 허용)
+            <input className="cx-input" value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="example.com *.example.com" />
+          </label>
+          <p className="cx-hint">사용량은 보낸 메시지 수로 셉니다.</p>
+          {error && <p className="cx-warn">{error}</p>}
+          <div className="cx-actions">
+            <button className="cx-btn primary" onClick={() => void add()}>
+              추가
+            </button>
+            <button className="cx-btn" onClick={() => setAdding(false)}>
+              취소
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function LayoutPresets(): React.JSX.Element {
+  const [presets, setPresets] = useState<Record<string, LayoutState>>({})
+  const [name, setName] = useState('')
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    void window.hub.invoke('shell:getState').then((s) => setPresets(s.presets ?? {}))
+  }, [])
+
+  const saveCurrent = async (): Promise<void> => {
+    if (!name.trim()) return
+    const s = await window.hub.invoke('shell:getState')
+    setPresets(await window.hub.invoke('shell:savePreset', { name: name.trim(), layout: s.layout }))
+    setName('')
+  }
+  const names = Object.keys(presets)
+  return (
+    <>
+      <h3>레이아웃 프리셋</h3>
+      <div className="cx-row">
+        <input
+          className="cx-input grow"
+          value={name}
+          maxLength={40}
+          placeholder="현재 배치를 저장할 이름"
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && void saveCurrent()}
+        />
+        <button className="cx-btn" onClick={() => void saveCurrent()}>
+          현재 배치 저장
+        </button>
+      </div>
+      {names.length === 0 && <p className="cx-hint">저장된 프리셋이 없어요.</p>}
+      {names.map((n) => (
+        <div className="cx-row" key={n}>
+          <span className="grow">
+            {n} <span className="cx-ok">{presets[n].count}분할</span>
+          </span>
+          <button
+            className="cx-btn cx-small"
+            onClick={async () => setMsg((await window.hub.invoke('custom:applyPreset', { name: n })) ? `'${n}' 적용했어요.` : '적용하지 못했어요.')}
+          >
+            적용
+          </button>
+          <button
+            className="cx-btn cx-small danger"
+            onClick={async () => setPresets(await window.hub.invoke('shell:deletePreset', { name: n }))}
+          >
+            삭제
+          </button>
+        </div>
+      ))}
+      {msg && <p className="cx-ok">{msg}</p>}
+    </>
+  )
+}
+
+/** Build an Electron accelerator string from a key event, or '' while only modifiers are held. */
+function acceleratorFromEvent(e: React.KeyboardEvent): string {
+  const k = e.key
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(k)) return ''
+  const names: Record<string, string> = { ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Escape' }
+  const key = names[k] ?? (k.length === 1 ? k.toUpperCase() : k)
+  const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean)
+  return [...mods, key].join('+')
+}
+
+function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] }): React.JSX.Element {
+  const [fail, setFail] = useState('')
+  const [jumpFail, setJumpFail] = useState('')
+  useEffect(() => {
+    void window.hub.invoke('custom:shortcutStatus').then((s) => setFail(s.ok ? '' : (s.reason ?? '등록 실패')))
+    void window.hub.invoke('custom:jumpShortcutStatus').then((s) => setJumpFail(s.ok ? '' : (s.reason ?? '등록 실패')))
+  }, [cfg.shortcuts.toggleWindow, cfg.shortcuts.jumpNext])
+
+  const field = (key: 'toggleWindow' | 'broadcast' | 'jumpNext', label: string, hint: string): React.JSX.Element => (
+    <div className="cx-row">
+      <div className="grow">
+        {label}
+        <p className="cx-hint">{hint}</p>
+      </div>
+      <input
+        className="cx-input cx-kbd"
+        readOnly
+        value={cfg.shortcuts[key]}
+        aria-label={label}
+        title="클릭한 뒤 원하는 키 조합을 누르세요"
+        onKeyDown={(e) => {
+          e.preventDefault()
+          const acc = acceleratorFromEvent(e)
+          if (acc) void save('shortcuts', { [key]: acc })
+        }}
+      />
+    </div>
+  )
+  return (
+    <>
+      <h3>단축키</h3>
+      {field('toggleWindow', '창 불러오기 / 숨기기', '다른 프로그램을 쓰는 중에도 동작하는 전체 단축키예요.')}
+      {fail && <p className="cx-warn">단축키를 등록하지 못했어요: {fail} 다른 조합을 눌러 보세요.</p>}
+      {field('jumpNext', '나를 기다리는 곳으로', '승인을 기다리거나 답변이 끝난 AI로 바로 가요. 누를 때마다 다음 곳으로 넘어가요. (다른 프로그램에서도 동작)')}
+      {jumpFail && <p className="cx-warn">단축키를 등록하지 못했어요: {jumpFail} 다른 조합을 눌러 보세요.</p>}
+      {field('broadcast', '한 번에 보내기 열기', '앱 안에서 쓰는 단축키예요.')}
+      <div className="cx-row">
+        <div className="grow">탭 이동</div>
+        <span className="cx-ok">Ctrl + 1 ~ 9 (바꿀 수 없어요)</span>
+      </div>
+      {warnings.map((w) => (
+        <p className="cx-warn" key={w}>
+          {w}
+        </p>
+      ))}
+      <p className="cx-hint">입력칸을 클릭한 뒤 원하는 키 조합을 누르면 바로 저장돼요.</p>
+    </>
+  )
+}
+
+function Usage({ cfg, save }: SectionProps): React.JSX.Element {
+  const u = cfg.usage
+  return (
+    <>
+      <h3>사용량</h3>
+      <div className="cx-row">
+        <span className="grow">사용량 확인 간격 (분, 최소 2)</span>
+        <input
+          className="cx-input"
+          type="number"
+          min={2}
+          style={{ width: 80 }}
+          defaultValue={u.intervalMin}
+          key={u.intervalMin}
+          onBlur={(e) => void save('usage', { intervalMin: Number(e.target.value) })}
+        />
+      </div>
+      <div className="cx-row">
+        <span className="grow">알림 기준 (%)</span>
+        <input
+          className="cx-input"
+          type="number"
+          min={1}
+          max={100}
+          style={{ width: 80 }}
+          defaultValue={u.alertPct}
+          key={u.alertPct}
+          onBlur={(e) => void save('usage', { alertPct: Number(e.target.value) })}
+        />
+      </div>
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input type="checkbox" checked={u.notify} onChange={(e) => void save('usage', { notify: e.target.checked })} />
+          기준을 넘으면 알림 받기
+        </label>
+      </div>
+    </>
+  )
+}
+
+function Theme({ cfg, save }: SectionProps): React.JSX.Element {
+  const { mode, vars } = cfg.theme
+  const [draft, setDraft] = useState<Record<string, string>>({ ...DARK_VARS, ...vars })
+
+  const setMode = (m: 'dark' | 'light' | 'custom', v: Record<string, string> = draft): void => {
+    applyTheme({ mode: m, vars: v })
+    void save('theme', { mode: m, vars: v })
+  }
+  const edit = (key: string, value: string): void => {
+    const next = withDerived({ ...draft, [key]: value })
+    setDraft(next)
+    applyTheme({ mode: 'custom', vars: next })
+    void save('theme', { mode: 'custom', vars: next })
+  }
+  return (
+    <>
+      <h3>테마</h3>
+      <div className="cx-seg" role="group" aria-label="테마 선택">
+        <button className={mode === 'dark' ? 'on' : ''} onClick={() => setMode('dark')}>
+          다크
+        </button>
+        <button className={mode === 'light' ? 'on' : ''} onClick={() => setMode('light')}>
+          라이트
+        </button>
+        <button className={mode === 'custom' ? 'on' : ''} onClick={() => setMode('custom')}>
+          내 색상
+        </button>
+      </div>
+      {mode === 'custom' && (
+        <>
+          <div className="cx-swatches">
+            {THEME_FIELDS.map((f) => (
+              <label key={f.key}>
+                <input
+                  type="color"
+                  value={/^#[0-9a-f]{6}$/i.test(draft[f.key] ?? '') ? draft[f.key] : '#000000'}
+                  onChange={(e) => edit(f.key, e.target.value)}
+                />
+                {f.label}
+              </label>
+            ))}
+          </div>
+          <div className="cx-actions" style={{ marginTop: 12 }}>
+            <button className="cx-btn" onClick={() => { setDraft({ ...DARK_VARS }); setMode('custom', { ...DARK_VARS }) }}>
+              다크에서 다시 시작
+            </button>
+            <button className="cx-btn" onClick={() => { setDraft({ ...LIGHT_VARS }); setMode('custom', { ...LIGHT_VARS }) }}>
+              라이트에서 다시 시작
+            </button>
+          </div>
+        </>
+      )}
+      <p className="cx-hint">바꾸는 즉시 앱 전체에 적용돼요. (각 AI 사이트의 화면 색은 바뀌지 않아요.)</p>
+    </>
+  )
+}
+
+function Api({ cfg, save }: SectionProps): React.JSX.Element {
+  return (
+    <>
+      <h3>API</h3>
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input type="checkbox" checked={cfg.api.enabled} onChange={(e) => void save('api', { enabled: e.target.checked })} />
+          API 채팅 기능 사용
+        </label>
+      </div>
+      <p className="cx-hint">API 채팅 탭은 나중에 추가되는 선택 기능이에요. 지금은 켜도 화면에 달라지는 것이 없어요.</p>
+    </>
+  )
+}

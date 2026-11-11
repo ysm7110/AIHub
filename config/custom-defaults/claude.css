@@ -1,0 +1,4 @@
+/* Claude: wider chat column (off by default; enable in the custom editor) */
+.max-w-3xl, .max-w-2xl {
+  max-width: min(60rem, 95%) !important;
+}

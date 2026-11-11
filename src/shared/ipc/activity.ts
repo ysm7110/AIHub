@@ -1,0 +1,101 @@
+// [activity] "AI가 일하는 중" awareness: per-target state, mini status window, alerts, sounds.
+
+export type ActivityState = 'idle' | 'working' | 'done' | 'approval'
+
+export interface ActivityApproval {
+  requestId: string
+  toolName: string
+  summary: string
+}
+
+/**
+ * One thing that can be working: a web tab (key = serviceId), a Claude Code room (key = claude-code:<roomId>)
+ * or a Codex room (key = codex:<roomId>).
+ */
+export interface ActivityTarget {
+  key: string
+  serviceId: string
+  roomId?: string
+  label: string
+  state: ActivityState
+  /** ms timestamp when this state started */
+  since: number
+  approval?: ActivityApproval
+}
+
+export interface ActivitySnapshot {
+  /** non-idle targets only */
+  targets: ActivityTarget[]
+  /** per-service aggregate for tab badges: approval > working > done > idle (absent = idle) */
+  services: Record<string, ActivityState>
+}
+
+export type SoundEvent = 'done' | 'approval'
+export const SOUND_EVENTS: SoundEvent[] = ['done', 'approval']
+
+export type BuiltinSound = 'chime' | 'ding' | 'pop' | 'double' | 'none'
+export const BUILTIN_SOUNDS: BuiltinSound[] = ['chime', 'ding', 'pop', 'double', 'none']
+
+export interface SoundChoice {
+  builtin: BuiltinSound
+  /** file name inside %APPDATA%\ai-hub\sounds\ ('' = use builtin) */
+  file: string
+}
+
+/** settings.json "alerts" */
+export interface AlertsSettings {
+  miniWindow: boolean
+  notifyDone: boolean
+  notifyApproval: boolean
+  taskbar: boolean
+  sound: { enabled: boolean; volume: number; done: SoundChoice; approval: SoundChoice }
+  /** mini window top-left; null = bottom-right of the primary screen */
+  miniPos: { x: number; y: number } | null
+}
+
+/** What the app renderer currently shows (main adds its own window-focus check). */
+export interface ActivitySeen {
+  /** serviceIds shown in visible panes */
+  services: string[]
+  /** Claude Code rooms open in a visible pane */
+  ccRooms: string[]
+}
+
+export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos'>> & {
+  sound?: Partial<Pick<AlertsSettings['sound'], 'enabled' | 'volume'>> & {
+    done?: { builtin?: BuiltinSound }
+    approval?: { builtin?: BuiltinSound }
+  }
+}
+
+export interface ActivityInvoke {
+  'activity:get': { req: void; res: ActivitySnapshot }
+  'activity:seen': { req: ActivitySeen; res: void }
+  /** Answer a Claude Code permission request from outside the room (mini window) */
+  'activity:approve': { req: { roomId: string; requestId: string; decision: 'allow' | 'deny' }; res: void }
+  /** Show the main window at that target (mini window row click) */
+  'activity:jump': { req: { key: string }; res: void }
+  /** Same as the global "나를 기다리는 곳으로" shortcut */
+  'activity:jumpNext': { req: void; res: void }
+  'activity:getAlerts': { req: void; res: AlertsSettings }
+  'activity:setAlerts': { req: AlertsPatch; res: AlertsSettings }
+  /** Preview: plays even when sounds are turned off */
+  'activity:testSound': { req: { event: SoundEvent }; res: void }
+  /** Pick a .wav/.mp3/.ogg; copied into the sounds folder. null = cancelled */
+  'activity:pickSound': { req: { event: SoundEvent }; res: { alerts: AlertsSettings; error?: string } | null }
+  'activity:resetSound': { req: { event: SoundEvent }; res: AlertsSettings }
+  /** data: URL of the custom sound file for that event (null = none / unreadable) */
+  'activity:soundData': { req: { event: SoundEvent }; res: string | null }
+  /** Mini window reports its content height (px) */
+  'activity:miniResize': { req: { height: number }; res: void }
+  /** Mini window × : hide until something new happens */
+  'activity:miniDismiss': { req: void; res: void }
+}
+
+export interface ActivityEvents {
+  'activity:update': ActivitySnapshot
+  /** Main -> app renderer: play a sound. test = preview (ignores the on/off switch) */
+  'activity:sound': { event: SoundEvent; test?: boolean }
+  /** Main -> app renderer: select this tab (and Claude Code room) */
+  'activity:focus': { serviceId: string; roomId?: string }
+}

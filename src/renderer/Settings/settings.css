@@ -1,0 +1,386 @@
+/* [custom] Styles for modals, settings, prompt library and editor. Uses theme variables only. */
+.cx-tool {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.cx-icon-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 5px 9px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cx-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.cx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+.cx-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, calc(100vw - 48px));
+  height: min(640px, calc(100vh - 48px));
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  user-select: text;
+}
+.cx-modal.wide {
+  width: min(1000px, calc(100vw - 48px));
+}
+.cx-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+.cx-head h2 {
+  margin: 0;
+  font-size: 15px;
+  flex: 1;
+}
+.cx-head-actions {
+  display: flex;
+  gap: 6px;
+}
+.cx-x {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 15px;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+}
+.cx-x:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cx-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* settings layout */
+.cx-nav {
+  width: 150px;
+  flex-shrink: 0;
+  padding: 10px 8px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cx-nav button {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.cx-nav button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cx-nav button.on {
+  background: var(--accent-weak);
+  color: var(--text);
+}
+.cx-section {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+.cx-section h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.cx-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cx-row > .grow {
+  flex: 1;
+  min-width: 0;
+}
+.cx-hint {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+.cx-warn {
+  color: var(--danger);
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+.cx-ok {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.cx-input,
+.cx-select,
+.cx-textarea {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+  color: var(--text);
+  min-width: 0;
+}
+.cx-input:focus,
+.cx-select:focus,
+.cx-textarea:focus {
+  outline: 1px solid var(--accent);
+}
+.cx-textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: Consolas, 'Courier New', monospace;
+  line-height: 1.5;
+}
+.cx-btn {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  padding: 5px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cx-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.cx-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.cx-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.cx-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  background: var(--accent);
+}
+.cx-btn.danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.cx-small {
+  padding: 2px 7px;
+}
+.cx-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cx-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+.cx-form label {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.cx-swatches {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px 20px;
+  margin-top: 10px;
+}
+.cx-swatches label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cx-swatches input[type='color'] {
+  width: 34px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: none;
+}
+.cx-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.cx-seg button {
+  border: 0;
+  background: transparent;
+  padding: 5px 14px;
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.cx-seg button + button {
+  border-left: 1px solid var(--border);
+}
+.cx-seg button.on {
+  background: var(--accent);
+  color: #fff;
+}
+.cx-kbd {
+  width: 200px;
+  text-align: center;
+  cursor: pointer;
+}
+
+/* prompt library */
+.cx-split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.cx-list {
+  width: 300px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.cx-list-head {
+  padding: 10px;
+  display: flex;
+  gap: 6px;
+}
+.cx-list-head .cx-input {
+  flex: 1;
+}
+.cx-items {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+}
+.cx-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.cx-item:hover {
+  background: var(--bg-hover);
+}
+.cx-item.on {
+  background: var(--accent-weak);
+}
+.cx-item .t {
+  font-weight: 600;
+}
+.cx-item .b {
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cx-tag {
+  display: inline-block;
+  margin: 2px 4px 0 0;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--accent-weak);
+  font-size: 11px;
+}
+.cx-detail {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cx-detail .cx-textarea {
+  min-height: 200px;
+  flex: 1;
+}
+.cx-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cx-empty {
+  color: var(--text-dim);
+  padding: 20px;
+  text-align: center;
+}
+
+/* custom editor */
+.cx-ed {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cx-ed-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.cx-cm {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.cx-cm .cm-editor {
+  height: 100%;
+}
+.cx-cm .cm-scroller {
+  font-family: Consolas, 'Courier New', monospace;
+}
+.cx-tips {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.cx-tips code {
+  background: var(--bg-hover);
+  padding: 0 4px;
+  border-radius: 3px;
+}

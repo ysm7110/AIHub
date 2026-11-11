@@ -1,0 +1,46 @@
+// [shell] Main-process event bus between areas (webview -> usage, shell -> usage, ...).
+// Add new events here (one line each) instead of importing other areas' internals.
+import { EventEmitter } from 'node:events'
+
+export interface HubEventMap {
+  /** webview: user sent a message in a site (typed by hand or via broadcast). text = the question if known */
+  'site:message-sent': { serviceId: string; text?: string; at: number }
+  /** webview: an assistant answer finished (best effort). text = answer text if known */
+  'site:response': { serviceId: string; text: string; at: number }
+  /** webview: the site shows a usage-limit message */
+  'site:limit-hit': { serviceId: string; text: string; at: number }
+  /** webview: custom CSS/JS or selector failure, shown as ⚠ in the status bar */
+  'site:inject-error': { serviceId: string; message: string; at: number }
+  /** shell: main window shown/hidden/minimized (usage polls slower when hidden) */
+  'window:visibility': { visible: boolean }
+  /** webview/custom: registry or visibility/order changed */
+  'services:changed': void
+  /** custom: settings.json changed by the settings screen. key = top-level settings key */
+  'settings:changed': { key: string }
+  /** cc: a Claude Code / Codex run started in a room (engine = which CLI) */
+  'cc:run-start': { roomId: string; roomName: string; engine: 'claude' | 'codex' }
+  /** cc: run finished. ok = success result, stopped = user stopped / room deleted */
+  'cc:run-end': { roomId: string; engine: 'claude' | 'codex'; ok: boolean; stopped: boolean }
+  /** cc: a tool permission card is waiting for the user */
+  'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string }
+  /** cc: that permission card was answered or cancelled */
+  'cc:permission-resolved': { roomId: string; requestId: string }
+  /** cc -> usage: Claude Code rate_limit_event (utilization raw as sent; resetsAt epoch seconds) */
+  'limits:claude-hint': { rateLimitType?: string; utilization?: number; resetsAt?: number; status?: string }
+}
+
+type Key = keyof HubEventMap
+type Listener<K extends Key> = HubEventMap[K] extends void ? () => void : (p: HubEventMap[K]) => void
+
+const emitter = new EventEmitter()
+emitter.setMaxListeners(50)
+
+export const hubEvents = {
+  on<K extends Key>(event: K, fn: Listener<K>): () => void {
+    emitter.on(event, fn as (...a: unknown[]) => void)
+    return () => emitter.off(event, fn as (...a: unknown[]) => void)
+  },
+  emit<K extends Key>(event: K, ...payload: HubEventMap[K] extends void ? [] : [HubEventMap[K]]): void {
+    emitter.emit(event, ...payload)
+  }
+}

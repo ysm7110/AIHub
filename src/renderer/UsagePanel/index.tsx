@@ -1,0 +1,269 @@
+// [usage] Usage detail panel: Claude snapshot + daily bar chart (7/30 days). Draws over the pane area.
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { LimitSource, UsageHistoryRow, UsageLimits, UsageStatus } from '../../shared/ipc'
+import { useOverlay } from '../layout/overlay'
+import { fmtRemain, fmtReset, fmtResetAbs, fmtTime, fmtTokens } from '../StatusBar/format'
+import './UsagePanel.css'
+
+const COLORS = ['#7c6cf2', '#4fb68a', '#e8a93a', '#ef6b73', '#4aa3df', '#b07cd8']
+
+function Meter({ label, pct, alertPct }: { label: string; pct: number; alertPct: number }): React.JSX.Element {
+  const cls = pct >= 100 ? 'full' : pct >= alertPct ? 'warn' : ''
+  return (
+    <div className="usage-meter">
+      <span>{label}</span>
+      <div className="track">
+        <div className={`fill ${cls}`} style={{ width: `${Math.min(100, pct)}%` }} />
+      </div>
+      <span>{Math.round(pct)}%</span>
+    </div>
+  )
+}
+
+function dayList(days: number): string[] {
+  const out: string[] = []
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() - (days - 1))
+  for (let i = 0; i < days; i++) {
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const dd = String(d.getDate()).padStart(2, '0')
+    out.push(`${y}-${m}-${dd}`)
+    d.setDate(d.getDate() + 1)
+  }
+  return out
+}
+
+function Chart({
+  days,
+  rows,
+  services,
+  metric
+}: {
+  days: number
+  rows: UsageHistoryRow[]
+  services: UsageStatus[]
+  metric: 'messages' | 'tokens'
+}): React.JSX.Element {
+  const dates = useMemo(() => dayList(days), [days])
+  const W = 680
+  const H = 180
+  const padL = 40
+  const padB = 18
+  const padT = 8
+  const innerW = W - padL
+  const innerH = H - padB - padT
+  const value = (date: string, id: string): number => {
+    const r = rows.find((x) => x.date === date && x.serviceId === id)
+    return r ? r[metric] : 0
+  }
+  const max = Math.max(1, ...dates.map((d) => services.reduce((a, s) => a + value(d, s.serviceId), 0)))
+  const slot = innerW / dates.length
+  const bw = Math.max(2, slot * 0.7)
+  return (
+    <svg className="usage-chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+      {[0, 0.5, 1].map((f) => (
+        <g key={f}>
+          <line x1={padL} x2={W} y1={padT + innerH * (1 - f)} y2={padT + innerH * (1 - f)} />
+          <text x={padL - 4} y={padT + innerH * (1 - f) + 3} textAnchor="end">
+            {metric === 'tokens' ? `≈${fmtTokens(Math.round(max * f))}` : Math.round(max * f)}
+          </text>
+        </g>
+      ))}
+      {dates.map((d, i) => {
+        let y = padT + innerH
+        const x = padL + i * slot + (slot - bw) / 2
+        return (
+          <g key={d}>
+            {services.map((s, si) => {
+              const v = value(d, s.serviceId)
+              if (!v) return null
+              const h = (v / max) * innerH
+              y -= h
+              return (
+                <rect key={s.serviceId} x={x} y={y} width={bw} height={h} fill={COLORS[si % COLORS.length]}>
+                  <title>{`${d} ${s.name}: ${metric === 'tokens' ? '≈' + fmtTokens(v) : v + '회'}`}</title>
+                </rect>
+              )
+            })}
+            {(days === 7 || i % 5 === 0) && (
+              <text x={x + bw / 2} y={H - 4} textAnchor="middle">
+                {d.slice(5)}
+              </text>
+            )}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+function LimitSection({ name, src, alertPct }: { name: string; src: LimitSource; alertPct: number }): React.JSX.Element {
+  return (
+    <div className="usage-snap">
+      <div className="usage-note">
+        {name}
+        {src.plan ? ` (${src.plan})` : ''} · 마지막 확인 {fmtTime(src.updatedAt)}
+        {src.stale ? ` · 이후 읽기 실패${src.error ? `: ${src.error}` : ''}` : ''}
+      </div>
+      {src.windows.map((w) => (
+        <div key={w.key}>
+          <Meter label={w.label} pct={w.usedPct} alertPct={alertPct} />
+          <div className="usage-note">
+            초기화: {fmtResetAbs(w.resetsAt)}
+            {w.resetsAt ? ` · 남은 시간 ${fmtRemain(w.resetsAt)}` : ''}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function UsagePanel({
+  statuses,
+  limits,
+  onClose
+}: {
+  statuses: UsageStatus[]
+  limits?: UsageLimits
+  onClose: () => void
+}): React.JSX.Element {
+  useOverlay(true)
+  const [days, setDays] = useState<7 | 30>(7)
+  const [metric, setMetric] = useState<'messages' | 'tokens'>('messages')
+  const [rows, setRows] = useState<UsageHistoryRow[]>([])
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  useEffect(() => {
+    let alive = true
+    void window.hub.invoke('usage:getHistory', { days }).then((r) => alive && setRows(r.rows))
+    return () => {
+      alive = false
+    }
+  }, [days, statuses])
+
+  const refresh = useCallback(async () => {
+    setBusy(true)
+    setMsg('')
+    try {
+      const r = await window.hub.invoke('usage:refreshNow')
+      if (r.throttled) setMsg(`사이트 부하를 줄이기 위해 ${Math.ceil(r.nextInMs / 1000)}초 뒤에 다시 시도할 수 있습니다.`)
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  const refreshLimits = useCallback(async () => {
+    setBusy(true)
+    setMsg('')
+    try {
+      const r = await window.hub.invoke('usage:limitsRefresh')
+      if (r.throttled) setMsg(`${Math.ceil(r.nextInMs / 1000)}초 뒤에 다시 새로고침할 수 있습니다.`)
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  const alertPct = statuses[0]?.alertPct ?? 80
+  const official = statuses.filter((s) => s.mode === 'official-page')
+
+  return createPortal(
+    <div className="usage-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="usage-panel" role="dialog" aria-label="사용량">
+        <div className="head">
+          <h2>사용량</h2>
+          <span className="sp" />
+          <button className="btn" disabled={busy} onClick={() => void refresh()}>
+            {busy ? '읽는 중...' : '지금 새로고침'}
+          </button>
+          <button className="btn" onClick={onClose}>
+            닫기
+          </button>
+        </div>
+        {msg && <div className="usage-note">{msg}</div>}
+
+        {(limits?.claude?.windows.length || limits?.codex?.windows.length) ? (
+          <>
+            <div className="head">
+              <h3>요금제 한도 (공식 수치)</h3>
+              <span className="sp" />
+              <button className="btn" disabled={busy} onClick={() => void refreshLimits()}>
+                {busy ? '읽는 중...' : '지금 새로고침'}
+              </button>
+            </div>
+            {limits.claude?.windows.length ? <LimitSection name="Claude" src={limits.claude} alertPct={alertPct} /> : null}
+            {limits.codex?.windows.length ? <LimitSection name="Codex" src={limits.codex} alertPct={alertPct} /> : null}
+          </>
+        ) : null}
+
+        {official
+          // The claude.ai page reading is only a fallback: hide it while fresh plan limits (Claude Code login) exist
+          .filter((s) => !(s.serviceId === 'claude' && limits?.claude?.windows.length && !limits.claude.stale))
+          .map((s) => (
+          <div key={s.serviceId}>
+            <h3>{s.name} 공식 사용량</h3>
+            <div className="usage-snap">
+              {s.status === 'unknown' && s.sessionPct === undefined && s.weeklyPct === undefined ? (
+                <div className="usage-note">
+                  확인 불가{s.hint ? ` - ${s.hint}` : ''} (마지막 성공: {fmtTime(s.lastOkAt)})
+                </div>
+              ) : (
+                <>
+                  {s.sessionPct !== undefined && <Meter label="세션" pct={s.sessionPct} alertPct={s.alertPct} />}
+                  {s.weeklyPct !== undefined && <Meter label="주간" pct={s.weeklyPct} alertPct={s.alertPct} />}
+                  <div className="usage-note">
+                    {fmtReset(s) || s.resetText || ''} · 마지막 확인 {fmtTime(s.lastOkAt)}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
+
+        <h3>일별 사용 (앱 집계, ≈ 추정)</h3>
+        <div className="head">
+          <div className="seg">
+            <button className={days === 7 ? 'on' : ''} onClick={() => setDays(7)}>
+              7일
+            </button>
+            <button className={days === 30 ? 'on' : ''} onClick={() => setDays(30)}>
+              30일
+            </button>
+          </div>
+          <div className="seg">
+            <button className={metric === 'messages' ? 'on' : ''} onClick={() => setMetric('messages')}>
+              횟수
+            </button>
+            <button className={metric === 'tokens' ? 'on' : ''} onClick={() => setMetric('tokens')}>
+              ≈토큰
+            </button>
+          </div>
+        </div>
+        <div className="usage-legend">
+          {statuses.map((s, i) => (
+            <span key={s.serviceId}>
+              <i style={{ background: COLORS[i % COLORS.length] }} />
+              {s.name}
+            </span>
+          ))}
+        </div>
+        <Chart days={days} rows={rows} services={statuses} metric={metric} />
+        <div className="usage-note">
+          토큰은 보낸 질문/받은 답변 텍스트로 계산한 근사치입니다. API 탭의 정확한 토큰/요금은 활성화 시 합산됩니다.
+        </div>
+      </div>
+    </div>,
+    document.body
+  )
+}

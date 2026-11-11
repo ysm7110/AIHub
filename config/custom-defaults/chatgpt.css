@@ -1,0 +1,4 @@
+/* ChatGPT: wider chat column (off by default; enable in the custom editor) */
+main .mx-auto, main [class*="max-w-"] {
+  max-width: min(60rem, 95%) !important;
+}
