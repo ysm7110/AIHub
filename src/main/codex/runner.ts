@@ -25,8 +25,10 @@ import {
   pushDelta,
   send,
   sendLog,
+  setRunContext,
   type Run
 } from '../claudeCode/runCore'
+import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
 import { hideConsoleFor } from './hideConsole'
 
@@ -262,6 +264,24 @@ function errorText(e: unknown): string {
   return short.join('\n').slice(0, 2000)
 }
 
+// ---------- 대화 용량 (context meter) ----------
+
+/**
+ * After a turn: the size of the conversation from the CLI's own session file (./context.ts: latest model call +
+ * the model's limit). When that file cannot be read, the SDK's usage is kept as a rough upper number (it adds up
+ * every model call of the thread), shown as tokens only.
+ */
+async function measureContext(run: Run): Promise<void> {
+  if (!run.gotInit) return
+  try {
+    const c = await readCodexContext(rooms.getRoom(run.roomId)?.sessionId)
+    if (c) setRunContext(run, c.usedTokens, c.windowTokens, false, true)
+    else if (run.ok && run.tokensIn) setRunContext(run, run.tokensIn, undefined, true, true)
+  } catch {
+    /* never blocks the end of a run */
+  }
+}
+
 // ---------- run ----------
 
 /** Images -> local_image items (codex exec --image <path>); text files are folded into the text item. */
@@ -321,6 +341,7 @@ export async function driveCodex(
       }
     }
   } finally {
+    await measureContext(run)
     await endRun(run)
   }
 }

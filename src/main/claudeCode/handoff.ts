@@ -115,13 +115,17 @@ async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | nu
   }
 }
 
+/** sameOk: target may be the source's own engine ("요약해서 새 방으로 이어가기" when the conversation got full):
+ *  the new room then keeps the source's model, effort, permission and section. */
 export async function handoff(
   sourceId: string,
-  target: CcEngine
+  target: CcEngine,
+  sameOk = false
 ): Promise<{ room: CcRoom; draft: string; summaryBy: 'ai' | 'recent' }> {
   const source = rooms.getRoom(sourceId)
   if (!source) throw new Error('방을 찾을 수 없어요.')
-  if (source.engine === target) throw new Error('같은 AI로는 넘길 수 없어요.')
+  const same = source.engine === target
+  if (same && !sameOk) throw new Error('같은 AI로는 넘길 수 없어요.')
   if (target === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
   if (!(await isInstalled(target))) throw new Error(`${ENGINE_NAME[target]} 가 설치되어 있지 않아요.`)
 
@@ -132,16 +136,16 @@ export async function handoff(
 
   // same-named section in the target tab (sections belong to one engine)
   const srcSection = source.sectionId ? rooms.getSection(source.sectionId) : null
-  const section = srcSection ? rooms.sectionByName(target, srcSection.name) : null
-  if (section) send({ roomId: '', type: 'sections', engine: target, sections: rooms.listSections(target) })
+  const section = same ? srcSection : srcSection ? rooms.sectionByName(target, srcSection.name) : null
+  if (section && !same) send({ roomId: '', type: 'sections', engine: target, sections: rooms.listSections(target) })
   const created = rooms.createRoom({
     name: `${source.name} (이어감)`.slice(0, 60),
     cwd: source.cwd,
-    model: 'default',
-    permission: target === 'claude' ? 'ask' : 'read',
+    model: same ? source.model : 'default',
+    permission: same ? source.permission : target === 'claude' ? 'ask' : 'read',
     engine: target,
-    effort: 'default',
-    modelSlug: '',
+    effort: same ? source.effort : 'default',
+    modelSlug: same ? source.modelSlug : '',
     sectionId: section?.id ?? null
   })
   persist(created.id, 'system', `← ${ENGINE_NAME[source.engine]} '${source.name}' 방에서 이어왔어요.`, undefined, undefined, {
@@ -153,7 +157,9 @@ export async function handoff(
   emitRoom(created.id)
 
   const draft = [
-    `[이어받은 맥락] ${ENGINE_NAME[source.engine]}와 같은 작업 폴더에서 하던 일을 이어서 부탁해요.`,
+    same
+      ? '[이어받은 맥락] 대화가 길어져 새 방에서 이어가요. 같은 작업 폴더에서 하던 일을 이어서 부탁해요.'
+      : `[이어받은 맥락] ${ENGINE_NAME[source.engine]}와 같은 작업 폴더에서 하던 일을 이어서 부탁해요.`,
     '',
     ai ? '## 지금까지의 요약' : `## 최근 대화 (마지막 ${Math.min(RECENT_N, talk(msgs).length)}개)`,
     summary,

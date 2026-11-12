@@ -134,9 +134,54 @@ export interface CcRoom {
   compareGroupId: string | null
   /** AI 회의 participant room (hidden from the engine tabs; driven only by the meeting) */
   teamId: string | null
+  /** 대화 용량: how full the conversation is, as its CLI last reported (null / absent = not known yet) */
+  context?: CcContext | null
   /** true while a run is in progress (not persisted) */
   running: boolean
 }
+
+// ---------- 대화 용량 (context meter) + 정리하기 (cc:compact) ----------
+
+/** How much of the model's context window the room's conversation fills (0015_cc_context.sql). */
+export interface CcContext {
+  /** tokens in the conversation now (system prompt, tools and messages together) */
+  usedTokens: number
+  /** the model's limit; null = unknown (the meter then shows tokens only) */
+  windowTokens: number | null
+  /** 0..100, rounded; null when windowTokens is unknown */
+  pct: number | null
+  /** when it was measured (epoch ms) */
+  at: number
+  /** usedTokens is only a rough estimate (Codex when its session file could not be read; Claude right after a
+   *  compaction whose result could not be measured): shown as tokens only, never as a percentage */
+  approx?: boolean
+}
+export const CC_CONTEXT_WARN_PCT = 70
+export const CC_CONTEXT_DANGER_PCT = 90
+/** cc:compact "무엇을 꼭 기억할지" */
+export const CC_COMPACT_NOTE_MAX = 500
+/** Engines whose CLI can compact its own conversation (Claude Code: /compact). The others offer
+ *  "요약해서 새 방으로 이어가기" (cc:handoff with same = true) instead. */
+export const CC_COMPACT_ENGINES: CcEngine[] = ['claude']
+
+// ---------- 답변 아래 빠른 버튼 (cc:quickActions) ----------
+
+/** One follow-up button under an answer (config/quick-actions.default.json + quick-actions.user.json). Clicking
+ *  sends `prompt` as a normal user message in that room. */
+export interface CcQuickAction {
+  id: string
+  label: string
+  prompt: string
+  /** absent = every engine */
+  engines?: CcEngine[]
+  /** one emoji / character shown before the label */
+  icon?: string
+  /** only under the room's last answer (e.g. 이어서) */
+  lastOnly?: boolean
+}
+export const CC_QUICK_ACTIONS_MAX = 12
+export const CC_QUICK_LABEL_MAX = 20
+export const CC_QUICK_PROMPT_MAX = 2000
 
 /** User-made group of rooms in one engine tab's sidebar (0010_cc_sections.sql). */
 export interface CcSection {
@@ -239,6 +284,86 @@ export interface CcRunChanges {
   del: number
   /** paths already reverted with cc:revert */
   reverted?: string[]
+}
+
+// ---------- 오늘 한 일 (cc:dailySummary) ----------
+/** engine tab filter; 'team' = AI 회의 participant rooms */
+export type CcDailyEngine = CcEngine | 'team'
+export interface CcDailyRoom {
+  roomId: string
+  name: string
+  engine: CcEngine
+  team: boolean
+  cwd: string
+  /** last folder name of cwd */
+  folder: string
+  /** versioned model names used that day (most used first) */
+  models: string[]
+  /** typed questions (scheduled ones are in `scheduled`) */
+  questions: number
+  runs: number
+  ok: number
+  error: number
+  stopped: number
+  ms: number
+  tokensIn: number
+  tokensOut: number
+  /** first question of the day, markdown stripped, ~120 chars */
+  startedWith: string
+  /** first sentence of the day's last answer */
+  lastStatus: string
+  /** top 8 changed files (status of the last change that day) */
+  files: { path: string; status: CcChangeStatus }[]
+  filesTotal: number
+  errors: string[]
+  scheduled: number
+}
+export interface CcDailyRun {
+  roomId: string
+  roomName: string
+  engine: CcEngine
+  /** run start, epoch ms */
+  at: number
+  label: string
+  ms: number
+  outcome: 'ok' | 'error' | 'stopped'
+}
+export interface CcDailyTotals {
+  questions: number
+  runs: number
+  ok: number
+  error: number
+  stopped: number
+  ms: number
+  tokensIn: number
+  tokensOut: number
+  /** Claude rooms only, estimate */
+  costUsd: number
+  files: number
+  approvalsAsked: number
+  approvalsAllowed: number
+  approvalsDenied: number
+  scheduled: number
+  /** runs of the day whose changes were (partly) reverted */
+  reverted: number
+}
+export interface CcDailySummary {
+  date: string
+  engine: CcDailyEngine | null
+  totals: CcDailyTotals
+  rooms: CcDailyRoom[]
+  timeline: CcDailyRun[]
+  /** 24 entries, by run start hour */
+  byHour: { runs: number; tokens: number }[]
+  byModel: { label: string; tokens: number }[]
+  /** more than 5,000 rows that day: only the first 5,000 were counted */
+  truncated: boolean
+  markdown: string
+}
+export interface CcDailyDay {
+  date: string
+  runs: number
+  questions: number
 }
 
 export const CC_CHANGES_MAX_FILES = 300
@@ -694,8 +819,13 @@ export const CcChannels = {
   revertUndo: 'cc:revertUndo',
   setRules: 'cc:setRules',
   rulePresets: 'cc:rulePresets',
+  quickActions: 'cc:quickActions',
+  compact: 'cc:compact',
   search: 'cc:search',
   exportRoom: 'cc:exportRoom',
+  dailySummary: 'cc:dailySummary',
+  dailyDays: 'cc:dailyDays',
+  dailySave: 'cc:dailySave',
   listSections: 'cc:listSections',
   saveSection: 'cc:saveSection',
   deleteSection: 'cc:deleteSection',
@@ -828,10 +958,25 @@ export interface CcInvoke {
    *  the next tool call, also in a running run. */
   'cc:setRules': { req: { roomId: string; rules: CcRule[] }; res: CcRoom }
   'cc:rulePresets': { req: void; res: CcRulePreset[] }
+  /** 답변 아래 빠른 버튼 (default + user file merged, validated: <= 12, label <= 20, prompt <= 2000).
+   *  engine absent = every button */
+  'cc:quickActions': { req: { engine?: CcEngine } | void; res: CcQuickAction[] }
+  /** 정리하기 (Claude Code rooms, not running): runs the CLI's own `/compact [instructions]` in the room's session.
+   *  The result arrives as a system line ("대화를 정리했어요 · 62% → 18%") and a 'room' event (context). */
+  'cc:compact': { req: { roomId: string; instructions?: string }; res: { ok: boolean; error?: string } }
   /** user/assistant messages of one engine's rooms (max 50, newest first) */
   'cc:search': { req: { engine: CcSectionScope; query: string }; res: CcSearchHit[] }
   /** Markdown export through a main save dialog. path = saved file; cancelled = dialog closed */
   'cc:exportRoom': { req: { roomId: string }; res: { ok: boolean; cancelled?: boolean; path?: string; error?: string } }
+  /** 오늘 한 일: one local day (YYYY-MM-DD, default today) from stored rooms / run logs. engine absent = all tabs */
+  'cc:dailySummary': { req: { date?: string; engine?: CcDailyEngine } | void; res: CcDailySummary }
+  /** dates with activity in the last 60 days, newest first */
+  'cc:dailyDays': { req: { engine?: CcDailyEngine } | void; res: CcDailyDay[] }
+  /** save the day's Markdown report through a main save dialog */
+  'cc:dailySave': {
+    req: { date?: string; engine?: CcDailyEngine }
+    res: { ok: boolean; cancelled?: boolean; path?: string; error?: string }
+  }
   /** engine absent = every engine's sections (sorted by engine, sort) */
   'cc:listSections': { req: { engine?: CcSectionScope } | void; res: CcSection[] }
   /** id absent = new section at the bottom; id given = rename (engine must match) */
@@ -858,7 +1003,9 @@ export interface CcInvoke {
   /** Continue this conversation in another engine: new room (same folder, same-named section) + context draft.
    *  Nothing is sent: the renderer puts draft into the new room's input box. */
   'cc:handoff': {
-    req: { roomId: string; target: CcEngine }
+    /** same = true: target may be the room's own engine ("요약해서 새 방으로 이어가기": the new room keeps the
+     *  model / permission / section) */
+    req: { roomId: string; target: CcEngine; same?: boolean }
     res: { room: CcRoom; draft: string; summaryBy: 'ai' | 'recent' }
   }
   /** roomId absent = every schedule */

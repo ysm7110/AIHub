@@ -47,6 +47,11 @@
   모델 카탈로그(cc:modelCatalog, config/models.default.json) · Antigravity 기본 꺼짐 · claude.ai 사용량 페이지 폴러 제거.
   확인됨: 규칙 카드(묻기 규칙), Git 없는 폴더 변경 추적, 단축키 등록, 빠른 질문 창 렌더링.
   미검증(사용자 확인 필요): 단축키로 창 뜨기, 캡처 드래그, 되돌리기 실행(확인 창), 한도 배너(사용량 낮아 안 뜸).
+- 3단계 완료(2026-11-13): 정적 점검(필수 수정 없음) + electron-builder.yml 로 NSIS 설치 파일 생성
+  (npm.cmd run dist → release\AI-Hub-Setup-0.1.0.exe, 약 127MB, 서명 없음). 포장된 앱에서 DB·터미널(node-pty)·CLI 탐지·
+  단축키 등록·모델 목록·한도 확인됨. 설치 프로그램 실행 자체와 알림 버튼은 사용자 확인 필요. 점검표: docs/TEST_CHECKLIST.md
+- 2026-11-13 추가(2): 답변 빠른 버튼(config/quick-actions.default.json) · 대화 용량 표시와 정리(cc_rooms.context, /compact) ·
+  오늘 한 일 요약(cc:dailySummary) · 채팅 표시 Streamdown · 링크 클릭(views:openLink) · MCP 연결 관리(claude mcp / codex mcp 래핑).
 - 영역 간 연결: main 은 src/main/events.ts(hubEvents), 렌더러는 src/renderer/layout/appBus.ts,
   앱 위에 그리는 패널은 src/renderer/layout/overlay.ts 의 useOverlay(true) 필수.
 

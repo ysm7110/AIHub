@@ -1,10 +1,12 @@
 // [cc] One room's chat: header, message list (auto-scroll), input (./Composer: attachments, / commands, send/stop).
 // Files dropped anywhere on the pane are attached.
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CC_STEER_ENGINES, type CcDecision, type CcMessage, type CcRoom, type CcRule } from '../../shared/ipc'
 import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, permHelp, permLabel } from './labels'
 import { modelTag, modelTip, useModelCatalogs } from './models'
 import { ModelChip } from './ModelChip'
+import { ContextMeter } from './ContextMeter'
+import { AnswerActions, useQuickActions } from './QuickActions'
 import { CompareSetup } from './Compare'
 import { HandoffBanner } from './Handoff'
 import { RunChanges } from './Changes'
@@ -144,6 +146,15 @@ export function ChatView({
   }, [chat.messages])
   const [rulesOpen, setRulesOpen] = useState(false)
   const claude = room.engine === 'claude'
+  // 답변 아래 빠른 버튼: always under the newest answer, on hover under older ones
+  const quick = useQuickActions(room.engine, room.id)
+  const lastAnswerId = useMemo(() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) if (chat.messages[i].role === 'assistant') return chat.messages[i].id
+    return -1
+  }, [chat.messages])
+  const stickToBottom = useCallback(() => {
+    stick.current = true
+  }, [])
   // Name tag only when the speaker changes (render-time walk over `shown`)
   let lastSpeaker: Speaker | null = null
 
@@ -205,6 +216,7 @@ export function ChatView({
             ⚖ 비교 결과
           </button>
         )}
+        <ContextMeter room={room} running={chat.running} />
         <ModelChip room={room} />
         {claude ? (
           <button
@@ -260,6 +272,18 @@ export function ChatView({
                     )}
                   </Fragment>
                 ) : null
+              ) : m.role === 'assistant' ? (
+                <div key={m.id} className={`cc-ans${m.id === lastAnswerId && !chat.running ? ' last' : ''}`}>
+                  <MessageItem m={m} />
+                  <AnswerActions
+                    roomId={room.id}
+                    m={m}
+                    actions={quick}
+                    last={m.id === lastAnswerId}
+                    running={chat.running}
+                    onSend={stickToBottom}
+                  />
+                </div>
               ) : (
                 <MessageItem key={m.id} m={m} />
               )

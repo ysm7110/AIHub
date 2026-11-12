@@ -6,6 +6,7 @@ import { isAbsolute } from 'node:path'
 import {
   AGY_OFF_MSG,
   CC_ATTACH_LIMITS,
+  CC_COMPACT_NOTE_MAX,
   CC_SECTIONS_MAX,
   CC_SEND_MODES,
   CcChannels,
@@ -30,13 +31,15 @@ import { checkCompare, compareSend } from './compare'
 import { handoff } from './handoff'
 import * as schedules from './schedules'
 import { exportRoom } from './exportRoom'
+import { dailyDays, dailySave, dailySummary } from './daily'
 import { disposeMcp, registerMcpIpc } from './mcp'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
 import { cleanRules } from './rules'
 import { listRulePresets } from './rulePresets'
+import { listQuickActions } from './quickActions'
 import { runs, send } from './runCore'
-import { answerPermission, killAllRuns, killRun, snapshot, stopRun } from './runner'
+import { answerPermission, compactRoom, killAllRuns, killRun, snapshot, stopRun } from './runner'
 import { disposeTeams, emitAllTeams, registerTeamIpc } from './team'
 import { searchTeams } from './teamStore'
 import { installTeamFake } from './teamFake'
@@ -278,6 +281,20 @@ export function registerClaudeCodeIpc(): void {
     return rooms.getRoom(id)!
   })
   handle(CcChannels.rulePresets, () => listRulePresets())
+  // ---- 답변 아래 빠른 버튼 / 대화 정리 ----
+  handle(CcChannels.quickActions, (req) => {
+    const engine = (req as { engine?: unknown } | undefined)?.engine
+    return listQuickActions(engine === undefined ? undefined : rooms.checkEngine(engine))
+  })
+  handle(CcChannels.compact, async (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const raw = req.instructions
+    if (raw !== undefined && typeof raw !== 'string') throw new Error('잘못된 값')
+    // one line, never a second command: it is appended to the CLI's /compact
+    const note = (raw ?? '').replace(/\s+/g, ' ').trim()
+    if (note.length > CC_COMPACT_NOTE_MAX) return { ok: false, error: `기억할 내용은 ${CC_COMPACT_NOTE_MAX}자까지 적을 수 있어요.` }
+    return compactRoom(id, note)
+  })
   handle(CcChannels.search, (req) => {
     if (req?.engine === undefined) throw new Error('엔진이 필요해요')
     const scope = rooms.checkScope(req.engine)
@@ -285,6 +302,9 @@ export function registerClaudeCodeIpc(): void {
     return scope === 'team' ? searchTeams(q) : rooms.searchMessages(scope, q)
   })
   handle(CcChannels.exportRoom, (req) => exportRoom(roomOf(req?.roomId)))
+  handle(CcChannels.dailySummary, (req) => dailySummary(req?.date, req?.engine))
+  handle(CcChannels.dailyDays, (req) => dailyDays(req?.engine))
+  handle(CcChannels.dailySave, (req) => dailySave(req?.date, req?.engine))
 
   // ---- sections (user groups of rooms, per engine) ----
   const sendSections = (engine: CcSectionScope): void =>
@@ -361,7 +381,9 @@ export function registerClaudeCodeIpc(): void {
   })
 
   // ---- 기능 B: hand over to another engine ----
-  handle(CcChannels.handoff, async (req) => handoff(notTeamRoom(roomOf(req?.roomId)), rooms.checkEngine(req?.target)))
+  handle(CcChannels.handoff, async (req) =>
+    handoff(notTeamRoom(roomOf(req?.roomId)), rooms.checkEngine(req?.target), req.same === true)
+  )
 
   // ---- 기능 C: scheduled runs ----
   handle(CcChannels.listSchedules, (req) => {

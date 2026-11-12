@@ -1,0 +1,61 @@
+# AI Hub - Windows x64 installer (NSIS, per-user, unsigned). Run: npm.cmd run dist   (quick test: npm.cmd run dist:dir)
+appId: com.personal.aihub          # must equal app.setAppUserModelId() in src/main/index.ts (toast buttons need it)
+productName: AI Hub
+copyright: Personal use
+artifactName: AI-Hub-Setup-${version}.${ext}
+directories:
+  output: release
+  buildResources: resources
+asar: true
+compression: normal
+electronLanguages: [ko, en-US]     # drop the ~50 other Chromium locale packs
+
+# Only what runs: the bundles in out/ + resources/ (icon, badges: loaded via ?asset from <asar>/resources) + package.json.
+# Production node_modules are added automatically; everything below is subtracted from them.
+files:
+  - out/**
+  - resources/**
+  - package.json
+  - '!out/**/*.map'
+  - '!**/*.map'
+  - '!**/*.d.ts'
+  - '!**/*.md'
+  - '!**/{test,tests,__tests__,docs,example,examples}/**'
+  # The app runs the USER's claude.exe / codex.exe (pathToClaudeCodeExecutable / codexPathOverride), never these copies.
+  - '!node_modules/@anthropic-ai/claude-agent-sdk-*/**'            # ~331 MB bundled claude.exe (the SDK JS itself stays)
+  - '!node_modules/@openai/codex/**'                               # launcher shim
+  - '!node_modules/@openai/codex-{win32,linux,darwin}-*/**'        # ~479 MB codex.exe (NOT @openai/codex-sdk)
+  # Native node-pty builds for other OSes
+  - '!node_modules/@lydell/node-pty-{linux,darwin}-*/**'
+  - '!node_modules/@lydell/node-pty-win32-arm64/**'
+  # Renderer-only libraries: Vite already bundled them into out/renderer
+  - '!node_modules/{@codemirror,@lezer,codemirror,crelt,style-mod,w3c-keyname,@marijn}/**'
+  - '!node_modules/@xterm/**'
+
+# Real files on disk (native .node / .exe / .dll cannot be loaded from inside app.asar)
+asarUnpack:
+  - node_modules/better-sqlite3/**
+  - node_modules/@lydell/node-pty/**
+  - node_modules/@lydell/node-pty-win32-x64/**
+  - resources/**
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: resources/icon.png         # 256x256 PNG: electron-builder converts it to .ico
+  # no certificate: nothing is signed (Windows SmartScreen shows a warning on first run)
+  forceCodeSigning: false
+
+nsis:
+  oneClick: false
+  perMachine: false                # per user, no administrator rights
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AI Hub
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false  # keep %APPDATA%\ai-hub (rooms, logins, settings)
+  language: '1042'                 # Korean
+  installerLanguages: [ko_KR]
+  unicode: true

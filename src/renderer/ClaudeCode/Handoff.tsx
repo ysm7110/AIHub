@@ -19,9 +19,14 @@ const FALLBACK_SNOOZE_MS = 5 * 3_600_000
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
 
 /** Make the target room, fill its input box with the context and open it (nothing is sent). */
-export async function startHandoff(room: CcRoom, target: CcEngine): Promise<{ ok: boolean; error?: string; by?: string }> {
+export async function startHandoff(
+  room: CcRoom,
+  target: CcEngine,
+  /** target may be the room's own engine ("요약해서 새 방으로 이어가기", ContextMeter.tsx) */
+  same = false
+): Promise<{ ok: boolean; error?: string; by?: string }> {
   try {
-    const r = await window.hub.invoke('cc:handoff', { roomId: room.id, target })
+    const r = await window.hub.invoke('cc:handoff', { roomId: room.id, target, ...(same ? { same: true } : {}) })
     setPrefill(r.room.id, r.draft)
     upsertRoom(r.room) // the target pane must find the room when it mounts
     goToRoom(r.room.id, target)

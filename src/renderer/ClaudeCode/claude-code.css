@@ -2929,3 +2929,440 @@
   font-size: 13px;
 }
 /* ===== [cc/mcp] MCP 연결 관리 — end ===== */
+
+/* ===== [daily] 오늘 한 일 (Daily.tsx) — edit freely ===== */
+.cc-daily-open {
+  width: 100%;
+  margin-top: 6px;
+}
+.cc-daily-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+.cc-daily-hint-go {
+  flex: 1;
+  text-align: left;
+  background: var(--accent-weak);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.cc-daily-hint-x {
+  background: none;
+  border: 0;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.cx-modal.cc-dialog.cc-daily {
+  width: min(860px, calc(100vw - 48px));
+  height: min(780px, calc(100vh - 48px));
+}
+.cc-daily-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.cc-daily-days {
+  max-width: 180px;
+}
+.cc-daily-chip {
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--text-dim);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cc-daily-chip.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+}
+.cc-daily-body {
+  flex: 1;
+  min-height: 0;
+}
+.cc-daily-empty {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 48px 0;
+}
+.cc-daily-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.cc-daily-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+.cc-daily-tile span,
+.cc-daily-tile small {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-daily-tile b {
+  font-size: 18px;
+}
+.cc-daily-charts {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+}
+.cc-daily-h {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.cc-daily-rooms {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cc-daily-room {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: none;
+  cursor: pointer;
+}
+.cc-daily-room:hover {
+  border-color: var(--accent);
+}
+.cc-daily-room-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cc-daily-tag {
+  font-size: 11px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+.cc-daily-folder {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-daily-room-stats {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.cc-daily-line {
+  font-size: 12.5px;
+}
+.cc-daily-line i {
+  font-style: normal;
+  color: var(--text-dim);
+  margin-right: 6px;
+}
+.cc-daily-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-daily-files code {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.cc-daily-err {
+  font-size: 12px;
+  color: var(--danger, #d9534f);
+}
+.cc-daily-tl {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+}
+.cc-daily-tl li {
+  display: grid;
+  grid-template-columns: 44px minmax(80px, 160px) 1fr 74px 20px;
+  gap: 8px;
+  align-items: baseline;
+}
+.cc-daily-tl-room,
+.cc-daily-tl-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-daily-time,
+.cc-daily-dur {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.cc-daily-foot {
+  align-items: center;
+}
+.cc-daily-note {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+/* ===== [cc] 답변 아래 빠른 버튼 + 대화 용량·정리하기 (claude-code-dev: QuickActions.tsx, ContextMeter.tsx) — start ===== */
+/* --- 빠른 버튼: 마지막 답변 아래에는 항상, 예전 답변은 마우스를 올렸을 때만 --- */
+.cc-ans {
+  align-self: stretch;
+  position: relative;
+  min-width: 0;
+}
+.cc-qa {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  user-select: none;
+}
+.cc-ans.last .cc-qa {
+  margin-top: 6px;
+}
+/* older answers: a small floating row just below the answer (takes no space in the list) */
+.cc-ans:not(.last) .cc-qa {
+  position: absolute;
+  left: 0;
+  top: calc(100% - 4px);
+  z-index: 3;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.cc-ans:not(.last):hover .cc-qa,
+.cc-ans:not(.last) .cc-qa:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0.25s;
+}
+.cc-qa-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cc-qa-chip:hover:not(:disabled),
+.cc-qa-chip:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.cc-qa-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cc-qa-note {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-left: 2px;
+}
+.cc-qa-note.err {
+  color: var(--danger);
+}
+
+/* --- 대화 용량 (채팅 머리줄) --- */
+.cc-ctx {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.cc-ctx-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.cc-ctx-bar {
+  width: 44px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.cc-ctx-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.cc-ctx-meter.warn {
+  color: var(--cc-warn, var(--warn, #e8a93a));
+}
+.cc-ctx-meter.warn .cc-ctx-bar i {
+  background: var(--cc-warn, var(--warn, #e8a93a));
+}
+.cc-ctx-meter.danger {
+  color: var(--danger);
+}
+.cc-ctx-meter.danger .cc-ctx-bar i {
+  background: var(--danger);
+}
+.cc-ctx-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cc-ctxpop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 8;
+  width: 340px;
+  max-width: 80vw;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+.cc-ctxpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.cc-ctxpanel p {
+  margin: 0;
+  line-height: 1.5;
+  white-space: normal;
+}
+.cc-ctxpanel p.dim {
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.cc-ctxpanel-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.cc-ctxpanel-err {
+  color: var(--danger);
+}
+.cc-ctxpanel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.cc-ctxpanel-gap {
+  flex: 1;
+}
+.cc-ctxpanel-foot .cx-btn {
+  font-size: 12px;
+  padding: 3px 10px;
+}
+
+/* --- "대화가 거의 찼어요" 한 줄 (입력창 위) --- */
+.cc-ctxhint {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  font-size: 12px;
+}
+.cc-ctxhint-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cc-ctxhint-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--danger);
+}
+.cc-ctxhint .cx-btn {
+  font-size: 11.5px;
+  padding: 2px 8px;
+}
+.cc-ctxhint-x {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+.cc-ctxhint-x:hover {
+  color: var(--text);
+}
+.cc-ctxhint .cc-ctxpanel {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+/* 한도 안내(LimitAdvisor)와 같이 뜰 때: 둘 다 한 줄짜리로 줄여서 겹겹이 시끄럽지 않게 */
+.cc-composer:has(.cc-ctxhint) .cc-adv {
+  flex-wrap: nowrap;
+  padding: 4px 8px;
+}
+.cc-composer:has(.cc-ctxhint) .cc-adv-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-composer:has(.cc-ctxhint) .cc-adv-btns {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+.cc-composer:has(.cc-ctxhint) .cc-adv .cx-btn {
+  font-size: 11.5px;
+  padding: 2px 8px;
+}
+.cc-composer:has(.cc-ctxhint) .cc-adv-note {
+  display: none;
+}
+/* ===== [cc] 답변 아래 빠른 버튼 + 대화 용량·정리하기 — end ===== */

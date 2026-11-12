@@ -94,6 +94,18 @@ export interface Run {
   snap?: { top: string; start: string; gitDir?: string }
   /** result saved with the log */
   changes?: CcRunChanges
+  // ---- 대화 용량 (context meter) ----
+  /** tokens in the conversation as last seen in this run / the model's limit when the CLI told it */
+  ctxUsed?: number
+  ctxWindow?: number
+  /** usedTokens last saved + emitted (small changes during a run are not re-sent) */
+  ctxSent?: number
+  /** Claude: getContextUsage() calls in flight (the driver waits for them before the run ends) */
+  ctxJob?: Promise<void>
+  /** a compaction happened; its system line is written once the size after it is known */
+  compactNote?: { trigger: 'manual' | 'auto'; pre: number; post?: number }
+  /** started by 정리하기 (cc:compact): no user message, the prompt is the CLI's /compact command */
+  compacting?: boolean
 }
 
 export const runs = new Map<string, Run>()
@@ -230,6 +242,58 @@ export function closeThink(run: Run): void {
 
 /** 12345 -> "1.2만", 345 -> "345" */
 const fmtTok = (n: number): string => (n >= 10000 ? `${(n / 10000).toFixed(1)}만` : String(n))
+
+// ---------- 대화 용량 (context meter) ----------
+
+/**
+ * The CLI told how many tokens the conversation holds now (and maybe the model's limit): keep it on the room and
+ * tell the renderer. During a run only changes of about 1% (or 500 tokens) are re-sent; force = always (run end).
+ */
+export function setRunContext(run: Run, used: number, window?: number | null, approx = false, force = false): void {
+  if (!Number.isFinite(used) || used < 0) return
+  run.ctxUsed = Math.round(used)
+  if (window && Number.isFinite(window) && window > 0) run.ctxWindow = Math.round(window)
+  try {
+    // an estimate is never turned into a percentage
+    const win = approx ? null : (run.ctxWindow ?? rooms.getRoom(run.roomId)?.context?.windowTokens ?? null)
+    const step = Math.max(500, win ? win / 100 : 0)
+    if (!force && run.ctxSent !== undefined && Math.abs(run.ctxUsed - run.ctxSent) < step) return
+    run.ctxSent = run.ctxUsed
+    rooms.setContext(run.roomId, { usedTokens: run.ctxUsed, windowTokens: win, approx })
+    emitRoom(run.roomId)
+  } catch {
+    /* room deleted */
+  }
+}
+
+/** The CLI compacted the conversation (정리하기, or by itself when it got full). pre / post = tokens it reported. */
+export function noteCompact(run: Run, trigger: 'manual' | 'auto', pre: number, post?: number): void {
+  flushCompactNote(run) // two in one run: the first one's line goes out as it is
+  run.compactNote = { trigger, pre, ...(post !== undefined ? { post } : {}) }
+}
+
+/**
+ * Write the "대화를 정리했어요 · 62% → 18%" system line of a compaction. after = measured size after it (the CLI's
+ * own post_tokens leaves out the system prompt and tools, so it is never shown as the new size).
+ */
+export function flushCompactNote(run: Run, after?: number): void {
+  const n = run.compactNote
+  if (!n) return
+  run.compactNote = undefined
+  let win: number | null = run.ctxWindow ?? null
+  try {
+    win = win ?? rooms.getRoom(run.roomId)?.context?.windowTokens ?? null
+  } catch {
+    /* room deleted */
+  }
+  const pct = (t: number): number => Math.max(0, Math.min(100, Math.round((t / (win as number)) * 100)))
+  const head = n.trigger === 'auto' ? '대화가 가득 차서 자동으로 정리했어요' : '대화를 정리했어요'
+  let nums = ''
+  if (n.pre > 0 && after !== undefined && after >= 0) {
+    nums = win && pct(n.pre) !== pct(after) ? `${pct(n.pre)}% → ${pct(after)}%` : `${fmtTok(n.pre)} → ${fmtTok(Math.round(after))} 토큰`
+  } else if (n.pre > 0) nums = win ? `정리 전 ${pct(n.pre)}%` : `정리 전 ${fmtTok(n.pre)} 토큰`
+  persist(run.roomId, 'system', nums ? `🧹 ${head} · ${nums}` : `🧹 ${head}`)
+}
 
 /** Close every open step, add the final step and persist the run's log (after that turn's reply). */
 export function finishLog(run: Run): void {

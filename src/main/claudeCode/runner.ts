@@ -12,7 +12,7 @@ import {
   type SDKMessage,
   type SDKUserMessage
 } from '@anthropic-ai/claude-agent-sdk'
-import { AGY_OFF_MSG, type CcDecision, type CcPermissionRequest, type CcRoom, type CcRoomSnapshot } from '../../shared/ipc'
+import { AGY_OFF_MSG, CC_COMPACT_ENGINES, type CcDecision, type CcPermissionRequest, type CcRoom, type CcRoomSnapshot } from '../../shared/ipc'
 import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
 import { driveCodex } from '../codex/runner'
@@ -30,10 +30,12 @@ import {
   denyAllPending,
   emitRoom,
   endRun,
+  flushCompactNote,
   flushDelta,
   logAdd,
   logEnd,
   newRun,
+  noteCompact,
   persist,
   pushDelta,
   requestedModel,
@@ -41,6 +43,7 @@ import {
   runs,
   send,
   sendLog,
+  setRunContext,
   gotModel,
   startTarget,
   type Run
@@ -264,6 +267,64 @@ type Block = {
   is_error?: boolean
 }
 
+// ---------- 대화 용량 (context meter) ----------
+
+const CTX_QUERY_TIMEOUT_MS = 4000
+/** the installed CLI did not answer getContextUsage() in time: not asked again in this app session (the numbers
+ *  from the message stream are used instead) */
+let ctxQueryOff = false
+
+/**
+ * A result arrived: take the model's limit from result.modelUsage and ask the still-running CLI for the exact
+ * size of the conversation (Query.getContextUsage(): no prompt, nothing spent). Must be called before the input
+ * is closed; the driver waits for run.ctxJob before it ends the run.
+ */
+function measureContext(run: Run, modelUsage: unknown): void {
+  const mu = (modelUsage && typeof modelUsage === 'object' ? modelUsage : {}) as Record<string, { contextWindow?: unknown }>
+  const keys = Object.keys(mu)
+  const key = run.model && mu[run.model] ? run.model : keys.length === 1 ? keys[0] : undefined
+  const win = key ? Number(mu[key]?.contextWindow) : NaN
+  if (Number.isFinite(win) && win > 0) run.ctxWindow = Math.round(win)
+  if (run.ctxUsed !== undefined) setRunContext(run, run.ctxUsed, undefined, false, true)
+  const q = run.q
+  if (!q || ctxQueryOff) return
+  const job = (async (): Promise<void> => {
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const c = await Promise.race([
+        q.getContextUsage(),
+        new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), CTX_QUERY_TIMEOUT_MS)))
+      ])
+      if (!c) {
+        ctxQueryOff = true
+        return
+      }
+      if (!Number.isFinite(c.totalTokens) || c.totalTokens < 0) return
+      flushCompactNote(run, c.totalTokens)
+      setRunContext(run, c.totalTokens, c.maxTokens, false, true)
+    } catch {
+      /* older CLI or the process is already gone: the stream numbers stay */
+    } finally {
+      clearTimeout(timer)
+    }
+  })()
+  const prev = run.ctxJob
+  run.ctxJob = prev ? prev.then(() => job) : job
+}
+
+/** End of a Claude run: a compaction whose size afterwards was never measured still gets its line. */
+function finishCompact(run: Run): void {
+  const n = run.compactNote
+  if (n) {
+    flushCompactNote(run)
+    // the CLI's own number (messages only) is better than keeping the size from before the compaction
+    if (n.post !== undefined) setRunContext(run, n.post, undefined, true, true)
+  }
+  if (run.compacting && run.ok && !run.stopping) {
+    persist(run.roomId, 'system', '대화를 정리하지 못했어요. (아직 정리할 만큼 대화가 쌓이지 않았을 수 있어요)')
+  }
+}
+
 function handleMessage(run: Run, m: SDKMessage): void {
   const roomId = run.roomId
   if (m.type === 'rate_limit_event') {
@@ -281,9 +342,28 @@ function handleMessage(run: Run, m: SDKMessage): void {
           closeThink(run)
           run.compactOpen = logAdd(run, 'compact', { status: 'running' })
         } else if (m.status !== 'compacting' && run.compactOpen) {
-          logEnd(run, run.compactOpen, 'ok')
+          const failed = m.compact_result === 'failed'
+          const why = failed && typeof m.compact_error === 'string' ? m.compact_error.trim().slice(0, 300) : ''
+          logEnd(run, run.compactOpen, failed ? 'error' : 'ok', why ? { result: why } : {})
           run.compactOpen = null
+          if (failed) {
+            run.compacting = false
+            persist(roomId, 'system', `대화를 정리하지 못했어요${why ? `: ${why}` : '.'}`)
+          }
         }
+      } else if (m.subtype === 'compact_boundary') {
+        // manual (/compact, 정리하기) or the CLI's own auto-compaction: the system line is written once the size
+        // after it is known (next assistant message, or getContextUsage() at the result)
+        const meta = m.compact_metadata
+        const pre = Number(meta?.pre_tokens)
+        const post = Number(meta?.post_tokens)
+        run.compacting = false
+        noteCompact(
+          run,
+          meta?.trigger === 'auto' ? 'auto' : 'manual',
+          Number.isFinite(pre) && pre > 0 ? pre : 0,
+          Number.isFinite(post) && post >= 0 ? post : undefined
+        )
       }
       if (m.subtype === 'session_state_changed') {
         run.sessionState = m.state
@@ -343,6 +423,16 @@ function handleMessage(run: Run, m: SDKMessage): void {
     }
     case 'assistant': {
       if (m.parent_tool_use_id) return // subagent internals stay hidden in v1
+      {
+        // 대화 용량: what this API call was given = the conversation's size right now
+        const u = m.message.usage as unknown as Record<string, unknown> | undefined
+        const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+        const used = u ? n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens) : 0
+        if (used > 0) {
+          flushCompactNote(run, used) // first call after an auto-compaction: its line with the new size
+          setRunContext(run, used)
+        }
+      }
       for (const b of (m.message.content ?? []) as Block[]) {
         if (b.type === 'text' && b.text?.trim()) {
           flushDelta(run)
@@ -408,6 +498,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
     case 'result': {
       flushDelta(run)
       run.sawResult = true
+      // 대화 용량: asked while the CLI still listens (before the input is closed below)
+      measureContext(run, (m as unknown as { modelUsage?: unknown }).modelUsage)
       // every message written so far has been answered: close the input once the CLI says it is idle
       run.resultSinceInput = true
       if (run.sessionState === undefined || run.sessionState === 'idle') closeInput(run)
@@ -536,6 +628,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
     }
   } finally {
     closeInput(run)
+    if (run.ctxJob) await run.ctxJob.catch(() => undefined)
+    finishCompact(run)
     await endRun(run)
   }
 }
@@ -549,6 +643,8 @@ export interface StartOptions {
   scheduled?: boolean
   /** text sent to the CLI when it differs from the saved user message (expanded slash command) */
   prompt?: string
+  /** 정리하기: prompt is the CLI's /compact command; no user message is saved (the result is a system line) */
+  compact?: boolean
 }
 
 /** text = what the user typed (persisted as is); att = files read by attachments.prepare() */
@@ -618,7 +714,8 @@ export async function startRun(
     }
   }
 
-  persist(roomId, 'user', text, undefined, att?.infos, opts.scheduled ? { scheduled: true } : undefined)
+  if (opts.compact) run.compacting = true
+  else persist(roomId, 'user', text, undefined, att?.infos, opts.scheduled ? { scheduled: true } : undefined)
   rooms.touchRoom(roomId)
   run.startedAt = Date.now()
   send({
@@ -647,6 +744,23 @@ export async function startRun(
     /* drivers end the run in their own finally */
   })
   return { ok: true, runId: run.runId }
+}
+
+/**
+ * 정리하기 (cc:compact): run the CLI's own compaction in the room's session by sending its `/compact` slash command
+ * as the prompt (the Agent SDK passes slash commands through like the terminal does). note = what must be kept,
+ * already checked by the caller (one line, length). Progress shows as the 'compact' log step; the outcome as a
+ * system line (handleMessage: compact_boundary).
+ */
+export async function compactRoom(roomId: string, note: string): Promise<{ ok: boolean; error?: string }> {
+  const room = rooms.getRoom(roomId)
+  if (!room) return { ok: false, error: '방을 찾을 수 없어요.' }
+  if (!CC_COMPACT_ENGINES.includes(room.engine)) {
+    return { ok: false, error: '이 AI 는 대화 정리 기능이 없어요. "요약해서 새 방으로 이어가기"를 써 주세요.' }
+  }
+  if (!room.sessionId) return { ok: false, error: '아직 정리할 대화가 없어요.' }
+  const r = await startRun(roomId, '', null, { compact: true, prompt: note ? `/compact ${note}` : '/compact' })
+  return r.ok ? { ok: true } : { ok: false, error: r.error }
 }
 
 export async function stopRun(roomId: string): Promise<void> {

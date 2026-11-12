@@ -1,6 +1,8 @@
 // [cc] "사용량 한도" (LimitsSection) + "토큰 사용량" card pinned to the bottom of the room sidebar (always open): this tab's (engine's) usage only,
 // by period. The chosen period is remembered per engine in localStorage (index.tsx).
+import { useEffect, useState } from 'react'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
+import { Daily, localDay } from './Daily'
 import { LimitsSection } from './LimitsSection'
 import {
   exact,
@@ -31,6 +33,24 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   const showCost = engine === 'claude'
   const rate = data.usdToKrw
   const mine = room ? (data.period.byRoom[room.id] ?? ZERO) : null
+  const [daily, setDaily] = useState<string | null>(null) // open 오늘 한 일 (date to show)
+  const [hint, setHint] = useState(false)
+  // once per new day: a one-line hint when yesterday had activity (no popup, no notification)
+  useEffect(() => {
+    const today = localDay(new Date())
+    const seen = localStorage.getItem('cc.daily.hint')
+    if (seen === today) return
+    const y = new Date()
+    y.setDate(y.getDate() - 1)
+    window.hub
+      .invoke('cc:dailyDays', {})
+      .then((days) => setHint(days.some((d) => d.date === localDay(y) && d.runs > 0)))
+      .catch(() => undefined)
+  }, [])
+  const dismissHint = (): void => {
+    localStorage.setItem('cc.daily.hint', localDay(new Date()))
+    setHint(false)
+  }
 
   return (
     <section className="cc-usage" aria-label="토큰 사용량">
@@ -107,7 +127,29 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
           </div>
         )}
         {!data.loaded && <div className="cc-usage-room">불러오는 중…</div>}
+        {hint && (
+          <div className="cc-daily-hint">
+            <button
+              className="cc-daily-hint-go"
+              onClick={() => {
+                const y = new Date()
+                y.setDate(y.getDate() - 1)
+                dismissHint()
+                setDaily(localDay(y))
+              }}
+            >
+              어제 한 일 보기
+            </button>
+            <button className="cc-daily-hint-x" aria-label="닫기" title="닫기" onClick={dismissHint}>
+              ✕
+            </button>
+          </div>
+        )}
+        <button className="cx-btn cc-daily-open" onClick={() => setDaily(localDay(new Date()))}>
+          📅 오늘 한 일
+        </button>
       </div>
+      {daily && <Daily initialDate={daily} onClose={() => setDaily(null)} />}
     </section>
   )
 }

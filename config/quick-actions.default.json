@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "_help": [
+    "답변 아래에 보이는 빠른 버튼 목록이에요. 누르면 prompt 가 그 방에 보통 메시지로 보내져요.",
+    "바꾸려면 이 파일 말고 설정 폴더(%APPDATA%\\ai-hub)의 quick-actions.user.json 에 같은 모양으로 적으세요.",
+    "id: 영문·숫자·_·- (기본 버튼과 같은 id 면 덮어써요), label: 버튼 글자(20자까지), prompt: 보낼 문장(2000자까지),",
+    "engines: [\"claude\"], [\"codex\"], [\"antigravity\"] 중 고르기 (빼면 모든 탭), icon: 버튼 앞 그림 글자(선택),",
+    "lastOnly: true 면 방의 마지막 답변 아래에만 보여요. \"hidden\": true 를 넣으면 그 버튼이 사라져요. 버튼은 12개까지."
+  ],
+  "actions": [
+    {
+      "id": "easier",
+      "label": "더 쉽게",
+      "icon": "🙂",
+      "prompt": "방금 답을 초보자도 이해할 수 있게 더 쉬운 말로 다시 설명해줘. 전문 용어는 풀어서."
+    },
+    {
+      "id": "shorter",
+      "label": "더 짧게",
+      "icon": "✂",
+      "prompt": "방금 답의 핵심만 3줄 이내로 줄여줘."
+    },
+    {
+      "id": "example",
+      "label": "예시 추가",
+      "icon": "💡",
+      "prompt": "방금 내용을 이해하기 쉬운 구체적인 예시 1~2개로 보여줘."
+    },
+    {
+      "id": "diagram",
+      "label": "그림으로",
+      "icon": "📊",
+      "prompt": "방금 내용을 다이어그램이나 그래프로 그려서 보여줘. (mermaid 사용)"
+    },
+    {
+      "id": "continue",
+      "label": "이어서",
+      "icon": "▶",
+      "lastOnly": true,
+      "prompt": "이어서 계속해줘."
+    }
+  ]
+}

@@ -27,6 +27,7 @@ import {
   type CcRoom,
   type CcRoomInput,
   type CcRoomLink,
+  type CcContext,
   type CcRule,
   type CcRunLog,
   type CcSearchHit,
@@ -53,6 +54,8 @@ interface RoomRow {
   allowed_tools: string
   /** 0014: JSON CcRule[]; NULL = not converted yet (allowed_tools are the allow rules) */
   rules?: string | null
+  /** 0015: JSON { used, window, at, approx? }; NULL = not known */
+  context?: string | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -187,6 +190,27 @@ const parseRules = (r: RoomRow): CcRule[] => {
   }
 }
 
+/** 0015 context column -> CcContext (null = unknown / broken) */
+const parseContext = (raw: unknown): CcContext | null => {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const j = JSON.parse(raw) as { used?: unknown; window?: unknown; at?: unknown; approx?: unknown }
+    const used = Number(j.used)
+    if (!Number.isFinite(used) || used < 0) return null
+    const win = Number(j.window)
+    const windowTokens = Number.isFinite(win) && win > 0 ? Math.round(win) : null
+    return {
+      usedTokens: Math.round(used),
+      windowTokens,
+      pct: windowTokens ? Math.max(0, Math.min(100, Math.round((used / windowTokens) * 100))) : null,
+      at: Number(j.at) || 0,
+      ...(j.approx === true ? { approx: true } : {})
+    }
+  } catch {
+    return null
+  }
+}
+
 const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   const engine: CcEngine = CC_ENGINES.includes(r.engine as CcEngine) ? (r.engine as CcEngine) : 'claude'
   const claude = engine === 'claude'
@@ -216,6 +240,7 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   sectionId: typeof r.section_id === 'string' ? r.section_id : null,
   compareGroupId: typeof r.compare_group_id === 'string' ? r.compare_group_id : null,
   teamId: typeof r.team_id === 'string' ? r.team_id : null,
+  context: parseContext(r.context),
   running
   }
 }
@@ -284,6 +309,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
        last_model = CASE WHEN ? THEN '' ELSE last_model END,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END,
+       context = CASE WHEN ? THEN NULL ELSE context END,
        section_id = CASE WHEN ? THEN ? ELSE section_id END WHERE id = ?`
     )
     .run(
@@ -295,6 +321,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.modelSlug ?? '',
       Date.now(),
       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
+      cwdChanged ? 1 : 0,
       cwdChanged ? 1 : 0,
       input.sectionId !== undefined ? 1 : 0,
       input.sectionId ?? null,
@@ -448,7 +475,25 @@ export function deleteRoom(id: string): void {
 }
 
 export function setSessionId(id: string, sessionId: string | null): void {
-  getDb().prepare('UPDATE cc_rooms SET session_id = ? WHERE id = ?').run(sessionId, id)
+  // a new conversation starts empty: the old meter value says nothing about it
+  if (sessionId === null) getDb().prepare('UPDATE cc_rooms SET session_id = NULL, context = NULL WHERE id = ?').run(id)
+  else getDb().prepare('UPDATE cc_rooms SET session_id = ? WHERE id = ?').run(sessionId, id)
+}
+
+/** 대화 용량 as the CLI last reported it (windowTokens null = unknown; ctx null = forget). */
+export function setContext(
+  id: string,
+  ctx: { usedTokens: number; windowTokens: number | null; approx?: boolean } | null
+): void {
+  const json = ctx
+    ? JSON.stringify({
+        used: Math.max(0, Math.round(ctx.usedTokens)),
+        window: ctx.windowTokens && ctx.windowTokens > 0 ? Math.round(ctx.windowTokens) : null,
+        at: Date.now(),
+        ...(ctx.approx ? { approx: true } : {})
+      })
+    : null
+  getDb().prepare('UPDATE cc_rooms SET context = ? WHERE id = ?').run(json, id)
 }
 
 export function touchRoom(id: string): void {
