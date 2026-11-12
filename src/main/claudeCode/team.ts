@@ -32,6 +32,7 @@ import * as changes from './changes'
 import { isInstalled } from './compare'
 import { safeFileName } from './exportRoom'
 import * as midrun from './midrun'
+import { settingLabel } from './models'
 import * as rooms from './rooms'
 import { killRun, startRun, stopRun } from './runner'
 import * as store from './teamStore'
@@ -659,7 +660,7 @@ const MODE_NAME: Record<CcTeamMode, string> = { discuss: '차례대로 토론', 
 
 export function teamMarkdown(team: CcTeam, messages: CcTeamMessage[]): string {
   const memberLine = (m: CcTeamMember): string => {
-    const model = m.engine === 'claude' ? (m.model === 'custom' ? m.modelSlug : m.model === 'default' ? '기본' : m.model) : m.modelSlug || '기본'
+    const model = settingLabel(m, m.lastModel)
     return `${ENGINE_LABEL[m.engine]} (${model}${m.effort !== 'default' ? ` · 추론 ${m.effort}` : ''})${team.writer === m.engine ? ' — 작성자' : ''}`
   }
   const out: string[] = [

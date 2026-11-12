@@ -9,6 +9,7 @@ import { emitApp } from '../layout/appBus'
 import type { ActivityState, CcEngine, CcRoom, CcSection, CcSectionScope, CcUsageTotals } from '../../shared/ipc'
 import { CC_SECTION_NAME_MAX } from '../../shared/ipc'
 import { enginePrefix, ENGINE_NAME, permLabel } from './labels'
+import { modelTip, useModelCatalogs } from './models'
 import { startHandoff, useHandoffTargets } from './Handoff'
 import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
 import { setSectionCollapsed, useCc } from './store'
@@ -221,6 +222,7 @@ export function RoomList({
 }: Props): React.JSX.Element {
   const cc = useCc()
   const team = engine === 'team'
+  useModelCatalogs(engine === 'team' ? [] : [engine]) // exact model names in the room tooltips
   const activity = useActivity()
   const sections = useMemo(() => cc.sections.filter((s) => s.engine === engine), [cc.sections, engine])
   const [view, setViewState] = useState<View>(() => {
@@ -453,7 +455,7 @@ export function RoomList({
       <button
         key={r.id}
         className={`cc-room${r.id === currentId ? ' on' : ''}`}
-        title={`${tipOf ? tipOf(r) : `${r.cwd}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
+        title={`${tipOf ? tipOf(r) : `${r.cwd}\n모델: ${modelTip(r)}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
           act ? `\n${STATE_LABEL[act]}` : ''
         }${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
         draggable={canDrag}

@@ -24,7 +24,8 @@ export const ViewsChannels = {
   setLayout: 'views:setLayout',
   insertText: 'views:insertText',
   broadcast: 'views:broadcast',
-  openExternal: 'views:openExternal'
+  openExternal: 'views:openExternal',
+  openLink: 'views:openLink'
 } as const
 
 /** Per-service outcome of a broadcast. reason: input-not-found | insert-failed | send-not-confirmed | view-not-loaded | ... */
@@ -41,6 +42,8 @@ export interface ViewsInvoke {
   /** Type the same text into every target's input and send (one user action = one send). */
   /** Open a registry service's url in the default browser (http/https only). */
   'views:openExternal': { req: { serviceId: string }; res: { ok: boolean; reason?: string } }
+  /** Open a link the user clicked in a chat message in the default browser / mail app (http, https, mailto only). */
+  'views:openLink': { req: { url: string }; res: { ok: boolean; reason?: string } }
   'views:broadcast': { req: { text: string; targets: string[] }; res: BroadcastResult[] }
 }
 

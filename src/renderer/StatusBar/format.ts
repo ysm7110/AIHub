@@ -23,16 +23,18 @@ export function fmtTime(ms?: number): string {
   return new Date(ms).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+export const CLAUDE_LOGIN_TIP = '한도는 Claude Code 로그인으로 확인해요. 터미널에서 claude 를 실행해 로그인해 주세요.'
+
 /** One-line text for a service cell. */
 export function cellText(s: UsageStatus): string {
   const parts: string[] = []
-  if (s.mode === 'official-page') {
-    if (s.status === 'unknown' && s.sessionPct === undefined && s.weeklyPct === undefined) return '확인 불가'
+  if (s.mode === 'plan-limits') {
+    if (s.status === 'unknown' && s.sessionPct === undefined && s.weeklyPct === undefined) return s.hint ?? 'Claude Code 로그인 필요'
     if (s.sessionPct !== undefined) parts.push(`세션 ${Math.round(s.sessionPct)}%`)
     if (s.weeklyPct !== undefined) parts.push(`주간 ${Math.round(s.weeklyPct)}%`)
     const r = fmtReset(s)
     if (r) parts.push(r)
-    if (s.status === 'unknown') parts.push('(확인 불가)')
+    if (s.stale) parts.push('⟳ 오래됨')
   } else {
     parts.push(`오늘 ${s.todayMessages ?? 0}회`)
     if (s.exactTokensToday !== undefined) parts.push(`${fmtTokens(s.exactTokensToday)} 토큰`)

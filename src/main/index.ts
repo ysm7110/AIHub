@@ -6,6 +6,7 @@ import { disposeClaudeCode, initClaudeCode } from './claudeCode'
 import { disposeCustom, initCustom } from './custom'
 import { hubEvents } from './events'
 import { registerIpc, trustSender } from './ipc'
+import { disposeQuickAsk } from './quickAsk'
 import { closeDb, openDb } from './storage/db'
 import { settings } from './storage/settings'
 import { disposeTerminal, initTerminal } from './terminal'
@@ -60,6 +61,7 @@ if (!app.requestSingleInstanceLock()) {
     disposeActivity()
     disposeClaudeCode()
     disposeCustom()
+    disposeQuickAsk()
     disposeUsage()
     destroyAllViews()
     destroyTray()

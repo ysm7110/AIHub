@@ -29,6 +29,21 @@ export function registerWebviewIpc(): void {
     }
   })
 
+  // A link clicked in a chat message. The text comes from an AI answer, so it is checked here again:
+  // web / mail links only, no embedded credentials, no control characters. Never file:, javascript:, custom schemes.
+  handle(ViewsChannels.openLink, async ({ url }) => {
+    if (typeof url !== 'string' || url.length > 2048 || /[\u0000-\u001f\u007f]/.test(url)) return { ok: false, reason: 'bad-url' }
+    try {
+      const u = new URL(url)
+      if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'mailto:') return { ok: false, reason: 'bad-scheme' }
+      if (u.username || u.password) return { ok: false, reason: 'bad-url' }
+      await shell.openExternal(u.toString())
+      return { ok: true }
+    } catch {
+      return { ok: false, reason: 'bad-url' }
+    }
+  })
+
   handle(ViewsChannels.insertText, async ({ serviceId, text }) => {
     if (typeof text !== 'string') return { ok: false, reason: 'bad-request' }
     return sendToService(serviceId, text.slice(0, MAX_TEXT), false)

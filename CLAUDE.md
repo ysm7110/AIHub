@@ -41,6 +41,12 @@
   작업 중 메시지(steer/queue/interrupt), AI 회의 탭(kind 'team', 마이그레이션 0012). 터미널 탭(electron-shell-dev, kind 'terminal', @lydell/node-pty).
   미검증: Antigravity 실제 실행(agy 미설치), 한도 95% 건너뛰기, 큰 모델의 steer 반영.
   배포 시: @lydell/node-pty* 는 asarUnpack(package.json build 에 있음), src/main/claudeCode/teamFake.ts 는 개발 전용(AIHUB_TEAM_FAKE, 패키지 앱에선 비활성) 확인.
+- 2026-11-13 추가: 빠른 질문 창(Ctrl+Alt+Q, src/main/quickAsk, #quick) · 화면 캡처 질문(Ctrl+Alt+S, #capture) ·
+  되돌리기 보완(Git 없는 폴더는 %APPDATA%\ai-hub\snapshots 비공개 저장소, 여기까지 되돌리기, 되돌리기 취소) ·
+  승인 규칙(cc_rooms.rules, PreToolUse hook, config/permission-presets.default.json) · 한도 도우미(예상 소진, 배너, 예약 미루기) ·
+  모델 카탈로그(cc:modelCatalog, config/models.default.json) · Antigravity 기본 꺼짐 · claude.ai 사용량 페이지 폴러 제거.
+  확인됨: 규칙 카드(묻기 규칙), Git 없는 폴더 변경 추적, 단축키 등록, 빠른 질문 창 렌더링.
+  미검증(사용자 확인 필요): 단축키로 창 뜨기, 캡처 드래그, 되돌리기 실행(확인 창), 한도 배너(사용량 낮아 안 뜸).
 - 영역 간 연결: main 은 src/main/events.ts(hubEvents), 렌더러는 src/renderer/layout/appBus.ts,
   앱 위에 그리는 패널은 src/renderer/layout/overlay.ts 의 useOverlay(true) 필수.
 

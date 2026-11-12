@@ -16,6 +16,7 @@ import {
   emitRoom,
   endRun,
   flushDelta,
+  gotModel,
   logAdd,
   logEnd,
   persist,
@@ -239,9 +240,11 @@ function onLine(run: Run, st: AgyState, line: string): void {
       run.gotInit = true
       saveConversation(run, ev.conversation_id, st)
       const init = (ev.init && typeof ev.init === 'object' ? ev.init : {}) as Record<string, unknown>
-      if (typeof init.model === 'string' && init.model) run.model = init.model.slice(0, 80)
-      const start = run.log[0]
-      if (start?.kind === 'start') logEnd(run, start, 'ok', { target: startTarget(run, run.model) })
+      if (typeof init.model === 'string' && init.model) gotModel(run, init.model)
+      else {
+        const start = run.log[0]
+        if (start?.kind === 'start') logEnd(run, start, 'ok', { target: startTarget(run, run.model) })
+      }
       return
     }
     case 'step_update': {
@@ -301,7 +304,7 @@ export function agyArgs(room: CcRoom, text: string, att: PreparedAttachments | n
   if (room.sessionId && CONV_RE.test(room.sessionId)) flags.push('--conversation', room.sessionId)
   if (room.modelSlug) flags.push('--model', room.modelSlug)
   // agy --effort low|medium|high|xhigh|max ('minimal' is Codex-only and never stored for agy rooms)
-  if (room.effort !== 'default' && room.effort !== 'minimal') flags.push('--effort', room.effort)
+  if (room.effort !== 'default' && room.effort !== 'minimal' && room.effort !== 'ultra') flags.push('--effort', room.effort)
   if (room.permission === 'edit') flags.push('--mode', 'accept-edits')
   for (const d of addDirs(room.cwd, att)) flags.push('--add-dir', d)
   return { prompt, flags }

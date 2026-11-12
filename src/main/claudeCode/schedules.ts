@@ -14,13 +14,14 @@ import {
   type CcSchedule,
   type CcScheduleRule,
   type CcScheduleRun,
-  type CcScheduleStatus
+  type CcScheduleStatus,
+  type LimitWindow
 } from '../../shared/ipc'
 import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { getDb } from '../storage/db'
 import { settings } from '../storage/settings'
-import { getLimits } from '../usage/limits'
+import { deferEnabled, getLimits } from '../usage/limits'
 import { listCommands } from './commands'
 import * as rooms from './rooms'
 import { runs, send } from './runCore'
@@ -285,12 +286,28 @@ export function expandSlash(engine: CcEngine, prompt: string): string {
   return re.test(cmd.template) ? cmd.template.replace(re, () => rest) : rest ? `${cmd.template}\n\n${rest}` : cmd.template
 }
 
-function limitPct(engine: CcEngine): number | null {
-  if (engine === 'antigravity') return null
-  const src = getLimits()[engine]
-  if (!src || !src.windows.length) return null
-  return Math.max(...src.windows.map((w) => w.usedPct))
+/** windows whose period is still running (an expired window's % is stale: it was reset already) */
+function liveWindows(engine: CcEngine): LimitWindow[] {
+  if (engine === 'antigravity') return []
+  const now = Date.now()
+  return (getLimits()[engine]?.windows ?? []).filter((w) => w.resetsAt === null || w.resetsAt > now)
 }
+
+function limitPct(engine: CcEngine): number | null {
+  const wins = liveWindows(engine)
+  return wins.length ? Math.max(...wins.map((w) => w.usedPct)) : null
+}
+
+/** 한도 도우미: 0 = nothing to wait for, else the time the full windows reset (+ 2 min margin) */
+const DEFER_MARGIN_MS = 2 * 60_000
+function deferTarget(engine: CcEngine): number | null {
+  const full = liveWindows(engine).filter((w) => w.usedPct >= LIMIT_SKIP_PCT && w.resetsAt !== null)
+  if (!full.length) return null
+  return Math.max(...full.map((w) => w.resetsAt as number)) + DEFER_MARGIN_MS
+}
+
+/** schedule id -> reset time it was already deferred to (once per period: the next due time runs / skips normally) */
+const deferredTo = new Map<string, number>()
 
 /** Run one due schedule (or record why not), then plan the next time. */
 async function fire(s: CcSchedule, caughtUp: boolean): Promise<void> {
@@ -311,6 +328,18 @@ async function fire(s: CcSchedule, caughtUp: boolean): Promise<void> {
       return
     }
     const pct = limitPct(room.engine)
+    if (pct !== null && pct >= LIMIT_SKIP_PCT && deferEnabled(s.id)) {
+      const target = deferTarget(room.engine)
+      if (target !== null && deferredTo.get(s.id) !== target && target - now < 8 * 24 * HOUR) {
+        deferredTo.set(s.id, target)
+        // re-arm for just after the reset (a one-time schedule is switched back on until then)
+        db.prepare('UPDATE cc_schedules SET next_run_at = ?, enabled = 1 WHERE id = ?').run(target, s.id)
+        const t = new Date(target).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })
+        const day = new Date(target).toDateString() === new Date().toDateString() ? '' : `${new Date(target).getMonth() + 1}월 ${new Date(target).getDate()}일 `
+        record(s, 'skipped-limit', `한도 때문에 미룸 → ${day}${t} (한도 ${Math.round(pct)}%)`, caughtUp)
+        return
+      }
+    }
     if (pct !== null && pct >= LIMIT_SKIP_PCT) {
       record(s, 'skipped-limit', `사용량 한도가 ${Math.round(pct)}%라 건너뛰었어요.`, caughtUp)
       return

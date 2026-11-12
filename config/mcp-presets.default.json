@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "_help": [
+    "MCP 연결 화면의 '자주 쓰는 연결' 목록이에요. 누르면 '연결 추가' 칸만 채워 주고, 저절로 설치하지 않아요.",
+    "id: 구분용 이름(영문, 숫자, - _). name: 연결 이름(영문·숫자로 시작, 영문 숫자 - _ . 만).",
+    "label: 화면에 보일 이름. description: 한 줄 설명. docs: 공식 안내 주소(https).",
+    "transport: http(웹 주소) | sse | stdio(내 PC 프로그램).",
+    "target: http / sse 는 주소(https://...), stdio 는 실행할 프로그램 이름(예: npx). args: stdio 프로그램에 넘길 인수 목록.",
+    "주소와 명령은 꼭 그 서비스의 공식 문서에서 확인한 것만 적어 주세요.",
+    "내 연결을 더하려면 %APPDATA%\\ai-hub\\mcp-presets.user.json 에 같은 모양으로 적으세요. 예:",
+    "  { \"presets\": [ { \"id\": \"my-tool\", \"name\": \"my-tool\", \"label\": \"내 도구\", \"description\": \"설명\", \"transport\": \"http\", \"target\": \"https://(공식 문서의 주소)\", \"docs\": \"https://(공식 문서)\" } ] }",
+    "같은 id 를 쓰면 기본 항목을 덮어쓰고, \"hidden\": true 를 넣으면 목록에서 빠져요."
+  ],
+  "presets": [
+    {
+      "id": "sentry",
+      "name": "sentry",
+      "label": "Sentry",
+      "description": "오류 추적 서비스 Sentry 를 AI 가 볼 수 있어요. (주소 출처: claude mcp add 도움말의 예시) 추가한 뒤 로그인을 눌러 주세요.",
+      "transport": "http",
+      "target": "https://mcp.sentry.dev/mcp",
+      "args": [],
+      "docs": ""
+    }
+  ]
+}

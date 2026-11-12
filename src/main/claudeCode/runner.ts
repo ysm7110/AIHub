@@ -6,6 +6,7 @@ import { statSync } from 'node:fs'
 import {
   query,
   type CanUseTool,
+  type HookCallback,
   type Options,
   type PermissionResult,
   type SDKMessage,
@@ -20,7 +21,10 @@ import { hubEvents } from '../events'
 import { promptText, type PreparedAttachments } from './attachments'
 import { beginChanges, isReverting } from './changes'
 import { exePath } from './exe'
+import { settingLabel, supportedEffort } from './models'
+import { richHint } from './richHint'
 import * as rooms from './rooms'
+import { evaluateRules, ruleLabel, suggestRule, type RuleHit } from './rules'
 import {
   closeThink,
   denyAllPending,
@@ -37,6 +41,7 @@ import {
   runs,
   send,
   sendLog,
+  gotModel,
   startTarget,
   type Run
 } from './runCore'
@@ -139,6 +144,52 @@ function childEnv(): Record<string, string | undefined> {
 
 // ---------- permissions ----------
 
+const ruleDeny = (hit: RuleHit): string =>
+  `사용자가 이 방에 정해 둔 승인 규칙(${ruleLabel(hit.rule)})에 따라 거절됐어요. 다른 방법으로 돌아가지 말고, 필요하면 사용자에게 알려 주세요.`
+
+/** The room's 승인 규칙 for this call, read fresh every time (rules edited during a run apply at once). */
+function ruleHit(run: Run, toolName: string, input: Record<string, unknown>): RuleHit | null {
+  try {
+    const room = rooms.getRoom(run.roomId)
+    return room?.rules.length ? evaluateRules(room.rules, toolName, input, room.cwd) : null
+  } catch {
+    return null
+  }
+}
+
+/** A deny rule stopped a call: one line in the progress log. */
+function logRuleDeny(run: Run, toolName: string, input: Record<string, unknown>, hit: RuleHit): void {
+  const le = logAdd(run, 'permission', { tool: toolName, target: summarizeToolInput(toolName, input).summary, status: 'running' })
+  logEnd(run, le, 'error', { result: `규칙으로 거절 (${ruleLabel(hit.rule)})` })
+}
+
+/**
+ * PreToolUse hook: runs for every tool call, also the ones the CLI would not ask about (수정 자동 허용, the user's
+ * own Claude settings). deny rule = blocked here; ask rule = 'ask', which makes the CLI request permission through
+ * canUseTool (the card) whatever the permission mode says. allow rules are left to canUseTool, so they never widen
+ * what the CLI itself would refuse. Never throws (a broken rule must not break the run).
+ */
+function makeRuleHook(run: Run): HookCallback {
+  return async (h) => {
+    try {
+      if (h.hook_event_name !== 'PreToolUse') return {}
+      const input = (h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}) as Record<string, unknown>
+      const hit = ruleHit(run, h.tool_name, input)
+      if (!hit || hit.action === 'allow') return {}
+      if (hit.action === 'deny') logRuleDeny(run, h.tool_name, input, hit)
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: hit.action,
+          permissionDecisionReason: hit.action === 'deny' ? ruleDeny(hit) : `규칙: ${ruleLabel(hit.rule)}`
+        }
+      }
+    } catch {
+      return {}
+    }
+  }
+}
+
 function makeCanUseTool(run: Run): CanUseTool {
   return async (toolName, input, opts) => {
     const allow = (): PermissionResult => ({
@@ -147,10 +198,15 @@ function makeCanUseTool(run: Run): CanUseTool {
     })
     const room = rooms.getRoom(run.roomId)
     if (!room) return { behavior: 'deny', message: '방이 삭제됐어요.' }
-    if (run.permission === 'read') {
-      return READ_TOOLS.has(toolName) ? allow() : { behavior: 'deny', message: READ_ONLY_DENY }
+    // 승인 규칙: deny, then ask, then allow ("계속 허용" tools are allow rules); no match = the level below decides
+    const hit = ruleHit(run, toolName, input)
+    if (run.permission === 'read' && !READ_TOOLS.has(toolName)) return { behavior: 'deny', message: READ_ONLY_DENY }
+    if (hit?.action === 'deny') {
+      logRuleDeny(run, toolName, input, hit)
+      return { behavior: 'deny', message: ruleDeny(hit) }
     }
-    if (room.allowedTools.includes(toolName)) return allow()
+    const mustAsk = hit?.action === 'ask'
+    if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()
     if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
 
     const { summary, detail } = summarizeToolInput(toolName, input)
@@ -166,7 +222,10 @@ function makeCanUseTool(run: Run): CanUseTool {
       toolName,
       summary,
       detail,
-      reason: typeof opts.decisionReason === 'string' ? opts.decisionReason.slice(0, 300) : undefined
+      // the reason of an ask rule is shown as the rule line instead
+      reason: !mustAsk && typeof opts.decisionReason === 'string' ? opts.decisionReason.slice(0, 300) : undefined,
+      ...(mustAsk && hit ? { rule: ruleLabel(hit.rule) } : {}),
+      suggest: suggestRule(toolName, input)
     }
     return new Promise<PermissionResult>((resolve) => {
       run.pending.set(request.requestId, {
@@ -215,9 +274,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
   switch (m.type) {
     case 'system': {
       if (m.subtype === 'init') {
-        if (typeof m.model === 'string') run.model = m.model.slice(0, 80)
-        const start = run.log[0]
-        if (start?.kind === 'start') logEnd(run, start, 'ok', { target: startTarget(run, run.model) })
+        if (typeof m.model === 'string' && m.model) gotModel(run, m.model)
+        else logEnd(run, run.log[0]?.kind === 'start' ? run.log[0] : null, 'ok')
       } else if (m.subtype === 'status') {
         if (m.status === 'compacting' && !run.compactOpen) {
           closeThink(run)
@@ -433,6 +491,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
     abortController: run.abort,
     env: childEnv(),
     canUseTool: makeCanUseTool(run),
+    // 승인 규칙 (deny / ask) for every tool call, before the CLI's own permission check
+    hooks: { PreToolUse: [{ hooks: [makeRuleHook(run)] }] },
     disallowedTools: run.permission === 'read' ? [...ALWAYS_DISALLOWED, ...WRITE_TOOLS] : [...ALWAYS_DISALLOWED],
     stderr: (d: string) => {
       run.stderr = (run.stderr + d).slice(-2000)
@@ -441,8 +501,12 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   const model = requestedModel(room)
   if (model) options.model = model
   // Agent SDK Options.effort (EffortLevel); the CLI downgrades silently for models without that level
-  if (room.effort !== 'default' && room.effort !== 'minimal') options.effort = room.effort
+  if (room.effort !== 'default' && room.effort !== 'minimal' && room.effort !== 'ultra') options.effort = room.effort
   if (room.sessionId) options.resume = room.sessionId
+  // 그림 안내: this runner never set systemPrompt, which the SDK sends as an empty custom prompt, so the hint
+  // alone keeps that behavior (it does not switch to the 'claude_code' preset)
+  const hint = richHint()
+  if (hint) options.systemPrompt = hint
   assertSafeOptions(options)
 
   try {
@@ -505,6 +569,10 @@ export async function startRun(
   const override = { ...opts.override }
   if (override.permission && !rooms.permsOf(saved.engine).includes(override.permission)) delete override.permission
   const room: CcRoom = { ...saved, ...override }
+  // an effort this model does not list (catalog) is never sent: the model's own default is used instead
+  const eff = supportedEffort(room, room.effort)
+  room.effort = eff.effort
+  const ownModel = room.model === saved.model && room.modelSlug === saved.modelSlug
   const prompt = opts.prompt ?? text
 
   const codex = room.engine === 'codex'
@@ -561,7 +629,9 @@ export async function startRun(
   })
   run.effort = room.effort === 'default' ? undefined : room.effort
   run.model = requestedModel(room)
-  logAdd(run, 'start', { status: 'running', target: startTarget(run, run.model) })
+  run.trackModel = ownModel
+  logAdd(run, 'start', { status: 'running', target: startTarget(run, run.model, settingLabel(room, ownModel ? room.lastModel : '')) })
+  if (eff.dropped) persist(roomId, 'system', `이 모델은 추론 강도 '${eff.dropped}' 을(를) 지원하지 않아서, 이번에는 모델의 기본 강도로 실행해요.`)
   hubEvents.emit('cc:run-start', { roomId, roomName: room.name, engine: room.engine })
   emitRoom(roomId)
   void (async () => {

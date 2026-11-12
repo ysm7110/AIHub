@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { LimitSource, UsageHistoryRow, UsageLimits, UsageStatus } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { fmtRemain, fmtReset, fmtResetAbs, fmtTime, fmtTokens } from '../StatusBar/format'
+import { CLAUDE_LOGIN_TIP, fmtRemain, fmtResetAbs, fmtTime, fmtTokens } from '../StatusBar/format'
 import './UsagePanel.css'
 
 const COLORS = ['#7c6cf2', '#4fb68a', '#e8a93a', '#ef6b73', '#4aa3df', '#b07cd8']
@@ -153,17 +153,6 @@ export function UsagePanel({
     }
   }, [days, statuses])
 
-  const refresh = useCallback(async () => {
-    setBusy(true)
-    setMsg('')
-    try {
-      const r = await window.hub.invoke('usage:refreshNow')
-      if (r.throttled) setMsg(`사이트 부하를 줄이기 위해 ${Math.ceil(r.nextInMs / 1000)}초 뒤에 다시 시도할 수 있습니다.`)
-    } finally {
-      setBusy(false)
-    }
-  }, [])
-
   const refreshLimits = useCallback(async () => {
     setBusy(true)
     setMsg('')
@@ -176,7 +165,7 @@ export function UsagePanel({
   }, [])
 
   const alertPct = statuses[0]?.alertPct ?? 80
-  const official = statuses.filter((s) => s.mode === 'official-page')
+  const planLimitsMissing = statuses.some((s) => s.mode === 'plan-limits') && !limits?.claude?.windows.length
 
   return createPortal(
     <div className="usage-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -184,9 +173,6 @@ export function UsagePanel({
         <div className="head">
           <h2>사용량</h2>
           <span className="sp" />
-          <button className="btn" disabled={busy} onClick={() => void refresh()}>
-            {busy ? '읽는 중...' : '지금 새로고침'}
-          </button>
           <button className="btn" onClick={onClose}>
             닫기
           </button>
@@ -227,37 +213,23 @@ export function UsagePanel({
           </>
         ) : null}
 
-        {official
-          // The claude.ai page reading is only a fallback: hide it while fresh plan limits (Claude Code login) exist
-          .filter((s) => !(s.serviceId === 'claude' && limits?.claude?.windows.length && !limits.claude.stale))
-          .map((s) => (
-          <div key={s.serviceId}>
-            <h3>{s.name} 공식 사용량</h3>
+        {planLimitsMissing && (
+          <>
+            <h3>Claude 요금제 한도</h3>
             <div className="usage-snap">
-              {s.status === 'unknown' && s.sessionPct === undefined && s.weeklyPct === undefined ? (
-                <div className="usage-note">
-                  확인 불가{s.hint ? ` - ${s.hint}` : ''} (마지막 성공: {fmtTime(s.lastOkAt)})
-                </div>
-              ) : (
-                <>
-                  {s.sessionPct !== undefined && <Meter label="세션" pct={s.sessionPct} alertPct={s.alertPct} />}
-                  {s.weeklyPct !== undefined && <Meter label="주간" pct={s.weeklyPct} alertPct={s.alertPct} />}
-                  <div className="usage-note">
-                    {fmtReset(s) || s.resetText || ''} · 마지막 확인 {fmtTime(s.lastOkAt)}
-                  </div>
-                </>
-              )}
+              <div className="usage-note" title={CLAUDE_LOGIN_TIP}>
+                Claude Code 로그인 필요 - {CLAUDE_LOGIN_TIP}
+              </div>
             </div>
-          </div>
-        ))}
+          </>
+        )}
 
-        {statuses.some((s) => s.mode !== 'official-page') && (
+        {statuses.length > 0 && (
           <>
             <h3>오늘 메시지 수 (앱 집계)</h3>
             <div className="usage-snap">
               {statuses
-                .filter((s) => s.mode !== 'official-page')
-                .map((s) => (
+                                .map((s) => (
                   <div key={s.serviceId} className="usage-note">
                     {s.name}: {s.todayMessages ?? 0}회{s.status === 'limit' ? ' · 한도 도달' : ''}
                   </div>

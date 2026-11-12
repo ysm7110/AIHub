@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { CcEngine, LimitSource } from '../../shared/ipc'
 import { emitApp } from '../layout/appBus'
 import { useLimits } from '../StatusBar'
+import { FORECAST_TIP, forecastLine, setAdvisorEnabled, useAdvisorPrefs } from './advisor'
 import { cellWindows, fmtRemain, limitClass, limitTooltip, limitTop } from '../StatusBar/format'
 
 /** settings.usage.alertPct, read once for every pane */
@@ -39,6 +40,7 @@ const remainText = (ms: number | null): string => {
 export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Element {
   const limits = useLimits()
   const alertPct = useAlertPct()
+  const adv = useAdvisorPrefs()
   // a manual refresh returns fresh numbers right away; keep whichever copy is newer
   const [fresh, setFresh] = useState<LimitSource | undefined>()
   const [busy, setBusy] = useState(false)
@@ -117,6 +119,7 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
           const cls = limitClass(w.usedPct, alertPct)
           const pct = Math.max(0, Math.min(100, Math.round(w.usedPct)))
           const rem = remainText(w.resetsAt)
+          const fc = adv.enabled ? forecastLine(w) : null
           return (
             <div key={w.key} className={`cc-lim-row${cls ? ` ${cls}` : ''}`} title={limitTooltip(name, src)}>
               <span className="cc-lim-label">{w.label}</span>
@@ -125,6 +128,11 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
               </span>
               <span className="cc-lim-pct">{pct}%</span>
               {cls && rem && <span className="cc-lim-eta">{rem}</span>}
+              {fc && (
+                <span className={`cc-lim-fc${fc.warn ? ' warn' : ''}`} title={FORECAST_TIP}>
+                  {fc.text}
+                </span>
+              )}
             </div>
           )
         })
@@ -134,6 +142,13 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
         </div>
       )}
       {note && <div className="cc-lim-note">{note}</div>}
+      <label
+        className="cc-lim-adv"
+        title="한도가 거의 찼을 때 입력창 위에 알려 주고, 가벼운 모델로 바꾸기·초기화 뒤에 보내기를 도와줘요. (자동으로 바꾸지는 않아요)"
+      >
+        <input type="checkbox" checked={adv.enabled} onChange={(e) => void setAdvisorEnabled(e.target.checked)} />
+        한도 도우미 {adv.enabled ? '켜짐' : '꺼짐'}
+      </label>
     </div>
   )
 }

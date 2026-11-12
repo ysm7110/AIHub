@@ -18,7 +18,7 @@ export interface ServiceDef extends ServiceInfo {
     assistantMessage?: string[]
     limitText?: string[]
   }
-  usage?: { mode: 'official-page' | 'count' | 'none'; url?: string }
+  usage?: { mode: 'plan-limits' | 'count' | 'none'; url?: string }
   verifiedAt?: string | null
 }
 
@@ -62,6 +62,8 @@ function withDefaults(s: ServiceDef): ServiceDef {
   if (!isCliKind(out.kind)) out.kind = 'web'
   if (out.openMode !== 'external') delete out.openMode
   if (typeof out.url !== 'string') out.url = ''
+  // Legacy value: the claude.ai page is never loaded for usage any more (limits come from the Claude Code login)
+  if ((out.usage?.mode as string | undefined) === 'official-page') out.usage = { mode: 'plan-limits' }
   if (isCliKind(out.kind)) {
     // In-app tab: never a website, never selectors/usage polling
     out.url = ''

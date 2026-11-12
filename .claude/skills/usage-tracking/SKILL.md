@@ -8,12 +8,12 @@ description: |
 ## 수집 방식
 | mode | 서비스 | 방법 | 정확도 |
 |------|--------|------|--------|
-| official-page | Claude (유료 플랜) | 숨은 뷰(같은 partition)로 usage.url 로드 → 텍스트에서 "NN%" 와 초기화 문구 파싱 | 공식 수치 |
+| plan-limits | Claude (유료 플랜) | Claude Code 로그인(Agent SDK 사용량 호출 + rate-limit 힌트, limits.ts)으로만 읽음. claude.ai 페이지는 자동으로 열지 않음(약관) | 공식 수치 |
 | count | ChatGPT, Gemini | 'message-sent' 이벤트 집계, 'limit-hit' 감지 | 앱 자체 집계 |
 | api | API 탭 | 응답 usage 필드 | 정확 |
 
-- official-page 파싱 실패(페이지가 비어 있거나 구조 변경) 시: claude.ai 로드 후 앱 내 이동으로 재시도 1회 → 그래도 실패면 "확인 불가"
-- 조회 간격 기본 5분, 최소 2분. 앱이 최소화돼 있으면 15분
+- Claude Code CLI가 없거나 읽기 실패 시: "Claude Code 로그인 필요" 힌트, 이전 값은 ⟳(오래됨)으로 표시
+- 사이트 페이지를 자동 로드하는 숨은 창/타이머/새로고침은 금지. 구 값 "official-page"는 plan-limits 로 취급
 
 ## 데이터 모델 (상태바로 보내는 값)
 { serviceId, mode, sessionPct?, weeklyPct?, resetAt?, todayMessages?, approxTokensToday?, exactTokensToday?, costTodayKrw?, status: 'ok'|'unknown'|'limit' , updatedAt }

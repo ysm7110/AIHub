@@ -7,8 +7,11 @@ import {
   findShortcutConflicts,
   getGlobalShortcutStatus,
   getJumpShortcutStatus,
+  getQuickShortcutStatus,
   isValidAccelerator,
-  jumpAccelerator
+  jumpAccelerator,
+  captureAccelerator,
+  quickAccelerator
 } from '../custom'
 import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
@@ -31,7 +34,10 @@ function snapshot(): SettingsSnapshot {
     general: s.get('general'),
     services: s.get('services'),
     theme: s.get('theme'),
-    shortcuts: { toggleWindow: sc.toggleWindow, broadcast: sc.broadcast, jumpNext: jumpAccelerator() },
+    shortcuts: { toggleWindow: sc.toggleWindow, broadcast: sc.broadcast, jumpNext: jumpAccelerator(),
+      quickAsk: quickAccelerator(),
+      quickCapture: captureAccelerator()
+    },
     usage: s.get('usage'),
     api: s.get('api')
   }
@@ -86,7 +92,9 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
     case 'shortcuts': {
       const cur = s.get('shortcuts')
       cur.jumpNext = cur.jumpNext || jumpAccelerator()
-      for (const name of ['toggleWindow', 'broadcast', 'jumpNext'] as const) {
+      cur.quickAsk = cur.quickAsk || quickAccelerator()
+      cur.quickCapture = cur.quickCapture || captureAccelerator()
+      for (const name of ['toggleWindow', 'broadcast', 'jumpNext', 'quickAsk', 'quickCapture'] as const) {
         const v = value[name]
         if (typeof v !== 'string') continue
         if (isValidAccelerator(v)) cur[name] = v
@@ -99,6 +107,9 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
       if (!st.ok) warnings.push(`창 호출 단축키 등록 실패: ${st.reason ?? ''}`)
       const js = getJumpShortcutStatus()
       if (!js.ok) warnings.push(`'나를 기다리는 곳으로' 단축키 등록 실패: ${js.reason ?? ''}`)
+      const qs = getQuickShortcutStatus()
+      if (!qs.quickAsk.ok) warnings.push(`'빠른 질문 창' 단축키 등록 실패: ${qs.quickAsk.reason ?? ''}`)
+      if (!qs.quickCapture.ok) warnings.push(`'화면 캡처 질문' 단축키 등록 실패: ${qs.quickCapture.reason ?? ''}`)
       break
     }
     case 'usage': {
@@ -216,6 +227,7 @@ export function registerCustomIpc(): void {
   })
   handle('custom:shortcutStatus', () => getGlobalShortcutStatus())
   handle('custom:jumpShortcutStatus', () => getJumpShortcutStatus())
+  handle('quick:shortcutStatus', () => getQuickShortcutStatus())
 
   handle('custom:listServices', () => serviceRows())
   handle('custom:addService', ({ name, url, allowedHosts }) => {

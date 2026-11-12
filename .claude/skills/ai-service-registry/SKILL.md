@@ -21,7 +21,7 @@ description: |
         "userMessage": ["[data-testid='user-message']"],
         "limitText": ["limit", "한도"]
       },
-      "usage": { "mode": "official-page", "url": "https://claude.ai/settings/usage" }
+      "usage": { "mode": "plan-limits" }
     },
     { "id": "chatgpt", "name": "ChatGPT", "url": "https://chatgpt.com/", "usage": { "mode": "count" }, "selectors": { } },
     { "id": "gemini",  "name": "Gemini",  "url": "https://gemini.google.com/app", "usage": { "mode": "count" }, "selectors": { } }
@@ -31,7 +31,7 @@ description: |
 ## 규칙
 - selectors 값은 배열: 앞에서부터 시도해 처음 찾은 요소 사용 (사이트 변경 대비 후보 여러 개)
 - 위 선택자는 예시다. 구현 시 실제 사이트 DOM을 확인해 채우고, 확인 날짜를 "verifiedAt" 에 기록
-- usage.mode: "official-page" | "count" | "none"
+- usage.mode: "plan-limits" | "count" | "none"
 - 병합: user 파일의 같은 id 항목은 필드 단위로 덮어씀, 새 id는 추가
 
 ## 예제

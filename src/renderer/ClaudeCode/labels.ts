@@ -1,5 +1,5 @@
 // [cc] Korean labels for engines, models, permission levels and progress-log steps.
-import type { CcEffort, CcEngine, CcModel, CcPermission, CcRoom, CcSectionScope } from '../../shared/ipc'
+import type { CcEffort, CcEngine, CcPermission, CcSectionScope } from '../../shared/ipc'
 
 export const ENGINE_NAME: Record<CcEngine, string> = {
   claude: 'Claude Code',
@@ -17,21 +17,26 @@ export const ENGINE_SPEAKER: Record<CcEngine, { name: string; avatar: string }> 
   antigravity: { name: 'Antigravity', avatar: '▲' }
 }
 
-export const MODEL_LABEL: Record<CcModel, string> = {
-  default: '기본 (Claude Code 설정)',
-  opus: 'Opus (가장 똑똑함)',
-  sonnet: 'Sonnet (균형)',
-  haiku: 'Haiku (빠르고 가벼움)',
-  custom: '직접 입력 (전체 모델 ID)'
-}
+// Model names (with versions) come from the model catalog: see ./models.ts (modelChip / modelTag / modelTip).
 
-export const MODEL_SHORT: Record<CcModel, string> = {
-  default: '기본',
-  opus: 'Opus',
-  sonnet: 'Sonnet',
-  haiku: 'Haiku',
-  custom: '직접 입력'
+/** The CLIs describe their models in English; known sentences are shown in Korean, anything else as it is. */
+const MODEL_DESC_KO: Record<string, string> = {
+  'Best for everyday, complex tasks': '일상적이고 복잡한 작업에 적합',
+  'Most capable for your hardest and longest-running tasks': '가장 어렵고 오래 걸리는 작업용, 가장 강력',
+  'Efficient for routine tasks': '일상 작업에 효율적',
+  'Fastest for quick answers': '빠른 답변용',
+  'For complex work and everyday tasks': '복잡한 작업과 일상 작업용',
+  'For your toughest challenges': '가장 어려운 문제용',
+  'Most efficient for simpler tasks': '간단한 작업에 가장 효율적',
+  'Fast and affordable model for easier tasks.': '쉬운 작업에 맞는 빠르고 저렴한 모델',
+  'Older balanced model for straightforward work.': '단순한 작업에 맞는 이전 세대 균형형 모델',
+  'Older fast and efficient model.': '이전 세대의 빠르고 효율적인 모델'
 }
+export const modelDescKo = (d: string): string => MODEL_DESC_KO[d.trim()] ?? d
+
+/** group title in the model picker */
+export const familyLabel = (f: string | undefined): string =>
+  !f ? '기타' : f === 'gpt' ? 'GPT' : f[0].toUpperCase() + f.slice(1)
 
 export const PERM_LABEL: Record<CcPermission, string> = {
   read: '읽기만',
@@ -88,7 +93,8 @@ export const EFFORT_LABEL: Record<CcEffort, string> = {
   medium: '보통',
   high: '높음 (꼼꼼하지만 느림)',
   xhigh: '매우 높음',
-  max: '최대 (가장 느리고 사용량 많음)'
+  max: '최대 (가장 느리고 사용량 많음)',
+  ultra: '울트라 (최대보다 더, 일부 모델만)'
 }
 
 export const EFFORT_SHORT: Record<CcEffort, string> = {
@@ -98,18 +104,17 @@ export const EFFORT_SHORT: Record<CcEffort, string> = {
   medium: '보통',
   high: '높음',
   xhigh: '매우 높음',
-  max: '최대'
+  max: '최대',
+  ultra: '울트라'
 }
 
 /** select option label: 'default' names the CLI whose setting is used */
 export const effortOption = (engine: CcEngine, e: CcEffort): string =>
   e === 'default' ? `기본 (${CLI_NAME[engine]} 설정)` : EFFORT_LABEL[e]
 
-/** short model name for chips: alias / typed id / 기본 */
-export function modelShort(room: Pick<CcRoom, 'engine' | 'model' | 'modelSlug'>): string {
-  if (room.engine === 'claude') return room.model === 'custom' ? room.modelSlug : MODEL_SHORT[room.model]
-  return room.modelSlug || '기본 모델'
-}
+/** "11월 12일 오후 3:10" (model list: 마지막 확인) */
+export const fmtWhen = (ms: number): string =>
+  new Date(ms).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 // ---------- progress log (진행 로그) ----------
 

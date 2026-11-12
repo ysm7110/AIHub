@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { app, dialog } from 'electron'
 import type { CcEngine, CcMessage, CcRoom, CcRunLog } from '../../shared/ipc'
 import { getMainWindow } from '../windows/mainWindow'
+import { idLabel, settingLabel } from './models'
 import * as rooms from './rooms'
 
 const ENGINE_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
@@ -36,21 +37,15 @@ export function safeFileName(name: string): string {
 }
 
 function modelOf(room: CcRoom): string {
-  const model =
-    room.engine === 'claude'
-      ? room.model === 'custom'
-        ? room.modelSlug
-        : room.model === 'default'
-          ? '기본 (Claude Code 설정)'
-          : room.model
-      : room.modelSlug || `기본 (${room.engine === 'codex' ? 'Codex' : 'agy'} 설정)`
+  // exact versioned name: "Opus 5.5 (opus → claude-opus-5-5)", "기본 모델 · 지금은 …", "Fable 5.2 (claude-fable-5-2)"
+  const model = settingLabel(room, room.lastModel)
   return room.effort === 'default' ? model : `${model} · 추론 ${room.effort}`
 }
 
-function logLine(log: CcRunLog): string {
+function logLine(log: CcRunLog, engine?: CcEngine): string {
   const outcome = log.outcome === 'ok' ? '완료' : log.outcome === 'stopped' ? '중지' : '오류'
   const parts = [`실행 ${outcome}`, dur(log.durationMs)]
-  if (log.model) parts.push(log.model)
+  if (log.model) parts.push(engine ? idLabel(engine, log.model) : log.model)
   if (log.effort) parts.push(`추론 ${log.effort}`)
   if (log.tokensIn !== undefined || log.tokensOut !== undefined)
     parts.push(`토큰 입력 ${fmtTok(log.tokensIn ?? 0)} · 출력 ${fmtTok(log.tokensOut ?? 0)}`)
@@ -99,7 +94,7 @@ export function roomMarkdown(room: CcRoom, messages: CcMessage[]): string {
         if (m.tool && !withLog.has(turnOf[i])) out.push(`> 🔧 ${m.tool.name}${m.tool.summary ? `: ${m.tool.summary.replace(/\s+/g, ' ')}` : ''}`, '')
         break
       case 'log':
-        if (m.log) out.push(logLine(m.log), '')
+        if (m.log) out.push(logLine(m.log, room.engine), '')
         break
       case 'error':
         out.push(quote(`오류: ${m.text}`), '')

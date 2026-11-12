@@ -6,6 +6,7 @@ import { setPaneRoom } from '../Activity/seen'
 import { useAppEvent } from '../layout/appBus'
 import { useLimits } from '../StatusBar'
 import { ENGINE_SPEAKER } from './labels'
+import { modelChip, useModelCatalogs } from './models'
 import { RoomList } from './RoomList'
 import { SearchBox } from './Search'
 import { requestJump } from './store'
@@ -41,7 +42,9 @@ export const teamAsRoom = (t: CcTeam): CcRoom => ({
   permission: 'read',
   effort: 'default',
   modelSlug: '',
+  lastModel: '',
   allowedTools: [],
+  rules: [],
   sessionId: null,
   createdAt: t.createdAt,
   updatedAt: t.updatedAt,
@@ -58,6 +61,8 @@ type Dialog = { mode: 'create' } | { mode: 'edit'; team: CcTeam } | null
 
 export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: number; serviceId?: string }): React.JSX.Element {
   const ts = useTeams()
+  // participant model names in the meeting tooltips (only the engines that take part somewhere)
+  useModelCatalogs([...new Set(ts.teams.flatMap((t) => t.members.map((m) => m.engine)))].sort())
   const [teamId, setTeamId] = useState<string | null>(() => load(`team.pane.${paneIndex}.room`))
   const [listOpen, setListOpen] = useState(() => load(`team.pane.${paneIndex}.list`) !== '0')
   const [wide, setWide] = useState(() => load(`team.pane.${paneIndex}.wide`) === '1')
@@ -144,7 +149,7 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
             tipOf={(r) => {
               const t = ts.teams.find((x) => x.id === r.id)
               return t
-                ? `${t.cwd}\n${TEAM_MODE_LABEL[t.mode]} · 참가자: ${t.members.map((m) => ENGINE_SPEAKER[m.engine].name).join(', ')}`
+                ? `${t.cwd}\n${TEAM_MODE_LABEL[t.mode]} · 참가자: ${t.members.map((m) => `${ENGINE_SPEAKER[m.engine].name} (${modelChip(m)})`).join(', ')}`
                 : r.cwd
             }}
           />

@@ -3,9 +3,12 @@ import { createRoot } from 'react-dom/client'
 import './styles.css'
 import { AppLayout } from './layout/AppLayout'
 import { MiniStatus } from './Activity/MiniStatus'
+import { QuickAsk } from './QuickAsk/QuickAsk'
+import { CaptureOverlay } from './QuickAsk/CaptureOverlay'
 
+const route = location.hash
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {location.hash === '#mini' ? <MiniStatus /> : <AppLayout />}
+    {route === '#mini' ? <MiniStatus /> : route === '#quick' ? <QuickAsk /> : route === '#capture' ? <CaptureOverlay /> : <AppLayout />}
   </StrictMode>
 )

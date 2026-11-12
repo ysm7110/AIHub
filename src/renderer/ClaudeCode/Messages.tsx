@@ -1,32 +1,44 @@
-// [cc] Message rendering: markdown (no raw HTML), compact tool lines, permission cards, sent attachment chips.
-import { memo } from 'react'
-import Markdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import type { CcAttachmentInfo, CcDecision, CcMessage, CcPermissionRequest } from '../../shared/ipc'
+// [cc] Message rendering: markdown (rich/RichMarkdown: Streamdown, no raw HTML), compact tool lines, permission cards, sent attachment chips.
+import { lazy, memo, Suspense, useState } from 'react'
+import {
+  CC_RULE_MATCH_MAX,
+  type CcAttachmentInfo,
+  type CcDecision,
+  type CcMessage,
+  type CcPermissionRequest,
+  type CcRule,
+  type CcRuleAction
+} from '../../shared/ipc'
 import { fmtSize } from './drafts'
 import { goToRoom } from './nav'
 
-// Links must never navigate the app window; remote images are not loaded.
-const mdComponents: Components = {
-  a: ({ href, children }) => (
-    <a
-      href={href}
-      title={href ? `${href}\n(앱 안에서는 열리지 않아요 · 우클릭으로 복사)` : undefined}
-      onClick={(e) => e.preventDefault()}
-    >
-      {children}
-    </a>
-  ),
-  img: ({ alt, src }) => <span className="cc-img">[이미지{alt ? `: ${alt}` : ''}{typeof src === 'string' ? ` ${src}` : ''}]</span>
+interface TextProps {
+  text: string
+  /** true = live bubble, false = finished message. Absent: detected from the text still changing. */
+  streaming?: boolean
 }
 
-export const MarkdownText = memo(function MarkdownText({ text }: { text: string }): React.JSX.Element {
+/** Shown for a moment until the rich renderer is loaded (and if it ever fails to load): the text as it is. */
+function PlainText({ text }: TextProps): React.JSX.Element {
+  return <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>
+}
+
+// The rich renderer (Streamdown) is a separate chunk, fetched once as soon as the app starts.
+const richLoad = import('./rich/RichMarkdown').then(
+  (m) => ({ default: m.RichMarkdown as React.ComponentType<TextProps> }),
+  () => ({ default: PlainText as React.ComponentType<TextProps> })
+)
+const RichMarkdown = lazy(() => richLoad)
+
+/**
+ * Assistant text. Rendering lives in rich/RichMarkdown.tsx (diagrams, charts, math, tables, highlighted code;
+ * links never navigate, images are never loaded).
+ */
+export const MarkdownText = memo(function MarkdownText({ text, streaming }: TextProps): React.JSX.Element {
   return (
-    <div className="cc-md">
-      <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-        {text}
-      </Markdown>
-    </div>
+    <Suspense fallback={<PlainText text={text} />}>
+      <RichMarkdown text={text} streaming={streaming} />
+    </Suspense>
   )
 })
 
@@ -62,6 +74,39 @@ function SentAttachments({ list }: { list: CcAttachmentInfo[] }): React.JSX.Elem
   )
 }
 
+/** System line of a revert that can still be undone once: [되돌리기 취소] (main confirms and restores). */
+function RevertLine({ m }: { m: CcMessage }): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const undo = async (): Promise<void> => {
+    if (!m.undoId) return
+    setBusy(true)
+    setError('')
+    try {
+      const r = await window.hub.invoke('cc:revertUndo', { roomId: m.roomId, undoId: m.undoId })
+      if (!r.cancelled && r.error) setError(r.error)
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="cc-msg cc-system cc-revert-msg">
+      {m.text}{' '}
+      <button
+        className="cx-btn"
+        disabled={busy}
+        title="방금 되돌린 파일을 되돌리기 전 상태로 다시 돌려놓아요 (한 번만, 다음 실행을 시작하기 전까지)"
+        onClick={() => void undo()}
+      >
+        되돌리기 취소
+      </button>
+      {error && <div className="cc-revert-err">{error}</div>}
+    </div>
+  )
+}
+
 export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): React.JSX.Element {
   switch (m.role) {
     case 'user':
@@ -91,7 +136,7 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
     case 'assistant':
       return (
         <div className="cc-msg cc-assistant" data-mid={m.id}>
-          <MarkdownText text={m.text} />
+          <MarkdownText text={m.text} streaming={false} />
         </div>
       )
     case 'tool':
@@ -110,6 +155,7 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
           </div>
         )
       }
+      if (m.undoId) return <RevertLine m={m} />
       return <div className="cc-msg cc-system">{m.text}</div>
   }
 })
@@ -119,15 +165,44 @@ interface CardProps {
   onAnswer: (decision: CcDecision) => void
   /** show "sending a message refuses this card with it" (Claude, 바로 끼워 넣기) */
   replyHint?: boolean
+  /** "규칙으로 저장…": save a rule for this room (the caller then answers the card when the rule allows / denies).
+   *  Absent = the option is not offered (AI 회의 participant rooms). Rejects with the reason when it cannot be saved. */
+  onSaveRule?: (rule: Omit<CcRule, 'id'>) => Promise<void>
 }
 
-export function PermissionCard({ req, onAnswer, replyHint }: CardProps): React.JSX.Element {
+const RULE_ACTIONS: { value: CcRuleAction; label: string }[] = [
+  { value: 'allow', label: '앞으로 허용' },
+  { value: 'ask', label: '앞으로 항상 묻기' },
+  { value: 'deny', label: '앞으로 거절' }
+]
+
+export function PermissionCard({ req, onAnswer, replyHint, onSaveRule }: CardProps): React.JSX.Element {
+  const [ruleOpen, setRuleOpen] = useState(false)
+  const [match, setMatch] = useState(req.suggest?.match ?? '')
+  const [action, setAction] = useState<CcRuleAction>('allow')
+  const [ruleError, setRuleError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const saveRule = async (): Promise<void> => {
+    if (!onSaveRule) return
+    setSaving(true)
+    setRuleError('')
+    try {
+      const m = match.trim()
+      await onSaveRule({ tool: req.suggest?.tool ?? req.toolName, action, ...(m ? { match: m } : {}) })
+      setRuleOpen(false)
+    } catch (e) {
+      setRuleError(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
     <div className="cc-perm-card" role="group" aria-label="도구 사용 허락 요청">
       <div className="cc-perm-title">
         🔐 Claude 가 <b>{req.toolName}</b> 도구를 쓰려고 해요
       </div>
       {req.summary && <div className="cc-perm-sum">{req.summary}</div>}
+      {req.rule && <div className="cc-perm-rule">규칙: {req.rule}</div>}
       {req.reason && <div className="cc-perm-reason">{req.reason}</div>}
       {req.detail && req.detail !== req.summary && <pre className="cc-perm-detail">{req.detail}</pre>}
       <div className="cc-perm-actions">
@@ -137,10 +212,55 @@ export function PermissionCard({ req, onAnswer, replyHint }: CardProps): React.J
         <button className="cx-btn danger" onClick={() => onAnswer('deny')}>
           거절
         </button>
-        <button className="cx-btn" onClick={() => onAnswer('allowAlways')} title="이 방에서는 이 도구를 다시 묻지 않아요">
-          이 방에서 '{req.toolName}' 계속 허용
-        </button>
+        {!req.rule && (
+          <button className="cx-btn" onClick={() => onAnswer('allowAlways')} title="이 방에서는 이 도구를 다시 묻지 않아요">
+            이 방에서 '{req.toolName}' 계속 허용
+          </button>
+        )}
+        {onSaveRule && (
+          <button
+            className={`cx-btn${ruleOpen ? ' on' : ''}`}
+            title="도구 전체가 아니라 이런 모양의 요청만 허용 · 묻기 · 거절하도록 이 방의 규칙으로 저장해요"
+            onClick={() => setRuleOpen((v) => !v)}
+          >
+            규칙으로 저장…
+          </button>
+        )}
       </div>
+      {ruleOpen && onSaveRule && (
+        <div className="cc-perm-ruleform">
+          <b>{req.suggest?.tool ?? req.toolName}</b>
+          <input
+            className="cx-input"
+            value={match}
+            maxLength={CC_RULE_MATCH_MAX}
+            placeholder="패턴 (비워 두면 이 도구 전체) · * 는 아무 글자나"
+            aria-label="규칙 패턴"
+            onChange={(e) => setMatch(e.target.value)}
+          />
+          <select
+            className="cx-select"
+            value={action}
+            aria-label="규칙 동작"
+            onChange={(e) => setAction(e.target.value as CcRuleAction)}
+          >
+            {RULE_ACTIONS.map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+          <button className="cx-btn primary" disabled={saving} onClick={() => void saveRule()}>
+            {action === 'allow' ? '저장하고 허용' : action === 'deny' ? '저장하고 거절' : '저장'}
+          </button>
+          {ruleError && <div className="cc-revert-err">{ruleError}</div>}
+          <small>
+            {action === 'ask'
+              ? "'항상 묻기' 규칙은 \"계속 허용\"보다 먼저예요. 이 요청은 위 버튼으로 따로 답해 주세요."
+              : '이 방의 승인 규칙에 저장돼요. 방 설정(⚙)이나 위쪽 권한 표시를 눌러 지울 수 있어요.'}
+          </small>
+        </div>
+      )}
       {replyHint && (
         <div className="cc-perm-hint">💬 아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.</div>
       )}

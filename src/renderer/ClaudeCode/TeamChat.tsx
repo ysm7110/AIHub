@@ -11,7 +11,8 @@ import {
   type CcTeamState
 } from '../../shared/ipc'
 import { RunChanges } from './Changes'
-import { EFFORT_SHORT, ENGINE_SPEAKER, modelShort } from './labels'
+import { EFFORT_SHORT, ENGINE_SPEAKER } from './labels'
+import { modelChip, useModelCatalogs } from './models'
 import { MarkdownText, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { clearJump, EMPTY_CHAT, openRoom, useCc } from './store'
@@ -23,7 +24,7 @@ const NEAR_BOTTOM_PX = 80
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
 
 const memberSub = (m: CcTeamMember): string =>
-  [modelShort(m), m.effort !== 'default' && `추론 ${EFFORT_SHORT[m.effort]}`].filter(Boolean).join(' · ')
+  [modelChip(m), m.effort !== 'default' && `추론 ${EFFORT_SHORT[m.effort]}`].filter(Boolean).join(' · ')
 
 function Avatar({ engine }: { engine: CcEngine }): React.JSX.Element {
   return (
@@ -69,6 +70,7 @@ interface Props {
 export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onEdit }: Props): React.JSX.Element {
   const ts = useTeams()
   const cc = useCc()
+  useModelCatalogs(team.members.map((m) => m.engine)) // exact model names on the participant chips
   const chat = ts.chats[team.id]
   const st = ts.states[team.id] ?? IDLE(team.id, team.maxRounds)
   const running = st.phase === 'running' || st.phase === 'stopping'

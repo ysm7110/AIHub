@@ -7,6 +7,7 @@ import { registerUsageIpc } from '../usage'
 import { registerClaudeCodeIpc } from '../claudeCode'
 import { registerActivityIpc } from '../activity'
 import { registerTerminalIpc } from '../terminal'
+import { registerQuickIpc } from '../quickAsk'
 
 export { trustSender } from './handle'
 
@@ -19,4 +20,5 @@ export function registerIpc(): void {
   registerClaudeCodeIpc()
   registerActivityIpc()
   registerTerminalIpc()
+  registerQuickIpc()
 }

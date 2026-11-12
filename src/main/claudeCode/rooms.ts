@@ -7,9 +7,12 @@ import {
   AGY_PERMISSIONS,
   CC_EFFORTS_OF,
   CC_ENGINES,
+  CC_MODEL_ALIASES,
   CC_MODEL_ID_RE,
+  CC_MODEL_VALUE_RE,
   CC_MODELS,
   CC_PERMISSIONS,
+  CC_RULES_MAX,
   CC_SECTION_NAME_MAX,
   CC_SECTION_SCOPES,
   CC_SECTIONS_MAX,
@@ -24,6 +27,7 @@ import {
   type CcRoom,
   type CcRoomInput,
   type CcRoomLink,
+  type CcRule,
   type CcRunLog,
   type CcSearchHit,
   type CcSection,
@@ -33,17 +37,22 @@ import {
   type CcUsageTotals
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
+import { supportedEffort } from './models'
+import { cleanRules, rulesFromTools, toolsFromRules } from './rules'
 
 interface RoomRow {
   id: string
   engine: string
   effort: string
   model_slug?: string
+  last_model?: string
   name: string
   cwd: string
   model: string
   permission: string
   allowed_tools: string
+  /** 0014: JSON CcRule[]; NULL = not converted yet (allowed_tools are the allow rules) */
+  rules?: string | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -105,8 +114,8 @@ export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
   const perms = permsOf(engine)
   const permission = perms.includes(o.permission as CcPermission) ? (o.permission as CcPermission) : null
   if (!permission) throw new Error('알 수 없는 권한 단계')
-  const { effort, modelSlug } = checkModelEffort(o, engine, model)
-  return { name, cwd, model, permission, engine, effort, modelSlug }
+  const m = checkModelEffort(o, engine, model)
+  return { name, cwd, model: m.model, permission, engine, effort: m.effort, modelSlug: m.modelSlug }
 }
 
 export function checkModel(v: unknown, engine: CcEngine): CcModel {
@@ -115,12 +124,17 @@ export function checkModel(v: unknown, engine: CcEngine): CcModel {
   return model
 }
 
-/** effort / typed model id of a room input (shared by cc:updateRoom, cc:setRoomModel and the compare send). */
+/**
+ * effort / exact model of a room input (shared by cc:createRoom, cc:updateRoom, cc:setRoomModel, the compare send and
+ * AI 회의 members). The model value is only ever a string matching the safe pattern (catalog values all match it;
+ * 직접 입력 must too), so nothing else can reach a CLI. An effort the chosen model does not list falls back to
+ * 'default' (the renderer explains it); `model` may come back changed ('custom' + an alias -> that alias).
+ */
 export function checkModelEffort(
   o: Record<string, unknown>,
   engine: CcEngine,
   model: CcModel
-): { effort: CcEffort; modelSlug: string } {
+): { effort: CcEffort; modelSlug: string; model: CcModel } {
   let effort: CcEffort = 'default'
   if (o.effort !== undefined && o.effort !== null) {
     if (!CC_EFFORTS_OF[engine].includes(o.effort as CcEffort)) throw new Error('이 엔진에서 쓸 수 없는 추론 강도예요.')
@@ -131,12 +145,23 @@ export function checkModelEffort(
   if ((engine !== 'claude' || model === 'custom') && o.modelSlug !== undefined && o.modelSlug !== null) {
     if (typeof o.modelSlug !== 'string') throw new Error('알 수 없는 모델')
     modelSlug = o.modelSlug.trim()
-    // passed as `--model <id>`: a value starting with '-' or with spaces is never accepted
-    if (modelSlug && !CC_MODEL_ID_RE.test(modelSlug))
-      throw new Error('모델 이름은 영문·숫자·.-_:/@+ 만 쓸 수 있어요. (비워 두면 기본 모델)')
+    // passed as a CLI value: a value starting with '-' or with spaces is never accepted
+    if (modelSlug && !(engine === 'antigravity' ? CC_MODEL_ID_RE : CC_MODEL_VALUE_RE).test(modelSlug))
+      throw new Error(
+        engine === 'antigravity'
+          ? '모델 이름은 영문·숫자·.-_:/@+ 만 쓸 수 있어요. (비워 두면 기본 모델)'
+          : '모델 ID는 영문·숫자·.-_:[] 만 쓸 수 있어요. (목록에서 고르거나 비워 두면 기본 모델)'
+      )
   }
   if (engine === 'claude' && model === 'custom' && !modelSlug) throw new Error('직접 입력할 모델 ID를 적어 주세요.')
-  return { effort, modelSlug }
+  // 'custom' + one of the old aliases = that alias (one way to store each choice)
+  if (engine === 'claude' && model === 'custom' && CC_MODEL_ALIASES.includes(modelSlug as CcModel)) {
+    model = modelSlug as CcModel
+    modelSlug = ''
+  }
+  if (engine !== 'claude' && modelSlug === 'default') modelSlug = ''
+  effort = supportedEffort({ engine, model, modelSlug }, effort).effort
+  return { effort, modelSlug, model }
 }
 
 /** Permission levels a room of this engine may use. */
@@ -152,6 +177,16 @@ const parseTools = (s: string): string[] => {
   }
 }
 
+/** A room's 승인 규칙: the rules column, or (rooms from before it existed) its "계속 허용" tools as allow rules. */
+const parseRules = (r: RoomRow): CcRule[] => {
+  if (typeof r.rules !== 'string') return rulesFromTools(parseTools(r.allowed_tools))
+  try {
+    return cleanRules(JSON.parse(r.rules), false)
+  } catch {
+    return rulesFromTools(parseTools(r.allowed_tools))
+  }
+}
+
 const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   const engine: CcEngine = CC_ENGINES.includes(r.engine as CcEngine) ? (r.engine as CcEngine) : 'claude'
   const claude = engine === 'claude'
@@ -159,6 +194,8 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   const raw = typeof r.model_slug === 'string' ? r.model_slug : ''
   const slug = CC_MODEL_ID_RE.test(raw) ? raw : ''
   let model: CcModel = claude && CC_MODELS.includes(r.model as CcModel) ? (r.model as CcModel) : 'default'
+  // approval cards exist only in Claude rooms
+  const rules = claude ? parseRules(r) : []
   if (model === 'custom' && !slug) model = 'default'
   return {
   id: r.id,
@@ -170,7 +207,9 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   effort: CC_EFFORTS_OF[engine].includes(r.effort as CcEffort) ? (r.effort as CcEffort) : 'default',
   // Claude keeps a typed id only while 'custom' is chosen
   modelSlug: claude && model !== 'custom' ? '' : slug,
-  allowedTools: parseTools(r.allowed_tools),
+  lastModel: typeof r.last_model === 'string' && CC_MODEL_ID_RE.test(r.last_model) ? r.last_model : '',
+  allowedTools: toolsFromRules(rules),
+  rules,
   sessionId: r.session_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -243,6 +282,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
   getDb()
     .prepare(
       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
+       last_model = CASE WHEN ? THEN '' ELSE last_model END,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END,
        section_id = CASE WHEN ? THEN ? ELSE section_id END WHERE id = ?`
     )
@@ -254,6 +294,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.effort ?? 'default',
       input.modelSlug ?? '',
       Date.now(),
+      prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
       cwdChanged ? 1 : 0,
       input.sectionId !== undefined ? 1 : 0,
       input.sectionId ?? null,
@@ -264,10 +305,21 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
 
 /** Model / effort only (header chip, compare send). Keeps the session and the list order. */
 export function setRoomModel(id: string, model: CcModel, modelSlug: string, effort: CcEffort): CcRoom {
+  const prev = getRoom(id)
+  // another model: what the last run used no longer says anything about the next one
+  const keep = !!prev && prev.model === model && prev.modelSlug === modelSlug
   getDb()
-    .prepare('UPDATE cc_rooms SET model = ?, model_slug = ?, effort = ? WHERE id = ?')
-    .run(model, modelSlug, effort, id)
+    .prepare("UPDATE cc_rooms SET model = ?, model_slug = ?, effort = ?, last_model = CASE WHEN ? THEN last_model ELSE '' END WHERE id = ?")
+    .run(model, modelSlug, effort, keep ? 1 : 0, id)
   return getRoom(id)!
+}
+
+/** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */
+export function setLastModel(id: string, modelId: string): void {
+  const v = modelId.trim().slice(0, 80)
+  getDb()
+    .prepare('UPDATE cc_rooms SET last_model = ? WHERE id = ?')
+    .run(CC_MODEL_ID_RE.test(v) ? v : '', id)
 }
 
 // ---------- sections (0010_cc_sections.sql) ----------
@@ -403,12 +455,20 @@ export function touchRoom(id: string): void {
   getDb().prepare('UPDATE cc_rooms SET updated_at = ? WHERE id = ?').run(Date.now(), id)
 }
 
+/** "이 방에서 계속 허용": a whole-tool allow rule. */
 export function addAllowedTool(id: string, tool: string): void {
   if (!TOOL_RE.test(tool)) return
   const room = getRoom(id)
   if (!room || room.allowedTools.includes(tool)) return
-  const next = [...room.allowedTools, tool].slice(0, 100)
-  getDb().prepare('UPDATE cc_rooms SET allowed_tools = ? WHERE id = ?').run(JSON.stringify(next), id)
+  setRules(id, [...room.rules, { id: randomUUID(), tool, action: 'allow' as const }].slice(-CC_RULES_MAX))
+}
+
+/** Replace a room's 승인 규칙 (already validated: ./rules.ts cleanRules). allowed_tools keeps the whole-tool allow
+ *  rules, as before the rules column existed. */
+export function setRules(id: string, rules: CcRule[]): void {
+  getDb()
+    .prepare('UPDATE cc_rooms SET rules = ?, allowed_tools = ? WHERE id = ?')
+    .run(JSON.stringify(rules), JSON.stringify(toolsFromRules(rules).slice(0, 100)), id)
 }
 
 // ---------- messages ----------
@@ -436,6 +496,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     scheduled?: unknown
     link?: unknown
     midRun?: unknown
+    undoId?: unknown
   } = {}
   try {
     c = JSON.parse(r.content)
@@ -453,6 +514,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     ...(r.role === 'user' && c.scheduled === true ? { scheduled: true } : {}),
     ...(r.role === 'user' && (c.midRun === 'steer' || c.midRun === 'deny') ? { midRun: c.midRun } : {}),
     ...(r.role === 'system' ? linkOf(c.link) : {}),
+    ...(r.role === 'system' && typeof c.undoId === 'string' && ID_RE.test(c.undoId) ? { undoId: c.undoId } : {}),
     createdAt: r.created_at
   }
 }
@@ -476,6 +538,8 @@ export interface MessageExtra {
   link?: CcRoomLink
   /** user message sent while a run was in progress */
   midRun?: 'steer' | 'deny'
+  /** system line of a revert that can still be undone (cc:revertUndo) */
+  undoId?: string
 }
 
 export function listMessages(roomId: string): CcMessage[] {
@@ -498,7 +562,8 @@ export function addMessage(
   const ex: MessageExtra = {
     ...(extra.scheduled && role === 'user' ? { scheduled: true } : {}),
     ...(extra.link && role === 'system' ? { link: extra.link } : {}),
-    ...(extra.midRun && role === 'user' ? { midRun: extra.midRun } : {})
+    ...(extra.midRun && role === 'user' ? { midRun: extra.midRun } : {}),
+    ...(extra.undoId && role === 'system' ? { undoId: extra.undoId } : {})
   }
   const content = JSON.stringify({ text, ...(tool ? { tool } : {}), ...(att ? { attachments: att } : {}), ...ex })
   const info = getDb()
@@ -513,6 +578,21 @@ export function addMessage(
     attachments: att,
     ...ex,
     createdAt: now
+  }
+}
+
+/** The revert this system line reports can no longer be undone: drop its undoId. Returns the updated message. */
+export function clearUndo(messageId: number): CcMessage | null {
+  const r = getDb().prepare('SELECT * FROM cc_messages WHERE id = ?').get(messageId) as MessageRow | undefined
+  if (!r) return null
+  try {
+    const c = JSON.parse(r.content) as Record<string, unknown>
+    if (c.undoId === undefined) return null
+    delete c.undoId
+    getDb().prepare('UPDATE cc_messages SET content = ? WHERE id = ?').run(JSON.stringify(c), messageId)
+    return toMessage({ ...r, content: JSON.stringify(c) })
+  } catch {
+    return null
   }
 }
 

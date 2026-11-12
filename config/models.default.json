@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "_help": [
+    "앱이 Claude Code / Codex 에서 모델 목록을 못 읽었고 저장된 목록도 없을 때만 쓰는 '기본 목록'이에요.",
+    "평소에는 설치된 CLI가 알려 주는 실제 목록(버전 포함)을 쓰므로 여기를 고칠 일은 거의 없어요.",
+    "value: CLI에 넘기는 값(별칭 또는 전체 모델 ID), id: 전체 모델 ID(모르면 빈칸), name: 화면에 보일 이름,",
+    "efforts: 고를 수 있는 추론 강도(low, medium, high, xhigh, max, ultra, minimal 중), isDefault: 기본 모델 여부."
+  ],
+  "claude": [
+    { "value": "default", "id": "", "name": "", "description": "", "isDefault": true, "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "value": "opus", "id": "", "name": "Opus", "description": "Best for everyday, complex tasks", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "value": "claude-fable-5-2", "id": "claude-fable-5-2", "name": "Fable 5.2", "description": "Most capable for your hardest and longest-running tasks", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "value": "sonnet", "id": "", "name": "Sonnet", "description": "Efficient for routine tasks", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "value": "haiku", "id": "", "name": "Haiku", "description": "Fastest for quick answers", "efforts": ["low", "medium", "high", "xhigh", "max"] }
+  ],
+  "codex": []
+}

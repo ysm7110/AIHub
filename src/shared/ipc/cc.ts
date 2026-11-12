@@ -34,6 +34,51 @@ export type CcModel = 'default' | 'opus' | 'sonnet' | 'haiku' | 'custom'
 export const CC_MODELS: CcModel[] = ['default', 'opus', 'sonnet', 'haiku', 'custom']
 /** Typed-in model id (Claude 'custom', Codex, Antigravity). Passed as a CLI value: never starts with '-', no spaces. */
 export const CC_MODEL_ID_RE = AGY_MODEL_RE
+/** Model value accepted from the UI for Claude / Codex rooms (catalog value or 직접 입력). Stricter than
+ *  CC_MODEL_ID_RE; catalog entries that do not match are dropped in main, so nothing else reaches the CLI. */
+export const CC_MODEL_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,80}$/
+/** Claude aliases stored in CcRoom.model itself (every other choice = model 'custom' + modelSlug) */
+export const CC_MODEL_ALIASES: CcModel[] = ['default', 'opus', 'sonnet', 'haiku']
+
+// ---------- model catalog (cc:modelCatalog) ----------
+
+/** One selectable model of an engine, as its CLI reports it (Claude: Agent SDK supportedModels, Codex: app-server
+ *  model/list). Nothing here is hardcoded in code: fallback list = config/models.default.json. */
+export interface CcModelInfo {
+  /** what is passed to the CLI: an alias ('opus') or a full id. Claude 'default' = no model option at all */
+  value: string
+  /** full model id `value` resolves to right now ('' = unknown, e.g. built-in fallback aliases) */
+  id: string
+  /** display name with the version: "Opus 5.5", "GPT-6-Luna" */
+  name: string
+  /** the CLI's own (English) description */
+  description: string
+  /** Claude: the 'default' row. Codex: the model used when the room has no model set */
+  isDefault: boolean
+  /** reasoning efforts this model accepts (without 'default'); [] = no effort setting */
+  efforts: string[]
+  defaultEffort?: string
+  /** 'opus' | 'sonnet' | 'haiku' | 'fable' | 'gpt' ... (parsed from the id / name) */
+  family?: string
+  /** "5.5", "4.6", "6" */
+  version?: string
+}
+
+/** live = read from the CLI in this app session, cache = last good list saved on disk, builtin = fallback file */
+export type CcModelSource = 'live' | 'cache' | 'builtin'
+
+export interface CcModelCatalog {
+  engine: CcEngine
+  /** Antigravity: always empty (its own `agy models` list stays behind cc:models) */
+  models: CcModelInfo[]
+  /** when the list was read from the CLI (epoch ms); null = never (builtin) */
+  fetchedAt: number | null
+  source: CcModelSource
+  /** why the last live read failed (Korean) */
+  error?: string
+  /** a live read is running in the background; a 'models' event follows */
+  refreshing?: boolean
+}
 
 /** read = 읽기만, ask = 매번 묻기 (default), edit = 파일 수정 자동 허용 */
 export type CcPermission = 'read' | 'ask' | 'edit'
@@ -42,16 +87,17 @@ export const CC_PERMISSIONS: CcPermission[] = ['read', 'ask', 'edit']
 export const CODEX_PERMISSIONS: CcPermission[] = ['read', 'edit']
 
 /** Reasoning effort ('default' = the CLI's own setting). Allowed values differ per engine (CC_EFFORTS_OF). */
-export type CcEffort = 'default' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type CcEffort = 'default' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 /**
  * Values each installed CLI version accepts:
  *  claude      = Agent SDK Options.effort (EffortLevel: low|medium|high|xhigh|max; downgraded silently per model)
- *  codex       = codex-sdk ThreadOptions.modelReasoningEffort (minimal..xhigh offered; model decides what works)
+ *  codex       = codex-sdk ThreadOptions.modelReasoningEffort (minimal..ultra; the model's own list comes from
+ *                the catalog entry, CcModelInfo.efforts)
  *  antigravity = agy --effort (low|medium|high|xhigh|max, model dependent)
  */
 export const CC_EFFORTS_OF: Record<CcEngine, CcEffort[]> = {
   claude: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
-  codex: ['default', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+  codex: ['default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   antigravity: ['default', 'low', 'medium', 'high', 'xhigh', 'max']
 }
 export const CODEX_EFFORTS: CcEffort[] = CC_EFFORTS_OF.codex
@@ -68,10 +114,16 @@ export interface CcRoom {
   permission: CcPermission
   /** reasoning effort (one of CC_EFFORTS_OF[engine]) */
   effort: CcEffort
-  /** typed model id: Claude (only when model = 'custom'), Codex, Antigravity ('' = CLI default model) */
+  /** exact model choice: Claude (only when model = 'custom': a catalog value such as 'claude-fable-5-2' or a typed
+   *  id), Codex, Antigravity ('' = CLI default model) */
   modelSlug: string
+  /** full model id the CLI reported at this room's last run with its current model setting ('' = not run yet /
+   *  unknown). Cleared when the model setting changes. */
+  lastModel: string
   /** Tool names auto-allowed in this room ("이 방에서 계속 허용") */
   allowedTools: string[]
+  /** 승인 규칙 (Claude rooms; others always []). Checked in main for every tool call: deny, then ask, then allow */
+  rules: CcRule[]
   /** Claude Code session / Codex thread / Antigravity conversation id to resume on the next turn */
   sessionId: string | null
   createdAt: number
@@ -173,11 +225,12 @@ export interface CcFileChange {
 
 /**
  * Change tracking result of one run.
- * ok = git snapshot at start and end; nogit = work folder is not a git repository; nogitbin = git not installed;
+ * ok = git snapshot at start and end; nogit = work folder is not a git repository (logs from before the private
+ * snapshot folder existed); toobig = not a git repository and too large to snapshot; nogitbin = git not installed;
  * error = snapshot failed (error has the reason).
  */
 export interface CcRunChanges {
-  state: 'ok' | 'nogit' | 'nogitbin' | 'error'
+  state: 'ok' | 'nogit' | 'nogitbin' | 'error' | 'toobig'
   error?: string
   /** capped at CC_CHANGES_MAX_FILES (total = real count) */
   files: CcFileChange[]
@@ -251,6 +304,9 @@ export interface CcMessage {
   /** role 'user': sent while a run was in progress. steer = pushed into the running CLI (작업 중 전송),
    *  deny = also given as the reason for refusing the open approval card(s) */
   midRun?: 'steer' | 'deny'
+  /** role 'system': this line reports a revert that can still be undone once (cc:revertUndo). Removed when used,
+   *  replaced by a newer revert, or when the next run starts. */
+  undoId?: string
   createdAt: number
 }
 
@@ -373,6 +429,40 @@ export interface CcCommand {
   engines?: CcEngine[]
 }
 
+// ---------- 승인 규칙 (Claude Code rooms) ----------
+
+export type CcRuleAction = 'allow' | 'ask' | 'deny'
+export const CC_RULE_ACTIONS: CcRuleAction[] = ['allow', 'ask', 'deny']
+
+/**
+ * One approval rule of a room. Order of checking: every deny rule, then ask, then allow; no match = the room's
+ * permission level decides as before. 'ask' also wins over "계속 허용" and over the 수정 자동 허용 level.
+ */
+export interface CcRule {
+  id: string
+  /** '*' = every tool, or an exact tool name (Bash, Edit, Write, Read, WebFetch, mcp__server__tool ...) */
+  tool: string
+  /** pattern on the tool's main argument (Bash / PowerShell: the command, file tools: the path, WebFetch: the url).
+   *  Only * (anything) and ? (one character) are special; never a regular expression. Case is ignored.
+   *  CC_RULE_OUTSIDE = a file path outside the room's work folder. Absent = every call of the tool. */
+  match?: string
+  action: CcRuleAction
+}
+
+export const CC_RULES_MAX = 100
+export const CC_RULE_MATCH_MAX = 300
+export const CC_RULE_TOOL_RE = /^(\*|[A-Za-z0-9_.:-]{1,128})$/
+/** special CcRule.match: the file path is outside the room's work folder */
+export const CC_RULE_OUTSIDE = '<outside-cwd>'
+
+/** One-click rule suggestions (config/permission-presets.default.json + permission-presets.user.json) */
+export interface CcRulePreset {
+  id: string
+  label: string
+  description: string
+  rules: Omit<CcRule, 'id'>[]
+}
+
 export interface CcPermissionRequest {
   requestId: string
   toolName: string
@@ -381,6 +471,10 @@ export interface CcPermissionRequest {
   /** optional longer detail (e.g. full command, truncated) */
   detail?: string
   reason?: string
+  /** an 'ask' rule made this card appear, e.g. "git push* 는 항상 묻기" ("계속 허용" would not help, so it is hidden) */
+  rule?: string
+  /** "규칙으로 저장…" starting values: the tool and a pattern for this call's main argument ('' = whole tool) */
+  suggest?: { tool: string; match: string }
 }
 
 export type CcDecision = 'allow' | 'deny' | 'allowAlways'
@@ -458,8 +552,122 @@ export type CcEvent =
   | { roomId: string; type: 'sections'; engine: CcSectionScope; sections: CcSection[] }
   /** schedule list changed (roomId = ''; every schedule) */
   | { roomId: string; type: 'schedules'; schedules: CcSchedule[] }
+  /** an engine's model catalog was re-read (roomId = '') */
+  | { roomId: string; type: 'models'; catalog: CcModelCatalog }
   /** the room's waiting messages changed (whole list) */
   | { roomId: string; type: 'queue'; items: CcQueuedMessage[]; hold: CcQueueHold | null }
+
+// ---------- MCP 연결 (cc:mcp*) ----------
+// The app keeps no MCP configuration of its own: every action runs the official `claude mcp ...` /
+// `codex mcp ...` command, so servers live in each CLI's own files and are shared with the terminal.
+
+/** CLIs that have MCP commands (Antigravity: none, and it is never run for this) */
+export type CcMcpEngine = 'claude' | 'codex'
+export type CcMcpTransport = 'stdio' | 'http' | 'sse' | 'ws' | 'unknown'
+export type CcMcpStatus = 'connected' | 'needs-login' | 'failed' | 'pending' | 'disabled' | 'unknown'
+/** Claude Code only: user = every project (~/.claude.json), project = <folder>/.mcp.json (shared with the team),
+ *  local = this PC + this folder only (~/.claude.json). Codex has one list (~/.codex/config.toml). */
+export type CcMcpScope = 'user' | 'project' | 'local'
+
+export interface CcMcpServer {
+  name: string
+  engine: CcMcpEngine
+  transport: CcMcpTransport
+  /** command line or URL, secrets masked */
+  target: string
+  /** Claude: where it is saved, when known (read from the config file names only) */
+  scope?: CcMcpScope
+  status: CcMcpStatus
+  /** Korean status line */
+  statusText: string
+  /** claude.ai connector / plugin server: listed, but cannot be removed here */
+  builtin?: boolean
+  /** 로그인 / 로그아웃 make sense (HTTP / SSE server or claude.ai connector) */
+  canLogin?: boolean
+  /** Codex: an OAuth login is stored */
+  loggedIn?: boolean
+}
+
+export interface CcMcpList {
+  engine: CcMcpEngine
+  servers: CcMcpServer[]
+  /** when the CLI was asked (epoch ms; answers are reused for 30 s unless refresh) */
+  fetchedAt: number
+  /** folder the CLI ran in (Claude: the room's work folder, so its project / local servers show) */
+  cwd: string
+  /** the room's work folder when one was given and exists: where scope project / local would save */
+  projectCwd: string | null
+  /** Korean reason when the list could not be read */
+  error?: string
+}
+
+/** What "연결 추가" sends. Secret values (env / header values) are only handed to the CLI as arguments: the app
+ *  never stores, logs or returns them. */
+export interface CcMcpAddSpec {
+  engine: CcMcpEngine
+  /** room whose work folder is used for scope project / local */
+  roomId?: string
+  name: string
+  /** 'http' | 'stdio' | 'sse' (Codex: http | stdio). Ignored when json is given */
+  transport?: CcMcpTransport
+  url?: string
+  /** stdio: program name / path, and its arguments one by one (never a shell string) */
+  command?: string
+  args?: string[]
+  /** "KEY=VALUE" (stdio) */
+  env?: string[]
+  /** "Name: value" (Claude http / sse) */
+  headers?: string[]
+  /** Claude only (default user) */
+  scope?: CcMcpScope
+  /** Codex http: name of an environment variable holding a bearer token */
+  bearerEnv?: string
+  /** Claude only: one server object as JSON (`claude mcp add-json`) instead of the fields above */
+  json?: string
+}
+
+export interface CcMcpPreview {
+  /** exact command that cc:mcpAdd would run, secrets masked */
+  command: string
+  /** folder it runs in */
+  cwd: string
+  /** the server starts a program on this PC (show the warning) */
+  stdio: boolean
+  /** where the CLI saves it (Korean) */
+  savedTo: string
+}
+
+export interface CcMcpResult {
+  ok: boolean
+  /** CLI output, secrets masked */
+  output: string
+  error?: string
+  cancelled?: boolean
+  timedOut?: boolean
+}
+
+export type CcMcpOp = 'add' | 'remove' | 'login' | 'logout'
+
+/** one output line of a running add / remove / login / logout (login may print a sign-in address) */
+export interface CcMcpEvent {
+  engine: CcMcpEngine
+  op: CcMcpOp
+  name: string
+  text: string
+}
+
+/** "자주 쓰는 연결": only fills in the add form (config/mcp-presets.default.json + mcp-presets.user.json) */
+export interface CcMcpPreset {
+  id: string
+  name: string
+  label: string
+  description: string
+  transport: 'http' | 'stdio' | 'sse'
+  /** URL, or the command line split into [command, ...args] */
+  target: string
+  args: string[]
+  docs: string
+}
 
 export const CcChannels = {
   status: 'cc:status',
@@ -479,9 +687,13 @@ export const CcChannels = {
   discardAttachments: 'cc:discardAttachments',
   commands: 'cc:commands',
   models: 'cc:models',
+  modelCatalog: 'cc:modelCatalog',
   usageSummary: 'cc:usageSummary',
   runDiff: 'cc:runDiff',
   revert: 'cc:revert',
+  revertUndo: 'cc:revertUndo',
+  setRules: 'cc:setRules',
+  rulePresets: 'cc:rulePresets',
   search: 'cc:search',
   exportRoom: 'cc:exportRoom',
   listSections: 'cc:listSections',
@@ -502,7 +714,16 @@ export const CcChannels = {
   queueRemove: 'cc:queueRemove',
   queueSendNow: 'cc:queueSendNow',
   agyEnabled: 'cc:agyEnabled',
-  setAgyEnabled: 'cc:setAgyEnabled'
+  setAgyEnabled: 'cc:setAgyEnabled',
+  mcpList: 'cc:mcpList',
+  mcpGet: 'cc:mcpGet',
+  mcpPreview: 'cc:mcpPreview',
+  mcpAdd: 'cc:mcpAdd',
+  mcpRemove: 'cc:mcpRemove',
+  mcpLogin: 'cc:mcpLogin',
+  mcpLogout: 'cc:mcpLogout',
+  mcpCancel: 'cc:mcpCancel',
+  mcpPresets: 'cc:mcpPresets'
 } as const
 
 /** Summed token usage of finished runs (role 'log' messages). costUsd: Claude only (estimate), others 0. */
@@ -577,6 +798,10 @@ export interface CcInvoke {
   'cc:setAgyEnabled': { req: { enabled: boolean }; res: { enabled: boolean } }
   /** Antigravity: model slugs from `agy models` (suggestions only; empty + error when unavailable) */
   'cc:models': { req: { engine: CcEngine }; res: { models: string[]; error?: string } }
+  /** Model list with versions for the picker. Answers at once from memory / the saved list / the built-in file
+   *  (starting a background read when older than 6 hours); refresh = read from the CLI now (up to 30 s; no prompt
+   *  is sent, nothing is spent). Antigravity: empty list, agy is never run. */
+  'cc:modelCatalog': { req: { engine: CcEngine; refresh?: boolean }; res: CcModelCatalog }
   /** token usage of one engine's rooms, summed in main (SQL). since = epoch ms (renderer's local midnight / Monday /
    *  1st of month); absent = all time */
   'cc:usageSummary': { req: { engine: CcEngine; since?: number }; res: CcUsageSummary }
@@ -588,9 +813,21 @@ export interface CcInvoke {
   /** Restore files to the run's start snapshot (paths absent = every file of the run). main shows the confirm
    *  dialog itself (cancel is the default when a file was edited again after the run). */
   'cc:revert': {
-    req: { roomId: string; runId: string; paths?: string[] }
+    /** through = "여기까지 되돌리기": also every file changed by the later runs of the room (each file goes back to
+     *  how it was before the first of these runs that changed it; paths is ignored) */
+    req: { roomId: string; runId: string; paths?: string[]; through?: boolean }
     res: { ok: boolean; cancelled?: boolean; reverted: string[]; skipped: string[]; error?: string }
   }
+  /** "되돌리기 취소": put the files of the room's last revert back as they were right before it (one level; main
+   *  confirms). undoId = CcMessage.undoId of the revert's system line. */
+  'cc:revertUndo': {
+    req: { roomId: string; undoId: string }
+    res: { ok: boolean; cancelled?: boolean; restored: number; error?: string }
+  }
+  /** Replace a Claude room's 승인 규칙 (validated in main: count, tool name, pattern length, action). Applies from
+   *  the next tool call, also in a running run. */
+  'cc:setRules': { req: { roomId: string; rules: CcRule[] }; res: CcRoom }
+  'cc:rulePresets': { req: void; res: CcRulePreset[] }
   /** user/assistant messages of one engine's rooms (max 50, newest first) */
   'cc:search': { req: { engine: CcSectionScope; query: string }; res: CcSearchHit[] }
   /** Markdown export through a main save dialog. path = saved file; cancelled = dialog closed */
@@ -636,6 +873,24 @@ export interface CcInvoke {
   'cc:scheduleRuns': { req: { scheduleId?: string } | void; res: CcScheduleRun[] }
   /** daily cap of all scheduled runs (settings claudeCode.scheduleDailyMax). dailyMax absent = read only */
   'cc:scheduleLimit': { req: { dailyMax?: number } | void; res: { dailyMax: number; usedToday: number } }
+  /** MCP servers of one CLI (`claude mcp list` / `codex mcp list --json`; up to 40 s because Claude checks each
+   *  server). roomId = run in that room's work folder so its project / local servers are listed. Never rejects
+   *  for a CLI failure: error is set instead. */
+  'cc:mcpList': { req: { engine: CcMcpEngine; roomId?: string; refresh?: boolean }; res: CcMcpList }
+  /** `mcp get` text (Codex: JSON), secrets masked */
+  'cc:mcpGet': { req: { engine: CcMcpEngine; name: string; roomId?: string }; res: CcMcpResult }
+  /** validate an add request and return the exact command for the confirmation step (nothing is run) */
+  'cc:mcpPreview': { req: CcMcpAddSpec; res: CcMcpPreview }
+  /** run `mcp add` / `mcp add-json` (only after the user confirmed the preview). Output lines: cc:mcpEvent */
+  'cc:mcpAdd': { req: CcMcpAddSpec; res: CcMcpResult }
+  /** scope: Claude only, from the list row (absent = whichever scope has it) */
+  'cc:mcpRemove': { req: { engine: CcMcpEngine; name: string; scope?: CcMcpScope; roomId?: string }; res: CcMcpResult }
+  /** OAuth sign-in (may open the browser; up to 120 s; cc:mcpCancel stops it). Output lines: cc:mcpEvent */
+  'cc:mcpLogin': { req: { engine: CcMcpEngine; name: string; roomId?: string }; res: CcMcpResult }
+  'cc:mcpLogout': { req: { engine: CcMcpEngine; name: string; roomId?: string }; res: CcMcpResult }
+  /** stop this engine's running add / remove / login / logout */
+  'cc:mcpCancel': { req: { engine: CcMcpEngine }; res: void }
+  'cc:mcpPresets': { req: void; res: CcMcpPreset[] }
   'cc:stop': { req: { roomId: string }; res: void }
   'cc:answerPermission': {
     req: { roomId: string; requestId: string; decision: CcDecision }
@@ -645,4 +900,5 @@ export interface CcInvoke {
 
 export interface CcEvents {
   'cc:event': CcEvent
+  'cc:mcpEvent': CcMcpEvent
 }

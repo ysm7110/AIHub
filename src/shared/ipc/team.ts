@@ -29,6 +29,8 @@ export interface CcTeamMember {
   model: CcModel
   modelSlug: string
   effort: CcEffort
+  /** full model id the CLI reported at this participant's last turn ('' / absent = unknown) */
+  lastModel?: string
 }
 
 export interface CcTeam {

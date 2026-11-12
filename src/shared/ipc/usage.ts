@@ -6,13 +6,11 @@ export type UsageState = 'ok' | 'unknown' | 'limit'
 export interface UsageStatus {
   serviceId: string
   name: string
-  mode: 'official-page' | 'count' | 'none'
+  mode: 'plan-limits' | 'count' | 'none'
   sessionPct?: number
   weeklyPct?: number
   /** epoch ms of the next reset (session) when it could be parsed */
   resetAt?: number
-  /** raw reset text from the page, fallback when resetAt is unknown */
-  resetText?: string
   todayMessages?: number
   approxTokensToday?: number
   // TODO(api-stage): filled by the optional API tab via setExactUsage() in src/main/usage
@@ -22,9 +20,11 @@ export interface UsageStatus {
   /** warning threshold (settings usage.alertPct) */
   alertPct: number
   updatedAt: number
-  /** last successful official read (epoch ms) */
+  /** last successful plan-limit read (epoch ms) */
   lastOkAt?: number
-  /** short hint for 'unknown', e.g. login needed */
+  /** true when the latest plan-limit read failed and the values are the last good ones */
+  stale?: boolean
+  /** short hint for 'unknown', e.g. Claude Code login needed */
   hint?: string
   /** last inject error message (shown as warning) */
   injectError?: string
@@ -45,6 +45,12 @@ export interface LimitWindow {
   usedPct: number
   /** epoch ms, null when unknown */
   resetsAt: number | null
+  /** 한도 도우미: burn rate from recent readings (pct per hour); absent = not enough data */
+  ratePctPerHour?: number
+  /** epoch ms when 100% is reached at the current rate; null/absent = not before the reset */
+  exhaustAt?: number | null
+  /** 'ok' = the rate rests on >= 2 readings spanning >= 10 min (an estimate, never an official number) */
+  confidence?: 'low' | 'ok'
 }
 
 export interface LimitSource {
@@ -63,14 +69,22 @@ export interface UsageLimits {
   codex?: LimitSource
 }
 
+/** 한도 도우미 preferences (settings usage.advisor / usage.deferOff). */
+export interface LimitAdvisorPrefs {
+  /** banner + forecast lines on (default true) */
+  enabled: boolean
+  /** schedule ids whose "한도가 부족하면 초기화 뒤로 미루기" is OFF (default = ON for every schedule) */
+  deferOff: string[]
+}
+
 export interface UsageInvoke {
+  /** read, or change (enabled / one schedule's deferral) the 한도 도우미 preferences */
+  'usage:advisorPrefs': { req: { enabled?: boolean; schedule?: { id: string; defer: boolean } } | void; res: LimitAdvisorPrefs }
   'usage:limits': { req: void; res: UsageLimits }
   /** Read plan limits now (manual refresh, limited to once per 60 s). */
   'usage:limitsRefresh': { req: void; res: { throttled: boolean; nextInMs: number; limits: UsageLimits } }
   'usage:getStatus': { req: void; res: UsageStatus[] }
   'usage:getHistory': { req: { days: 7 | 30 }; res: { days: number; rows: UsageHistoryRow[] } }
-  /** Re-read official pages now (still limited to once per 2 minutes). */
-  'usage:refreshNow': { req: void; res: { throttled: boolean; nextInMs: number; statuses: UsageStatus[] } }
 }
 
 export interface UsageEvents {

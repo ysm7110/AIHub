@@ -8,6 +8,7 @@ import type { CcEngine, CcRoom } from '../../shared/ipc'
 import { ChatView } from './ChatView'
 import { CompareHost } from './Compare'
 import { enginePrefix as prefix, ENGINE_NAME } from './labels'
+import { McpDialog } from './Mcp'
 import { RoomDialog } from './RoomDialog'
 import { RoomList } from './RoomList'
 import { ScheduleDialog } from './Schedules'
@@ -89,6 +90,8 @@ export function ClaudeCodePane({
   /** schedule manager: undefined = closed, null = every room */
   const [schedFor, setSchedFor] = useState<CcRoom | null | undefined>(undefined)
   const [search, setSearch] = useState('')
+  /** MCP 연결 관리 창 (Claude Code / Codex panes only) */
+  const [mcpOpen, setMcpOpen] = useState(false)
   const [period, setPeriod] = useState<UsagePeriod>(() => {
     const v = load(usagePeriodKey(engine)) as UsagePeriod | null
     return v && USAGE_PERIODS.includes(v) ? v : 'today'
@@ -148,9 +151,20 @@ export function ClaudeCodePane({
         <aside className="cc-rooms">
           <div className="cc-rooms-head">
             <span>방</span>
-            <button className="cc-icon" title="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
-              ＋
-            </button>
+            <span className="cc-rooms-head-actions">
+              {engine !== 'antigravity' && (
+                <button
+                  className="cc-icon cc-mcp-open"
+                  title="AI가 쓸 바깥 도구(MCP) 연결을 보고, 추가하고, 지워요"
+                  onClick={() => setMcpOpen(true)}
+                >
+                  🔌 연결(MCP)
+                </button>
+              )}
+              <button className="cc-icon" title="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
+                ＋
+              </button>
+            </span>
           </div>
           <SearchBox
             engine={engine}
@@ -215,6 +229,7 @@ export function ClaudeCodePane({
         />
       )}
       <CompareHost />
+      {mcpOpen && engine !== 'antigravity' && <McpDialog engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
       {dialog && (
         <RoomDialog
           engine={engine}

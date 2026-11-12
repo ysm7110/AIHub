@@ -2,12 +2,15 @@
 import { app, BrowserWindow, globalShortcut, Menu, type MenuItemConstructorOptions } from 'electron'
 import type { GlobalShortcutStatus, ShortcutAction } from '../../shared/ipc'
 import { jumpNext } from '../activity'
-import { DEFAULT_JUMP_SHORTCUT, settings } from '../storage/settings'
+import { startQuickCapture, toggleQuickAsk } from '../quickAsk'
+import { DEFAULT_CAPTURE_SHORTCUT, DEFAULT_JUMP_SHORTCUT, DEFAULT_QUICK_SHORTCUT, settings } from '../storage/settings'
 import { toggleMainWindow } from '../windows/mainWindow'
 
 let mainWin: BrowserWindow | null = null
 let status: GlobalShortcutStatus = { accelerator: '', ok: true }
 let jumpStatus: GlobalShortcutStatus = { accelerator: '', ok: true }
+let quickStatus: GlobalShortcutStatus = { accelerator: '', ok: true }
+let captureStatus: GlobalShortcutStatus = { accelerator: '', ok: true }
 
 const MODS = ['control', 'ctrl', 'alt', 'shift', 'super', 'meta', 'commandorcontrol', 'cmdorctrl', 'command', 'cmd', 'option']
 
@@ -33,13 +36,25 @@ export function normalizeAccelerator(acc: string): string {
 /** jumpNext may be missing in an older settings.json */
 export const jumpAccelerator = (): string => settings().get('shortcuts').jumpNext || DEFAULT_JUMP_SHORTCUT
 
-/** Duplicate accelerators inside the app (global, broadcast, jumpNext, Ctrl+1..9). */
-export function findShortcutConflicts(s: { toggleWindow: string; broadcast: string; jumpNext?: string }): string[] {
+/** [quick] 빠른 질문 창 / 화면 캡처 질문 (missing in an older settings.json) */
+export const quickAccelerator = (): string => settings().get('shortcuts').quickAsk || DEFAULT_QUICK_SHORTCUT
+export const captureAccelerator = (): string => settings().get('shortcuts').quickCapture || DEFAULT_CAPTURE_SHORTCUT
+
+/** Duplicate accelerators inside the app (global, broadcast, jumpNext, quick ask, capture, Ctrl+1..9). */
+export function findShortcutConflicts(s: {
+  toggleWindow: string
+  broadcast: string
+  jumpNext?: string
+  quickAsk?: string
+  quickCapture?: string
+}): string[] {
   const warnings: string[] = []
   const named: [string, string][] = [
     ['창 호출', normalizeAccelerator(s.toggleWindow)],
     ['한 번에 보내기', normalizeAccelerator(s.broadcast)],
-    ['나를 기다리는 곳으로', normalizeAccelerator(s.jumpNext || DEFAULT_JUMP_SHORTCUT)]
+    ['나를 기다리는 곳으로', normalizeAccelerator(s.jumpNext || DEFAULT_JUMP_SHORTCUT)],
+    ['빠른 질문 창', normalizeAccelerator(s.quickAsk || DEFAULT_QUICK_SHORTCUT)],
+    ['화면 캡처 질문', normalizeAccelerator(s.quickCapture || DEFAULT_CAPTURE_SHORTCUT)]
   ]
   for (let a = 0; a < named.length; a++) {
     for (let b = a + 1; b < named.length; b++) {
@@ -62,6 +77,11 @@ export function getJumpShortcutStatus(): GlobalShortcutStatus {
   return jumpStatus
 }
 
+/** [quick] statuses of the two quick ask shortcuts */
+export function getQuickShortcutStatus(): { quickAsk: GlobalShortcutStatus; quickCapture: GlobalShortcutStatus } {
+  return { quickAsk: quickStatus, quickCapture: captureStatus }
+}
+
 function registerOne(accelerator: string, fn: () => void): GlobalShortcutStatus {
   if (!isValidAccelerator(accelerator)) return { accelerator, ok: false, reason: '올바른 단축키 형식이 아니에요.' }
   try {
@@ -81,6 +101,17 @@ function registerGlobal(): void {
     normalizeAccelerator(jump) === normalizeAccelerator(toggle)
       ? { accelerator: jump, ok: false, reason: '창 호출 단축키와 같아요.' }
       : registerOne(jump, jumpNext)
+  // [quick] a key already given to an earlier global shortcut is reported instead of silently overridden
+  const used = [toggle, jump].map(normalizeAccelerator)
+  const reg = (acc: string, fn: () => void): GlobalShortcutStatus => {
+    const n = isValidAccelerator(acc) ? normalizeAccelerator(acc) : ''
+    if (n && used.includes(n)) return { accelerator: acc, ok: false, reason: '다른 앱 내 전체 단축키와 같아요.' }
+    const r = registerOne(acc, fn)
+    if (n) used.push(n)
+    return r
+  }
+  quickStatus = reg(quickAccelerator(), toggleQuickAsk)
+  captureStatus = reg(captureAccelerator(), startQuickCapture)
 }
 
 function send(payload: ShortcutAction): void {

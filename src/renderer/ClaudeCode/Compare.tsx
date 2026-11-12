@@ -12,7 +12,8 @@ import {
   type CcRunLog
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, fmtClock, fmtDuration, modelShort } from './labels'
+import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, fmtClock, fmtDuration } from './labels'
+import { modelChip, modelIdName, useModelCatalogs } from './models'
 import { MarkdownText } from './Messages'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { goToRoom } from './nav'
@@ -244,13 +245,14 @@ function changesText(log?: CcRunLog): string {
   const c = log?.changes
   if (!c) return '—'
   if (c.state === 'ok') return `${c.total}개`
-  return c.state === 'nogit' ? 'git 아님' : c.state === 'nogitbin' ? 'git 없음' : '확인 실패'
+  return c.state === 'nogit' ? 'git 아님' : c.state === 'nogitbin' ? 'git 없음' : c.state === 'toobig' ? '폴더가 너무 큼' : '확인 실패'
 }
 
 export function CompareView(): React.JSX.Element | null {
   const cc = useCc()
   const cmp = cc.compare
   useOverlay(!!cmp && cc.compareOpen)
+  useModelCatalogs(cmp ? cmp.columns.map((c) => c.engine) : [])
   const [tab, setTab] = useState(0)
   const [narrow, setNarrow] = useState(() => window.innerWidth < 900)
   const [, setNow] = useState(0)
@@ -298,7 +300,7 @@ export function CompareView(): React.JSX.Element | null {
           </b>
           {t && (
             <small title="이번 비교 보내기에서 고른 모델 · 추론 강도">
-              {modelShort({ engine: c.engine, model: t.model, modelSlug: t.modelSlug ?? '' })} · 추론 {EFFORT_SHORT[t.effort]}
+              {modelChip({ engine: c.engine, model: t.model, modelSlug: t.modelSlug ?? '' })} · 추론 {EFFORT_SHORT[t.effort]}
             </small>
           )}
           <span className={`cc-cmp-status s-${status}`}>{status}</span>
@@ -308,8 +310,8 @@ export function CompareView(): React.JSX.Element | null {
           <span title="토큰">🔤 {tok}</span>
           <span title="바뀐 파일 수">📄 {changesText(v.log)}</span>
           {v.log && (v.log.model || v.log.effort) && (
-            <span title="실제로 실행한 모델 · 추론 강도 (진행 로그 기준)">
-              {[v.log.model, v.log.effort && `추론 ${v.log.effort}`].filter(Boolean).join(' · ')}
+            <span title={`실제로 실행한 모델 · 추론 강도 (진행 로그 기준)${v.log.model ? `\n${v.log.model}` : ''}`}>
+              {[v.log.model && modelIdName(c.engine, v.log.model), v.log.effort && `추론 ${v.log.effort}`].filter(Boolean).join(' · ')}
             </span>
           )}
         </div>

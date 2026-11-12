@@ -1,5 +1,7 @@
 // [cc] "바뀐 파일 N개 (+a −b)" under a finished run's progress log: folded file list, per-file diff (fetched from
-// main: cc:runDiff) and revert buttons (cc:revert; main shows the confirmation dialog and blocks while running).
+// main: cc:runDiff) and revert buttons (cc:revert; main shows the confirmation dialog and blocks while running):
+// per file, "↩ 이 답변 전으로" (every file of this run) and, on older runs, "↩ 여기까지 되돌리기" (this run and all
+// later runs of the room). What was reverted is reported in the chat by main (system line with 되돌리기 취소).
 import { memo, useState } from 'react'
 import type { CcChangeStatus, CcFileChange, CcRunChanges } from '../../shared/ipc'
 
@@ -96,9 +98,11 @@ interface Props {
   changes: CcRunChanges
   /** a run is in progress in this room: revert is blocked (main checks too) */
   running: boolean
+  /** a later run of this room also changed files: offer "여기까지 되돌리기" */
+  hasLater?: boolean
 }
 
-export const RunChanges = memo(function RunChanges({ roomId, runId, changes, running }: Props): React.JSX.Element | null {
+export const RunChanges = memo(function RunChanges({ roomId, runId, changes, running, hasLater }: Props): React.JSX.Element | null {
   const [openPath, setOpenPath] = useState<string | null>(null)
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({})
   const [busy, setBusy] = useState(false)
@@ -107,7 +111,13 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
   if (changes.state === 'nogit')
     return <div className="cc-chg-info">git 저장소가 아니라 변경 추적을 할 수 없어요</div>
   if (changes.state === 'nogitbin')
-    return <div className="cc-chg-info">git 이 설치되어 있지 않아 변경 추적을 할 수 없어요</div>
+    return (
+      <div className="cc-chg-info">
+        git 이 설치되어 있지 않아 되돌리기 지점을 만들지 못했어요 (git-scm.com 에서 Git 을 설치하면 쓸 수 있어요)
+      </div>
+    )
+  if (changes.state === 'toobig')
+    return <div className="cc-chg-info">폴더가 너무 커서 되돌리기 지점을 만들지 않았어요 (파일 2만 개 또는 500MB 초과)</div>
   if (changes.state === 'error')
     return <div className="cc-chg-info" title={changes.error}>변경 추적을 하지 못했어요{changes.error ? `: ${changes.error}` : ''}</div>
   if (!changes.total) return <div className="cc-chg-info">바뀐 파일 없음</div>
@@ -132,14 +142,15 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
       .catch((e) => setDiffs((d) => ({ ...d, [path]: { loading: false, text: '', error: errMsg(e) } })))
   }
 
-  const revert = async (paths?: string[]): Promise<void> => {
+  const revert = async (paths?: string[], through = false): Promise<void> => {
     setBusy(true)
     setNote('')
     try {
-      const r = await window.hub.invoke('cc:revert', { roomId, runId, paths })
+      const r = await window.hub.invoke('cc:revert', through ? { roomId, runId, through: true } : { roomId, runId, paths })
       if (r.cancelled) return
+      // success is reported in the chat by main (with [되돌리기 취소]); only problems are shown here
       if (r.error) setNote(r.error)
-      else if (r.reverted.length) setNote(`${r.reverted.length}개 파일을 되돌렸어요.${r.skipped.length ? ` (${r.skipped.length}개는 건너뜀)` : ''}`)
+      else if (r.skipped.length) setNote(`${r.skipped.length}개는 건너뛰었어요.`)
     } catch (e) {
       setNote(errMsg(e))
     } finally {
@@ -182,10 +193,24 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
             <button
               className="cx-btn danger cc-chg-btn"
               disabled={disabled}
-              title={running ? '실행 중에는 되돌릴 수 없어요' : '이 실행에서 바뀐 파일을 모두 실행 전 상태로 되돌려요'}
+              title={running ? '실행 중에는 되돌릴 수 없어요' : '이 답변에서 바뀐 파일을 모두 이 답변 전 상태로 되돌려요'}
               onClick={() => void revert()}
             >
-              이 실행 전체 되돌리기
+              ↩ 이 답변 전으로
+            </button>
+          )}
+          {hasLater && (
+            <button
+              className="cx-btn danger cc-chg-btn"
+              disabled={disabled}
+              title={
+                running
+                  ? '실행 중에는 되돌릴 수 없어요'
+                  : '이 답변과 그 뒤의 모든 실행에서 바뀐 파일을 이 답변 전 상태로 되돌려요 (실행이 바꾼 파일만 건드려요)'
+              }
+              onClick={() => void revert(undefined, true)}
+            >
+              ↩ 여기까지 되돌리기
             </button>
           )}
         </div>

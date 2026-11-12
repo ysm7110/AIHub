@@ -2,9 +2,11 @@
 // Rules: never touch the user's index, HEAD, branches or stash. Snapshots use a temporary GIT_INDEX_FILE (seeded
 // with a copy of the real index so only changed files are re-hashed) -> `git add -A` -> `git write-tree`.
 // git is spawned with shell:false and an argument array; paths are passed after `--` with --literal-pathspecs.
+// Every call has a timeout. Work folders that are not git repositories use a private git folder outside the work
+// folder (Repo.gitDir, GIT_DIR + GIT_WORK_TREE): nothing is ever written into the user's folder.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFile, rm } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, normalize, resolve } from 'node:path'
 import type { CcChangeStatus, CcFileChange } from '../../shared/ipc'
@@ -15,6 +17,16 @@ export class GitMissingError extends Error {
     super('git 이 설치되어 있지 않아요.')
   }
 }
+
+/** Where git works: the work tree's top folder and, for folders that are not git repositories, the private git
+ *  folder holding their snapshots. */
+export interface Repo {
+  top: string
+  gitDir?: string
+}
+
+const at = (r: Repo): { cwd: string; env?: Record<string, string> } =>
+  r.gitDir ? { cwd: r.top, env: { GIT_DIR: r.gitDir, GIT_WORK_TREE: r.top } } : { cwd: r.top }
 
 interface GitResult {
   code: number
@@ -125,18 +137,26 @@ export async function repoTop(cwd: string): Promise<string | null> {
  * Tree object of the whole work tree right now (tracked + untracked, .gitignore respected), written without
  * touching the user's index: temporary GIT_INDEX_FILE seeded with a copy of the real index.
  */
-export async function snapshotTree(top: string): Promise<string> {
-  const ip = await git(['rev-parse', '--git-path', 'index'], { cwd: top, timeoutMs: 15_000 })
+export async function snapshotTree(repo: Repo): Promise<string> {
+  const ip = await git(['rev-parse', '--git-path', 'index'], { ...at(repo), timeoutMs: 15_000 })
   if (ip.code !== 0) throw fail('git index 위치를 찾지 못했어요', ip)
-  const realIndex = resolve(top, out(ip))
+  const realIndex = resolve(repo.top, out(ip))
+  if (repo.gitDir) {
+    // private snapshot folder: its own index is ours to use (unchanged files are not hashed again next time)
+    const add = await git(['add', '-A', '--ignore-errors'], { ...at(repo), timeoutMs: 180_000 })
+    const wt = add.code === 0 ? await git(['write-tree'], { ...at(repo), timeoutMs: 60_000 }) : null
+    const sha = wt ? out(wt) : ''
+    if (wt && wt.code === 0 && SHA_RE.test(sha)) return sha
+    // e.g. another room is snapshotting the same folder right now (index.lock): use a temporary index instead
+  }
   const attempt = async (seed: boolean): Promise<string> => {
     const tmp = join(tmpdir(), `aihub-index-${randomUUID()}`)
     try {
       if (seed) await copyFile(realIndex, tmp).catch(() => undefined) // new repo: no index yet
       const env = { GIT_INDEX_FILE: tmp }
-      const add = await git(['add', '-A', '--ignore-errors'], { cwd: top, env, timeoutMs: 180_000 })
+      const add = await git(['add', '-A', '--ignore-errors'], { ...at(repo), env: { ...at(repo).env, ...env }, timeoutMs: 180_000 })
       if (add.code !== 0) throw fail('git add 실패', add)
-      const wt = await git(['write-tree'], { cwd: top, env, timeoutMs: 60_000 })
+      const wt = await git(['write-tree'], { ...at(repo), env: { ...at(repo).env, ...env }, timeoutMs: 60_000 })
       const sha = out(wt)
       if (wt.code !== 0 || !SHA_RE.test(sha)) throw fail('git write-tree 실패', wt)
       return sha
@@ -156,23 +176,23 @@ export async function snapshotTree(top: string): Promise<string> {
 export const refName = (runId: string, which: 'start' | 'end'): string => `refs/aihub/${runId}/${which}`
 
 /** Keep a snapshot tree from being garbage-collected. */
-export async function keepRef(top: string, ref: string, sha: string): Promise<void> {
-  await git(['update-ref', ref, sha], { cwd: top, timeoutMs: 15_000 })
+export async function keepRef(repo: Repo, ref: string, sha: string): Promise<void> {
+  await git(['update-ref', ref, sha], { ...at(repo), timeoutMs: 15_000 })
 }
 
 /** Delete refs in one git call (missing refs are fine). */
-export async function dropRefs(top: string, refs: string[]): Promise<void> {
+export async function dropRefs(repo: Repo, refs: string[]): Promise<void> {
   if (!refs.length) return
-  await git(['update-ref', '--stdin'], { cwd: top, timeoutMs: 30_000, input: refs.map((r) => `delete ${r}
+  await git(['update-ref', '--stdin'], { ...at(repo), timeoutMs: 30_000, input: refs.map((r) => `delete ${r}
 `).join('') })
 }
 
 /** Files that differ between two trees, with line counts (renames split into delete + add). */
-export async function diffFiles(top: string, a: string, b: string): Promise<CcFileChange[]> {
+export async function diffFiles(repo: Repo, a: string, b: string): Promise<CcFileChange[]> {
   const base = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '-z']
   const [ns, num] = await Promise.all([
-    git([...base, '--name-status', a, b], { cwd: top }),
-    git([...base, '--numstat', a, b], { cwd: top })
+    git([...base, '--name-status', a, b], { ...at(repo) }),
+    git([...base, '--numstat', a, b], { ...at(repo) })
   ])
   if (ns.code !== 0) throw fail('git diff 실패', ns)
   const files: CcFileChange[] = []
@@ -204,14 +224,14 @@ export async function diffFiles(top: string, a: string, b: string): Promise<CcFi
 
 /** Unified diff of one path between two trees (capped). */
 export async function diffText(
-  top: string,
+  repo: Repo,
   a: string,
   b: string,
   path: string,
   maxBytes: number
 ): Promise<{ text: string; truncated: boolean }> {
   const r = await git(['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', a, b, '--', path], {
-    cwd: top,
+    ...at(repo),
     maxBytes
   })
   if (r.code !== 0) throw fail('git diff 실패', r)
@@ -219,8 +239,8 @@ export async function diffText(
 }
 
 /** Mode + object id of a path in a tree, or null when the tree has no such path. */
-export async function treeEntry(top: string, tree: string, path: string): Promise<{ mode: string; sha: string } | null> {
-  const r = await git(['ls-tree', '-z', '--full-tree', tree, '--', path], { cwd: top, timeoutMs: 15_000 })
+export async function treeEntry(repo: Repo, tree: string, path: string): Promise<{ mode: string; sha: string } | null> {
+  const r = await git(['ls-tree', '-z', '--full-tree', tree, '--', path], { ...at(repo), timeoutMs: 15_000 })
   if (r.code !== 0) return null
   for (const rec of r.stdout.toString('utf8').split('\0')) {
     const m = /^(\d+) \w+ ([0-9a-f]+)\t(.*)$/s.exec(rec)
@@ -230,27 +250,111 @@ export async function treeEntry(top: string, tree: string, path: string): Promis
 }
 
 /** Blob id the file at `path` (relative to top) would get if added now (attributes / eol filters applied). */
-export async function hashWorkFile(top: string, path: string): Promise<string | null> {
-  const r = await git(['hash-object', `--path=${path}`, '--', join(top, path)], { cwd: top, timeoutMs: 30_000 })
+export async function hashWorkFile(repo: Repo, path: string): Promise<string | null> {
+  const r = await git(['hash-object', `--path=${path}`, '--', join(repo.top, path)], { ...at(repo), timeoutMs: 30_000 })
   const sha = out(r)
   return r.code === 0 && SHA_RE.test(sha) ? sha : null
 }
 
 /** File content of a tree entry as it would be checked out (smudge / eol filters applied). */
-export async function readCheckout(top: string, tree: string, path: string): Promise<Buffer> {
+export async function readCheckout(repo: Repo, tree: string, path: string): Promise<Buffer> {
   const max = 512 * 1024 * 1024
-  const r = await git(['cat-file', '--filters', `${tree}:${path}`], { cwd: top, maxBytes: max, timeoutMs: 120_000 })
+  const r = await git(['cat-file', '--filters', `${tree}:${path}`], { ...at(repo), maxBytes: max, timeoutMs: 120_000 })
   if (r.code !== 0) throw fail('원래 내용을 읽지 못했어요', r)
   if (r.truncated) throw new Error('파일이 너무 커요.')
   return r.stdout
 }
 
 /** Raw blob bytes (no filters), i.e. `git show <tree>:<path>`. */
-export async function readBlob(top: string, sha: string): Promise<Buffer> {
-  const r = await git(['cat-file', 'blob', sha], { cwd: top, maxBytes: 512 * 1024 * 1024, timeoutMs: 120_000 })
+export async function readBlob(repo: Repo, sha: string): Promise<Buffer> {
+  const r = await git(['cat-file', 'blob', sha], { ...at(repo), maxBytes: 512 * 1024 * 1024, timeoutMs: 120_000 })
   if (r.code !== 0) throw fail('원래 내용을 읽지 못했어요', r)
   if (r.truncated) throw new Error('파일이 너무 커요.')
   return r.stdout
 }
 
 export const isSha = (s: unknown): s is string => typeof s === 'string' && SHA_RE.test(s)
+
+/** Paths that differ between two trees (no line counts; renames split). */
+export async function diffNames(repo: Repo, a: string, b: string): Promise<Set<string>> {
+  const r = await git(['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', '--name-only', a, b], { ...at(repo) })
+  if (r.code !== 0) throw fail('git diff 실패', r)
+  return new Set(r.stdout.toString('utf8').split('\0').filter(Boolean))
+}
+
+// ---------- private snapshot folder (work folders that are not git repositories) ----------
+
+/** never snapshotted in a private snapshot folder (the user's own .gitignore files are honored too) */
+export const SHADOW_IGNORE_DIRS = ['node_modules', '.git', 'dist', 'out', 'build', '.venv', 'target']
+export const SHADOW_MAX_FILES = 20_000
+export const SHADOW_MAX_BYTES = 500 * 1024 * 1024
+
+/**
+ * Is the folder small enough to snapshot? Walks it (ignored folders and *.log skipped, links not followed) and
+ * stops as soon as a limit is passed, so a huge folder costs little.
+ */
+export async function shadowFits(top: string): Promise<boolean> {
+  const skip = new Set(SHADOW_IGNORE_DIRS)
+  let files = 0
+  let bytes = 0
+  const stack = [top]
+  while (stack.length) {
+    const dir = stack.pop()!
+    let list: import('node:fs').Dirent[]
+    try {
+      list = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue // unreadable folder: git skips it too (--ignore-errors)
+    }
+    for (const d of list) {
+      if (d.isSymbolicLink()) continue
+      if (d.isDirectory()) {
+        if (!skip.has(d.name.toLowerCase())) stack.push(join(dir, d.name))
+        continue
+      }
+      if (!d.isFile() || d.name.toLowerCase().endsWith('.log')) continue
+      if (++files > SHADOW_MAX_FILES) return false
+      try {
+        bytes += (await lstat(join(dir, d.name))).size
+      } catch {
+        /* gone meanwhile */
+      }
+      if (bytes > SHADOW_MAX_BYTES) return false
+    }
+  }
+  return true
+}
+
+/** Create the private git folder for `top` if needed (idempotent). gitDir is chosen by the caller (app data). */
+export async function ensureShadow(top: string, gitDir: string): Promise<Repo> {
+  const repo: Repo = { top, gitDir }
+  const ready = await lstat(join(gitDir, 'HEAD')).then(
+    () => true,
+    () => false
+  )
+  if (!ready) {
+    await mkdir(gitDir, { recursive: true })
+    const init = await git(['init', '--bare', '--quiet', gitDir], { cwd: gitDir, timeoutMs: 30_000 })
+    if (init.code !== 0) throw fail('되돌리기 지점 저장소를 만들지 못했어요', init)
+    // store bytes exactly as they are (no line-ending conversion), long paths, no background gc
+    for (const [k, v] of [
+      ['core.autocrlf', 'false'],
+      ['core.safecrlf', 'false'],
+      ['core.longpaths', 'true'],
+      ['core.ignorecase', 'true'],
+      ['gc.auto', '0']
+    ]) {
+      const c = await git(['config', k, v], { ...at(repo), timeoutMs: 15_000 })
+      if (c.code !== 0) throw fail('되돌리기 지점 저장소 설정 실패', c)
+    }
+    await writeFile(join(gitDir, 'aihub-workfolder.txt'), `${top}\n`, 'utf8').catch(() => undefined)
+  }
+  // rewritten every time so a changed list applies to old snapshot folders too
+  await mkdir(join(gitDir, 'info'), { recursive: true })
+  await writeFile(
+    join(gitDir, 'info', 'exclude'),
+    [...SHADOW_IGNORE_DIRS.map((d) => `${d}/`), '*.log', ''].join('\n'),
+    'utf8'
+  )
+  return repo
+}

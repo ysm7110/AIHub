@@ -5,6 +5,7 @@ import { isCliKind, type LayoutState, type ServiceRow, type SettingsKey, type Se
 import { useOverlay } from '../layout/overlay'
 import { AlertsSection } from './AlertsSection'
 import { Modal } from './Modal'
+import { QuickSettings } from './QuickSettings'
 import { applyTheme, DARK_VARS, LIGHT_VARS, THEME_FIELDS, withDerived } from './theme'
 
 const SECTIONS = [
@@ -103,6 +104,7 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
         </label>
       </div>
       <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>
+      <QuickSettings />
     </>
   )
 }
@@ -410,12 +412,18 @@ function acceleratorFromEvent(e: React.KeyboardEvent): string {
 function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] }): React.JSX.Element {
   const [fail, setFail] = useState('')
   const [jumpFail, setJumpFail] = useState('')
+  const [quickFail, setQuickFail] = useState('')
+  const [capFail, setCapFail] = useState('')
   useEffect(() => {
+    void window.hub.invoke('quick:shortcutStatus').then((s) => {
+      setQuickFail(s.quickAsk.ok ? '' : (s.quickAsk.reason ?? '등록 실패'))
+      setCapFail(s.quickCapture.ok ? '' : (s.quickCapture.reason ?? '등록 실패'))
+    })
     void window.hub.invoke('custom:shortcutStatus').then((s) => setFail(s.ok ? '' : (s.reason ?? '등록 실패')))
     void window.hub.invoke('custom:jumpShortcutStatus').then((s) => setJumpFail(s.ok ? '' : (s.reason ?? '등록 실패')))
-  }, [cfg.shortcuts.toggleWindow, cfg.shortcuts.jumpNext])
+  }, [cfg.shortcuts.toggleWindow, cfg.shortcuts.jumpNext, cfg.shortcuts.quickAsk, cfg.shortcuts.quickCapture])
 
-  const field = (key: 'toggleWindow' | 'broadcast' | 'jumpNext', label: string, hint: string): React.JSX.Element => (
+  const field = (key: 'toggleWindow' | 'broadcast' | 'jumpNext' | 'quickAsk' | 'quickCapture', label: string, hint: string): React.JSX.Element => (
     <div className="cx-row">
       <div className="grow">
         {label}
@@ -442,6 +450,10 @@ function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] 
       {fail && <p className="cx-warn">단축키를 등록하지 못했어요: {fail} 다른 조합을 눌러 보세요.</p>}
       {field('jumpNext', '나를 기다리는 곳으로', '승인을 기다리거나 답변이 끝난 AI로 바로 가요. 누를 때마다 다음 곳으로 넘어가요. (다른 프로그램에서도 동작)')}
       {jumpFail && <p className="cx-warn">단축키를 등록하지 못했어요: {jumpFail} 다른 조합을 눌러 보세요.</p>}
+      {field('quickAsk', '빠른 질문 창', '어디서든 작은 입력창을 열어 Claude Code / Codex 방으로 바로 질문해요. 한 번 더 누르면 닫혀요.')}
+      {quickFail && <p className="cx-warn">단축키를 등록하지 못했어요: {quickFail} 다른 조합을 눌러 보세요.</p>}
+      {field('quickCapture', '화면 캡처 질문', '화면에서 영역을 골라 캡처한 뒤, 그 이미지를 붙여서 질문해요. 누를 때만 캡처하고 자동으로는 캡처하지 않아요.')}
+      {capFail && <p className="cx-warn">단축키를 등록하지 못했어요: {capFail} 다른 조합을 눌러 보세요.</p>}
       {field('broadcast', '한 번에 보내기 열기', '앱 안에서 쓰는 단축키예요.')}
       <div className="cx-row">
         <div className="grow">탭 이동</div>

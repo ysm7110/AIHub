@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AGY_OFF_MSG, type CcRoom, type CcSchedule, type CcScheduleRule, type CcScheduleRun, type CcScheduleStatus } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
+import { setScheduleDefer, useAdvisorPrefs } from './advisor'
 import { ENGINE_NAME, permLabel } from './labels'
 import { goToRoom } from './nav'
 import { useCc } from './store'
@@ -70,6 +71,8 @@ interface Form {
   /** datetime-local value */
   at: string
   enabled: boolean
+  /** 한도가 부족하면 초기화 뒤로 미루기 (default ON) */
+  defer: boolean
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -78,7 +81,7 @@ const localInput = (ms: number): string => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function formOf(roomId: string, s?: CcSchedule): Form {
+function formOf(roomId: string, s?: CcSchedule, deferOff: string[] = []): Form {
   const base: Form = {
     roomId,
     prompt: '',
@@ -87,7 +90,8 @@ function formOf(roomId: string, s?: CcSchedule): Form {
     days: [1],
     hours: 6,
     at: localInput(Date.now() + 3_600_000),
-    enabled: true
+    enabled: true,
+    defer: true
   }
   if (!s) return base
   const r = s.rule
@@ -97,6 +101,7 @@ function formOf(roomId: string, s?: CcSchedule): Form {
     roomId: s.roomId,
     prompt: s.prompt,
     enabled: s.enabled,
+    defer: !deferOff.includes(s.id),
     type: r.type,
     ...(r.type === 'once' ? { at: localInput(r.at) } : {}),
     ...(r.type === 'daily' || r.type === 'weekdays' ? { time: r.time } : {}),
@@ -129,6 +134,7 @@ interface Props {
 export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
   useOverlay(true)
   const cc = useCc()
+  const adv = useAdvisorPrefs()
   const list = room ? cc.schedules.filter((s) => s.roomId === room.id) : cc.schedules
   const roomOf = (id: string): CcRoom | undefined => cc.rooms.find((r) => r.id === id)
   const [form, setForm] = useState<Form | null>(() => (room && !list.length ? formOf(room.id) : null))
@@ -162,13 +168,14 @@ export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
     setBusy(true)
     setError('')
     try {
-      await window.hub.invoke('cc:saveSchedule', {
+      const saved = await window.hub.invoke('cc:saveSchedule', {
         id: form.id,
         roomId: form.roomId,
         prompt: form.prompt,
         rule: ruleOf(form),
         enabled: form.enabled
       })
+      if (form.defer !== !adv.deferOff.includes(saved.id)) await setScheduleDefer(saved.id, form.defer).catch(() => undefined)
       setForm(null)
     } catch (e) {
       setError(errText(e))
@@ -289,7 +296,7 @@ export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
                     )}
                   </div>
                   <div className="cc-sch-btns">
-                    <button className="cx-btn" onClick={() => setForm(formOf(s.roomId, s))}>
+                    <button className="cx-btn" onClick={() => setForm(formOf(s.roomId, s, adv.deferOff))}>
                       수정
                     </button>
                     <button className="cx-btn" onClick={() => void showHistory(s)}>
@@ -371,6 +378,9 @@ export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
               )}
               <label className="cc-sch-enable">
                 <input type="checkbox" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> 켜기
+              </label>
+              <label className="cc-sch-enable" title="한도가 95% 이상이면 이번 실행을 건너뛰지 않고, 한도가 초기화된 직후(+2분)로 한 번 미뤄요.">
+                <input type="checkbox" checked={form.defer} onChange={(e) => set({ defer: e.target.checked })} /> 한도가 부족하면 초기화 뒤로 미루기
               </label>
               <div className="cc-sch-form-foot">
                 <button className="cx-btn" onClick={() => setForm(null)}>

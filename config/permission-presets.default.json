@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "_help": [
+    "Claude Code 방의 '승인 규칙'에서 한 번에 넣을 수 있는 추천 규칙 묶음이에요. (강제로 들어가지 않고, 방 설정에서 눌러야 추가돼요)",
+    "tool: 도구 이름(Bash, PowerShell, Edit, Write, Read, WebFetch ...) 또는 * (모든 도구)",
+    "match: 명령어 / 파일 경로 / 주소에 대한 패턴. * = 아무 글자나, ? = 한 글자. 대소문자는 구분하지 않아요.",
+    "       <outside-cwd> = 방의 작업 폴더 밖에 있는 파일 경로",
+    "action: allow(허용) | ask(항상 묻기) | deny(항상 거절)",
+    "내 묶음을 더하려면 %APPDATA%\\ai-hub\\permission-presets.user.json 에 같은 모양으로 적으세요.",
+    "같은 id 를 쓰면 기본 묶음을 덮어쓰고, \"hidden\": true 를 넣으면 목록에서 빠져요."
+  ],
+  "presets": [
+    {
+      "id": "git-push",
+      "label": "git push",
+      "description": "원격 저장소로 올리기 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Bash", "match": "git push*", "action": "ask" },
+        { "tool": "PowerShell", "match": "git push*", "action": "ask" }
+      ]
+    },
+    {
+      "id": "git-reset-hard",
+      "label": "git reset --hard",
+      "description": "작업 내용을 버리는 명령 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Bash", "match": "git reset --hard*", "action": "ask" },
+        { "tool": "PowerShell", "match": "git reset --hard*", "action": "ask" }
+      ]
+    },
+    {
+      "id": "delete",
+      "label": "파일·폴더 삭제 (rm / del / Remove-Item / rmdir)",
+      "description": "지우는 명령 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Bash", "match": "rm *", "action": "ask" },
+        { "tool": "Bash", "match": "rmdir *", "action": "ask" },
+        { "tool": "Bash", "match": "del *", "action": "ask" },
+        { "tool": "PowerShell", "match": "Remove-Item*", "action": "ask" },
+        { "tool": "PowerShell", "match": "rm *", "action": "ask" },
+        { "tool": "PowerShell", "match": "del *", "action": "ask" },
+        { "tool": "PowerShell", "match": "rmdir *", "action": "ask" },
+        { "tool": "PowerShell", "match": "rd *", "action": "ask" },
+        { "tool": "PowerShell", "match": "ri *", "action": "ask" }
+      ]
+    },
+    {
+      "id": "format",
+      "label": "디스크 포맷 (format)",
+      "description": "디스크를 지우는 명령 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Bash", "match": "format *", "action": "ask" },
+        { "tool": "PowerShell", "match": "format *", "action": "ask" },
+        { "tool": "PowerShell", "match": "Format-Volume*", "action": "ask" }
+      ]
+    },
+    {
+      "id": "shutdown",
+      "label": "컴퓨터 끄기·다시 시작 (shutdown)",
+      "description": "컴퓨터를 끄거나 다시 시작하는 명령 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Bash", "match": "shutdown*", "action": "ask" },
+        { "tool": "PowerShell", "match": "shutdown*", "action": "ask" },
+        { "tool": "PowerShell", "match": "Stop-Computer*", "action": "ask" },
+        { "tool": "PowerShell", "match": "Restart-Computer*", "action": "ask" }
+      ]
+    },
+    {
+      "id": "npm-publish",
+      "label": "npm publish",
+      "description": "패키지를 공개 저장소에 올리기 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Bash", "match": "npm publish*", "action": "ask" },
+        { "tool": "PowerShell", "match": "npm publish*", "action": "ask" }
+      ]
+    },
+    {
+      "id": "outside-write",
+      "label": "작업 폴더 밖 경로 쓰기",
+      "description": "방의 작업 폴더 밖에 있는 파일을 만들거나 고치기 전에 항상 물어봐요.",
+      "rules": [
+        { "tool": "Write", "match": "<outside-cwd>", "action": "ask" },
+        { "tool": "Edit", "match": "<outside-cwd>", "action": "ask" },
+        { "tool": "MultiEdit", "match": "<outside-cwd>", "action": "ask" },
+        { "tool": "NotebookEdit", "match": "<outside-cwd>", "action": "ask" }
+      ]
+    }
+  ]
+}

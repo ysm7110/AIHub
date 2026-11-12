@@ -12,6 +12,7 @@ import {
   type CcRoom,
   type CcSendMode
 } from '../../shared/ipc'
+import { LimitAdvisor } from './LimitAdvisor'
 import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, takePrefill, useDraft } from './drafts'
 
 interface Props {
@@ -247,6 +248,7 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
   return (
     <div className="cc-input">
       <div className="cc-col cc-composer">
+        <LimitAdvisor room={room} text={text} hasAttach={draft.items.length > 0} onScheduled={() => setText('')} />
         {error && <div className="cc-input-error">{error}</div>}
         {draft.note && (
           <div className="cc-input-error cc-att-note" onClick={() => clearNote(room.id)} title="눌러서 닫기">

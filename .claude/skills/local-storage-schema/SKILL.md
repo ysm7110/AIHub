@@ -14,7 +14,8 @@ description: |
     "ratiosByMode": { "2-row": [0.5,0.5], "4-grid": [0.5,0.5] },
     "presets": { "<이름>": <current 와 같은 형태> } },
   "theme": { "mode": "dark", "vars": {} },
-  "shortcuts": { "toggleWindow": "Control+Shift+Space", "broadcast": "Control+Shift+B", "jumpNext": "Control+Shift+J" },  // toggleWindow, jumpNext = 전역 단축키
+  "shortcuts": { "toggleWindow": "Control+Shift+Space", "broadcast": "Control+Shift+B", "jumpNext": "Control+Shift+J",
+                "quickAsk": "Control+Alt+Q", "quickCapture": "Control+Alt+S" },  // toggleWindow, jumpNext, quickAsk, quickCapture = 전역 단축키 (quickAsk·quickCapture 는 옛 settings.json 에 없을 수 있어 기본값으로 대체해 읽음, src/main/custom/index.ts)
   "usage": { "intervalMin": 5, "alertPct": 80 },
   "api": { "enabled": false, "monthlyLimitKrw": 0, "usdToKrw": 0 },
   "claudeCode": { "exePath": "" },   // [cc] 비어 있으면 자동 찾기(PATH → %USERPROFILE%\.local\bin\claude.exe)
@@ -23,6 +24,10 @@ description: |
                                      // 꺼져 있으면 agy 를 어떤 경우에도 실행하지 않음 (where agy·--version·models·채팅·비교·예약·AI 회의·이어가기 모두).
                                      // 탭·선택지도 숨김. 설정 > 서비스 > Antigravity 에서 약관 경고 확인 후 켬 (IPC cc:agyEnabled / cc:setAgyEnabled).
                                      // exePath '' = 자동 찾기 (%LOCALAPPDATA%\agy\bin → `where agy`)
+  "quickAsk": { "defaultCwd": "", "openAfterSend": false, "lastRoomId": "" },
+                                     // [quick] 빠른 질문 창(src/main/quickAsk). defaultCwd = "새 방으로" 작업 폴더('' = 아직 안 고름 → 새 방 비활성),
+                                     // openAfterSend = 보낸 뒤 주 창을 그 방으로 열기, lastRoomId = 마지막 보낸 곳(방 id 또는 'new:<engine>').
+                                     // 화면 캡처는 메모리에만 두고, 보낼 때 userData\cc-paste 에 임시 파일로 저장(앱 시작·종료 때 삭제)
   "alerts": {                        // [activity] 작은 상태 창, 알림, 작업 표시줄, 소리. 빠진 키는 기본값으로 채워 읽음 (src/main/activity/alerts.ts)
     "miniWindow": true, "notifyDone": true, "notifyApproval": true, "taskbar": true,
     "sound": { "enabled": true, "volume": 0.6,                      // volume 0~1
@@ -43,6 +48,11 @@ description: |
   기존 방은 그대로 Claude Code 방. codex 방: model 은 항상 'default', permission 은 'read'(read-only 샌드박스)|'edit'(workspace-write),
   session_id = Codex thread id, allowed_tools 미사용. 메시지/로그(cc_messages)는 두 엔진 공용.
   (0005 는 API 탭 예약이라 비워 둠. 러너는 이름 기준으로 안 적용된 파일을 모두 적용하므로 0005 가 나중에 생겨도 적용됨)
+- 0014_cc_rollback_rules.sql: [cc] 되돌리기 지점 + 승인 규칙. cc_run_changes.shadow (1 = git 저장소가 아닌 작업 폴더: 스냅샷이
+  %APPDATA%\ai-hub\snapshots\<작업 폴더 경로 해시>\ 의 전용 git 폴더에 있음. 사용자 폴더에는 .git 을 만들지 않음),
+  cc_revert_undo(room_id PK, undo_id, repo, shadow, pre_tree, post_tree, paths JSON, marks JSON, message_id, created_at) = 방마다 1단계 "되돌리기 취소",
+  cc_rooms.rules TEXT = JSON [{ id, tool, match?, action: allow|ask|deny }] (NULL 이면 allowed_tools 를 허용 규칙으로 읽음. allowed_tools 는 계속 같이 기록)
+  추천 규칙 묶음: config/permission-presets.default.json + %APPDATA%\ai-hub\permission-presets.user.json (id 로 병합, "hidden": true 로 숨김)
 
 ## 규칙
 - 마이그레이션 파일은 번호 순서, 한 번 배포된 파일은 수정 금지(새 번호로 추가)

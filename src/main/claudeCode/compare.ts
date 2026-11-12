@@ -55,8 +55,8 @@ export function checkCompare(req: unknown): Checked {
     if (seen.has(engine)) throw new Error('같은 AI를 두 번 고를 수 없어요.')
     seen.add(engine)
     const model = rooms.checkModel(x.model ?? 'default', engine)
-    const { effort, modelSlug } = rooms.checkModelEffort(x, engine, model)
-    targets.push({ engine, model, modelSlug, effort })
+    const m = rooms.checkModelEffort(x, engine, model)
+    targets.push({ engine, model: m.model, modelSlug: m.modelSlug, effort: m.effort })
   }
   return { origin, text, permission: o.permission, targets }
 }

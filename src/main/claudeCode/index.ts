@@ -25,12 +25,16 @@ import { safeStatus } from './proc'
 import * as attachments from './attachments'
 import * as changes from './changes'
 import { listCommands } from './commands'
+import { catalogFor, onCatalogChange } from './models'
 import { checkCompare, compareSend } from './compare'
 import { handoff } from './handoff'
 import * as schedules from './schedules'
 import { exportRoom } from './exportRoom'
+import { disposeMcp, registerMcpIpc } from './mcp'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
+import { cleanRules } from './rules'
+import { listRulePresets } from './rulePresets'
 import { runs, send } from './runCore'
 import { answerPermission, killAllRuns, killRun, snapshot, stopRun } from './runner'
 import { disposeTeams, emitAllTeams, registerTeamIpc } from './team'
@@ -67,6 +71,7 @@ function setAgyEnabled(enabled: boolean): void {
 
 export function registerClaudeCodeIpc(): void {
   registerTeamIpc()
+  registerMcpIpc() // cc:mcp* (MCP 연결 관리, ./mcp.ts)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
@@ -217,6 +222,9 @@ export function registerClaudeCodeIpc(): void {
   handle(CcChannels.models, (req) =>
     rooms.checkEngine(req?.engine) === 'antigravity' ? listAgyModels() : { models: [] }
   )
+  // model list with versions (Claude / Codex: read from the installed CLI, no prompt sent; Antigravity: empty,
+  // agy is never run here)
+  handle(CcChannels.modelCatalog, (req) => catalogFor(rooms.checkEngine(req?.engine), req?.refresh === true))
   handle(CcChannels.usageSummary, (req) => {
     if (req?.engine === undefined) throw new Error('엔진이 필요해요')
     const engine = rooms.checkEngine(req.engine)
@@ -230,6 +238,19 @@ export function registerClaudeCodeIpc(): void {
     return { ...rooms.usageSummary(engine, since), usdToKrw: Number.isFinite(rate) && rate > 0 ? rate : 0 }
   })
   // ---- changed files / search / export ----
+  changes.setEmitter((roomId, message) => send({ roomId, type: 'message', message }))
+  const key = (p: string): string => p.toLowerCase().replace(/[\\/]+$/, '')
+  const within = (a: string, b: string): boolean => a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`)
+  const revertDeps: changes.RevertDeps = {
+    // this room, or any room whose run works in the same repository (snapshot taken or still being taken)
+    busy: (roomId, repo) =>
+      runs.has(roomId) ||
+      [...runs.values()].some((r) => {
+        const cwd = rooms.getRoom(r.roomId)?.cwd
+        const top = r.snap?.top
+        return !!((top && key(top) === key(repo)) || (cwd && (within(key(cwd), key(repo)) || within(key(repo), key(cwd)))))
+      })
+  }
   handle(CcChannels.runDiff, (req) =>
     changes.runDiff(roomOf(req?.roomId), changes.checkRunId(req?.runId), changes.checkPath(req?.path))
   )
@@ -241,20 +262,22 @@ export function registerClaudeCodeIpc(): void {
       if (!Array.isArray(req.paths) || !req.paths.length || req.paths.length > 1000) throw new Error('잘못된 파일 목록')
       paths = [...new Set(req.paths.map(changes.checkPath))]
     }
-    const key = (p: string): string => p.toLowerCase().replace(/[\\/]+$/, '')
-    const within = (a: string, b: string): boolean => a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`)
-    return changes.revert(id, runId, paths, {
-      // this room, or any room whose run works in the same repository (snapshot taken or still being taken)
-      busy: (roomId, repo) =>
-        runs.has(roomId) ||
-        [...runs.values()].some((r) => {
-          const cwd = rooms.getRoom(r.roomId)?.cwd
-          const top = r.snap?.top
-          return (top && key(top) === key(repo)) || (cwd && (within(key(cwd), key(repo)) || within(key(repo), key(cwd))))
-        }),
-      emit: (message) => send({ roomId: id, type: 'message', message })
-    })
+    if (req.through !== undefined && typeof req.through !== 'boolean') throw new Error('잘못된 값')
+    return changes.revert(id, runId, req.through ? undefined : paths, req.through === true, revertDeps)
   })
+  handle(CcChannels.revertUndo, (req) => {
+    const id = roomOf(req?.roomId)
+    return changes.undoRevert(id, changes.checkRunId(req?.undoId), revertDeps)
+  })
+  // ---- 승인 규칙 (Claude rooms) ----
+  handle(CcChannels.setRules, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    if (rooms.getRoom(id)?.engine !== 'claude') throw new Error('승인 규칙은 Claude Code 방에서만 쓸 수 있어요.')
+    rooms.setRules(id, cleanRules(req.rules, true))
+    sendRoom(id)
+    return rooms.getRoom(id)!
+  })
+  handle(CcChannels.rulePresets, () => listRulePresets())
   handle(CcChannels.search, (req) => {
     if (req?.engine === undefined) throw new Error('엔진이 필요해요')
     const scope = rooms.checkScope(req.engine)
@@ -325,8 +348,8 @@ export function registerClaudeCodeIpc(): void {
     const id = notTeamRoom(roomOf(req?.roomId))
     const room = rooms.getRoom(id)!
     const model = rooms.checkModel(req.model, room.engine)
-    const { effort, modelSlug } = rooms.checkModelEffort(req as unknown as Record<string, unknown>, room.engine, model)
-    rooms.setRoomModel(id, model, modelSlug, effort)
+    const m = rooms.checkModelEffort(req as unknown as Record<string, unknown>, room.engine, model)
+    rooms.setRoomModel(id, m.model, m.modelSlug, m.effort)
     sendRoom(id)
     return rooms.getRoom(id)!
   })
@@ -392,6 +415,8 @@ export function initClaudeCode(): void {
   // runs are created on cc:send; only leftover pasted images from a previous session are removed
   attachments.clearPasteDir()
   schedules.initScheduler()
+  // a model list re-read in the background reaches every open picker / chip
+  onCatalogChange((catalog) => send({ roomId: '', type: 'models', catalog }))
   // dev tests only: fake AI 회의 participants (never in a packaged app)
   if (!app.isPackaged && process.env.AIHUB_TEAM_FAKE === '1') installTeamFake()
 }
@@ -400,6 +425,7 @@ export function initClaudeCode(): void {
 export function disposeClaudeCode(): void {
   schedules.disposeScheduler()
   disposeTeams()
+  disposeMcp()
   killAllRuns()
   attachments.clearPasteDir()
 }

@@ -12,6 +12,7 @@ import {
 import { useOverlay } from '../layout/overlay'
 import { ENGINE_NAME, ENGINE_SPEAKER, permHelp, permOption } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
+import { RulesEditor } from './Rules'
 import { useCc } from './store'
 import '../Settings/settings.css'
 
@@ -181,6 +182,9 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
               </label>
             ))}
           </div>
+
+          {/* 승인 규칙: saved at once (not with the 저장 button); only Claude rooms have approval cards */}
+          {room && engine === 'claude' && <RulesEditor room={room} />}
 
           {error && <p className="cx-warn">{error}</p>}
           {exported && <p className="cx-hint">Markdown 파일로 저장했어요: {exported}</p>}

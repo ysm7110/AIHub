@@ -26,7 +26,7 @@ export interface AppSettings {
   /** [custom] Electron accelerator strings. toggleWindow + jumpNext = global, others in-app */
   shortcuts: { toggleWindow: string; broadcast: string; jumpNext: string; [action: string]: string }
   /** [usage] */
-  usage: { intervalMin: number; alertPct: number; notify: boolean }
+  usage: { intervalMin: number; alertPct: number; notify: boolean; /** [usage] 한도 도우미 on (absent = true) */ advisor?: boolean; /** [usage] schedule ids with deferral OFF */ deferOff?: string[] }
   /** [api] optional stage */
   api: { enabled: boolean; monthlyLimitKrw: number; usdToKrw: number }
   /** [cc] Claude Code tab. exePath '' = auto-detect (PATH, then %USERPROFILE%\.local\bin\claude.exe) */
@@ -38,9 +38,16 @@ export interface AppSettings {
   antigravity: { exePath: string; enabled?: boolean }
   /** [activity] mini status window, notifications, taskbar, sounds. Read through activity/alerts.ts (fills missing keys) */
   alerts: AlertsSettings
+  /** [quick] quick ask window: folder for "새 방으로", open the main window after sending, last target (room id or 'new:<engine>') */
+  quickAsk: { defaultCwd: string; openAfterSend: boolean; lastRoomId: string }
+  /** [cc] richHint: tell the model that the chat draws mermaid / tables / math (claudeCode/richHint.ts). absent = true */
+  chat?: { richHint?: boolean }
 }
 
 export const DEFAULT_JUMP_SHORTCUT = 'Control+Shift+J'
+/** [quick] global shortcuts (may be missing in an older settings.json: read through custom/index.ts) */
+export const DEFAULT_QUICK_SHORTCUT = 'Control+Alt+Q' // not Ctrl+Alt+Space: the Claude desktop app's quick entry already uses it
+export const DEFAULT_CAPTURE_SHORTCUT = 'Control+Alt+S'
 
 export const DEFAULT_ALERTS: AlertsSettings = {
   miniWindow: true,
@@ -70,13 +77,18 @@ const defaults: AppSettings = {
   layout: { current: DEFAULT_LAYOUT, ratiosByMode: {}, presets: {} },
   services: { hidden: [], order: [] },
   theme: { mode: 'dark', vars: {} },
-  shortcuts: { toggleWindow: 'Control+Shift+Space', broadcast: 'Control+Shift+B', jumpNext: DEFAULT_JUMP_SHORTCUT },
+  shortcuts: { toggleWindow: 'Control+Shift+Space', broadcast: 'Control+Shift+B', jumpNext: DEFAULT_JUMP_SHORTCUT,
+    quickAsk: DEFAULT_QUICK_SHORTCUT,
+    quickCapture: DEFAULT_CAPTURE_SHORTCUT
+  },
   usage: { intervalMin: 5, alertPct: 80, notify: true },
   api: { enabled: false, monthlyLimitKrw: 0, usdToKrw: 0 },
   claudeCode: { exePath: '' },
   codex: { exePath: '' },
   antigravity: { exePath: '', enabled: false },
-  alerts: DEFAULT_ALERTS
+  alerts: DEFAULT_ALERTS,
+  quickAsk: { defaultCwd: '', openAfterSend: false, lastRoomId: '' },
+  chat: { richHint: true }
 }
 
 let store: Store<AppSettings> | null = null

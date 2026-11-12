@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   main: {
@@ -29,10 +30,13 @@ export default defineConfig({
   renderer: {
     root: 'src/renderer',
     build: {
+      // KaTeX (math) fonts stay files: a font inlined as data: would be blocked by the CSP (no font-src data:)
+      assetsInlineLimit: (file: string) => (/KaTeX_/.test(file) ? false : undefined),
       rollupOptions: {
         input: { index: resolve('src/renderer/index.html') }
       }
     },
-    plugins: [react()]
+    // tailwindcss: only generates the utility classes of the rich message renderer (src/renderer/ClaudeCode/rich/rich.css)
+    plugins: [react(), tailwindcss()]
   }
 })

@@ -10,6 +10,7 @@ import type { CcInvoke, CcEvents } from './cc'
 import type { ActivityInvoke, ActivityEvents } from './activity'
 import type { TerminalInvoke, TerminalEvents } from './terminal'
 import type { TeamInvoke, TeamEvents } from './team'
+import type { QuickInvoke, QuickEvents } from './quick'
 
 export * from './shell'
 export * from './views'
@@ -20,16 +21,17 @@ export * from './cc'
 export * from './activity'
 export * from './terminal'
 export * from './team'
+export * from './quick'
 
 /** renderer -> main request/response channels: { channel: { req, res } } */
-export type InvokeMap = ShellInvoke & ViewsInvoke & UsageInvoke & CustomInvoke & ApiInvoke & CcInvoke & ActivityInvoke & TerminalInvoke & TeamInvoke
+export type InvokeMap = ShellInvoke & ViewsInvoke & UsageInvoke & CustomInvoke & ApiInvoke & CcInvoke & ActivityInvoke & TerminalInvoke & TeamInvoke & QuickInvoke
 export type InvokeChannel = keyof InvokeMap
 export type InvokeReq<K extends InvokeChannel> = InvokeMap[K]['req']
 export type InvokeRes<K extends InvokeChannel> = InvokeMap[K]['res']
 
 /** main -> renderer notifications: { channel: payload } */
-export type EventMap = ShellEvents & ViewsEvents & UsageEvents & CustomEvents & ApiEvents & CcEvents & ActivityEvents & TerminalEvents & TeamEvents
+export type EventMap = ShellEvents & ViewsEvents & UsageEvents & CustomEvents & ApiEvents & CcEvents & ActivityEvents & TerminalEvents & TeamEvents & QuickEvents
 export type EventChannel = keyof EventMap
 
 /** Only these prefixes may cross the app preload bridge. */
-export const IPC_AREA_PATTERN = /^(shell|views|usage|custom|api|cc|activity|terminal):[A-Za-z0-9-]+$/
+export const IPC_AREA_PATTERN = /^(shell|views|usage|custom|api|cc|activity|terminal|quick):[A-Za-z0-9-]+$/

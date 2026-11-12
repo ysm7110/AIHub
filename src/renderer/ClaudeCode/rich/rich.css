@@ -1,0 +1,179 @@
+/* [cc] Styles of the rich message renderer (Streamdown).
+ *
+ * Streamdown's markup uses Tailwind utility classes; the rest of the app does not use Tailwind. So Tailwind v4 is
+ * used here ONLY as a generator for those classes:
+ *  - no preflight (Tailwind's global reset is not imported): the app's own CSS is untouched
+ *  - source(none) + @source: only the class names listed in streamdown-classes.txt are generated (that list is
+ *    made from Streamdown's files by gen-classes.mjs after every npm install)
+ *  - prefix(smd): every class is "smd:…" and every theme variable "--smd-…", so nothing can collide with
+ *    app class names (.flex, .hidden …) or app variables (--border, --radius …)
+ *  - not inside a CSS layer, so the utilities win over element rules as usual
+ */
+@import 'tailwindcss/theme.css' prefix(smd);
+@import 'tailwindcss/utilities.css' prefix(smd) source(none);
+@source './streamdown-classes.txt';
+
+/* dark: variant follows the app theme (Settings > 테마 sets data-theme on <html>), not the OS setting */
+@custom-variant dark (&:where(:root:not([data-theme='light']) *));
+
+/* shadcn-style color tokens -> the app's theme variables (they already switch with dark / light / custom themes) */
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--bg-elev);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--bg-elev);
+  --color-popover-foreground: var(--text);
+  --color-muted: var(--bg-hover);
+  --color-muted-foreground: var(--text-dim);
+  --color-sidebar: var(--bg-elev);
+  --color-sidebar-foreground: var(--text);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+  --color-primary: var(--accent);
+  --color-primary-foreground: #ffffff;
+  --color-destructive: var(--danger);
+  --font-mono: Consolas, 'Cascadia Mono', 'D2Coding', 'Courier New', monospace;
+  --font-sans: var(--font);
+}
+
+/* ---------- the small part of a reset Streamdown relies on, only inside rich messages ---------- */
+:where(.cc-rich, .cc-rich-portal) :where(*, ::before, ::after) {
+  border: 0 solid var(--border);
+}
+:where(.cc-rich, .cc-rich-portal) :where(h1, h2, h3, h4, h5, h6, p, pre, blockquote, figure, hr, ul, ol, dl, dd, table) {
+  margin: 0;
+}
+:where(.cc-rich, .cc-rich-portal) :where(ul, ol) {
+  padding: 0;
+}
+:where(.cc-rich, .cc-rich-portal) :where(button) {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+:where(.cc-rich, .cc-rich-portal) :where(table) {
+  border-collapse: collapse;
+  text-indent: 0;
+}
+:where(.cc-rich, .cc-rich-portal) :where(svg) {
+  display: block;
+}
+:where(.cc-rich, .cc-rich-portal) :where(code, kbd, samp, pre) {
+  font-family: Consolas, 'Cascadia Mono', 'D2Coding', 'Courier New', monospace;
+}
+
+/* ---------- chat look ---------- */
+.cc-rich {
+  min-width: 0;
+  max-width: 100%;
+}
+.cc-rich a {
+  color: var(--accent);
+  cursor: pointer; /* a click opens the link in the default browser */
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cc-rich hr {
+  border-top-width: 1px;
+}
+/* headings in chat size (Streamdown's defaults are page-sized) */
+.cc-rich h1 {
+  font-size: 18px;
+}
+.cc-rich h2 {
+  font-size: 16px;
+}
+.cc-rich h3,
+.cc-rich h4 {
+  font-size: 14px;
+}
+.cc-rich h5,
+.cc-rich h6 {
+  font-size: 13px;
+}
+.cc-rich :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.3;
+}
+/* Diagrams are scaled to the chat column (zoom / drag / "크게 보기" for big ones); tables scroll sideways. */
+.cc-rich [data-streamdown='table-wrapper'],
+.cc-rich [data-streamdown='mermaid-block'] {
+  max-width: 100%;
+  min-width: 0;
+}
+.cc-rich [data-streamdown='mermaid'] svg {
+  max-width: 100%;
+  height: auto;
+}
+/* zoom buttons sit on top of the drawing: show them only while the pointer is over the diagram */
+.cc-rich [data-streamdown='mermaid-block'] [class~='smd:absolute'][class~='smd:flex-col'] {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.cc-rich [data-streamdown='mermaid-block']:hover [class~='smd:absolute'][class~='smd:flex-col'],
+.cc-rich [data-streamdown='mermaid-block']:focus-within [class~='smd:absolute'][class~='smd:flex-col'] {
+  opacity: 1;
+}
+.cc-rich table {
+  font-size: 12px;
+}
+.cc-rich th,
+.cc-rich td {
+  white-space: nowrap;
+}
+.cc-rich td {
+  white-space: normal;
+  min-width: 60px;
+}
+.cc-rich .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+
+/* mermaid could not parse the diagram */
+.cc-rich-err {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.cc-rich-err-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.cc-rich-err-title .cx-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 10px;
+}
+.cc-rich-err pre {
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre;
+  user-select: text;
+}
+.cc-rich-err details {
+  margin-top: 6px;
+  color: var(--text-dim);
+}
+.cc-rich-err-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+
+/* full-screen diagram / table (portal on <body>; the shell hides web views while it is open, see portal.ts) */
+.cc-rich-portal {
+  color: var(--text);
+  user-select: text;
+}
+.cc-rich-portal > * {
+  z-index: 10000;
+}

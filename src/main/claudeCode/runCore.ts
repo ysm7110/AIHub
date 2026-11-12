@@ -18,6 +18,7 @@ import type {
 import { hubEvents } from '../events'
 import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
+import { idLabel, modelErrorHint } from './models'
 import * as rooms from './rooms'
 
 const DELTA_FLUSH_MS = 50
@@ -78,6 +79,9 @@ export interface Run {
   thinkOpen: CcLogEntry | null
   compactOpen: CcLogEntry | null
   model?: string
+  /** the run uses the room's own model setting (not a compare override): the model id the CLI reports is kept as
+   *  the room's lastModel */
+  trackModel?: boolean
   /** reasoning effort sent to the CLI (undefined = CLI default) */
   effort?: string
   tokensIn?: number
@@ -85,8 +89,9 @@ export interface Run {
   costUsd?: number
   error?: string
   // ---- changed files (./changes.ts) ----
-  /** git snapshot taken at run start (absent = not a repo / git missing / failed: see changes) */
-  snap?: { top: string; start: string }
+  /** git snapshot taken at run start (absent = folder too large / git missing / failed: see changes).
+   *  gitDir = private snapshot folder of a work folder that is not a git repository */
+  snap?: { top: string; start: string; gitDir?: string }
   /** result saved with the log */
   changes?: CcRunChanges
 }
@@ -131,9 +136,27 @@ export function requestedModel(room: CcRoom): string | undefined {
   return room.modelSlug || undefined
 }
 
-/** Start step target: "claude-haiku-4-5 · 추론 high" (model = actual model when known, else requested / 기본 모델). */
-export function startTarget(run: Run, model: string | undefined): string {
-  return [model ?? '기본 모델', run.effort ? `추론 ${run.effort}` : '추론 기본'].join(' · ')
+/** Start step target: "Haiku 4.5 (claude-haiku-4-5-20251001) · 추론 high". model = the id the CLI reported (or the
+ *  one asked for); label = ready-made wording used before the CLI answered (the room's setting). */
+export function startTarget(run: Run, model: string | undefined, label?: string): string {
+  const name = label ?? (model ? idLabel(run.engine, model) : '기본 모델')
+  return [name, run.effort ? `추론 ${run.effort}` : '추론 기본'].join(' · ')
+}
+
+/** The CLI told which model really runs: show it in the log and keep it as the room's last used model. */
+export function gotModel(run: Run, model: string): void {
+  run.model = model.slice(0, 80)
+  const start = run.log[0]
+  if (start?.kind === 'start') logEnd(run, start, 'ok', { target: startTarget(run, run.model) })
+  if (!run.trackModel) return
+  try {
+    if (rooms.getRoom(run.roomId)?.lastModel !== run.model) {
+      rooms.setLastModel(run.roomId, run.model)
+      emitRoom(run.roomId)
+    }
+  } catch {
+    /* room deleted */
+  }
 }
 
 export function send(ev: CcEvent): void {
@@ -155,7 +178,9 @@ export function persist(
   extra?: rooms.MessageExtra
 ): CcMessage | null {
   try {
-    const m = rooms.addMessage(roomId, role, text, tool, attachments, extra)
+    // a run that failed because the model cannot be used (plan / account / wrong id): say what to do
+    const hint = role === 'error' ? modelErrorHint(text) : null
+    const m = rooms.addMessage(roomId, role, hint ? `${text}\n\n${hint}` : text, tool, attachments, extra)
     send({ roomId, type: 'message', message: m })
     return m
   } catch {

@@ -17,6 +17,7 @@ import type {
   CcSection,
   CcStatus
 } from '../../shared/ipc'
+import { setCatalog } from './models'
 
 /** last compare send (기능 A), kept so the result window can be reopened */
 export interface CompareState {
@@ -153,6 +154,9 @@ function onEvent(ev: CcEvent): void {
       })
       return
     }
+    case 'models':
+      setCatalog(ev.catalog)
+      return
     case 'schedules':
       set({ schedules: ev.schedules })
       return

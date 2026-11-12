@@ -104,8 +104,8 @@ export function checkTeamInput(v: unknown): CcTeamInput {
     if (seen.has(engine)) throw new Error('같은 AI를 두 번 넣을 수 없어요.')
     seen.add(engine)
     const model = rooms.checkModel(x.model ?? 'default', engine)
-    const { effort, modelSlug } = rooms.checkModelEffort(x, engine, model)
-    members.push({ engine, model, modelSlug, effort })
+    const mm = rooms.checkModelEffort(x, engine, model)
+    members.push({ engine, model: mm.model, modelSlug: mm.modelSlug, effort: mm.effort })
   }
   let writer: CcEngine | null = null
   if (o.writer !== null && o.writer !== undefined && o.writer !== '') {
@@ -120,7 +120,7 @@ export function checkTeamInput(v: unknown): CcTeamInput {
 const toMember = (m: MemberRow): CcTeamMember | null => {
   const room = rooms.getRoom(m.room_id)
   if (!room) return null
-  return { engine: room.engine, roomId: room.id, model: room.model, modelSlug: room.modelSlug, effort: room.effort }
+  return { engine: room.engine, roomId: room.id, model: room.model, modelSlug: room.modelSlug, effort: room.effort, lastModel: room.lastModel }
 }
 
 function membersOf(teamId: string): CcTeamMember[] {

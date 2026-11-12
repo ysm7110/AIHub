@@ -32,7 +32,7 @@
           "사용 한도", "한도에 도달", "한도를 초과"
         ]
       },
-      "usage": { "mode": "official-page", "url": "https://claude.ai/settings/usage" },
+      "usage": { "mode": "plan-limits" },
       "verifiedAt": null
     },
     {

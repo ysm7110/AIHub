@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "preview": "electron-vite preview",
     "dist": "npm run build && electron-builder --win --x64",
-    "postinstall": "electron-builder install-app-deps"
+    "postinstall": "electron-builder install-app-deps && npm run rich:classes",
+    "rich:classes": "node src/renderer/ClaudeCode/rich/gen-classes.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.322",
@@ -29,9 +30,7 @@
     "better-sqlite3": "^13.0.3",
     "codemirror": "^6.0.2",
     "electron-store": "^12.0.0",
-    "js-tiktoken": "^1.0.21",
-    "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "js-tiktoken": "^1.0.21"
   },
   "build": {
     "asarUnpack": [
@@ -41,6 +40,11 @@
     ]
   },
   "devDependencies": {
+    "@streamdown/cjk": "^1.0.4",
+    "@streamdown/code": "^2.0.0",
+    "@streamdown/math": "^1.0.3",
+    "@streamdown/mermaid": "^1.0.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/better-sqlite3": "latest",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
@@ -49,8 +53,12 @@
     "electron": "^45.3.0",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "katex": "^0.16.47",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "rehype-harden": "^1.1.8",
+    "streamdown": "^2.7.1",
+    "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
     "vite": "^8.3.8"
   }

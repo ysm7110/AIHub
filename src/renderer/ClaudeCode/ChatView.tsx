@@ -1,8 +1,9 @@
 // [cc] One room's chat: header, message list (auto-scroll), input (./Composer: attachments, / commands, send/stop).
 // Files dropped anywhere on the pane are attached.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CC_STEER_ENGINES, type CcDecision, type CcMessage, type CcRoom } from '../../shared/ipc'
-import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, modelShort, permHelp, permLabel } from './labels'
+import { CC_STEER_ENGINES, type CcDecision, type CcMessage, type CcRoom, type CcRule } from '../../shared/ipc'
+import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, permHelp, permLabel } from './labels'
+import { modelTag, modelTip, useModelCatalogs } from './models'
 import { ModelChip } from './ModelChip'
 import { CompareSetup } from './Compare'
 import { HandoffBanner } from './Handoff'
@@ -12,6 +13,7 @@ import { QueueChips } from './QueueChips'
 import { addFiles } from './drafts'
 import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
+import { RulesDialog } from './Rules'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
 
 interface Props {
@@ -38,9 +40,11 @@ function speakerOf(role: CcMessage['role']): Speaker | null {
 
 /** Name tag shown when the speaker changes (styles: .cc-speaker in claude-code.css). */
 function SpeakerLabel({ who, room }: { who: Speaker; room: CcRoom }): React.JSX.Element {
+  useModelCatalogs([room.engine])
   if (who === 'me') return <div className="cc-speaker cc-speaker-me">나</div>
   const sp = ENGINE_SPEAKER[room.engine]
-  const model = room.engine === 'claude' ? room.model !== 'default' && modelShort(room) : room.modelSlug
+  // exact version ("Opus 5.5"), also for 기본 / alias rooms (what they resolve to)
+  const model = modelTag(room)
   const sub = [model, room.effort !== 'default' && `추론 ${EFFORT_SHORT[room.effort]}`].filter(Boolean).join(' · ')
   const extra = room.engine === 'codex' ? ' cc-speaker-codex' : room.engine === 'antigravity' ? ' cc-speaker-agy' : ''
   return (
@@ -49,7 +53,7 @@ function SpeakerLabel({ who, room }: { who: Speaker; room: CcRoom }): React.JSX.
         {sp.avatar}
       </span>
       {sp.name}
-      {sub && <small>{sub}</small>}
+      {sub && <small title={`이 방의 모델: ${modelTip(room)}`}>{sub}</small>}
     </div>
   )
 }
@@ -130,6 +134,16 @@ export function ChatView({
   }, [jumpNote])
 
   const shown = useMemo(() => visibleMessages(chat.messages, chat.running), [chat.messages, chat.running])
+  /** id of the newest run log that changed files: older runs offer "여기까지 되돌리기" */
+  const lastChangedLog = useMemo(() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const c = chat.messages[i].log?.changes
+      if (c && c.state === 'ok' && c.total > 0) return chat.messages[i].id
+    }
+    return -1
+  }, [chat.messages])
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const claude = room.engine === 'claude'
   // Name tag only when the speaker changes (render-time walk over `shown`)
   let lastSpeaker: Speaker | null = null
 
@@ -162,6 +176,11 @@ export function ChatView({
       requestId,
       decision
     })
+  /** "규칙으로 저장…" on a card: add the rule to this room, then answer the card when the rule decides it */
+  const saveRule = async (requestId: string, rule: Omit<CcRule, 'id'>): Promise<void> => {
+    await window.hub.invoke('cc:setRules', { roomId: room.id, rules: [...(room.rules ?? []), { ...rule, id: '' }] })
+    if (rule.action !== 'ask') answer(requestId, rule.action === 'allow' ? 'allow' : 'deny')
+  }
 
   return (
     <div
@@ -187,9 +206,20 @@ export function ChatView({
           </button>
         )}
         <ModelChip room={room} />
-        <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
-          {permLabel(room.engine, room.permission)}
-        </span>
+        {claude ? (
+          <button
+            className={`cc-chip cc-chip-btn perm-${room.permission}`}
+            title={`${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
+            onClick={() => setRulesOpen(true)}
+          >
+            {permLabel(room.engine, room.permission)}
+            {room.rules?.length ? ` · 규칙 ${room.rules.length}` : ''}
+          </button>
+        ) : (
+          <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
+            {permLabel(room.engine, room.permission)}
+          </span>
+        )}
         <button
           className={`cc-icon${wide ? ' on' : ''}`}
           title={wide ? '좁게 보기' : '넓게 보기'}
@@ -220,7 +250,13 @@ export function ChatView({
                   <Fragment key={m.id}>
                     <RunLogBlock log={m.log} />
                     {m.log.changes && (
-                      <RunChanges roomId={room.id} runId={m.log.runId} changes={m.log.changes} running={chat.running} />
+                      <RunChanges
+                        roomId={room.id}
+                        runId={m.log.runId}
+                        changes={m.log.changes}
+                        running={chat.running}
+                        hasLater={m.id < lastChangedLog}
+                      />
                     )}
                   </Fragment>
                 ) : null
@@ -249,6 +285,7 @@ export function ChatView({
               req={p}
               onAnswer={(d) => answer(p.requestId, d)}
               replyHint={CC_STEER_ENGINES.includes(room.engine)}
+              onSaveRule={claude ? (rule) => saveRule(p.requestId, rule) : undefined}
             />
           ))}
           {chat.running && (
@@ -274,6 +311,7 @@ export function ChatView({
           onSent={compare.onSent}
         />
       )}
+      {rulesOpen && <RulesDialog room={room} onClose={() => setRulesOpen(false)} />}
       {dragging && (
         <div className="cc-drop" aria-hidden>
           📎 여기에 놓으면 첨부돼요

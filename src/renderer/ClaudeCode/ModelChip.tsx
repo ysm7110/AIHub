@@ -2,12 +2,14 @@
 // The popover is plain DOM inside the chat pane (like the slash popup), so no useOverlay is needed.
 import { useEffect, useRef, useState } from 'react'
 import type { CcRoom } from '../../shared/ipc'
-import { EFFORT_SHORT, modelShort } from './labels'
+import { EFFORT_SHORT } from './labels'
+import { modelChip, modelTip, useModelCatalogs } from './models'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 
 const valueOf = (r: CcRoom): ModelValue => ({ model: r.model, modelSlug: r.modelSlug, effort: r.effort })
 
 export function ModelChip({ room }: { room: CcRoom }): React.JSX.Element {
+  useModelCatalogs([room.engine]) // exact model names; re-render when the list arrives
   const [open, setOpen] = useState(false)
   const [v, setV] = useState<ModelValue>(() => valueOf(room))
   const [error, setError] = useState('')
@@ -53,12 +55,14 @@ export function ModelChip({ room }: { room: CcRoom }): React.JSX.Element {
     }
   }
 
-  const label = `${modelShort(room)} · 추론 ${EFFORT_SHORT[room.effort]}`
+  const label = `${modelChip(room)} · 추론 ${EFFORT_SHORT[room.effort]}`
   return (
     <div className="cc-modelchip" ref={box}>
       <button
         className={`cc-chip cc-chip-btn${open ? ' on' : ''}`}
-        title="모델·추론 강도 바꾸기 (다음 메시지부터 적용)"
+        title={`모델: ${modelTip(room)}${
+          room.lastModel ? '\n(마지막 실행에서 실제로 쓴 모델 기준)' : ''
+        }\n눌러서 모델·추론 강도 바꾸기 (다음 메시지부터 적용)`}
         onClick={() => setOpen((o) => !o)}
       >
         {label} ▾

@@ -1755,8 +1755,10 @@
   right: 0;
   top: calc(100% + 6px);
   z-index: 8;
-  width: 300px;
+  width: 340px;
   max-width: 80vw;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2316,3 +2318,614 @@
 .cc-queue-edit-actions span {
   margin-right: auto;
 }
+
+/* ---------- model picker (ModelPicker.tsx) ---------- */
+.cc-mp {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cc-mp-current,
+.cc-mp-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+}
+.cc-mp-current {
+  position: relative;
+  padding: 6px 26px 6px 9px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.cc-mp-current:hover,
+.cc-mp-current.open {
+  border-color: var(--accent);
+}
+.cc-mp-caret {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-style: normal;
+  color: var(--text-dim);
+}
+.cc-mp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.cc-mp-row {
+  padding: 5px 8px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+.cc-mp-row:hover {
+  background: var(--bg-hover);
+}
+.cc-mp-row.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.cc-mp-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.cc-mp-desc {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.cc-mp-id {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 10.5px/1.3 Consolas, 'Cascadia Mono', monospace;
+  color: var(--text-dim);
+  opacity: 0.75;
+}
+.cc-mp-badge {
+  font-style: normal;
+  font-weight: 500;
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 0 5px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+.cc-mp-badge.new {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-weak);
+}
+.cc-mp-badge.def {
+  color: var(--text);
+}
+.cc-mp-badge.old {
+  opacity: 0.8;
+}
+.cc-mp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cc-mp-family {
+  margin-top: 4px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+.cc-mp-more {
+  align-self: flex-start;
+  margin: 2px 0 2px 4px;
+  padding: 2px 6px;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.cc-mp-more:hover {
+  text-decoration: underline;
+}
+.cc-mp-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--border);
+}
+.cc-mp-foot small {
+  flex: 1;
+  min-width: 120px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-mp-foot .cx-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.cc-mp-error {
+  margin: 2px 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-mp-note {
+  color: var(--text);
+}
+
+/* ===== [usage] 한도 도우미 (LimitAdvisor / forecast line) ===== */
+.cc-lim-fc {
+  grid-column: 1 / 4;
+  font-size: 10px;
+  color: var(--text-dim);
+  white-space: normal;
+  word-break: keep-all;
+  line-height: 1.3;
+}
+.cc-lim-fc.warn {
+  color: var(--cc-warn);
+}
+.cc-lim-adv {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.cc-adv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--cc-warn);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  font-size: 12px;
+}
+.cc-adv.full {
+  border-color: var(--danger);
+}
+.cc-adv-text {
+  flex: 1 1 200px;
+  color: var(--text);
+}
+.cc-adv.full .cc-adv-text {
+  color: var(--danger);
+}
+.cc-adv-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cc-adv-note {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.cc-adv-note.err {
+  color: var(--danger);
+}
+
+/* ===== [cc] 되돌리기 지점 + 승인 규칙 (claude-code-dev) — start ===== */
+/* 되돌리기 결과 줄 ([되돌리기 취소] 버튼이 붙는 시스템 메시지) */
+.cc-revert-msg .cx-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  margin-left: 4px;
+}
+.cc-revert-err {
+  flex-basis: 100%;
+  color: var(--danger);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+}
+.cc-chg-foot {
+  flex-wrap: wrap;
+}
+
+/* 승인 카드: 어떤 '묻기' 규칙 때문에 떴는지 + "규칙으로 저장…" 입력 줄 */
+.cc-perm-rule {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.cc-perm-ruleform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+}
+.cc-perm-ruleform .cx-input {
+  flex: 1;
+  min-width: 160px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+}
+.cc-perm-ruleform .cx-select {
+  width: auto;
+}
+.cc-perm-ruleform small {
+  flex-basis: 100%;
+  color: var(--text-dim);
+}
+
+/* 방 설정 / 권한 표시에서 여는 승인 규칙 목록 */
+.cc-rules-empty {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 6px 2px;
+}
+.cc-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.cc-rule {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  min-width: 0;
+}
+.cc-rule.act-ask {
+  border-left-color: var(--accent);
+}
+.cc-rule.act-deny {
+  border-left-color: var(--danger);
+}
+.cc-rule.act-allow {
+  border-left-color: var(--success, #3fb950);
+}
+.cc-rule-tool {
+  flex-shrink: 0;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-rule-match {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: Consolas, 'Courier New', monospace;
+}
+.cc-rule-match.dim {
+  font-family: inherit;
+  color: var(--text-dim);
+}
+.cc-rules .cx-select.cc-rule-act {
+  width: auto;
+  flex-shrink: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.cc-rule-del {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+.cc-rule-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.cc-rule-add .cx-select {
+  width: auto;
+}
+.cc-rule-add .cc-rule-pattern,
+.cc-rule-add .cc-rule-toolname {
+  flex: 1;
+  min-width: 120px;
+}
+.cc-rule-presets {
+  font-size: 12px;
+}
+.cc-rule-presets > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 2px 0;
+}
+.cc-rule-presets > summary:hover {
+  color: var(--text);
+}
+.cc-rule-preset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+}
+.cc-rule-preset > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cc-rule-preset small {
+  color: var(--text-dim);
+}
+.cc-rule-preset .cx-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 10px;
+}
+/* ===== [cc] 되돌리기 지점 + 승인 규칙 — end ===== */
+
+/* ===== [cc/mcp] MCP 연결 관리 (Mcp.tsx) — start ===== */
+.cc-rooms-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.cc-mcp-open {
+  font-size: 11px;
+  padding: 3px 5px;
+  white-space: nowrap;
+}
+.cx-modal.cc-dialog.cc-mcp {
+  width: min(760px, calc(100vw - 48px));
+}
+.cx-modal.cc-dialog.cc-mcp-sub {
+  width: min(600px, calc(100vw - 80px));
+}
+.cc-mcp-over {
+  z-index: 110;
+}
+.cc-mcp-intro {
+  margin: 0;
+  line-height: 1.5;
+}
+.cc-mcp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cc-mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cc-mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.cc-mcp-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-dim);
+}
+.cc-mcp-dot.connected {
+  background: #4cc38a;
+}
+.cc-mcp-dot.needs-login,
+.cc-mcp-dot.pending {
+  background: #e0a83c;
+}
+.cc-mcp-dot.failed {
+  background: var(--danger);
+}
+.cc-mcp-dot.disabled,
+.cc-mcp-dot.unknown {
+  background: transparent;
+  border: 1px solid var(--text-dim);
+}
+.cc-mcp-main {
+  flex: 1;
+  min-width: 0;
+}
+.cc-mcp-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cc-mcp-tag {
+  font-size: 11px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-dim);
+}
+.cc-mcp-status {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.cc-mcp-status.failed {
+  color: var(--danger);
+}
+.cc-mcp-status.needs-login,
+.cc-mcp-status.pending {
+  color: #e0a83c;
+}
+.cc-mcp-target {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-mcp-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cc-mcp-actions .cx-btn,
+.cc-mcp-addrow {
+  font-size: 12px;
+  padding: 3px 9px;
+}
+.cc-mcp-job {
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-weak);
+  padding: 8px 10px;
+}
+.cc-mcp-job-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cc-mcp-job-head > span {
+  flex: 1;
+}
+.cc-mcp-notice {
+  margin: 0;
+  font-size: 12px;
+  color: #4cc38a;
+}
+.cc-mcp-more > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.cc-mcp-out {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.cc-mcp-out.tall {
+  max-height: 320px;
+}
+.cc-mcp-add {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+.cc-mcp-add-head,
+.cc-mcp-add-foot,
+.cc-mcp-presets {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cc-mcp-add-head > b,
+.cc-mcp-add-foot > .cx-hint {
+  flex: 1;
+  margin: 0;
+}
+.cc-mcp-presets .cx-hint {
+  margin: 0;
+}
+.cc-mcp-presets .cx-btn {
+  font-size: 12px;
+  padding: 2px 10px;
+}
+.cc-mcp-add .cx-seg button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.cc-mcp-add .cx-warn,
+.cc-mcp-add .cx-hint {
+  margin: 0;
+}
+.cc-mcp-json,
+.cc-mcp-args {
+  min-height: 64px;
+  resize: vertical;
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 12px;
+}
+.cc-mcp-json {
+  min-height: 110px;
+}
+.cc-mcp-pairs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+.cc-mcp-pair {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+}
+.cc-mcp-pair .cx-input {
+  flex: 1;
+  min-width: 0;
+}
+.cc-mcp .cc-perm-opt.off {
+  opacity: 0.5;
+  cursor: default;
+}
+.cc-mcp-dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.cc-mcp-dl dt {
+  color: var(--text-dim);
+}
+.cc-mcp-dl dd {
+  margin: 0;
+  word-break: break-all;
+}
+.cc-mcp-strong {
+  font-weight: 600;
+  font-size: 13px;
+}
+/* ===== [cc/mcp] MCP 연결 관리 — end ===== */

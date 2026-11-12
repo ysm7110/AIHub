@@ -2,6 +2,8 @@
 // Claude: Agent SDK control request (no prompt is sent, no usage spent). EXPERIMENTAL API -> always guarded.
 // Codex: `codex app-server` JSON-RPC (account/rateLimits/read only; never account/read = personal data).
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import { app, Notification, type BrowserWindow } from 'electron'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { hubEvents } from '../events'
@@ -9,7 +11,7 @@ import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
 import { exePath } from '../claudeCode/exe'
 import { codexExePath } from '../codex/exe'
-import type { LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
+import type { LimitAdvisorPrefs, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
 
 const MIN_AUTO_GAP_MS = 2 * 60_000
 const MIN_RUN_GAP_MS = 60_000
@@ -38,7 +40,134 @@ const usageSettings = (): { intervalMin: number; alertPct: number; notify: boole
   return { intervalMin: u?.intervalMin ?? 5, alertPct: u?.alertPct ?? 80, notify: u?.notify ?? true }
 }
 
-export const getLimits = (): UsageLimits => JSON.parse(JSON.stringify(state)) as UsageLimits
+// ---------- 한도 도우미: reading history + burn-rate forecast ----------
+// Only the two existing local CLI reads feed this; nothing is requested for it. History: last 48 h, one small JSON.
+interface Reading {
+  t: number
+  pct: number
+  resetsAt: number | null
+}
+const HISTORY_KEEP_MS = 48 * 3_600_000
+const SERIES_MAX = 600
+const RATE_WINDOW_MS = 75 * 60_000
+const RATE_MIN_SPAN_MS = 10 * 60_000
+/** same reset period when the reset times differ less than this (the CLI may jitter by seconds) */
+const RESET_TOLERANCE_MS = 5 * 60_000
+const FRESH_MS = 20 * 60_000
+const history = new Map<string, Reading[]>()
+let historySaveTimer: NodeJS.Timeout | undefined
+
+const historyFile = (): string => path.join(app.getPath('userData'), 'limit-history.json')
+
+function loadHistory(): void {
+  try {
+    const raw = JSON.parse(fs.readFileSync(historyFile(), 'utf8')) as Record<string, unknown>
+    const cutoff = Date.now() - HISTORY_KEEP_MS
+    for (const [k, v] of Object.entries(raw)) {
+      if (!/^(claude|codex):.{1,60}$/.test(k) || !Array.isArray(v)) continue
+      const list: Reading[] = []
+      for (const r of v) {
+        const o = r as Partial<Reading>
+        if (typeof o?.t === 'number' && typeof o.pct === 'number' && o.t >= cutoff && Number.isFinite(o.pct))
+          list.push({ t: o.t, pct: o.pct, resetsAt: typeof o.resetsAt === 'number' ? o.resetsAt : null })
+      }
+      if (list.length) history.set(k, list.slice(-SERIES_MAX))
+    }
+  } catch {
+    /* no history yet / unreadable: start fresh */
+  }
+}
+
+function saveHistorySoon(): void {
+  clearTimeout(historySaveTimer)
+  historySaveTimer = setTimeout(() => {
+    const out: Record<string, Reading[]> = {}
+    for (const [k, v] of history) out[k] = v
+    fs.promises.writeFile(historyFile(), JSON.stringify(out)).catch(() => undefined)
+  }, 3_000)
+}
+
+const sameReset = (a: number | null, b: number | null): boolean =>
+  a === b || (a !== null && b !== null && Math.abs(a - b) < RESET_TOLERANCE_MS)
+
+function recordReadings(engine: Engine, src: LimitSource): void {
+  const now = Date.now()
+  for (const w of src.windows) {
+    const key = `${engine}:${w.key}`
+    let list = history.get(key) ?? []
+    const last = list[list.length - 1]
+    // new reset period or usage went down -> start a new series
+    if (last && (!sameReset(last.resetsAt, w.resetsAt) || w.usedPct < last.pct)) list = []
+    if (!last || list.length === 0 || now - list[list.length - 1].t >= 30_000) list.push({ t: now, pct: w.usedPct, resetsAt: w.resetsAt })
+    list = list.filter((r) => r.t >= now - HISTORY_KEEP_MS).slice(-SERIES_MAX)
+    history.set(key, list)
+  }
+  saveHistorySoon()
+}
+
+/**
+ * Burn rate from this reset period's readings of the last 75 min (first -> last, needs >= 2 readings spanning >= 10 min
+ * and a rise of at least 1 point; the newest reading must be < 20 min old). exhaustAt = when 100% is reached at that rate,
+ * only if that is before the reset.
+ */
+export function forecastOf(engine: Engine, w: LimitWindow, now = Date.now()): Pick<LimitWindow, 'ratePctPerHour' | 'exhaustAt' | 'confidence'> {
+  const low = { confidence: 'low' as const }
+  if (w.resetsAt !== null && w.resetsAt <= now) return low // expired period: numbers are about to change
+  const list = (history.get(`${engine}:${w.key}`) ?? []).filter((r) => sameReset(r.resetsAt, w.resetsAt))
+  const recent = list.filter((r) => r.t >= now - RATE_WINDOW_MS)
+  if (recent.length < 2) return low
+  const first = recent[0]
+  const last = recent[recent.length - 1]
+  const span = last.t - first.t
+  if (span < RATE_MIN_SPAN_MS || now - last.t > FRESH_MS) return low
+  const rise = last.pct - first.pct
+  if (rise < 1) return low
+  const rate = rise / (span / 3_600_000)
+  if (!Number.isFinite(rate) || rate <= 0) return low
+  const at = last.t + ((100 - last.pct) / rate) * 3_600_000
+  const exhaustAt = w.resetsAt !== null && at >= w.resetsAt ? null : Math.round(at)
+  return { ratePctPerHour: Math.round(rate * 10) / 10, exhaustAt, confidence: 'ok' }
+}
+
+export const getLimits = (): UsageLimits => {
+  const out = JSON.parse(JSON.stringify(state)) as UsageLimits
+  for (const engine of ['claude', 'codex'] as Engine[]) {
+    const src = out[engine]
+    if (!src) continue
+    src.windows = src.windows.map((w) => ({ ...w, ...forecastOf(engine, w) }))
+  }
+  return out
+}
+
+// ---------- 한도 도우미 preferences ----------
+export function advisorPrefs(): LimitAdvisorPrefs {
+  const u = settings().get('usage')
+  return { enabled: u?.advisor !== false, deferOff: Array.isArray(u?.deferOff) ? u.deferOff.filter((x) => typeof x === 'string') : [] }
+}
+
+/** Schedule deferral is ON unless the schedule id is listed in usage.deferOff. */
+export const deferEnabled = (scheduleId: string): boolean => !advisorPrefs().deferOff.includes(scheduleId)
+
+function setAdvisorPrefs(req: { enabled?: unknown; schedule?: { id?: unknown; defer?: unknown } } | void): LimitAdvisorPrefs {
+  if (req && typeof req === 'object') {
+    const cur = settings().get('usage')
+    const next = { ...cur }
+    if (req.enabled !== undefined) {
+      if (typeof req.enabled !== 'boolean') throw new Error('잘못된 값')
+      next.advisor = req.enabled
+    }
+    if (req.schedule !== undefined) {
+      const id = req.schedule?.id
+      if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || typeof req.schedule?.defer !== 'boolean') throw new Error('잘못된 값')
+      const off = new Set(advisorPrefs().deferOff)
+      if (req.schedule.defer) off.delete(id)
+      else off.add(id)
+      next.deferOff = [...off].slice(-500)
+    }
+    settings().set('usage', next)
+  }
+  return advisorPrefs()
+}
 
 function push(): void {
   if (pushTimer || disposed) return
@@ -266,6 +395,7 @@ async function readOne(engine: Engine): Promise<void> {
     const src = engine === 'claude' ? await readClaude() : await readCodex()
     if (disposed) return
     state[engine] = src
+    recordReadings(engine, src)
     checkAlerts(engine, src)
   } catch (e) {
     const msg = e instanceof Error ? e.message.slice(0, 120) : '읽기 실패'
@@ -347,7 +477,9 @@ export function initLimits(win: BrowserWindow): void {
 }
 
 export function registerLimitsIpc(): void {
+  loadHistory()
   handle('usage:limits', () => getLimits())
+  handle('usage:advisorPrefs', (req) => setAdvisorPrefs(req))
   handle('usage:limitsRefresh', async () => {
     const since = Date.now() - lastManualAt
     if (since < MANUAL_GAP_MS || reading) {
@@ -366,6 +498,16 @@ export function disposeLimits(): void {
   clearTimeout(runTimer)
   clearTimeout(hintTimer)
   clearTimeout(pushTimer)
+  if (historySaveTimer) {
+    clearTimeout(historySaveTimer)
+    const out: Record<string, Reading[]> = {}
+    for (const [k, v] of history) out[k] = v
+    try {
+      fs.writeFileSync(historyFile(), JSON.stringify(out))
+    } catch {
+      /* ignore */
+    }
+  }
   offs.splice(0).forEach((f) => f())
   mainWin = null
 }
