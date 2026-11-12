@@ -19,6 +19,10 @@ description: |
   "api": { "enabled": false, "monthlyLimitKrw": 0, "usdToKrw": 0 },
   "claudeCode": { "exePath": "" },   // [cc] 비어 있으면 자동 찾기(PATH → %USERPROFILE%\.local\bin\claude.exe)
   "codex": { "exePath": "" },        // [cc] Codex 탭. 비어 있으면 자동 찾기(%APPDATA%\npm 의 @openai\codex vendor codex.exe → `where codex` 옆 npm 패키지). .cmd 는 안 됨
+  "antigravity": { "exePath": "", "enabled": false },  // [cc] Antigravity 탭. enabled 기본 false (키가 없어도 꺼짐, 정확히 true 일 때만 켜짐).
+                                     // 꺼져 있으면 agy 를 어떤 경우에도 실행하지 않음 (where agy·--version·models·채팅·비교·예약·AI 회의·이어가기 모두).
+                                     // 탭·선택지도 숨김. 설정 > 서비스 > Antigravity 에서 약관 경고 확인 후 켬 (IPC cc:agyEnabled / cc:setAgyEnabled).
+                                     // exePath '' = 자동 찾기 (%LOCALAPPDATA%\agy\bin → `where agy`)
   "alerts": {                        // [activity] 작은 상태 창, 알림, 작업 표시줄, 소리. 빠진 키는 기본값으로 채워 읽음 (src/main/activity/alerts.ts)
     "miniWindow": true, "notifyDone": true, "notifyApproval": true, "taskbar": true,
     "sound": { "enabled": true, "volume": 0.6,                      // volume 0~1

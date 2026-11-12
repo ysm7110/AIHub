@@ -8,6 +8,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog } from 'electron'
 import {
+  AGY_OFF_MSG,
   TEAM_HANDLE,
   TeamChannels,
   type CcEngine,
@@ -21,6 +22,7 @@ import {
   type CcTeamQueued,
   type CcTeamState
 } from '../../shared/ipc'
+import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
@@ -466,6 +468,16 @@ async function loop(live: Live): Promise<LoopEnd> {
     const engine = live.plan.shift()!
     const member = team.members.find((m) => m.engine === engine)
     if (!member) continue
+    // Antigravity switched off: its seat stays, but it never runs (one short note per meeting)
+    if (engine === 'antigravity' && !agyAllowed()) {
+      if (!live.skipped.some((s) => s.engine === engine)) {
+        live.skipped.push({ engine, reason: AGY_OFF_MSG })
+        say(team.id, 'system', AGY_OFF_MSG)
+      }
+      live.spoken.push({ engine, done: false, approve: false, repeat: false, failed: true })
+      emitState(team.id)
+      continue
+    }
     const skip = await skipReason(engine)
     if (live.stopReq) continue
     if (skip) {
@@ -547,8 +559,18 @@ export async function sendTeam(teamId: string, text: string): Promise<{ ok: bool
     return { ok: true, how: 'queued' }
   }
   const members = team.members.map((m) => m.engine)
-  const mentions = mentionsIn(text, members)
+  const agyOff = !agyAllowed()
+  // @agy while Antigravity is off: never called (a short note answers instead)
+  const mentions = mentionsIn(text, members).filter((e) => !(agyOff && e === 'antigravity'))
+  const calledAgy = agyOff && mentionsIn(text, ['antigravity']).length > 0
   const paused = live?.phase === 'paused'
+  if (team.mode === 'mention' && !mentions.length && calledAgy && !(paused && live?.nextMentions.length)) {
+    say(teamId, 'user', text)
+    say(teamId, 'system', AGY_OFF_MSG)
+    store.touchTeam(teamId)
+    emitTeam(teamId)
+    return { ok: true }
+  }
   if (team.mode === 'mention' && !mentions.length && !(paused && live?.nextMentions.length)) {
     const handles = team.members.map((m) => `@${TEAM_HANDLE[m.engine]}`).join(', ')
     const other = /(^|[^\w@.])@\w/.test(stripCode(text))
@@ -701,6 +723,7 @@ const teamOf = (v: unknown): CcTeam => {
 }
 
 async function checkInstalled(engines: CcEngine[]): Promise<void> {
+  if (engines.includes('antigravity') && !agyAllowed()) throw new Error(AGY_OFF_MSG)
   for (const e of engines) if (!(await isInstalled(e))) throw new Error(`${ENGINE_LABEL[e]} 가 설치되어 있지 않아요.`)
 }
 

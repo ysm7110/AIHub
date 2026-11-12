@@ -1,5 +1,6 @@
 // [shell] Handlers for shell:* channels.
 import { ShellChannels, type LayoutState, type ServiceInfo } from '../../shared/ipc'
+import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { getMainWindow } from '../windows/mainWindow'
 import { listServices } from '../services'
@@ -20,10 +21,12 @@ function sanitizeLayout(l: LayoutState): LayoutState {
   }
 }
 
-/** Visible tabs: registry order, then settings.services.order, minus settings.services.hidden. */
+/** Visible tabs: registry order, then settings.services.order, minus settings.services.hidden.
+ *  [cc] kind 'antigravity' tabs only while Antigravity is switched on (settings antigravity.enabled). */
 export function visibleServices(): ServiceInfo[] {
   const { hidden = [], order = [] } = settings().get('services') ?? {}
-  const all = listServices().filter((s) => !hidden.includes(s.id))
+  const agyOn = agyAllowed()
+  const all = listServices().filter((s) => !hidden.includes(s.id) && (agyOn || s.kind !== 'antigravity'))
   const rank = (id: string): number => {
     const i = order.indexOf(id)
     return i === -1 ? order.length + all.findIndex((s) => s.id === id) : i

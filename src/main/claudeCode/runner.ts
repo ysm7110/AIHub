@@ -11,8 +11,8 @@ import {
   type SDKMessage,
   type SDKUserMessage
 } from '@anthropic-ai/claude-agent-sdk'
-import type { CcDecision, CcPermissionRequest, CcRoom, CcRoomSnapshot } from '../../shared/ipc'
-import { agySpawn } from '../antigravity/exe'
+import { AGY_OFF_MSG, type CcDecision, type CcPermissionRequest, type CcRoom, type CcRoomSnapshot } from '../../shared/ipc'
+import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
 import { driveCodex } from '../codex/runner'
 import { codexExePath } from '../codex/exe'
@@ -509,6 +509,8 @@ export async function startRun(
 
   const codex = room.engine === 'codex'
   const agy = room.engine === 'antigravity'
+  // Antigravity off: refuse before anything is saved or looked up (chat, compare, schedules, AI 회의 all land here)
+  if (agy && !agyAllowed()) return { ok: false, error: AGY_OFF_MSG }
   if (isReverting(room.cwd)) return { ok: false, error: '파일을 되돌리는 중이에요. 끝난 뒤에 보내 주세요.' }
   if (agy && agyArgs(room, prompt, att).prompt.length > AGY_MAX_PROMPT) {
     return {

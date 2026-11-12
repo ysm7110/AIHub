@@ -2,8 +2,10 @@
 // pause after each round, writer). Only installed CLIs can take part.
 import { useEffect, useState } from 'react'
 import {
+  AGY_OFF_MSG,
   CC_ENGINES,
   CC_TEAM_MODES,
+  ccEnginesOn,
   TEAM_HANDLE,
   TEAM_MEMBERS_MIN,
   TEAM_ROUNDS_DEFAULT,
@@ -70,8 +72,8 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    for (const e of CC_ENGINES) ensureStatus(e)
-  }, [])
+    for (const e of ccEnginesOn(cc.agyEnabled)) ensureStatus(e)
+  }, [cc.agyEnabled])
   useEffect(() => {
     const esc = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose()
@@ -84,7 +86,10 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
     const s = cc.status[e]
     return s ? s.found : null
   }
-  const active = rows.filter((r) => r.on && installed(r.engine) !== false)
+  // Antigravity switched off: not offered; a meeting that already has it keeps its seat (skipped while off)
+  const isMember = (e: CcEngine): boolean => !!team?.members.some((m) => m.engine === e)
+  const offRow = (e: CcEngine): boolean => e === 'antigravity' && !cc.agyEnabled
+  const active = rows.filter((r) => r.on && (offRow(r.engine) ? isMember(r.engine) : installed(r.engine) !== false))
   const problem =
     active.length < TEAM_MEMBERS_MIN
       ? `참가자를 ${TEAM_MEMBERS_MIN}명 이상 골라 주세요.`
@@ -191,7 +196,9 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
           <div className="cc-field">
             <span>참가자 (2~3명, 위에서부터 말하는 순서)</span>
             {rows.map((r, i) => {
-              const ok = installed(r.engine)
+              const off = offRow(r.engine)
+              if (off && !isMember(r.engine)) return null
+              const ok = off ? true : installed(r.engine)
               const sp = ENGINE_SPEAKER[r.engine]
               return (
                 <div key={r.engine} className={`team-member-row team-${r.engine}${r.on && ok !== false ? ' on' : ''}`}>
@@ -209,6 +216,7 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
                       <b>{sp.name}</b>
                       <small>@{TEAM_HANDLE[r.engine]}</small>
                     </label>
+                    {off && <small className="team-dim">{AGY_OFF_MSG} · 회의에서 건너뛰어요</small>}
                     {ok === false && <small className="team-dim">설치되어 있지 않아요</small>}
                     {ok === null && <small className="team-dim">확인 중…</small>}
                     <span style={{ flex: 1 }} />
@@ -219,7 +227,7 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
                       ↓
                     </button>
                   </div>
-                  {r.on && ok !== false && (
+                  {r.on && ok !== false && !off && (
                     <div className="team-member-model">
                       <ModelFields engine={r.engine} value={r.mv} onChange={(mv) => patch(i, { mv })} compact idSuffix="-team" />
                     </div>

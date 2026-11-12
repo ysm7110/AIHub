@@ -108,6 +108,17 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
     }
   }
 
+  if (status.disabled) {
+    // Antigravity switched off (normally its tab is hidden then): nothing to look for
+    return (
+      <div className="cc-pane cc-center">
+        <div className="cc-welcome cc-notfound">
+          <p>{status.error}</p>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="cc-pane cc-center">
       <div className="cc-welcome cc-notfound">

@@ -4,6 +4,7 @@ import { app, dialog } from 'electron'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import {
+  AGY_OFF_MSG,
   CC_ATTACH_LIMITS,
   CC_SECTIONS_MAX,
   CC_SEND_MODES,
@@ -16,7 +17,8 @@ import {
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
 import { getMainWindow } from '../windows/mainWindow'
-import { getAgyStatus, listAgyModels, setAgyPath } from '../antigravity/exe'
+import { agyAllowed, getAgyStatus, listAgyModels, resetAgyCache, setAgyPath } from '../antigravity/exe'
+import { hubEvents } from '../events'
 import { getCodexStatus, setCodexExePath } from '../codex/exe'
 import { getStatus, setConfiguredExePath } from './exe'
 import { safeStatus } from './proc'
@@ -50,6 +52,19 @@ const notTeamRoom = (id: string): string => {
   return id
 }
 
+/** Antigravity switch (settings antigravity.enabled, default off). Off = every agy run / lookup is refused. */
+function setAgyEnabled(enabled: boolean): void {
+  settings().set('antigravity.enabled', enabled)
+  resetAgyCache() // a lookup made while on is never reused after a switch
+  if (!enabled) {
+    // nothing waits to start by itself, then stop what is running (kills the agy process tree)
+    midrun.dropEngineQueues('antigravity')
+    for (const r of [...runs.values()]) if (r.engine === 'antigravity') killRun(r.roomId)
+  }
+  hubEvents.emit('settings:changed', { key: 'antigravity' })
+  hubEvents.emit('services:changed') // the Antigravity tab appears / disappears
+}
+
 export function registerClaudeCodeIpc(): void {
   registerTeamIpc()
   handle(CcChannels.status, (req) => {
@@ -78,8 +93,15 @@ export function registerClaudeCodeIpc(): void {
     const engine = (req as { engine?: unknown } | undefined)?.engine
     return rooms.listRooms(engine === undefined ? undefined : rooms.checkEngine(engine))
   })
+  handle(CcChannels.agyEnabled, () => ({ enabled: agyAllowed() }))
+  handle(CcChannels.setAgyEnabled, (req) => {
+    if (typeof req?.enabled !== 'boolean') throw new Error('잘못된 값')
+    setAgyEnabled(req.enabled)
+    return { enabled: agyAllowed() }
+  })
   handle(CcChannels.createRoom, (req) => {
     const engine = rooms.checkEngine(req?.engine)
+    if (engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
     const input = rooms.checkRoomInput(req, engine)
     const room = rooms.createRoom({ ...input, sectionId: rooms.checkSectionRef(req?.sectionId, engine) ?? null })
     sendRoom(room.id)
@@ -188,7 +210,10 @@ export function registerClaudeCodeIpc(): void {
     attachments.attachData(notTeamRoom(roomOf(req?.roomId)), req?.keep, req?.name, req?.data)
   )
   handle(CcChannels.discardAttachments, (req) => attachments.discard(req?.ids))
-  handle(CcChannels.commands, (req) => listCommands(rooms.checkEngine(req?.engine)))
+  handle(CcChannels.commands, (req) => {
+    const engine = rooms.checkEngine(req?.engine)
+    return engine === 'antigravity' && !agyAllowed() ? [] : listCommands(engine)
+  })
   handle(CcChannels.models, (req) =>
     rooms.checkEngine(req?.engine) === 'antigravity' ? listAgyModels() : { models: [] }
   )
@@ -322,6 +347,8 @@ export function registerClaudeCodeIpc(): void {
   })
   handle(CcChannels.saveSchedule, (req) => {
     const roomId = notTeamRoom(roomOf(req?.roomId))
+    // existing Antigravity schedules stay as they are (and are skipped by the scheduler) while it is off
+    if (rooms.getRoom(roomId)?.engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
     let id: string | undefined
     if (req.id !== undefined) {
       const prev = schedules.getSchedule(rooms.checkId(req.id))

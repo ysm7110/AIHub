@@ -4,10 +4,14 @@
 // and going through cmd.exe would re-parse the prompt with cmd metacharacters), so a .cmd shim is resolved to
 // the program it launches (an .exe, or node.exe + a .js script). Unresolvable shims are reported, never run
 // through cmd.exe.
+//
+// GATE: Antigravity is OFF by default (settings antigravity.enabled). Google's terms treat third-party software
+// access as a suspension reason, so while it is off NOTHING here runs: no `where agy`, no `agy --version`,
+// no `agy models`, no turn (antigravity/runner.ts checks agyAllowed() right before its spawn too).
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
-import { AGY_MODEL_RE, type CcStatus } from '../../shared/ipc'
+import { AGY_MODEL_RE, AGY_OFF_MSG, type CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
 import { cachedLookup, runQuick, whereAll } from '../claudeCode/proc'
 
@@ -15,6 +19,16 @@ import { cachedLookup, runQuick, whereAll } from '../claudeCode/proc'
 export interface AgySpawn {
   command: string
   prefix: string[]
+}
+
+/** The single switch: true only when the user turned Antigravity on in Settings (default off). */
+export function agyAllowed(): boolean {
+  return (settings().get('antigravity') as { enabled?: unknown } | undefined)?.enabled === true
+}
+
+/** Throws AGY_OFF_MSG while Antigravity is off. Call right before anything that would start agy. */
+export function assertAgyAllowed(): void {
+  if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
 }
 
 const isFile = (p: string): boolean => {
@@ -40,6 +54,7 @@ function defaultDirCandidates(): string[] {
 }
 
 async function fromPath(): Promise<string[]> {
+  if (!agyAllowed()) return [] // not even `where agy` while off
   const lines = (await whereAll('agy')).filter((l) => isAbsolute(l) && usable(l))
   // a real exe first
   return [...lines.filter((l) => /\.exe$/i.test(l)), ...lines.filter((l) => /\.cmd$/i.test(l))]
@@ -103,6 +118,7 @@ interface Found {
 }
 
 async function resolve(): Promise<Omit<Found, 'version'>> {
+  if (!agyAllowed()) return { path: null, spawn: null, error: AGY_OFF_MSG }
   const configured = configuredAgyPath()
   if (configured) {
     if (!usable(configured)) return { path: null, spawn: null, error: `설정된 경로에 agy 실행 파일이 없어요: ${configured}` }
@@ -125,6 +141,8 @@ async function resolve(): Promise<Omit<Found, 'version'>> {
 }
 
 async function run(spawn: AgySpawn, args: string[], timeout: number): Promise<{ ok: boolean; out: string; err: string }> {
+  // lowest-level helper for short agy calls (--version, models): refuse while off
+  if (!agyAllowed()) return { ok: false, out: '', err: AGY_OFF_MSG }
   const r = await runQuick(spawn.command, [...spawn.prefix, ...args], timeout, homedir())
   return { ok: r.ok, out: r.stdout, err: r.stderr }
 }
@@ -147,9 +165,22 @@ const lookup = cachedLookup<Found>(
 
 export function resetAgyCache(): void {
   lookup.reset()
+  modelCache = null
 }
 
 export async function getAgyStatus(): Promise<CcStatus> {
+  // off: nothing is looked up (a lookup cached while it was on is not used either)
+  if (!agyAllowed()) {
+    return {
+      engine: 'antigravity',
+      found: false,
+      path: null,
+      version: null,
+      configuredPath: configuredAgyPath(),
+      error: AGY_OFF_MSG,
+      disabled: true
+    }
+  }
   const f = await lookup.get()
   return {
     engine: 'antigravity',
@@ -163,7 +194,10 @@ export async function getAgyStatus(): Promise<CcStatus> {
 
 /** What to spawn, or null. */
 export async function agySpawn(): Promise<AgySpawn | null> {
-  return (await lookup.get()).spawn
+  if (!agyAllowed()) return null
+  const spawn = (await lookup.get()).spawn
+  // switched off while the lookup ran
+  return agyAllowed() ? spawn : null
 }
 
 /** Validate and save a user-chosen path ('' = auto). Throws with a Korean message on bad input. */
@@ -176,7 +210,7 @@ export function setAgyPath(p: string): void {
   if (v && !usable(v)) {
     throw new Error('agy.exe (또는 agy.cmd) 파일의 전체 경로를 입력해 주세요. (예: %LOCALAPPDATA%\\agy\\bin\\agy.exe)')
   }
-  settings().set('antigravity', { exePath: v })
+  settings().set('antigravity.exePath', v) // keeps antigravity.enabled
   resetAgyCache()
 }
 
@@ -191,6 +225,7 @@ const MODEL_TTL_MS = 10 * 60_000
  * the room dialog also accepts a typed slug.
  */
 export async function listAgyModels(): Promise<{ models: string[]; error?: string }> {
+  if (!agyAllowed()) return { models: [], error: AGY_OFF_MSG }
   if (modelCache && Date.now() - modelCache.at < MODEL_TTL_MS) return { models: modelCache.models }
   const spawn = await agySpawn()
   if (!spawn) return { models: [], error: 'agy 를 찾지 못했어요.' }

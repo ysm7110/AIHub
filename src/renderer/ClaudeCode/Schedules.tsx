@@ -1,7 +1,7 @@
 // [cc] 기능 C: schedule manager ("예약 실행…"): schedules of one room (or every room), editor, last results, history,
 // and the daily cap of all scheduled runs. The scheduler itself runs in main (src/main/claudeCode/schedules.ts).
 import { useCallback, useEffect, useState } from 'react'
-import type { CcRoom, CcSchedule, CcScheduleRule, CcScheduleRun, CcScheduleStatus } from '../../shared/ipc'
+import { AGY_OFF_MSG, type CcRoom, type CcSchedule, type CcScheduleRule, type CcScheduleRun, type CcScheduleStatus } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { ENGINE_NAME, permLabel } from './labels'
 import { goToRoom } from './nav'
@@ -276,6 +276,7 @@ export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
                           {ENGINE_NAME[r.engine]} · {r.name}
                         </button>
                       )}
+                      {r?.engine === 'antigravity' && !cc.agyEnabled && <span>{AGY_OFF_MSG} · 실행하지 않아요</span>}
                     </div>
                     <div className="cc-sch-prompt" title={s.prompt}>
                       {s.prompt}

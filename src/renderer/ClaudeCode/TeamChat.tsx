@@ -202,9 +202,11 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
     )
   }
 
+  // Antigravity switched off: its @agy is not offered (main answers a call with a short note)
+  const callable = team.members.filter((m) => cc.agyEnabled || m.engine !== 'antigravity')
   const placeholder =
     team.mode === 'mention'
-      ? `${team.members.map((m) => `@${TEAM_HANDLE[m.engine]}`).join(', ')} 로 불러서 물어보세요`
+      ? `${callable.map((m) => `@${TEAM_HANDLE[m.engine]}`).join(', ')} 로 불러서 물어보세요`
       : running
         ? '끼어들기: 보내면 지금 발언이 끝난 뒤 다음 차례로 들어가요'
         : st.phase === 'paused'
@@ -344,7 +346,7 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
       <div className="cc-col cc-composer team-composer">
         {team.mode === 'mention' && (
           <div className="team-handles">
-            {team.members.map((m) => (
+            {callable.map((m) => (
               <button key={m.engine} className={`team-handle team-${m.engine}`} onClick={() => insertHandle(m.engine)}>
                 @{TEAM_HANDLE[m.engine]}
               </button>

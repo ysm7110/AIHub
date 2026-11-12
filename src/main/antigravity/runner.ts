@@ -8,7 +8,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { dirname, isAbsolute, relative } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { CcRoom } from '../../shared/ipc'
+import { AGY_OFF_MSG, type CcRoom } from '../../shared/ipc'
 import { pathPrompt, type PreparedAttachments } from '../claudeCode/attachments'
 import * as rooms from '../claudeCode/rooms'
 import {
@@ -25,7 +25,7 @@ import {
   startTarget,
   type Run
 } from '../claudeCode/runCore'
-import type { AgySpawn } from './exe'
+import { agyAllowed, type AgySpawn } from './exe'
 
 /** Windows command lines are limited to 32767 chars; leave room for the exe path and flags. */
 export const AGY_MAX_PROMPT = 24_000
@@ -319,6 +319,9 @@ export async function driveAgy(
   try {
     const { prompt, flags } = agyArgs(room, text, att)
     assertSafeAgyFlags(flags)
+    // last line of defence: never start agy while Antigravity is off (or the run was stopped meanwhile)
+    if (run.stopping) throw new Error('중지했어요.')
+    if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
     cp = spawn(exe.command, [...exe.prefix, '-p', prompt, ...flags], {
       cwd: room.cwd,
       env: childEnv(),

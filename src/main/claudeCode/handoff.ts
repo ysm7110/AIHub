@@ -8,7 +8,8 @@
 // (summarize.ts only shortens tool inputs/results for the UI, so its helpers aren't a conversation summarizer.)
 import { tmpdir } from 'node:os'
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk'
-import type { CcEngine, CcMessage, CcRoom } from '../../shared/ipc'
+import { AGY_OFF_MSG, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
+import { agyAllowed } from '../antigravity/exe'
 import { getLimits } from '../usage/limits'
 import { isInstalled } from './compare'
 import { exePath } from './exe'
@@ -121,6 +122,7 @@ export async function handoff(
   const source = rooms.getRoom(sourceId)
   if (!source) throw new Error('방을 찾을 수 없어요.')
   if (source.engine === target) throw new Error('같은 AI로는 넘길 수 없어요.')
+  if (target === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
   if (!(await isInstalled(target))) throw new Error(`${ENGINE_NAME[target]} 가 설치되어 있지 않아요.`)
 
   const msgs = rooms.allMessages(source.id)

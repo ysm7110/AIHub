@@ -34,7 +34,8 @@ export interface AppSettings {
   /** [cc] Codex tab. exePath '' = auto-detect (%APPDATA%\npm global install, then PATH) */
   codex: { exePath: string }
   /** [cc] Antigravity tab. exePath '' = auto-detect (%LOCALAPPDATA%\agy\bin, then PATH) */
-  antigravity: { exePath: string }
+  /** enabled: default false. While not exactly true the app never runs agy (see antigravity/exe.ts agyAllowed()) */
+  antigravity: { exePath: string; enabled?: boolean }
   /** [activity] mini status window, notifications, taskbar, sounds. Read through activity/alerts.ts (fills missing keys) */
   alerts: AlertsSettings
 }
@@ -74,7 +75,7 @@ const defaults: AppSettings = {
   api: { enabled: false, monthlyLimitKrw: 0, usdToKrw: 0 },
   claudeCode: { exePath: '' },
   codex: { exePath: '' },
-  antigravity: { exePath: '' },
+  antigravity: { exePath: '', enabled: false },
   alerts: DEFAULT_ALERTS
 }
 

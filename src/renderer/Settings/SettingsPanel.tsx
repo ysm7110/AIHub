@@ -1,6 +1,8 @@
 // [custom] Settings modal: general, services, layout presets, shortcuts, usage, theme, API.
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { isCliKind, type LayoutState, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+import { useOverlay } from '../layout/overlay'
 import { AlertsSection } from './AlertsSection'
 import { Modal } from './Modal'
 import { applyTheme, DARK_VARS, LIGHT_VARS, THEME_FIELDS, withDerived } from './theme'
@@ -198,6 +200,7 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
         </Fragment>
       ))}
       <p className="cx-hint">체크를 끄면 탭에서 숨겨져요. 기본 서비스는 삭제 대신 숨길 수 있어요.</p>
+      <AntigravitySwitch onChanged={reload} />
       {!adding ? (
         <button className="cx-btn" style={{ marginTop: 10 }} onClick={() => setAdding(true)}>
           + 새 서비스 추가
@@ -229,6 +232,112 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
         </div>
       )}
     </>
+  )
+}
+
+// ---------- [cc] Antigravity switch (default off) ----------
+
+const AGY_TERMS =
+  'Google Antigravity / Gemini CLI 약관은 제3자 소프트웨어로 서비스에 접근하는 것을 계정 정지 사유로 들고 있어요. ' +
+  'AI Hub 는 공식 agy 프로그램을 그대로 실행하지만, 약관 위반으로 볼 여지가 있습니다. 켜면 그 책임은 사용자에게 있어요.'
+
+/** While off the app never runs agy and the Antigravity tab / choices are hidden. Turning on asks first. */
+function AntigravitySwitch({ onChanged }: { onChanged: () => void }): React.JSX.Element {
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    void window.hub
+      .invoke('cc:agyEnabled')
+      .then((r) => setEnabled(r.enabled))
+      .catch(() => setEnabled(false))
+  }, [])
+
+  const apply = async (on: boolean): Promise<void> => {
+    setBusy(true)
+    setError('')
+    try {
+      const r = await window.hub.invoke('cc:setAgyEnabled', { enabled: on })
+      setEnabled(r.enabled)
+      onChanged()
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <h3 style={{ marginTop: 18 }}>Antigravity</h3>
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input
+            type="checkbox"
+            checked={!!enabled}
+            disabled={enabled === null || busy}
+            onChange={(e) => (e.target.checked ? setAsking(true) : void apply(false))}
+          />
+          Antigravity 사용 (기본 꺼짐)
+        </label>
+      </div>
+      <p className="cx-hint">
+        꺼져 있으면 Antigravity 탭이 숨겨지고, AI Hub 는 agy 프로그램을 어떤 경우에도 실행하지 않아요. 끄면 실행 중인 Antigravity
+        작업도 바로 멈춰요. 만들어 둔 방·예약·회의 참가 설정은 그대로 남아요.
+      </p>
+      {error && <p className="cx-warn">{error}</p>}
+      {asking && (
+        <AgyConfirm
+          onYes={() => {
+            setAsking(false)
+            void apply(true)
+          }}
+          onNo={() => setAsking(false)}
+        />
+      )}
+    </>
+  )
+}
+
+function AgyConfirm({ onYes, onNo }: { onYes: () => void; onNo: () => void }): React.JSX.Element {
+  useOverlay(true)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const noRef = useRef(onNo)
+  noRef.current = onNo
+  useEffect(() => {
+    cancelRef.current?.focus()
+    // Esc closes only this dialog, not the settings window under it
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      noRef.current()
+    }
+    window.addEventListener('keydown', esc, true)
+    return () => window.removeEventListener('keydown', esc, true)
+  }, [])
+
+  return createPortal(
+    <div className="cx-backdrop" style={{ zIndex: 110 }} onMouseDown={(e) => e.target === e.currentTarget && onNo()}>
+      <div className="cx-modal" style={{ width: 'min(480px, calc(100vw - 48px))', height: 'auto' }} role="alertdialog" aria-label="Antigravity 켜기">
+        <div className="cx-head">
+          <h2>Antigravity 를 켤까요?</h2>
+        </div>
+        <div className="cx-body" style={{ padding: 16 }}>
+          <p style={{ marginTop: 0, lineHeight: 1.6 }}>{AGY_TERMS}</p>
+          <div className="cx-actions" style={{ justifyContent: 'flex-end' }}>
+            <button className="cx-btn danger" onClick={onYes}>
+              켜기
+            </button>
+            <button ref={cancelRef} className="cx-btn" onClick={onNo}>
+              취소
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
   )
 }
 

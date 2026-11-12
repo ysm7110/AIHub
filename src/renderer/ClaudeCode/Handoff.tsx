@@ -2,7 +2,7 @@
 // (also used by the room menu "다른 AI로 이어가기 ▸"). Limits come from the usage area (useLimits, read only).
 // Closing the strip keeps it closed for this room until the limit window resets.
 import { useEffect, useMemo, useState } from 'react'
-import { CC_ENGINES, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
+import { ccEnginesOn, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
 import { useLimits } from '../StatusBar'
 import { limitTop } from '../StatusBar/format'
 import { setPrefill } from './drafts'
@@ -34,11 +34,13 @@ export async function startHandoff(room: CcRoom, target: CcEngine): Promise<{ ok
 /** Engines this room can be handed to (installed, not its own). */
 export function useHandoffTargets(room: CcRoom): CcEngine[] {
   const cc = useCc()
+  // Antigravity is a target only while it is switched on in Settings
+  const engines = ccEnginesOn(cc.agyEnabled)
   useEffect(() => {
-    for (const e of CC_ENGINES) if (!cc.status[e]) void refreshStatus(e).catch(() => undefined)
+    for (const e of engines) if (!cc.status[e]) void refreshStatus(e).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  return CC_ENGINES.filter((e) => e !== room.engine && cc.status[e]?.found)
+  }, [cc.agyEnabled])
+  return engines.filter((e) => e !== room.engine && cc.status[e]?.found)
 }
 
 /** last run ended with a limit error (error message after the last user message) */

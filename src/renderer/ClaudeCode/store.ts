@@ -71,6 +71,8 @@ interface State {
   compare: CompareState | null
   /** compare result window open */
   compareOpen: boolean
+  /** settings antigravity.enabled (default off): while false Antigravity is never offered as a choice */
+  agyEnabled: boolean
 }
 
 const noCheck = (): StatusCheck => ({ error: null, failures: 0 })
@@ -85,7 +87,8 @@ const initialState = (): State => ({
   jump: null,
   schedules: [],
   compare: null,
-  compareOpen: false
+  compareOpen: false,
+  agyEnabled: false
 })
 
 // Dev only (electron-vite HMR): editing this file re-creates the module while the panes stay mounted. The
@@ -228,12 +231,36 @@ function onEvent(ev: CcEvent): void {
   }
 }
 
+// ---------- Antigravity switch ----------
+
+function applyAgyEnabled(enabled: boolean): void {
+  if (enabled === state.agyEnabled) return
+  // the old status (found / disabled) belongs to the other setting: ask again where a pane needs it
+  set({
+    agyEnabled: enabled,
+    status: { ...state.status, antigravity: null },
+    statusCheck: { ...state.statusCheck, antigravity: noCheck() }
+  })
+  if (holders.antigravity > 0) ensureStatus('antigravity')
+}
+
+function loadAgyEnabled(): void {
+  void window.hub
+    .invoke('cc:agyEnabled')
+    .then((r) => applyAgyEnabled(!!r?.enabled))
+    .catch(() => undefined)
+}
+
 let started = false
 let offEvent: (() => void) | null = null
+let offAgy: (() => void) | null = null
 function start(): void {
   if (started) return
   started = true
   offEvent = window.hub.on('cc:event', onEvent)
+  // the switch emits services:changed (tabs refresh); the engine choices follow it here
+  offAgy = window.hub.on('shell:servicesChanged', loadAgyEnabled)
+  loadAgyEnabled()
   void window.hub.invoke('cc:listRooms').then((rooms) => set({ rooms: sortRooms(rooms), roomsLoaded: true }))
   void window.hub.invoke('cc:listSections').then((sections) => set({ sections: sortSections(sections) }))
   void window.hub.invoke('cc:listSchedules').then((schedules) => set({ schedules }))
@@ -341,6 +368,8 @@ export function refreshStatus(engine: CcEngine): Promise<CcStatus> {
 export function setStatus(engine: CcEngine, status: CcStatus): void {
   // a failed check never replaces a real answer (the pane keeps its rooms / chat)
   if (status.checkFailed && state.status[engine]) return
+  // an Antigravity answer from before the switch changed (applyAgyEnabled asks again)
+  if (engine === 'antigravity' && !status.checkFailed && !!status.disabled === state.agyEnabled) return
   clearRetry(engine)
   set({ status: { ...state.status, [engine]: status }, statusCheck: { ...state.statusCheck, [engine]: noCheck() } })
 }
@@ -389,6 +418,8 @@ if (import.meta.hot) {
     dispose: () => {
       offEvent?.()
       offEvent = null
+      offAgy?.()
+      offAgy = null
       for (const e of [...retryTimer.keys()]) clearRetry(e)
       document.removeEventListener('visibilitychange', recheckMissing)
       window.removeEventListener('focus', recheckMissing)

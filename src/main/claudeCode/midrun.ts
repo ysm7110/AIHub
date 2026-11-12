@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import {
   CC_STEER_ENGINES,
   ccDefaultSendMode,
+  type CcEngine,
   type CcQueueHold,
   type CcQueuedMessage,
   type CcSendMode
@@ -187,4 +188,13 @@ export function forgetRoom(roomId: string): void {
   queues.delete(roomId)
   holds.delete(roomId)
   restartWith.delete(roomId)
+}
+
+/** Antigravity switched off: drop every waiting message of that engine's rooms (nothing starts by itself). */
+export function dropEngineQueues(engine: CcEngine): void {
+  for (const id of new Set([...queues.keys(), ...holds.keys(), ...restartWith.keys()])) {
+    if (rooms.getRoom(id)?.engine !== engine) continue
+    forgetRoom(id)
+    emitQueue(id)
+  }
 }

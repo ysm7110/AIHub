@@ -10,6 +10,7 @@ import {
   isValidAccelerator,
   jumpAccelerator
 } from '../custom'
+import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { defaultCustom, openSiteDevTools, readCustom, setCustomEnabled, writeCustom } from '../inject/custom'
 import { listServiceDefs, removeUserService, upsertUserService } from '../services'
@@ -54,8 +55,17 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
       const cur = s.get('services')
       const hidden = strList(value.hidden)
       const order = strList(value.order)
-      if (hidden) cur.hidden = hidden
-      if (order) cur.order = order
+      // [cc] the Antigravity row is not listed while it is off: keep its saved hidden / order entries
+      const keep = agyAllowed() ? [] : listServiceDefs().filter((d) => d.kind === 'antigravity').map((d) => d.id)
+      if (hidden) cur.hidden = [...hidden.filter((id) => !keep.includes(id)), ...cur.hidden.filter((id) => keep.includes(id))]
+      if (order) {
+        const next = order.filter((id) => !keep.includes(id))
+        for (const id of keep) {
+          const at = cur.order.indexOf(id)
+          if (at !== -1) next.splice(Math.min(at, next.length), 0, id)
+        }
+        cur.order = next
+      }
       s.set('services', cur)
       hubEvents.emit('services:changed')
       break
@@ -120,7 +130,9 @@ const builtInIds = new Set((defaultServices.services as { id: string }[]).map((x
 
 function serviceRows(): ServiceRow[] {
   const { hidden, order } = settings().get('services')
-  const defs = listServiceDefs()
+  // [cc] the Antigravity tab is listed only while it is switched on (the switch itself is its own block)
+  const agyOn = agyAllowed()
+  const defs = listServiceDefs().filter((d) => agyOn || d.kind !== 'antigravity')
   const rank = (id: string): number => {
     const i = order.indexOf(id)
     return i === -1 ? order.length + defs.findIndex((d) => d.id === id) : i

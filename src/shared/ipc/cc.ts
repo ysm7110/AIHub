@@ -7,6 +7,13 @@
 export type CcEngine = 'claude' | 'codex' | 'antigravity'
 export const CC_ENGINES: CcEngine[] = ['claude', 'codex', 'antigravity']
 
+/** Antigravity is OFF by default (settings antigravity.enabled). While off the app never runs agy (not even
+ *  `where agy`); every agy path in main refuses with this message. */
+export const AGY_OFF_MSG = 'Antigravity 가 꺼져 있어요 (설정 > 서비스)'
+/** Engines offered as choices (compare, AI 회의, handoff) given the Antigravity switch. */
+export const ccEnginesOn = (agyEnabled: boolean): CcEngine[] =>
+  agyEnabled ? CC_ENGINES : CC_ENGINES.filter((e) => e !== 'antigravity')
+
 /** Tab kind (services.default.json "kind") -> engine. Unknown / absent = 'claude'. */
 export const ccEngineOfKind = (kind: string | undefined): CcEngine =>
   kind === 'codex' ? 'codex' : kind === 'antigravity' ? 'antigravity' : 'claude'
@@ -389,6 +396,8 @@ export interface CcStatus {
   /** the check itself failed (timeout / unexpected error), not "not installed": the renderer keeps the last
    *  good status (or keeps waiting) and asks again */
   checkFailed?: boolean
+  /** Antigravity only: switched off in settings (nothing was looked up; found is false) */
+  disabled?: boolean
 }
 
 export interface CcRoomInput {
@@ -491,7 +500,9 @@ export const CcChannels = {
   scheduleLimit: 'cc:scheduleLimit',
   queueEdit: 'cc:queueEdit',
   queueRemove: 'cc:queueRemove',
-  queueSendNow: 'cc:queueSendNow'
+  queueSendNow: 'cc:queueSendNow',
+  agyEnabled: 'cc:agyEnabled',
+  setAgyEnabled: 'cc:setAgyEnabled'
 } as const
 
 /** Summed token usage of finished runs (role 'log' messages). costUsd: Claude only (estimate), others 0. */
@@ -559,6 +570,11 @@ export interface CcInvoke {
   'cc:discardAttachments': { req: { ids: string[] }; res: void }
   /** slash commands for an engine (default + user file merged) */
   'cc:commands': { req: { engine: CcEngine }; res: CcCommand[] }
+  /** settings antigravity.enabled (default false) */
+  'cc:agyEnabled': { req: void; res: { enabled: boolean } }
+  /** Turn Antigravity on / off (the renderer shows the terms warning before turning it on). Off = running agy
+   *  runs are killed and their waiting messages dropped. Emits services:changed (tabs refresh). */
+  'cc:setAgyEnabled': { req: { enabled: boolean }; res: { enabled: boolean } }
   /** Antigravity: model slugs from `agy models` (suggestions only; empty + error when unavailable) */
   'cc:models': { req: { engine: CcEngine }; res: { models: string[]; error?: string } }
   /** token usage of one engine's rooms, summed in main (SQL). since = epoch ms (renderer's local midnight / Monday /

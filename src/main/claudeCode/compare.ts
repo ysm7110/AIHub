@@ -4,6 +4,7 @@
 // editing one folder at the same time would collide). One engine failing never stops the others.
 import { randomUUID } from 'node:crypto'
 import {
+  AGY_OFF_MSG,
   CC_ENGINES,
   type CcCompareColumn,
   type CcCompareTarget,
@@ -11,7 +12,7 @@ import {
   type CcPermission,
   type CcRoom
 } from '../../shared/ipc'
-import { getAgyStatus } from '../antigravity/exe'
+import { agyAllowed, getAgyStatus } from '../antigravity/exe'
 import { getCodexStatus } from '../codex/exe'
 import { getStatus } from './exe'
 import * as rooms from './rooms'
@@ -97,6 +98,8 @@ export async function compareSend(c: Checked): Promise<{ groupId: string; column
     c.targets.map(async (t): Promise<CcCompareColumn> => {
       let roomId = ''
       try {
+        // Antigravity off: refused here (no room is created, nothing is looked up)
+        if (t.engine === 'antigravity' && !agyAllowed()) return { engine: t.engine, roomId: '', ok: false, error: AGY_OFF_MSG }
         if (!(await isInstalled(t.engine))) {
           return { engine: t.engine, roomId: '', ok: false, error: `${ENGINE_NAME[t.engine]} 가 설치되어 있지 않아요.` }
         }

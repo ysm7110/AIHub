@@ -16,6 +16,7 @@ import {
   type CcScheduleRun,
   type CcScheduleStatus
 } from '../../shared/ipc'
+import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { getDb } from '../storage/db'
 import { settings } from '../storage/settings'
@@ -333,6 +334,8 @@ async function fire(s: CcSchedule, caughtUp: boolean): Promise<void> {
 }
 
 let ticking = false
+/** schedules already logged as skipped because Antigravity is off (one log line each per app run) */
+const agyOffLogged = new Set<string>()
 async function tick(startup: boolean): Promise<void> {
   if (ticking) return
   ticking = true
@@ -346,6 +349,14 @@ async function tick(startup: boolean): Promise<void> {
       .map(toSchedule)
       .filter((s): s is CcSchedule => !!s)
     for (const s of due) {
+      // Antigravity off: its schedules stay untouched (not consumed, not recorded) and never start agy
+      if (!agyAllowed() && rooms.getRoom(s.roomId)?.engine === 'antigravity') {
+        if (!agyOffLogged.has(s.id)) {
+          agyOffLogged.add(s.id)
+          console.log(`[cc] schedule ${s.id} skipped: Antigravity is off (settings > 서비스)`)
+        }
+        continue
+      }
       const missed = startup || (s.nextRunAt ?? now) < now - LATE_MS
       await fire(s, missed)
     }

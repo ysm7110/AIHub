@@ -3,7 +3,7 @@
 // with tokens / time / changed files per engine and "이 방으로 가기". Both cover the app: useOverlay(true).
 import { useEffect, useMemo, useState } from 'react'
 import {
-  CC_ENGINES,
+  ccEnginesOn,
   type CcCompareTarget,
   type CcEngine,
   type CcMessage,
@@ -46,7 +46,9 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
   )
   const roomOf = (e: CcEngine): CcRoom | undefined => (e === origin.engine ? origin : linked.find((r) => r.engine === e))
   const [text, setText] = useState(initialText)
-  const [picked, setPicked] = useState<Set<CcEngine>>(() => new Set(CC_ENGINES))
+  // Antigravity is offered only while it is switched on in Settings
+  const engines = ccEnginesOn(cc.agyEnabled)
+  const [picked, setPicked] = useState<Set<CcEngine>>(() => new Set(engines))
   const [values, setValues] = useState<Record<CcEngine, ModelValue>>(() => ({
     claude: valueOf(roomOf('claude')),
     codex: valueOf(roomOf('codex')),
@@ -58,11 +60,11 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
 
   // installed engines only (asked again here: another tab may never have checked)
   useEffect(() => {
-    for (const e of CC_ENGINES) if (!cc.status[e]) void refreshStatus(e).catch(() => undefined)
+    for (const e of engines) if (!cc.status[e]) void refreshStatus(e).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  const usable = (e: CcEngine): boolean => !!cc.status[e]?.found
-  const chosen = CC_ENGINES.filter((e) => picked.has(e) && usable(e))
+  }, [cc.agyEnabled])
+  const usable = (e: CcEngine): boolean => engines.includes(e) && !!cc.status[e]?.found
+  const chosen = engines.filter((e) => picked.has(e) && usable(e))
   const problem = chosen.map((e) => modelProblem(e, values[e])).find(Boolean)
 
   useEffect(() => {
@@ -128,7 +130,7 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
           <p className="cx-hint">작업 폴더: {origin.cwd} · 다른 AI는 이 폴더의 연결된 방(없으면 '비교' 섹션에 새로 만듦)을 써요.</p>
 
           <div className="cc-cmp-engines">
-            {CC_ENGINES.map((e) => {
+            {engines.map((e) => {
               const st = cc.status[e]
               const ok = usable(e)
               const on = ok && picked.has(e)
