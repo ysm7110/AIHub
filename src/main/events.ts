@@ -1,6 +1,7 @@
 // [shell] Main-process event bus between areas (webview -> usage, shell -> usage, ...).
 // Add new events here (one line each) instead of importing other areas' internals.
 import { EventEmitter } from 'node:events'
+import type { CcEngine } from '../shared/ipc'
 
 export interface HubEventMap {
   /** webview: user sent a message in a site (typed by hand or via broadcast). text = the question if known */
@@ -17,10 +18,10 @@ export interface HubEventMap {
   'services:changed': void
   /** custom: settings.json changed by the settings screen. key = top-level settings key */
   'settings:changed': { key: string }
-  /** cc: a Claude Code / Codex run started in a room (engine = which CLI) */
-  'cc:run-start': { roomId: string; roomName: string; engine: 'claude' | 'codex' }
+  /** cc: a Claude Code / Codex / Antigravity run started in a room (engine = which CLI) */
+  'cc:run-start': { roomId: string; roomName: string; engine: CcEngine }
   /** cc: run finished. ok = success result, stopped = user stopped / room deleted */
-  'cc:run-end': { roomId: string; engine: 'claude' | 'codex'; ok: boolean; stopped: boolean }
+  'cc:run-end': { roomId: string; engine: CcEngine; ok: boolean; stopped: boolean }
   /** cc: a tool permission card is waiting for the user */
   'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string }
   /** cc: that permission card was answered or cancelled */

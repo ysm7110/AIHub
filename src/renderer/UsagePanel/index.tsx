@@ -231,6 +231,21 @@ export function UsagePanel({
           </div>
         ))}
 
+        {statuses.some((s) => s.mode !== 'official-page') && (
+          <>
+            <h3>오늘 메시지 수 (앱 집계)</h3>
+            <div className="usage-snap">
+              {statuses
+                .filter((s) => s.mode !== 'official-page')
+                .map((s) => (
+                  <div key={s.serviceId} className="usage-note">
+                    {s.name}: {s.todayMessages ?? 0}회{s.status === 'limit' ? ' · 한도 도달' : ''}
+                  </div>
+                ))}
+            </div>
+          </>
+        )}
+
         <h3>일별 사용 (앱 집계, ≈ 추정)</h3>
         <div className="head">
           <div className="seg">

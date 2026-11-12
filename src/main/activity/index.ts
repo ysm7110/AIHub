@@ -1,7 +1,14 @@
 // [activity] "AI가 일하는 중" awareness: collects working/done/approval states from Claude Code / Codex runs and
 // web tabs, and drives tab badges, the floating mini window, toasts, taskbar, tray tooltip and sounds.
 import type { BrowserWindow } from 'electron'
-import { isCliKind, SOUND_EVENTS, type ActivityApproval, type ActivityTarget, type SoundEvent } from '../../shared/ipc'
+import {
+  isCliKind,
+  SOUND_EVENTS,
+  type ActivityApproval,
+  type ActivityTarget,
+  type CcEngine,
+  type SoundEvent
+} from '../../shared/ipc'
 import { answerPermission } from '../claudeCode/runner'
 import { getRoom } from '../claudeCode/rooms'
 import { hubEvents } from '../events'
@@ -36,8 +43,8 @@ const approvalQueue = new Map<string, ActivityApproval[]>()
 // ---------- helpers ----------
 
 /** Tab (service id) that hosts rooms of this engine */
-const ccServiceId = (engine: 'claude' | 'codex' = 'claude'): string => {
-  const kind = engine === 'codex' ? 'codex' : 'claude-code'
+const ccServiceId = (engine: CcEngine = 'claude'): string => {
+  const kind = engine === 'codex' ? 'codex' : engine === 'antigravity' ? 'antigravity' : 'claude-code'
   return listServiceDefs().find((d) => d.kind === kind)?.id ?? kind
 }
 

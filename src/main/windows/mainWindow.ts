@@ -1,6 +1,6 @@
 // [shell] Main app window: secure options, size/position restore, close-to-tray.
 import { join } from 'node:path'
-import { BrowserWindow, screen, shell } from 'electron'
+import { BrowserWindow, app, screen, shell } from 'electron'
 import { settings, type WindowBoundsSetting } from '../storage/settings'
 import iconPath from '../../../resources/icon.png?asset'
 
@@ -11,6 +11,12 @@ export const getMainWindow = (): BrowserWindow | null => mainWindow
 export const markQuitting = (): void => {
   quitting = true
 }
+
+/**
+ * Close button → tray only in the installed app. In dev (dev.bat / npm run dev) the console window is the
+ * app's lifeline: hiding to tray there left an invisible electron.exe running after the console was closed.
+ */
+export const closesToTray = (): boolean => app.isPackaged && settings().get('general.closeToTray')
 
 /** Keep the saved position only if it is still on a connected monitor. */
 function restoreBounds(saved: WindowBoundsSetting): Partial<WindowBoundsSetting> {
@@ -66,13 +72,16 @@ export function createMainWindow(): BrowserWindow {
 
   // Close button hides to tray unless the user really quits (tray menu / app.quit)
   win.on('close', (e) => {
-    if (!quitting && settings().get('general.closeToTray')) {
+    if (!quitting && closesToTray()) {
       e.preventDefault()
       win.hide()
     }
   })
   win.on('closed', () => {
     mainWindow = null
+    // Hidden helper windows (usage poller, mini status, toasts) would otherwise keep the app alive:
+    // window-all-closed never fires while they exist. The main window really closing = quit.
+    app.quit()
   })
 
   // The app UI never navigates away or opens popups; links go to the default browser.

@@ -20,7 +20,7 @@ export interface ServiceRow {
   userAdded: boolean
   usageMode: string
   /** absent = 'web' */
-  kind?: 'web' | 'claude-code' | 'codex'
+  kind?: 'web' | 'claude-code' | 'codex' | 'antigravity'
   /** web services only; absent = 'embedded' */
   openMode?: 'embedded' | 'external'
 }

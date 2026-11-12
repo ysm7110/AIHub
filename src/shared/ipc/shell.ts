@@ -5,7 +5,7 @@ export interface ServiceInfo {
   id: string
   name: string
   url: string
-  /** 'web' (default when absent) = website in a WebContentsView; 'claude-code' / 'codex' = in-app CLI chat */
+  /** 'web' (default when absent) = website in a WebContentsView; 'claude-code' / 'codex' / 'antigravity' = in-app CLI chat */
   kind?: ServiceKind
   /** 'embedded' (default when absent) = in-app web view; 'external' = opens in the default browser, no view */
   openMode?: OpenMode
@@ -17,10 +17,10 @@ export type OpenMode = 'embedded' | 'external'
 export const isExternalMode = (s: { kind?: string; openMode?: string } | undefined): boolean =>
   !!s && !isCliKind(s.kind) && s.openMode === 'external'
 
-export type ServiceKind = 'web' | 'claude-code' | 'codex'
+export type ServiceKind = 'web' | 'claude-code' | 'codex' | 'antigravity'
 
 /** In-app CLI chat tabs (no website, no views/broadcast/usage/custom editor). */
-export const CLI_KINDS: ServiceKind[] = ['claude-code', 'codex']
+export const CLI_KINDS: ServiceKind[] = ['claude-code', 'codex', 'antigravity']
 export const isCliKind = (kind: string | undefined): boolean => !!kind && (CLI_KINDS as string[]).includes(kind)
 
 /** 'row' = side by side (가로), 'column' = stacked (세로), 'grid' = 2x2 (4분할 only). */

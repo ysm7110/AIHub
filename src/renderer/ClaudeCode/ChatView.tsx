@@ -1,7 +1,10 @@
-// [cc] One room's chat: header, message list (auto-scroll), input with send/stop.
+// [cc] One room's chat: header, message list (auto-scroll), input (./Composer: attachments, / commands, send/stop).
+// Files dropped anywhere on the pane are attached.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CcDecision, CcMessage, CcRoom } from '../../shared/ipc'
 import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, MODEL_SHORT, permHelp, permLabel } from './labels'
+import { Composer } from './Composer'
+import { addFiles } from './drafts'
 import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { EMPTY_CHAT, openRoom, type RoomChat } from './store'
@@ -35,9 +38,12 @@ function SpeakerLabel({ who, room }: { who: Speaker; room: CcRoom }): React.JSX.
   const sub =
     room.engine === 'codex'
       ? room.effort !== 'default' && `추론 ${EFFORT_SHORT[room.effort]}`
-      : room.model !== 'default' && MODEL_SHORT[room.model]
+      : room.engine === 'antigravity'
+        ? room.modelSlug
+        : room.model !== 'default' && MODEL_SHORT[room.model]
+  const extra = room.engine === 'codex' ? ' cc-speaker-codex' : room.engine === 'antigravity' ? ' cc-speaker-agy' : ''
   return (
-    <div className={`cc-speaker cc-speaker-claude${room.engine === 'codex' ? ' cc-speaker-codex' : ''}`}>
+    <div className={`cc-speaker cc-speaker-claude${extra}`}>
       <span className="cc-speaker-avatar" aria-hidden>
         {sp.avatar}
       </span>
@@ -74,17 +80,13 @@ export function ChatView({
   wide,
   onToggleWide
 }: Props): React.JSX.Element {
-  const [text, setText] = useState('')
-  const [error, setError] = useState('')
+  const [dragging, setDragging] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     void openRoom(room.id)
-    setError('')
     stick.current = true
-    inputRef.current?.focus()
   }, [room.id])
 
   // Follow new output only while the user is already at the bottom
@@ -102,24 +104,24 @@ export function ChatView({
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX
   }
 
-  const send = async (): Promise<void> => {
-    const t = text.trim()
-    if (!t || chat.running) return
-    setError('')
-    stick.current = true
-    try {
-      const r = await window.hub.invoke('cc:send', {
-        roomId: room.id,
-        text: t
-      })
-      if (r.ok) setText('')
-      else setError(r.error ?? '보내지 못했어요.')
-    } catch (e) {
-      setError(String((e as Error).message))
-    }
+  // Drag & drop files anywhere on the chat (paths are read in preload, checked in main)
+  const hasFiles = (e: React.DragEvent): boolean => [...e.dataTransfer.types].includes('Files')
+  const onDragOver = (e: React.DragEvent): void => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+    if (!dragging) setDragging(true)
   }
-
-  const stop = (): void => void window.hub.invoke('cc:stop', { roomId: room.id })
+  const onDragLeave = (e: React.DragEvent): void => {
+    // leaving to a child element also fires dragleave: only reset when the pointer left the pane
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false)
+  }
+  const onDrop = (e: React.DragEvent): void => {
+    setDragging(false)
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    void addFiles(room.id, [...e.dataTransfer.files])
+  }
   const answer = (requestId: string, decision: CcDecision): void =>
     void window.hub.invoke('cc:answerPermission', {
       roomId: room.id,
@@ -127,15 +129,14 @@ export function ChatView({
       decision
     })
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    // Korean IME: Enter while composing only finishes the syllable
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-    e.preventDefault()
-    void send()
-  }
-
   return (
-    <div className={`cc-chat${wide ? ' wide' : ''}`}>
+    <div
+      className={`cc-chat${wide ? ' wide' : ''}`}
+      onDragEnter={onDragOver}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div className="cc-head">
         <button className="cc-icon" title={listOpen ? '방 목록 접기' : '방 목록 펴기'} onClick={onToggleList}>
           {listOpen ? '⟨' : '☰'}
@@ -149,6 +150,10 @@ export function ChatView({
         {room.engine === 'codex' ? (
           <span className="cc-chip" title="추론 강도">
             추론 {EFFORT_SHORT[room.effort]}
+          </span>
+        ) : room.engine === 'antigravity' ? (
+          <span className="cc-chip" title="agy 모델">
+            {room.modelSlug || '기본'}
           </span>
         ) : (
           <span className="cc-chip">{MODEL_SHORT[room.model]}</span>
@@ -205,35 +210,12 @@ export function ChatView({
         </div>
       </div>
 
-      <div className="cc-input">
-        <div className="cc-col">
-          {error && <div className="cc-input-error">{error}</div>}
-          <div className="cc-input-row">
-            <textarea
-              ref={inputRef}
-              value={text}
-              rows={3}
-              placeholder="메시지를 입력하세요 (Enter 보내기 · Shift+Enter 줄바꿈)"
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKeyDown}
-            />
-            {chat.running ? (
-              <button className="cx-btn danger cc-send" onClick={stop}>
-                중지
-              </button>
-            ) : (
-              <button className="cx-btn primary cc-send" disabled={!text.trim()} onClick={() => void send()}>
-                보내기
-              </button>
-            )}
-          </div>
-          {chat.lastCostUsd !== undefined && (
-            <div className="cc-cost" title="구독 사용 시 실제 청구액이 아니라 참고용 추정치예요">
-              지난 답변 추정 비용 ${chat.lastCostUsd.toFixed(4)}
-            </div>
-          )}
+      <Composer room={room} running={chat.running} lastCostUsd={chat.lastCostUsd} onSend={() => (stick.current = true)} />
+      {dragging && (
+        <div className="cc-drop" aria-hidden>
+          📎 여기에 놓으면 첨부돼요
         </div>
-      </div>
+      )}
     </div>
   )
 }

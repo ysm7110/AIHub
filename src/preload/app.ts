@@ -1,6 +1,6 @@
 // [shell] Preload for the app UI (React). Exposes window.hub with a typed, area-restricted IPC bridge.
 // Never loaded into external sites (they get site.ts).
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_AREA_PATTERN,
   type EventChannel,
@@ -21,6 +21,15 @@ const api = {
     const listener = (_e: Electron.IpcRendererEvent, payload: EventMap[K]): void => cb(payload)
     ipcRenderer.on(channel, listener)
     return () => ipcRenderer.removeListener(channel, listener)
+  },
+  /** [cc] Local path of a dropped/pasted File ('' = not a local file, e.g. clipboard image bytes).
+   *  Only the path string crosses over; main re-checks it (no fs in the renderer). */
+  pathForFile(file: File): string {
+    try {
+      return file instanceof File ? webUtils.getPathForFile(file) : ''
+    } catch {
+      return ''
+    }
   }
 }
 

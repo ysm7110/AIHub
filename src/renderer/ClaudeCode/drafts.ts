@@ -1,0 +1,113 @@
+// [cc] Attachments waiting to be sent, per room (shared by every pane showing the room, kept across room
+// switches). The renderer never reads files: it only passes paths (from preload webUtils) or pasted
+// clipboard bytes to main, which validates, stages and returns names/sizes/thumbnails.
+import { useSyncExternalStore } from 'react'
+import { CC_ATTACH_LIMITS, type CcAttachResult, type CcAttachment } from '../../shared/ipc'
+
+export interface Draft {
+  items: CcAttachment[]
+  /** last attach problem (refused files), shown above the chips */
+  note: string
+  busy: boolean
+}
+
+const EMPTY: Draft = { items: [], note: '', busy: false }
+const drafts = new Map<string, Draft>()
+const listeners = new Set<() => void>()
+
+const get = (roomId: string): Draft => drafts.get(roomId) ?? EMPTY
+function patch(roomId: string, p: Partial<Draft>): void {
+  drafts.set(roomId, { ...get(roomId), ...p })
+  listeners.forEach((l) => l())
+}
+
+export function useDraft(roomId: string): Draft {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => get(roomId)
+  )
+}
+
+export const draftIds = (roomId: string): string[] => get(roomId).items.map((a) => a.id)
+
+function apply(roomId: string, results: CcAttachResult[], extraErrors: string[] = []): void {
+  const items = [...get(roomId).items]
+  const errors = [...extraErrors]
+  for (const r of results) {
+    for (const a of r.added) if (!items.some((x) => x.id === a.id)) items.push(a)
+    errors.push(...r.errors)
+  }
+  patch(roomId, { items, note: [...new Set(errors)].join('\n'), busy: false })
+}
+
+async function guarded(roomId: string, fn: () => Promise<void>): Promise<void> {
+  if (get(roomId).busy) return
+  patch(roomId, { busy: true, note: '' })
+  try {
+    await fn()
+  } catch (e) {
+    patch(roomId, { busy: false, note: String((e as Error).message ?? e) })
+  }
+}
+
+/** 📎 button: main shows the file dialog. */
+export function pickFiles(roomId: string): Promise<void> {
+  return guarded(roomId, async () => {
+    const r = await window.hub.invoke('cc:pickFiles', { roomId, keep: draftIds(roomId) })
+    apply(roomId, [r])
+  })
+}
+
+/** Dropped or pasted files: local files go by path, pathless images (clipboard screenshots) by bytes. */
+export function addFiles(roomId: string, files: File[]): Promise<void> {
+  if (!files.length) return Promise.resolve()
+  return guarded(roomId, async () => {
+    const paths: string[] = []
+    const blobs: File[] = []
+    const errors: string[] = []
+    for (const f of files) {
+      const p = window.hub.pathForFile(f)
+      if (p) paths.push(p)
+      else if (f.type.startsWith('image/')) blobs.push(f)
+      else errors.push(`${f.name || '붙여넣은 내용'}: 파일로 첨부할 수 없어요.`)
+    }
+    const results: CcAttachResult[] = []
+    if (paths.length) {
+      results.push(await window.hub.invoke('cc:attachPaths', { roomId, keep: draftIds(roomId), paths }))
+      apply(roomId, results.splice(0), [])
+      patch(roomId, { busy: true })
+    }
+    for (const b of blobs) {
+      if (b.size > CC_ATTACH_LIMITS.pasteBytes) {
+        errors.push(`${b.name || '이미지'}: 이미지는 5MB까지 첨부할 수 있어요.`)
+        continue
+      }
+      const data = await b.arrayBuffer()
+      const keep = [...draftIds(roomId), ...results.flatMap((r) => r.added.map((a) => a.id))]
+      results.push(await window.hub.invoke('cc:attachData', { roomId, keep, name: b.name || '붙여넣은 이미지', data }))
+    }
+    // keep the note from the path batch too
+    const prev = get(roomId).note
+    apply(roomId, results, [...(prev ? prev.split('\n') : []), ...errors])
+  })
+}
+
+export function removeItem(roomId: string, id: string): void {
+  patch(roomId, { items: get(roomId).items.filter((a) => a.id !== id), note: '' })
+  void window.hub.invoke('cc:discardAttachments', { ids: [id] })
+}
+
+/** After a successful send (main already consumed the staged files). */
+export function clearSent(roomId: string, ids: string[]): void {
+  patch(roomId, { items: get(roomId).items.filter((a) => !ids.includes(a.id)), note: '' })
+}
+
+export function clearNote(roomId: string): void {
+  if (get(roomId).note) patch(roomId, { note: '' })
+}
+
+export const fmtSize = (n: number): string =>
+  n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`

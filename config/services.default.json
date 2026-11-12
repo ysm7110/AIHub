@@ -121,6 +121,13 @@
       "kind": "codex",
       "url": "",
       "usage": { "mode": "none" }
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "kind": "antigravity",
+      "url": "",
+      "usage": { "mode": "none" }
     }
   ]
 }

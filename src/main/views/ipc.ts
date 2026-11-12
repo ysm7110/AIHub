@@ -1,6 +1,6 @@
 // [webview] views:* / site:report handlers (except views:setLayout, wired by shell). Owner: webview-integrator
 import { ipcMain, shell } from 'electron'
-import { ViewsChannels } from '../../shared/ipc'
+import { isCliKind, ViewsChannels } from '../../shared/ipc'
 import { broadcast, sendToService } from '../inject/broadcast'
 import { emitSiteEvent } from '../inject/detect'
 import { hubEvents } from '../events'
@@ -18,7 +18,7 @@ export function registerWebviewIpc(): void {
 
   handle(ViewsChannels.openExternal, async ({ serviceId }) => {
     const def = typeof serviceId === 'string' ? getService(serviceId) : undefined
-    if (!def || def.kind === 'claude-code' || def.kind === 'codex') return { ok: false, reason: 'unknown-service' }
+    if (!def || isCliKind(def.kind)) return { ok: false, reason: 'unknown-service' }
     try {
       const u = new URL(def.url)
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, reason: 'bad-url' }

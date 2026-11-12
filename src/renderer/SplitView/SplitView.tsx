@@ -2,7 +2,7 @@
 // to the main process (views:setLayout). The websites themselves are native WebContentsViews
 // placed on top of the pane bodies by the webview area.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { isCliKind, isExternalMode, type ViewLayoutItem } from '../../shared/ipc'
+import { ccEngineOfKind, isCliKind, isExternalMode, type ViewLayoutItem } from '../../shared/ipc'
 import type { ShellModel } from '../layout/useShellState'
 import { ClaudeCodePane } from '../ClaudeCode'
 import { computeLayout, dragRatios, PANE_HEADER, type Divider } from '../layout/layoutMath'
@@ -120,7 +120,7 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
                   key={id}
                   paneIndex={i}
                   serviceId={id}
-                  engine={kindOf(id) === 'codex' ? 'codex' : 'claude'}
+                  engine={ccEngineOfKind(kindOf(id))}
                 />
               ) : isExternal(id) ? (
                 <div className="ext-card">

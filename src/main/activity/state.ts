@@ -1,14 +1,15 @@
 // [activity] In-memory target states. Idle targets are simply absent.
-import type { ActivitySeen, ActivitySnapshot, ActivityState, ActivityTarget } from '../../shared/ipc'
+import type { ActivitySeen, ActivitySnapshot, ActivityState, ActivityTarget, CcEngine } from '../../shared/ipc'
 
 const RANK: Record<ActivityState, number> = { idle: 0, done: 1, working: 2, approval: 3 }
 
 const targets = new Map<string, ActivityTarget>()
 let seen: ActivitySeen = { services: [], ccRooms: [] }
 
-/** Target key of a CLI room: claude-code:<roomId> (Claude Code) or codex:<roomId> (Codex) */
-export const ccKey = (roomId: string, engine: 'claude' | 'codex' = 'claude'): string =>
-  engine === 'codex' ? `codex:${roomId}` : `claude-code:${roomId}`
+/** Target key of a CLI room: claude-code:<roomId> (Claude Code), codex:<roomId> (Codex) or
+ *  antigravity:<roomId> (Antigravity) */
+export const ccKey = (roomId: string, engine: CcEngine = 'claude'): string =>
+  engine === 'codex' ? `codex:${roomId}` : engine === 'antigravity' ? `antigravity:${roomId}` : `claude-code:${roomId}`
 
 export const getTarget = (key: string): ActivityTarget | undefined => targets.get(key)
 export const allTargets = (): ActivityTarget[] => [...targets.values()]

@@ -1,5 +1,6 @@
 // [cc] One CLI run per room. Claude Code rooms run here via the Agent SDK (tool permission requests
-// become inline cards); Codex rooms are handed to ../codex/runner.ts. Shared run state: ./runCore.ts
+// become inline cards); Codex rooms are handed to ../codex/runner.ts, Antigravity rooms to
+// ../antigravity/runner.ts. Shared run state: ./runCore.ts
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import {
@@ -7,12 +8,16 @@ import {
   type CanUseTool,
   type Options,
   type PermissionResult,
-  type SDKMessage
+  type SDKMessage,
+  type SDKUserMessage
 } from '@anthropic-ai/claude-agent-sdk'
 import type { CcDecision, CcPermissionRequest, CcRoom, CcRoomSnapshot } from '../../shared/ipc'
+import { agySpawn } from '../antigravity/exe'
+import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
 import { driveCodex } from '../codex/runner'
 import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
+import { promptText, type PreparedAttachments } from './attachments'
 import { exePath } from './exe'
 import * as rooms from './rooms'
 import {
@@ -295,7 +300,32 @@ function handleMessage(run: Run, m: SDKMessage): void {
   }
 }
 
-async function drive(run: Run, room: CcRoom, exe: string, text: string): Promise<void> {
+/**
+ * Plain string prompt when there are no images. With images: one streamed SDKUserMessage whose content is
+ * image blocks (base64) + one text block (the SDK waits for the run to end before closing input, so the
+ * permission cards keep working). Text files are already folded into the text by promptText().
+ */
+function buildPrompt(text: string, att: PreparedAttachments | null): string | AsyncIterable<SDKUserMessage> {
+  const full = promptText(text, att)
+  if (!att?.images.length) return full
+  const content = [
+    ...att.images.map((i) => ({
+      type: 'image' as const,
+      source: { type: 'base64' as const, media_type: i.mime, data: i.data.toString('base64') }
+    })),
+    { type: 'text' as const, text: full }
+  ]
+  const msg: SDKUserMessage = {
+    type: 'user',
+    message: { role: 'user', content },
+    parent_tool_use_id: null
+  }
+  return (async function* () {
+    yield msg
+  })()
+}
+
+async function drive(run: Run, room: CcRoom, exe: string, text: string, att: PreparedAttachments | null): Promise<void> {
   const options: Options = {
     cwd: room.cwd,
     pathToClaudeCodeExecutable: exe,
@@ -315,7 +345,7 @@ async function drive(run: Run, room: CcRoom, exe: string, text: string): Promise
   assertSafeOptions(options)
 
   try {
-    run.q = query({ prompt: text, options })
+    run.q = query({ prompt: buildPrompt(text, att), options })
     for await (const m of run.q) handleMessage(run, m)
   } catch (e) {
     flushDelta(run)
@@ -345,7 +375,12 @@ async function drive(run: Run, room: CcRoom, exe: string, text: string): Promise
 
 // ---------- public API ----------
 
-export async function startRun(roomId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+/** text = what the user typed (persisted as is); att = files read by attachments.prepare() */
+export async function startRun(
+  roomId: string,
+  text: string,
+  att: PreparedAttachments | null = null
+): Promise<{ ok: boolean; error?: string }> {
   if (runs.has(roomId))
     return {
       ok: false,
@@ -355,10 +390,18 @@ export async function startRun(roomId: string, text: string): Promise<{ ok: bool
   if (!room) return { ok: false, error: '방을 찾을 수 없어요.' }
 
   const codex = room.engine === 'codex'
+  const agy = room.engine === 'antigravity'
+  if (agy && agyArgs(room, text, att).prompt.length > AGY_MAX_PROMPT) {
+    return {
+      ok: false,
+      error: `Antigravity 에는 한 번에 약 ${AGY_MAX_PROMPT.toLocaleString()}자까지 보낼 수 있어요. 긴 내용은 파일로 첨부해 주세요.`
+    }
+  }
   const run = newRun(roomId, room.engine)
   runs.set(roomId, run) // reserve synchronously so a double send is rejected
 
-  const exe = codex ? await codexExePath() : await exePath()
+  const agyExe = agy ? await agySpawn() : null
+  const exe = agy ? agyExe?.command ?? null : codex ? await codexExePath() : await exePath()
   let folderOk = false
   try {
     folderOk = statSync(room.cwd).isDirectory()
@@ -371,14 +414,16 @@ export async function startRun(roomId: string, text: string): Promise<{ ok: bool
     return {
       ok: false,
       error: !exe
-        ? codex
-          ? 'Codex(codex.exe)를 찾지 못했어요.'
-          : 'Claude Code(claude.exe)를 찾지 못했어요.'
+        ? agy
+          ? 'Antigravity(agy)를 찾지 못했어요.'
+          : codex
+            ? 'Codex(codex.exe)를 찾지 못했어요.'
+            : 'Claude Code(claude.exe)를 찾지 못했어요.'
         : `작업 폴더가 없어요: ${room.cwd} (⚙ 에서 다시 골라 주세요)`
     }
   }
 
-  persist(roomId, 'user', text)
+  persist(roomId, 'user', text, undefined, att?.infos)
   rooms.touchRoom(roomId)
   run.startedAt = Date.now()
   send({
@@ -389,12 +434,13 @@ export async function startRun(roomId: string, text: string): Promise<{ ok: bool
   })
   logAdd(run, 'start', {
     status: 'running',
-    target: codex ? undefined : room.model === 'default' ? undefined : room.model
+    target: agy ? room.modelSlug || undefined : codex ? undefined : room.model === 'default' ? undefined : room.model
   })
   hubEvents.emit('cc:run-start', { roomId, roomName: room.name, engine: room.engine })
   emitRoom(roomId)
-  if (codex) void driveCodex(run, room, exe, text)
-  else void drive(run, room, exe, text)
+  if (agy && agyExe) void driveAgy(run, room, agyExe, text, att)
+  else if (codex) void driveCodex(run, room, exe, text, att)
+  else void drive(run, room, exe, text, att)
   return { ok: true }
 }
 

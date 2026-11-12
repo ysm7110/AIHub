@@ -3,8 +3,16 @@
 // Codex exec mode has no interactive approvals: approvalPolicy is always 'never' and the sandbox decides
 // what is allowed (read-only, or workspace-write for 'edit' rooms). danger-full-access is never used.
 import { basename } from 'node:path'
-import { Codex, type CodexOptions, type ThreadEvent, type ThreadItem, type ThreadOptions } from '@openai/codex-sdk'
+import {
+  Codex,
+  type CodexOptions,
+  type Input,
+  type ThreadEvent,
+  type ThreadItem,
+  type ThreadOptions
+} from '@openai/codex-sdk'
 import type { CcRoom } from '../../shared/ipc'
+import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
 import * as rooms from '../claudeCode/rooms'
 import {
   closeThink,
@@ -256,7 +264,20 @@ function errorText(e: unknown): string {
 
 // ---------- run ----------
 
-export async function driveCodex(run: Run, room: CcRoom, exe: string, text: string): Promise<void> {
+/** Images -> local_image items (codex exec --image <path>); text files are folded into the text item. */
+function codexInput(text: string, att: PreparedAttachments | null): Input {
+  const full = promptText(text, att)
+  if (!att?.images.length) return full
+  return [{ type: 'text', text: full }, ...att.images.map((i) => ({ type: 'local_image' as const, path: i.path }))]
+}
+
+export async function driveCodex(
+  run: Run,
+  room: CcRoom,
+  exe: string,
+  text: string,
+  att: PreparedAttachments | null = null
+): Promise<void> {
   const threadOpts: ThreadOptions = {
     workingDirectory: room.cwd,
     sandboxMode: room.permission === 'edit' ? 'workspace-write' : 'read-only',
@@ -273,7 +294,7 @@ export async function driveCodex(run: Run, room: CcRoom, exe: string, text: stri
     hideConsoleFor(exe)
     const codex = new Codex(codexOpts)
     const thread = room.sessionId ? codex.resumeThread(room.sessionId, threadOpts) : codex.startThread(threadOpts)
-    const { events } = await thread.runStreamed(text, { signal: run.abort.signal })
+    const { events } = await thread.runStreamed(codexInput(text, att), { signal: run.abort.signal })
     for await (const ev of events) handleEvent(run, ev)
     if (!run.sawResult && !run.stopping) fail(run, '답변 없이 끝났어요.')
   } catch (e) {

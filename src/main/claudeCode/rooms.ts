@@ -1,14 +1,18 @@
-// [cc] Rooms + messages in hub.db (migrations 0004_cc.sql, 0006_cc_engine.sql). Shared by Claude Code and Codex rooms.
+// [cc] Rooms + messages in hub.db (migrations 0004_cc.sql, 0006_cc_engine.sql, 0007_cc_agy.sql). Message extras
+// (tool, log, attachments) live in the content JSON column. Shared by Claude Code, Codex and Antigravity rooms.
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
 import {
+  AGY_MODEL_RE,
+  AGY_PERMISSIONS,
   CC_ENGINES,
   CC_MODELS,
   CC_PERMISSIONS,
   CODEX_EFFORTS,
   CODEX_PERMISSIONS,
   type CcEffort,
+  type CcAttachmentInfo,
   type CcEngine,
   type CcMessage,
   type CcModel,
@@ -17,7 +21,9 @@ import {
   type CcRoom,
   type CcRoomInput,
   type CcRunLog,
-  type CcToolInfo
+  type CcToolInfo,
+  type CcUsageSummary,
+  type CcUsageTotals
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
 
@@ -25,6 +31,7 @@ interface RoomRow {
   id: string
   engine: string
   effort: string
+  model_slug?: string
   name: string
   cwd: string
   model: string
@@ -76,8 +83,8 @@ export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
   }
   if (!isDir) throw new Error('작업 폴더가 없어요. 다시 골라 주세요.')
   const model = CC_MODELS.includes(o.model as CcModel) ? (o.model as CcModel) : null
-  if (!model || (engine === 'codex' && model !== 'default')) throw new Error('알 수 없는 모델')
-  const perms = engine === 'codex' ? CODEX_PERMISSIONS : CC_PERMISSIONS
+  if (!model || (engine !== 'claude' && model !== 'default')) throw new Error('알 수 없는 모델')
+  const perms = permsOf(engine)
   const permission = perms.includes(o.permission as CcPermission) ? (o.permission as CcPermission) : null
   if (!permission) throw new Error('알 수 없는 권한 단계')
   let effort: CcEffort = 'default'
@@ -85,8 +92,20 @@ export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
     if (!CODEX_EFFORTS.includes(o.effort as CcEffort)) throw new Error('알 수 없는 추론 강도')
     effort = o.effort as CcEffort
   }
-  return { name, cwd, model, permission, engine, effort }
+  let modelSlug = ''
+  if (engine === 'antigravity' && o.modelSlug !== undefined && o.modelSlug !== null) {
+    if (typeof o.modelSlug !== 'string') throw new Error('알 수 없는 모델')
+    modelSlug = o.modelSlug.trim()
+    // agy passes it as `--model <slug>`: a value starting with '-' or with spaces is never accepted
+    if (modelSlug && !AGY_MODEL_RE.test(modelSlug))
+      throw new Error('모델 이름은 영문·숫자·.-_:/ 만 쓸 수 있어요. (비워 두면 agy 기본 모델)')
+  }
+  return { name, cwd, model, permission, engine, effort, modelSlug }
 }
+
+/** Permission levels a room of this engine may use. */
+export const permsOf = (engine: CcEngine): CcPermission[] =>
+  engine === 'codex' ? CODEX_PERMISSIONS : engine === 'antigravity' ? AGY_PERMISSIONS : CC_PERMISSIONS
 
 const parseTools = (s: string): string[] => {
   try {
@@ -98,17 +117,20 @@ const parseTools = (s: string): string[] => {
 }
 
 const toRoom = (r: RoomRow, running: boolean): CcRoom => {
-  const engine: CcEngine = r.engine === 'codex' ? 'codex' : 'claude'
+  const engine: CcEngine = CC_ENGINES.includes(r.engine as CcEngine) ? (r.engine as CcEngine) : 'claude'
   const codex = engine === 'codex'
-  const perms = codex ? CODEX_PERMISSIONS : CC_PERMISSIONS
+  const claude = engine === 'claude'
+  const perms = permsOf(engine)
+  const slug = typeof r.model_slug === 'string' ? r.model_slug : ''
   return {
   id: r.id,
   engine,
   name: r.name,
   cwd: r.cwd,
-  model: !codex && CC_MODELS.includes(r.model as CcModel) ? (r.model as CcModel) : 'default',
-  permission: perms.includes(r.permission as CcPermission) ? (r.permission as CcPermission) : codex ? 'read' : 'ask',
+  model: claude && CC_MODELS.includes(r.model as CcModel) ? (r.model as CcModel) : 'default',
+  permission: perms.includes(r.permission as CcPermission) ? (r.permission as CcPermission) : claude ? 'ask' : 'read',
   effort: codex && CODEX_EFFORTS.includes(r.effort as CcEffort) ? (r.effort as CcEffort) : 'default',
+  modelSlug: engine === 'antigravity' && AGY_MODEL_RE.test(slug) ? slug : '',
   allowedTools: parseTools(r.allowed_tools),
   sessionId: r.session_id,
   createdAt: r.created_at,
@@ -145,8 +167,8 @@ export function createRoom(input: CcRoomInput): CcRoom {
   const now = Date.now()
   getDb()
     .prepare(
-      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, allowed_tools, session_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?)`
+      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?)`
     )
     .run(
       id,
@@ -156,6 +178,7 @@ export function createRoom(input: CcRoomInput): CcRoom {
       input.model,
       input.permission,
       input.effort ?? 'default',
+      input.modelSlug ?? '',
       now,
       now
     )
@@ -169,7 +192,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
   getDb()
     .prepare(
-      `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, updated_at = ?,
+      `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END WHERE id = ?`
     )
     .run(
@@ -178,6 +201,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.model,
       input.permission,
       input.effort ?? 'default',
+      input.modelSlug ?? '',
       Date.now(),
       cwdChanged ? 1 : 0,
       id
@@ -207,8 +231,22 @@ export function addAllowedTool(id: string, tool: string): void {
 
 // ---------- messages ----------
 
+/** Attachment chips of a user message (content JSON key "attachments"; no schema change needed). */
+const parseAttachments = (v: unknown): CcAttachmentInfo[] | undefined => {
+  if (!Array.isArray(v)) return undefined
+  const out = v
+    .filter((a) => a && typeof a === 'object' && typeof a.name === 'string')
+    .slice(0, 20)
+    .map((a) => ({
+      name: String(a.name).slice(0, 200),
+      kind: a.kind === 'image' ? ('image' as const) : ('text' as const),
+      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0
+    }))
+  return out.length ? out : undefined
+}
+
 const toMessage = (r: MessageRow): CcMessage => {
-  let c: { text?: unknown; tool?: CcToolInfo; log?: CcRunLog } = {}
+  let c: { text?: unknown; tool?: CcToolInfo; log?: CcRunLog; attachments?: unknown } = {}
   try {
     c = JSON.parse(r.content)
   } catch {
@@ -221,6 +259,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     text: typeof c.text === 'string' ? c.text : '',
     tool: c.tool,
     log: r.role === 'log' && c.log && Array.isArray(c.log.entries) ? c.log : undefined,
+    attachments: r.role === 'user' ? parseAttachments(c.attachments) : undefined,
     createdAt: r.created_at
   }
 }
@@ -232,9 +271,16 @@ export function listMessages(roomId: string): CcMessage[] {
   return rows.map(toMessage)
 }
 
-export function addMessage(roomId: string, role: CcRole, text: string, tool?: CcToolInfo): CcMessage {
+export function addMessage(
+  roomId: string,
+  role: CcRole,
+  text: string,
+  tool?: CcToolInfo,
+  attachments?: CcAttachmentInfo[]
+): CcMessage {
   const now = Date.now()
-  const content = JSON.stringify(tool ? { text, tool } : { text })
+  const att = attachments?.length ? attachments : undefined
+  const content = JSON.stringify({ text, ...(tool ? { tool } : {}), ...(att ? { attachments: att } : {}) })
   const info = getDb()
     .prepare('INSERT INTO cc_messages (room_id, role, content, created_at) VALUES (?, ?, ?, ?)')
     .run(roomId, role, content, now)
@@ -244,6 +290,7 @@ export function addMessage(roomId: string, role: CcRole, text: string, tool?: Cc
     role,
     text,
     tool,
+    attachments: att,
     createdAt: now
   }
 }
@@ -262,6 +309,53 @@ export function addLogMessage(roomId: string, log: CcRunLog): CcMessage {
     log,
     createdAt: now
   }
+}
+
+// ---------- token usage (cc:usageSummary) ----------
+
+interface UsageRow {
+  room_id: string
+  tin: number | null
+  tout: number | null
+  runs: number
+  cost: number | null
+}
+
+/** numeric JSON field of the log, 0 when absent / not a number */
+const num = (path: string): string =>
+  `CASE WHEN json_type(m.content, '${path}') IN ('integer', 'real') THEN json_extract(m.content, '${path}') ELSE 0 END`
+
+/** Sum finished-run logs of one engine's rooms per room (since = epoch ms, inclusive; undefined = all time).
+ *  Uses the partial index idx_cc_messages_log_time (0008_cc_usage.sql). */
+export function usageSummary(engine: CcEngine, since?: number): Omit<CcUsageSummary, 'usdToKrw'> {
+  const rows = getDb()
+    .prepare(
+      `SELECT m.room_id AS room_id,
+              SUM(${num('$.log.tokensIn')}) AS tin,
+              SUM(${num('$.log.tokensOut')}) AS tout,
+              COUNT(*) AS runs,
+              SUM(${num('$.log.costUsd')}) AS cost
+         FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+        WHERE m.role = 'log' AND m.created_at >= ? AND r.engine = ? AND json_valid(m.content)
+        GROUP BY m.room_id`
+    )
+    .all(since ?? 0, engine) as UsageRow[]
+  const total: CcUsageTotals = { in: 0, out: 0, runs: 0, costUsd: 0 }
+  const byRoom: Record<string, CcUsageTotals> = {}
+  for (const r of rows) {
+    const t: CcUsageTotals = {
+      in: Math.max(0, Math.round(r.tin ?? 0)),
+      out: Math.max(0, Math.round(r.tout ?? 0)),
+      runs: r.runs,
+      costUsd: Math.max(0, r.cost ?? 0)
+    }
+    byRoom[r.room_id] = t
+    total.in += t.in
+    total.out += t.out
+    total.runs += t.runs
+    total.costUsd += t.costUsd
+  }
+  return { total, byRoom }
 }
 
 export function updateToolMessage(msg: CcMessage, tool: CcToolInfo): CcMessage {

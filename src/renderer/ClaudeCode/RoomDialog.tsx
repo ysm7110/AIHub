@@ -1,6 +1,9 @@
-// [cc] Create / edit a room: name, work folder, model (Claude) or reasoning effort (Codex), permission level.
+// [cc] Create / edit a room: name, work folder, model (Claude), reasoning effort (Codex) or agy model slug
+// (Antigravity), permission level.
 import { useEffect, useState } from 'react'
 import {
+  AGY_MODEL_RE,
+  AGY_PERMISSIONS,
   CC_MODELS,
   CC_PERMISSIONS,
   CODEX_EFFORTS,
@@ -12,7 +15,7 @@ import {
   type CcRoom
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { EFFORT_LABEL, ENGINE_NAME, MODEL_LABEL, permHelp, permOption } from './labels'
+import { EFFORT_LABEL, ENGINE_NAME, ENGINE_SPEAKER, MODEL_LABEL, permHelp, permOption } from './labels'
 import '../Settings/settings.css'
 
 interface Props {
@@ -30,14 +33,36 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   useOverlay(true) // web views draw on top of app UI otherwise
   const engine: CcEngine = room?.engine ?? newEngine
   const codex = engine === 'codex'
-  const perms = codex ? CODEX_PERMISSIONS : CC_PERMISSIONS
+  const agy = engine === 'antigravity'
+  const perms = codex ? CODEX_PERMISSIONS : agy ? AGY_PERMISSIONS : CC_PERMISSIONS
   const [name, setName] = useState(room?.name ?? '')
   const [cwd, setCwd] = useState(room?.cwd ?? '')
   const [model, setModel] = useState<CcModel>(room?.model ?? 'default')
   const [effort, setEffort] = useState<CcEffort>(room?.effort ?? 'default')
-  const [permission, setPermission] = useState<CcPermission>(room?.permission ?? (codex ? 'read' : 'ask'))
+  const [modelSlug, setModelSlug] = useState(room?.modelSlug ?? '')
+  const [agyModels, setAgyModels] = useState<{ list: string[]; note: string; busy: boolean }>({
+    list: [],
+    note: '',
+    busy: false
+  })
+  const [permission, setPermission] = useState<CcPermission>(room?.permission ?? (engine === 'claude' ? 'ask' : 'read'))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const slugOk = !modelSlug.trim() || AGY_MODEL_RE.test(modelSlug.trim())
+
+  const loadAgyModels = async (): Promise<void> => {
+    setAgyModels((m) => ({ ...m, busy: true, note: '' }))
+    try {
+      const r = await window.hub.invoke('cc:models', { engine: 'antigravity' })
+      setAgyModels({
+        list: r.models,
+        busy: false,
+        note: r.error ?? (r.models.length ? `${r.models.length}개를 찾았어요. 입력칸을 눌러 고르세요.` : '목록이 비어 있어요.')
+      })
+    } catch (e) {
+      setAgyModels({ list: [], busy: false, note: String((e as Error).message).replace(/^.*Error: /, '') })
+    }
+  }
 
   useEffect(() => {
     const esc = (e: KeyboardEvent): void => {
@@ -60,7 +85,9 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     try {
       const input = codex
         ? { name: name.trim(), cwd, model: 'default' as const, permission, engine, effort }
-        : { name: name.trim(), cwd, model, permission, engine }
+        : agy
+          ? { name: name.trim(), cwd, model: 'default' as const, permission, engine, modelSlug: modelSlug.trim() }
+          : { name: name.trim(), cwd, model, permission, engine }
       const saved = room
         ? await window.hub.invoke('cc:updateRoom', { id: room.id, ...input })
         : await window.hub.invoke('cc:createRoom', input)
@@ -104,7 +131,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
           </label>
 
           <div className="cc-field">
-            <span>작업 폴더 ({codex ? 'Codex' : 'Claude'} 가 이 폴더 안에서 일해요)</span>
+            <span>작업 폴더 ({ENGINE_SPEAKER[engine].name} 가 이 폴더 안에서 일해요)</span>
             <div className="cc-folder-row">
               <input className="cx-input" value={cwd} readOnly placeholder="폴더를 골라 주세요" title={cwd} />
               <button className="cx-btn" onClick={() => void pick()}>
@@ -114,7 +141,32 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             {room && cwd !== room.cwd && <p className="cx-hint">폴더를 바꾸면 이 방의 대화는 새로 시작돼요.</p>}
           </div>
 
-          {codex ? (
+          {agy ? (
+            <div className="cc-field">
+              <span>모델 (비워 두면 agy 기본 모델)</span>
+              <div className="cc-folder-row">
+                <input
+                  className="cx-input"
+                  value={modelSlug}
+                  maxLength={80}
+                  list="cc-agy-models"
+                  placeholder="기본 (agy 설정)"
+                  onChange={(e) => setModelSlug(e.target.value)}
+                />
+                <button className="cx-btn" disabled={agyModels.busy} onClick={() => void loadAgyModels()}>
+                  {agyModels.busy ? '불러오는 중…' : '목록 불러오기'}
+                </button>
+              </div>
+              <datalist id="cc-agy-models">
+                {agyModels.list.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              {!slugOk && <p className="cx-warn">모델 이름은 영문·숫자·.-_:/ 만 쓸 수 있어요.</p>}
+              {agyModels.note && <p className="cx-hint">{agyModels.note}</p>}
+              <p className="cx-hint">없는 모델 이름이면 실행이 바로 실패해요. 모르면 비워 두세요.</p>
+            </div>
+          ) : codex ? (
             <>
               <label className="cc-field">
                 <span>모델</span>
@@ -159,6 +211,11 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
                       Windows에서는 Codex 안전장치가 준비되지 않으면 읽기 전용으로 동작할 수 있어요.
                     </small>
                   )}
+                  {agy && p === 'edit' && (
+                    <small className="cc-perm-note">
+                      아직 확인되지 않은 기능이에요. 수정이 거절되면 터미널에서 agy 로 직접 작업해 주세요.
+                    </small>
+                  )}
                 </span>
               </label>
             ))}
@@ -176,7 +233,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
           <button className="cx-btn" onClick={onClose}>
             취소
           </button>
-          <button className="cx-btn primary" disabled={busy || !name.trim() || !cwd} onClick={() => void save()}>
+          <button className="cx-btn primary" disabled={busy || !name.trim() || !cwd || (agy && !slugOk)} onClick={() => void save()}>
             {room ? '저장' : '만들기'}
           </button>
         </div>

@@ -14,14 +14,24 @@
     }
     return m
   }
-  const lastText = (list) => {
+  // innerText forces a layout pass: only use it for text we actually report.
+  // The 1-second polling compares textContent, which reads the DOM without layout.
+  const lastNode = (list) => {
     for (const s of list || []) {
       try {
         const n = document.querySelectorAll(s)
-        if (n.length) return (n[n.length - 1].innerText || '').trim()
+        if (n.length) return n[n.length - 1]
       } catch (e) { /* skip */ }
     }
-    return ''
+    return null
+  }
+  const lastText = (list) => {
+    const n = lastNode(list)
+    return n ? (n.innerText || '').trim() : ''
+  }
+  const lastRaw = (list) => {
+    const n = lastNode(list)
+    return n ? (n.textContent || '').trim() : ''
   }
 
   let base = -1 // set after the first settle (history may still be loading)
@@ -43,7 +53,7 @@
     expectUntil = 0
     awaiting = true
     sentAt = now
-    lastReported = lastText(c.assistantMessage) // old answer must not be reported as new
+    lastReported = lastRaw(c.assistantMessage) // old answer must not be reported as new
     ansText = lastReported
     ansChange = now
     if (!quiet) queue.push({ type: 'message-sent', text: lastText(c.userMessage).slice(0, 4000), at: now })
@@ -54,9 +64,9 @@
     if (!pats.length) return
     const texts = []
     document.querySelectorAll('[role="alert"], [role="status"], [data-testid*="toast"], [class*="toast"]').forEach((n) => {
-      texts.push((n.innerText || '').slice(0, 600))
+      texts.push((n.textContent || '').slice(0, 600))
     })
-    if (awaiting || now - sentAt < 15000) texts.push(lastText(c.assistantMessage).slice(0, 1500))
+    if (awaiting || now - sentAt < 15000) texts.push(lastRaw(c.assistantMessage).slice(0, 1500))
     for (const t of texts) {
       const low = t.toLowerCase()
       if (!pats.some((p) => low.includes(p))) continue
@@ -91,7 +101,7 @@
     lastSeen = n
 
     if (awaiting) {
-      const t = lastText(c.assistantMessage)
+      const t = lastRaw(c.assistantMessage)
       if (t !== ansText) {
         ansText = t
         ansChange = now
@@ -99,7 +109,7 @@
       if (t && t !== lastReported && now - sentAt > 2500 && now - ansChange >= 3500) {
         lastReported = t
         awaiting = false
-        queue.push({ type: 'response', text: t.slice(0, 20000), at: now })
+        queue.push({ type: 'response', text: lastText(c.assistantMessage).slice(0, 20000), at: now })
       } else if (now - sentAt > 300000) {
         awaiting = false
       }

@@ -1,8 +1,9 @@
-// [cc] Message rendering: markdown (no raw HTML), compact tool lines, permission cards.
+// [cc] Message rendering: markdown (no raw HTML), compact tool lines, permission cards, sent attachment chips.
 import { memo } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { CcDecision, CcMessage, CcPermissionRequest } from '../../shared/ipc'
+import type { CcAttachmentInfo, CcDecision, CcMessage, CcPermissionRequest } from '../../shared/ipc'
+import { fmtSize } from './drafts'
 
 // Links must never navigate the app window; remote images are not loaded.
 const mdComponents: Components = {
@@ -46,10 +47,29 @@ function ToolLine({ m }: { m: CcMessage }): React.JSX.Element | null {
   )
 }
 
+/** File-name chips of a sent message (names only; the files themselves are not kept). */
+function SentAttachments({ list }: { list: CcAttachmentInfo[] }): React.JSX.Element {
+  return (
+    <div className="cc-att-list cc-att-sent">
+      {list.map((a, i) => (
+        <span key={i} className={`cc-att-chip ${a.kind}`} title={`${a.name} · ${fmtSize(a.size)}`}>
+          <span className="cc-att-icon">{a.kind === 'image' ? '🖼' : '📄'}</span>
+          <span className="cc-att-name">{a.name}</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
 export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): React.JSX.Element {
   switch (m.role) {
     case 'user':
-      return <div className="cc-msg cc-user">{m.text}</div>
+      return (
+        <div className="cc-msg cc-user">
+          {m.text}
+          {m.attachments?.length ? <SentAttachments list={m.attachments} /> : null}
+        </div>
+      )
     case 'assistant':
       return (
         <div className="cc-msg cc-assistant">

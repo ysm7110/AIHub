@@ -105,10 +105,11 @@ export function persist(
   roomId: string,
   role: CcMessage['role'],
   text: string,
-  tool?: CcMessage['tool']
+  tool?: CcMessage['tool'],
+  attachments?: CcMessage['attachments']
 ): CcMessage | null {
   try {
-    const m = rooms.addMessage(roomId, role, text, tool)
+    const m = rooms.addMessage(roomId, role, text, tool, attachments)
     send({ roomId, type: 'message', message: m })
     return m
   } catch {

@@ -23,9 +23,17 @@ interface State {
   rooms: CcRoom[]
   roomsLoaded: boolean
   chats: Record<string, RoomChat>
+  /** bumped when a run log is saved or a room is deleted: token usage cards refetch */
+  usageTick: number
 }
 
-let state: State = { status: { claude: null, codex: null }, rooms: [], roomsLoaded: false, chats: {} }
+let state: State = {
+  status: { claude: null, codex: null, antigravity: null },
+  rooms: [],
+  roomsLoaded: false,
+  chats: {},
+  usageTick: 0
+}
 const statusAsked = new Set<CcEngine>()
 const listeners = new Set<() => void>()
 const set = (next: Partial<State>): void => {
@@ -57,7 +65,7 @@ function onEvent(ev: CcEvent): void {
       if (!ev.room) {
         const chats = { ...state.chats }
         delete chats[id]
-        set({ rooms: state.rooms.filter((r) => r.id !== id), chats })
+        set({ rooms: state.rooms.filter((r) => r.id !== id), chats, usageTick: state.usageTick + 1 })
       } else {
         const room = ev.room
         const exists = state.rooms.some((r) => r.id === id)
@@ -96,6 +104,7 @@ function onEvent(ev: CcEvent): void {
     case 'delta':
       return patchChat(id, (c) => ({ ...c, live: c.live + ev.text }))
     case 'message':
+      if (ev.message.role === 'log') set({ usageTick: state.usageTick + 1 })
       return patchChat(id, (c) => {
         const i = c.messages.findIndex((m) => m.id === ev.message.id)
         const messages = i >= 0 ? c.messages.map((m, k) => (k === i ? ev.message : m)) : [...c.messages, ev.message]

@@ -1,6 +1,6 @@
 // [custom] Settings modal: general, services, layout presets, shortcuts, usage, theme, API.
 import { Fragment, useCallback, useEffect, useState } from 'react'
-import type { LayoutState, ServiceRow, SettingsKey, SettingsSnapshot } from '../../shared/ipc'
+import { isCliKind, type LayoutState, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
 import { AlertsSection } from './AlertsSection'
 import { Modal } from './Modal'
 import { applyTheme, DARK_VARS, LIGHT_VARS, THEME_FIELDS, withDerived } from './theme'
@@ -100,6 +100,7 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
           창을 닫으면 종료하지 않고 트레이(작업 표시줄 오른쪽 아래)로 보내기
         </label>
       </div>
+      <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>
     </>
   )
 }
@@ -174,7 +175,7 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
           <button className="cx-btn cx-small" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로">
             ▼
           </button>
-          {r.kind !== 'claude-code' && r.kind !== 'codex' && (
+          {!isCliKind(r.kind) && (
             <select
               value={r.openMode ?? 'embedded'}
               onChange={(e) => void setMode(r, e.target.value as 'embedded' | 'external')}
@@ -191,7 +192,7 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
             </button>
           )}
         </div>
-        {r.kind !== 'claude-code' && r.kind !== 'codex' && isGoogle(r.url) && (
+        {!isCliKind(r.kind) && isGoogle(r.url) && (
           <p className="cx-hint">Google 계정 로그인은 앱 안에서 막힐 수 있어요.</p>
         )}
         </Fragment>

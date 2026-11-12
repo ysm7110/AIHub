@@ -1,4 +1,4 @@
-// [cc] Shown when the CLI (claude.exe / codex.exe) cannot be found: install help + manual path setting.
+// [cc] Shown when the CLI (claude.exe / codex.exe / agy) cannot be found: install help + manual path setting.
 import { useState } from 'react'
 import type { CcEngine, CcStatus } from '../../shared/ipc'
 import { refreshStatus, setStatus } from './store'
@@ -54,6 +54,31 @@ function CodexSteps(): React.JSX.Element {
   )
 }
 
+/** Antigravity CLI (agy). Install / login are done by the user in a terminal; the app never runs them. */
+function AgySteps(): React.JSX.Element {
+  return (
+    <>
+      <h3>Antigravity 를 찾지 못했어요</h3>
+      <p>이 탭은 내 컴퓨터에 설치된 Google Antigravity CLI 프로그램(agy)을 사용해요.</p>
+      <ol>
+        <li>
+          PowerShell 을 열고 아래 명령으로 설치해요.
+          <pre>irm https://antigravity.google/cli/install.ps1 | iex</pre>
+        </li>
+        <li>
+          설치가 끝나면 터미널에서 <code>agy</code> 를 한 번 실행해 로그인하세요. (브라우저가 열려요. 로그인이 끝나면
+          터미널은 닫아도 돼요)
+        </li>
+        <li>아래 [다시 찾기] 를 누르세요.</li>
+      </ol>
+      <p className="cc-dim">
+        이미 설치했다면 agy.exe 의 전체 경로를 직접 넣어도 돼요. (보통
+        <code>%LOCALAPPDATA%\agy\bin\agy.exe</code>)
+      </p>
+    </>
+  )
+}
+
 export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engine?: CcEngine }): React.JSX.Element {
   const [path, setPath] = useState(status.configuredPath)
   const [msg, setMsg] = useState(status.error ?? '')
@@ -82,7 +107,7 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
   return (
     <div className="cc-pane cc-center">
       <div className="cc-welcome cc-notfound">
-        {engine === 'codex' ? <CodexSteps /> : <ClaudeSteps />}
+        {engine === 'codex' ? <CodexSteps /> : engine === 'antigravity' ? <AgySteps /> : <ClaudeSteps />}
         <div className="cc-folder-row">
           <input
             className="cx-input"

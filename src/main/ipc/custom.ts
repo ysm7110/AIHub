@@ -1,5 +1,5 @@
 // [custom] custom:* IPC handlers (settings, services, prompts, custom editor). Owner: customization-dev
-import type { PromptItem, ServiceRow, SettingsKey, SettingsSnapshot } from '../../shared/ipc'
+import { isCliKind, type PromptItem, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
 import defaultServices from '../../../config/services.default.json'
 import {
   applyLoginItem,
@@ -234,7 +234,7 @@ export function registerCustomIpc(): void {
   })
   handle('custom:setOpenMode', ({ id, openMode }) => {
     const def = listServiceDefs().find((d) => d.id === id)
-    if (!def || def.kind === 'claude-code' || def.kind === 'codex') throw new Error('unknown service')
+    if (!def || isCliKind(def.kind)) throw new Error('unknown service')
     if (openMode !== 'embedded' && openMode !== 'external') throw new Error('bad openMode')
     upsertUserService({ id, openMode }) // emits services:changed (views drop the view, tabs/panes refresh)
     return serviceRows()

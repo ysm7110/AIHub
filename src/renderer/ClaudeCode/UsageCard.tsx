@@ -1,0 +1,113 @@
+// [cc] "사용량 한도" (LimitsSection) + "토큰 사용량" card pinned to the bottom of the room sidebar (always open): this tab's (engine's) usage only,
+// by period. The chosen period is remembered per engine in localStorage (index.tsx).
+import type { CcEngine, CcRoom } from '../../shared/ipc'
+import { LimitsSection } from './LimitsSection'
+import {
+  exact,
+  fmtKrw,
+  fmtTok,
+  fmtUsd,
+  PERIOD_LONG,
+  PERIOD_SHORT,
+  USAGE_PERIODS,
+  ZERO,
+  type UsageData,
+  type UsagePeriod
+} from './usage'
+
+interface Props {
+  engine: CcEngine
+  data: UsageData
+  period: UsagePeriod
+  onPeriod: (p: UsagePeriod) => void
+  /** selected room (shown as "이 방: …" for the chosen period) */
+  room: CcRoom | null
+}
+
+export function UsageCard({ engine, data, period, onPeriod, room }: Props): React.JSX.Element {
+  const t = data.period.total
+  const sum = t.in + t.out
+  const inPct = sum > 0 ? (t.in / sum) * 100 : 0
+  const showCost = engine === 'claude'
+  const rate = data.usdToKrw
+  const mine = room ? (data.period.byRoom[room.id] ?? ZERO) : null
+
+  return (
+    <section className="cc-usage" aria-label="토큰 사용량">
+      <LimitsSection engine={engine} />
+      <div className="cc-usage-body">
+        <div className="cc-usage-title">토큰 사용량</div>
+        <div className="cc-usage-seg" role="tablist" aria-label="기간">
+          {USAGE_PERIODS.map((p) => (
+            <button
+              key={p}
+              role="tab"
+              aria-selected={p === period}
+              className={p === period ? 'on' : ''}
+              title={PERIOD_LONG[p]}
+              onClick={() => onPeriod(p)}
+            >
+              {PERIOD_SHORT[p]}
+            </button>
+          ))}
+        </div>
+
+        <div className="cc-usage-grid">
+          <span className="cc-usage-k">
+            <i className="cc-usage-sw in" aria-hidden />
+            입력
+          </span>
+          <span className="cc-usage-v" title={exact(t.in)}>
+            {fmtTok(t.in)}
+          </span>
+          <span className="cc-usage-k">
+            <i className="cc-usage-sw out" aria-hidden />
+            출력
+          </span>
+          <span className="cc-usage-v" title={exact(t.out)}>
+            {fmtTok(t.out)}
+          </span>
+        </div>
+
+        <div
+          className="cc-usage-bar"
+          title={sum > 0 ? `입력 ${Math.round(inPct)}% · 출력 ${100 - Math.round(inPct)}%` : '아직 기록이 없어요'}
+        >
+          {sum > 0 && (
+            <>
+              <span className="in" style={{ width: `${inPct}%` }} />
+              <span className="out" style={{ width: `${100 - inPct}%` }} />
+            </>
+          )}
+        </div>
+
+        <div className="cc-usage-total">
+          <b title={exact(sum)}>합계 {fmtTok(sum)}</b>
+          <span title={`${PERIOD_LONG[period]} 실행 ${t.runs.toLocaleString('ko-KR')}회`}>{t.runs}회</span>
+        </div>
+
+        {showCost && (
+          <div
+            className="cc-usage-cost"
+            title={`Claude Code 가 알려 준 추정 비용이에요 (실제 청구액과 다를 수 있어요).\n$${t.costUsd.toFixed(6)}${
+              rate > 0 ? `\n환율 1$ = ${rate.toLocaleString('ko-KR')}원` : ''
+            }`}
+          >
+            추정 {fmtUsd(t.costUsd)}
+            {rate > 0 && <span> ≈ {fmtKrw(t.costUsd, rate)}</span>}
+          </div>
+        )}
+
+        {mine && (
+          <div
+            className="cc-usage-room"
+            title={`${room?.name}\n입력 ${exact(mine.in)}\n출력 ${exact(mine.out)}\n${mine.runs}회`}
+          >
+            이 방: 입력 {fmtTok(mine.in)} · 출력 {fmtTok(mine.out)}
+          </div>
+        )}
+        {!data.loaded && <div className="cc-usage-room">불러오는 중…</div>}
+      </div>
+    </section>
+  )
+}

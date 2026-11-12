@@ -1,11 +1,16 @@
 // [cc] Korean labels for engines, models, permission levels and progress-log steps.
 import type { CcEffort, CcEngine, CcModel, CcPermission } from '../../shared/ipc'
 
-export const ENGINE_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex' }
+export const ENGINE_NAME: Record<CcEngine, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity'
+}
 /** speaker name tag in the chat */
 export const ENGINE_SPEAKER: Record<CcEngine, { name: string; avatar: string }> = {
   claude: { name: 'Claude', avatar: '✳' },
-  codex: { name: 'Codex', avatar: '◎' }
+  codex: { name: 'Codex', avatar: '◎' },
+  antigravity: { name: 'Antigravity', avatar: '▲' }
 }
 
 export const MODEL_LABEL: Record<CcModel, string> = {
@@ -43,14 +48,30 @@ const CODEX_PERM_HELP: Partial<Record<CcPermission, string>> = {
   edit: '작업 폴더 안에서 파일 수정과 명령 실행을 묻지 않고 해요. 폴더 밖은 막아요.'
 }
 
+/** Antigravity rooms: read = no extra flag (approval-needing actions soft-denied), edit = --mode accept-edits */
+const AGY_PERM_LABEL: Partial<Record<CcPermission, string>> = { read: '읽기 위주', edit: '수정 허용' }
+const AGY_PERM_OPTION: Partial<Record<CcPermission, string>> = { read: '읽기 위주', edit: '파일 수정 자동 허용' }
+const AGY_PERM_HELP: Partial<Record<CcPermission, string>> = {
+  read: '앱에서는 승인 버튼을 띄울 수 없어서, 허락이 필요한 작업(파일 수정 등)은 자동으로 거절돼요. (추천)',
+  edit: '파일 수정은 묻지 않고 해요(--mode accept-edits). 그 밖에 허락이 필요한 작업은 자동으로 거절돼요.'
+}
+
+const pick = (
+  engine: CcEngine,
+  p: CcPermission,
+  codex: Partial<Record<CcPermission, string>>,
+  agy: Partial<Record<CcPermission, string>>,
+  base: Record<CcPermission, string>
+): string => (engine === 'codex' ? codex[p] : engine === 'antigravity' ? agy[p] : undefined) ?? base[p]
+
 /** short label (header chip, room tooltip) */
 export const permLabel = (engine: CcEngine, p: CcPermission): string =>
-  (engine === 'codex' ? CODEX_PERM_LABEL[p] : undefined) ?? PERM_LABEL[p]
+  pick(engine, p, CODEX_PERM_LABEL, AGY_PERM_LABEL, PERM_LABEL)
 /** label for the room dialog option */
 export const permOption = (engine: CcEngine, p: CcPermission): string =>
-  (engine === 'codex' ? CODEX_PERM_OPTION[p] : undefined) ?? PERM_LABEL[p]
+  pick(engine, p, CODEX_PERM_OPTION, AGY_PERM_OPTION, PERM_LABEL)
 export const permHelp = (engine: CcEngine, p: CcPermission): string =>
-  (engine === 'codex' ? CODEX_PERM_HELP[p] : undefined) ?? PERM_HELP[p]
+  pick(engine, p, CODEX_PERM_HELP, AGY_PERM_HELP, PERM_HELP)
 
 export const EFFORT_LABEL: Record<CcEffort, string> = {
   default: '기본 (Codex 설정)',

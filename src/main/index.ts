@@ -10,7 +10,7 @@ import { closeDb, openDb } from './storage/db'
 import { settings } from './storage/settings'
 import { disposeUsage, initUsage } from './usage'
 import { initViews, destroyAllViews } from './views'
-import { createMainWindow, markQuitting, showMainWindow } from './windows/mainWindow'
+import { closesToTray, createMainWindow, markQuitting, showMainWindow } from './windows/mainWindow'
 import { createTray, destroyTray } from './windows/tray'
 
 // User data in %APPDATA%\ai-hub (settings.json, hub.db, logins per service partition)
@@ -65,6 +65,6 @@ if (!app.requestSingleInstanceLock()) {
 
   // With close-to-tray the app keeps running in the tray; quit only via tray menu.
   app.on('window-all-closed', () => {
-    if (!settings().get('general.closeToTray')) app.quit()
+    if (!closesToTray()) app.quit()
   })
 }

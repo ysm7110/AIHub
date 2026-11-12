@@ -72,7 +72,7 @@ export function MiniStatus(): React.JSX.Element {
           <div className="mini-main">
             <div className="mini-label">
               {t.label}
-              {t.roomId && <span className="mini-tag">{t.key.startsWith('codex:') ? 'Codex' : 'Claude Code'}</span>}
+              {t.roomId && <span className="mini-tag">{t.key.startsWith('codex:') ? 'Codex' : t.key.startsWith('antigravity:') ? 'Antigravity' : 'Claude Code'}</span>}
             </div>
             <div className="mini-sub">{sub(t, now)}</div>
           </div>
