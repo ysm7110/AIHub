@@ -18,6 +18,7 @@ import { driveCodex } from '../codex/runner'
 import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
 import { promptText, type PreparedAttachments } from './attachments'
+import { beginChanges, isReverting } from './changes'
 import { exePath } from './exe'
 import * as rooms from './rooms'
 import {
@@ -31,10 +32,12 @@ import {
   newRun,
   persist,
   pushDelta,
+  requestedModel,
   resolvePending,
   runs,
   send,
   sendLog,
+  startTarget,
   type Run
 } from './runCore'
 import { summarizeToolInput, summarizeToolResult } from './summarize'
@@ -46,7 +49,72 @@ const WRITE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'Powe
 /** Never offered: needs an interactive UI we don't have in v1 (Claude asks in plain text instead). */
 const ALWAYS_DISALLOWED = ['AskUserQuestion']
 const READ_ONLY_DENY = '읽기 전용 방입니다'
+const SCHEDULED_DENY =
+  '예약 실행이라 승인해 줄 사람이 없어 이 도구 사용을 자동으로 거절했어요. 승인 없이 할 수 있는 작업만 하고, 필요한 승인은 답변에 적어 주세요.'
 const STOP_GRACE_MS = 3000
+/** after a result without an 'idle' state message, the input is closed this long after (no more mid-run input) */
+const INPUT_CLOSE_FALLBACK_MS = 5000
+/** reason given to Claude when the user refuses a card by sending a message */
+const denyWithMessage = (text: string): string =>
+  `사용자가 이 도구 사용을 거절했어요. 같은 내용이 사용자 메시지로도 함께 전달돼요. 이 메시지에 따라 진행해 주세요:\n\n${text}`
+const DENY_WITH_ATTACHMENTS =
+  '사용자가 이 도구 사용을 거절하고 새 메시지(첨부)를 보냈어요. 이어서 오는 사용자 메시지에 따라 진행해 주세요.'
+
+// ---------- streaming input (Claude) ----------
+
+/**
+ * Prompt of a Claude query as an async message queue: the first message, then anything the user sends during the
+ * run (steer). The SDK keeps stdin open while this is open; it is closed once the CLI is idle after a result.
+ */
+class InputQueue implements AsyncIterable<SDKUserMessage> {
+  private items: SDKUserMessage[] = []
+  private waiter: ((r: IteratorResult<SDKUserMessage>) => void) | null = null
+  private done = false
+  get closed(): boolean {
+    return this.done
+  }
+  push(m: SDKUserMessage): boolean {
+    if (this.done) return false
+    const w = this.waiter
+    if (w) {
+      this.waiter = null
+      w({ value: m, done: false })
+    } else this.items.push(m)
+    return true
+  }
+  close(): void {
+    if (this.done) return
+    this.done = true
+    const w = this.waiter
+    // messages already queued are still delivered; the iterator ends after them
+    if (w && !this.items.length) {
+      this.waiter = null
+      w({ value: undefined, done: true })
+    }
+  }
+  [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    return {
+      next: () => {
+        const m = this.items.shift()
+        if (m) return Promise.resolve({ value: m, done: false })
+        if (this.done) return Promise.resolve({ value: undefined, done: true })
+        return new Promise((resolve) => (this.waiter = resolve))
+      },
+      return: () => {
+        this.done = true
+        this.items = []
+        return Promise.resolve({ value: undefined, done: true })
+      }
+    }
+  }
+}
+
+/** The CLI is done with everything sent so far: no more input (the SDK then closes stdin after the run). */
+function closeInput(run: Run): void {
+  clearTimeout(run.inputCloseTimer)
+  run.inputCloseTimer = undefined
+  run.input?.close()
+}
 
 // ---------- safety guard ----------
 
@@ -79,13 +147,20 @@ function makeCanUseTool(run: Run): CanUseTool {
     })
     const room = rooms.getRoom(run.roomId)
     if (!room) return { behavior: 'deny', message: '방이 삭제됐어요.' }
-    if (room.permission === 'read') {
+    if (run.permission === 'read') {
       return READ_TOOLS.has(toolName) ? allow() : { behavior: 'deny', message: READ_ONLY_DENY }
     }
     if (room.allowedTools.includes(toolName)) return allow()
     if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
 
     const { summary, detail } = summarizeToolInput(toolName, input)
+    if (run.scheduled) {
+      // scheduled run: nobody is there to answer a card -> deny right away and keep it in the log
+      run.autoDenied++
+      const le = logAdd(run, 'permission', { tool: toolName, target: summary, status: 'running' })
+      logEnd(run, le, 'error', { result: '자동 거절 (예약 실행)' })
+      return { behavior: 'deny', message: SCHEDULED_DENY }
+    }
     const request: CcPermissionRequest = {
       requestId: randomUUID(),
       toolName,
@@ -142,7 +217,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
       if (m.subtype === 'init') {
         if (typeof m.model === 'string') run.model = m.model.slice(0, 80)
         const start = run.log[0]
-        if (start?.kind === 'start') logEnd(run, start, 'ok', { target: run.model ?? start.target })
+        if (start?.kind === 'start') logEnd(run, start, 'ok', { target: startTarget(run, run.model) })
       } else if (m.subtype === 'status') {
         if (m.status === 'compacting' && !run.compactOpen) {
           closeThink(run)
@@ -151,6 +226,11 @@ function handleMessage(run: Run, m: SDKMessage): void {
           logEnd(run, run.compactOpen, 'ok')
           run.compactOpen = null
         }
+      }
+      if (m.subtype === 'session_state_changed') {
+        run.sessionState = m.state
+        if (m.state === 'idle' && run.resultSinceInput) closeInput(run)
+        else if (m.state !== 'idle') clearTimeout(run.inputCloseTimer)
       }
       if (m.subtype === 'init' && m.session_id) {
         run.gotInit = true
@@ -176,6 +256,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
       // progress log: one entry per block, opened/closed at block boundaries (deltas are never logged)
       if (ev.type === 'message_start') {
         run.blocks.clear()
+        run.livePrefix = ''
       } else if (ev.type === 'content_block_start' && ev.content_block && typeof ev.index === 'number') {
         const cb = ev.content_block
         if (cb.type === 'thinking' || cb.type === 'redacted_thinking') {
@@ -208,7 +289,13 @@ function handleMessage(run: Run, m: SDKMessage): void {
         if (b.type === 'text' && b.text?.trim()) {
           flushDelta(run)
           run.live = ''
-          persist(roomId, 'assistant', b.text)
+          // the part streamed before a message the user sent mid-run is already saved above that message
+          let text = b.text
+          if (run.livePrefix) {
+            if (text.startsWith(run.livePrefix)) text = text.slice(run.livePrefix.length)
+            run.livePrefix = ''
+          }
+          if (text.trim()) persist(roomId, 'assistant', text)
         } else if (b.type === 'tool_use' && b.id && b.name) {
           flushDelta(run)
           run.live = ''
@@ -263,6 +350,13 @@ function handleMessage(run: Run, m: SDKMessage): void {
     case 'result': {
       flushDelta(run)
       run.sawResult = true
+      // every message written so far has been answered: close the input once the CLI says it is idle
+      run.resultSinceInput = true
+      if (run.sessionState === undefined || run.sessionState === 'idle') closeInput(run)
+      else {
+        clearTimeout(run.inputCloseTimer)
+        run.inputCloseTimer = setTimeout(() => run.resultSinceInput && closeInput(run), INPUT_CLOSE_FALLBACK_MS)
+      }
       if (m.session_id && rooms.getRoom(roomId)?.sessionId !== m.session_id) {
         rooms.setSessionId(roomId, m.session_id)
         emitRoom(roomId)
@@ -278,12 +372,17 @@ function handleMessage(run: Run, m: SDKMessage): void {
       const ok = r.subtype === 'success' && !r.is_error
       run.ok = ok
       const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+      // one run can have several results (messages sent mid-run that became their own turn): tokens add up,
+      // total_cost_usd is already the CLI process total
       if (r.usage) {
         run.tokensIn =
-          num(r.usage.input_tokens) + num(r.usage.cache_creation_input_tokens) + num(r.usage.cache_read_input_tokens)
-        run.tokensOut = num(r.usage.output_tokens)
+          (run.tokensIn ?? 0) +
+          num(r.usage.input_tokens) +
+          num(r.usage.cache_creation_input_tokens) +
+          num(r.usage.cache_read_input_tokens)
+        run.tokensOut = (run.tokensOut ?? 0) + num(r.usage.output_tokens)
       }
-      if (typeof r.total_cost_usd === 'number') run.costUsd = r.total_cost_usd
+      if (typeof r.total_cost_usd === 'number') run.costUsd = Math.max(run.costUsd ?? 0, r.total_cost_usd)
       let error: string | undefined
       if (!ok) {
         error = run.stopping
@@ -301,51 +400,54 @@ function handleMessage(run: Run, m: SDKMessage): void {
 }
 
 /**
- * Plain string prompt when there are no images. With images: one streamed SDKUserMessage whose content is
- * image blocks (base64) + one text block (the SDK waits for the run to end before closing input, so the
- * permission cards keep working). Text files are already folded into the text by promptText().
+ * One user message for the streaming input: plain text, or image blocks (base64) + one text block. Text files
+ * are already folded into the text by promptText(). steer = sent during a run: folded into the running turn at
+ * the next step (priority 'next') instead of waiting for the turn to end.
  */
-function buildPrompt(text: string, att: PreparedAttachments | null): string | AsyncIterable<SDKUserMessage> {
+function userMessage(text: string, att: PreparedAttachments | null, steer = false): SDKUserMessage {
   const full = promptText(text, att)
-  if (!att?.images.length) return full
-  const content = [
-    ...att.images.map((i) => ({
-      type: 'image' as const,
-      source: { type: 'base64' as const, media_type: i.mime, data: i.data.toString('base64') }
-    })),
-    { type: 'text' as const, text: full }
-  ]
-  const msg: SDKUserMessage = {
+  const content = att?.images.length
+    ? [
+        ...att.images.map((i) => ({
+          type: 'image' as const,
+          source: { type: 'base64' as const, media_type: i.mime, data: i.data.toString('base64') }
+        })),
+        { type: 'text' as const, text: full }
+      ]
+    : full
+  return {
     type: 'user',
     message: { role: 'user', content },
-    parent_tool_use_id: null
+    parent_tool_use_id: null,
+    ...(steer ? { priority: 'next' as const } : {})
   }
-  return (async function* () {
-    yield msg
-  })()
 }
 
-async function drive(run: Run, room: CcRoom, exe: string, text: string, att: PreparedAttachments | null): Promise<void> {
+async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   const options: Options = {
     cwd: room.cwd,
     pathToClaudeCodeExecutable: exe,
     includePartialMessages: true,
-    permissionMode: room.permission === 'edit' ? 'acceptEdits' : 'default',
+    permissionMode: run.permission === 'edit' ? 'acceptEdits' : 'default',
     settingSources: ['user', 'project', 'local'],
     abortController: run.abort,
     env: childEnv(),
     canUseTool: makeCanUseTool(run),
-    disallowedTools: room.permission === 'read' ? [...ALWAYS_DISALLOWED, ...WRITE_TOOLS] : [...ALWAYS_DISALLOWED],
+    disallowedTools: run.permission === 'read' ? [...ALWAYS_DISALLOWED, ...WRITE_TOOLS] : [...ALWAYS_DISALLOWED],
     stderr: (d: string) => {
       run.stderr = (run.stderr + d).slice(-2000)
     }
   }
-  if (room.model !== 'default') options.model = room.model
+  const model = requestedModel(room)
+  if (model) options.model = model
+  // Agent SDK Options.effort (EffortLevel); the CLI downgrades silently for models without that level
+  if (room.effort !== 'default' && room.effort !== 'minimal') options.effort = room.effort
   if (room.sessionId) options.resume = room.sessionId
   assertSafeOptions(options)
 
   try {
-    run.q = query({ prompt: buildPrompt(text, att), options })
+    // streaming input: the first message was pushed by startRun, messages sent during the run follow
+    run.q = query({ prompt: run.input as InputQueue, options })
     for await (const m of run.q) handleMessage(run, m)
   } catch (e) {
     flushDelta(run)
@@ -369,36 +471,59 @@ async function drive(run: Run, room: CcRoom, exe: string, text: string, att: Pre
       }
     }
   } finally {
-    endRun(run)
+    closeInput(run)
+    await endRun(run)
   }
 }
 
 // ---------- public API ----------
 
+export interface StartOptions {
+  /** this run only (compare send): permission / model / effort instead of the room's */
+  override?: Partial<Pick<CcRoom, 'permission' | 'model' | 'modelSlug' | 'effort'>>
+  /** started by a schedule (⏰ user message, approvals auto-denied) */
+  scheduled?: boolean
+  /** text sent to the CLI when it differs from the saved user message (expanded slash command) */
+  prompt?: string
+}
+
 /** text = what the user typed (persisted as is); att = files read by attachments.prepare() */
 export async function startRun(
   roomId: string,
   text: string,
-  att: PreparedAttachments | null = null
-): Promise<{ ok: boolean; error?: string }> {
+  att: PreparedAttachments | null = null,
+  opts: StartOptions = {}
+): Promise<{ ok: boolean; error?: string; runId?: string }> {
   if (runs.has(roomId))
     return {
       ok: false,
       error: '아직 답변 중이에요. 끝나거나 중지한 뒤 보내 주세요.'
     }
-  const room = rooms.getRoom(roomId)
-  if (!room) return { ok: false, error: '방을 찾을 수 없어요.' }
+  const saved = rooms.getRoom(roomId)
+  if (!saved) return { ok: false, error: '방을 찾을 수 없어요.' }
+  // values were validated by the caller (cc:compareSend); the permission must still be one this engine knows
+  const override = { ...opts.override }
+  if (override.permission && !rooms.permsOf(saved.engine).includes(override.permission)) delete override.permission
+  const room: CcRoom = { ...saved, ...override }
+  const prompt = opts.prompt ?? text
 
   const codex = room.engine === 'codex'
   const agy = room.engine === 'antigravity'
-  if (agy && agyArgs(room, text, att).prompt.length > AGY_MAX_PROMPT) {
+  if (isReverting(room.cwd)) return { ok: false, error: '파일을 되돌리는 중이에요. 끝난 뒤에 보내 주세요.' }
+  if (agy && agyArgs(room, prompt, att).prompt.length > AGY_MAX_PROMPT) {
     return {
       ok: false,
       error: `Antigravity 에는 한 번에 약 ${AGY_MAX_PROMPT.toLocaleString()}자까지 보낼 수 있어요. 긴 내용은 파일로 첨부해 주세요.`
     }
   }
-  const run = newRun(roomId, room.engine)
+  const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
   runs.set(roomId, run) // reserve synchronously so a double send is rejected
+  if (!codex && !agy) {
+    // Claude: streaming input from the start, so messages sent during the run can be pushed (steer)
+    const input = new InputQueue()
+    input.push(userMessage(prompt, att))
+    run.input = input
+  }
 
   const agyExe = agy ? await agySpawn() : null
   const exe = agy ? agyExe?.command ?? null : codex ? await codexExePath() : await exePath()
@@ -423,7 +548,7 @@ export async function startRun(
     }
   }
 
-  persist(roomId, 'user', text, undefined, att?.infos)
+  persist(roomId, 'user', text, undefined, att?.infos, opts.scheduled ? { scheduled: true } : undefined)
   rooms.touchRoom(roomId)
   run.startedAt = Date.now()
   send({
@@ -432,27 +557,39 @@ export async function startRun(
     runId: run.runId,
     startedAt: run.startedAt
   })
-  logAdd(run, 'start', {
-    status: 'running',
-    target: agy ? room.modelSlug || undefined : codex ? undefined : room.model === 'default' ? undefined : room.model
-  })
+  run.effort = room.effort === 'default' ? undefined : room.effort
+  run.model = requestedModel(room)
+  logAdd(run, 'start', { status: 'running', target: startTarget(run, run.model) })
   hubEvents.emit('cc:run-start', { roomId, roomName: room.name, engine: room.engine })
   emitRoom(roomId)
-  if (agy && agyExe) void driveAgy(run, room, agyExe, text, att)
-  else if (codex) void driveCodex(run, room, exe, text, att)
-  else void drive(run, room, exe, text, att)
-  return { ok: true }
+  void (async () => {
+    // changed-files tracking: snapshot the work folder before the CLI can touch it (every engine)
+    await beginChanges(run, room.cwd)
+    if (run.stopping) {
+      persist(roomId, 'system', '중지했어요.')
+      await endRun(run)
+    } else if (agy && agyExe) await driveAgy(run, room, agyExe, prompt, att)
+    else if (codex) await driveCodex(run, room, exe, prompt, att)
+    else await drive(run, room, exe)
+  })().catch(() => {
+    /* drivers end the run in their own finally */
+  })
+  return { ok: true, runId: run.runId }
 }
 
 export async function stopRun(roomId: string): Promise<void> {
   const run = runs.get(roomId)
   if (!run || run.stopping) return
   run.stopping = true
+  closeInput(run) // nothing more goes in
   denyAllPending(run)
   const killLater = setTimeout(() => run.abort.abort(), STOP_GRACE_MS)
   try {
-    if (run.q) await run.q.interrupt()
-    else run.abort.abort()
+    if (run.q) {
+      const receipt = await run.q.interrupt()
+      // messages sent mid-run that were not folded in yet would still run after the interrupt: end the CLI
+      if (receipt?.still_queued?.length) run.abort.abort()
+    } else run.abort.abort()
   } catch {
     run.abort.abort()
   }
@@ -473,6 +610,43 @@ export function killAllRuns(): void {
   for (const id of [...runs.keys()]) killRun(id)
 }
 
+export type SteerResult =
+  | { ok: true; how: 'steered' | 'denied' }
+  /** closed = this run takes no more input (other engine / finishing): wait for it instead */
+  | { ok: false; closed?: boolean; error?: string }
+
+/**
+ * Message sent while a Claude run is in progress: saved at this point of the conversation and pushed into the
+ * running CLI. Open approval cards are refused with the text as the reason. The message is always pushed as real
+ * user input too: a refusal reason alone arrives inside a tool result, which models may (rightly) distrust as text
+ * from a tool; the CLI shows the pushed message as "the user sent a new message while you were working".
+ */
+export function steerRun(roomId: string, text: string, att: PreparedAttachments | null): SteerResult {
+  const run = runs.get(roomId)
+  if (!run || !run.input || run.input.closed) return { ok: false, closed: true }
+  if (run.stopping) return { ok: false, error: '중지하는 중이에요. 끝난 뒤에 보내 주세요.' }
+  const deny = run.pending.size > 0
+  if (!run.input.push(userMessage(text, att, true))) return { ok: false, closed: true }
+  // what was streamed so far stays above the new message (the rest of that block is saved below it)
+  flushDelta(run)
+  if (run.live.trim()) {
+    persist(roomId, 'assistant', run.live)
+    run.livePrefix += run.live
+  }
+  run.live = ''
+  persist(roomId, 'user', text, undefined, att?.infos, { midRun: deny ? 'deny' : 'steer' })
+  rooms.touchRoom(roomId)
+  run.resultSinceInput = false
+  clearTimeout(run.inputCloseTimer)
+  if (deny) {
+    const reason = text ? denyWithMessage(text) : DENY_WITH_ATTACHMENTS
+    for (const id of [...run.pending.keys()]) resolvePending(run, id, 'deny', reason)
+  }
+  const le = logAdd(run, 'input', { target: text.replace(/\s+/g, ' ').slice(0, 80), status: 'running' })
+  logEnd(run, le, 'ok', { result: deny ? '승인 요청 거절 + 메시지 전달' : '작업 중 전달' })
+  return { ok: true, how: deny ? 'denied' : 'steered' }
+}
+
 export function answerPermission(roomId: string, requestId: string, decision: CcDecision): void {
   const run = runs.get(roomId)
   const p = run?.pending.get(requestId)
@@ -484,7 +658,7 @@ export function answerPermission(roomId: string, requestId: string, decision: Cc
   resolvePending(run, requestId, decision)
 }
 
-export function snapshot(roomId: string): CcRoomSnapshot {
+export function snapshot(roomId: string): Omit<CcRoomSnapshot, 'queue' | 'queueHold'> {
   const run = runs.get(roomId)
   return {
     messages: rooms.listMessages(roomId),

@@ -2,9 +2,11 @@
 // to the main process (views:setLayout). The websites themselves are native WebContentsViews
 // placed on top of the pane bodies by the webview area.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ccEngineOfKind, isCliKind, isExternalMode, type ViewLayoutItem } from '../../shared/ipc'
+import { ccEngineOfKind, isCliKind, isExternalMode, isTeamKind, isTerminalKind, type ViewLayoutItem } from '../../shared/ipc'
 import type { ShellModel } from '../layout/useShellState'
 import { ClaudeCodePane } from '../ClaudeCode'
+import { TerminalPane } from '../Terminal'
+import { TeamPane } from '../ClaudeCode/Team'
 import { computeLayout, dragRatios, PANE_HEADER, type Divider } from '../layout/layoutMath'
 
 interface Props {
@@ -40,6 +42,9 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
   // In-app tabs (Claude Code, Codex) are React content, not native web views
   const kindOf = (id: string): string | undefined => services.find((s) => s.id === id)?.kind
   const isInApp = (id: string): boolean => isCliKind(kindOf(id))
+  const isTerminal = (id: string): boolean => isTerminalKind(kindOf(id))
+  // AI 회의 (kind 'team') is in-app too, but not an engine: checked before the engine chat panes
+  const isTeam = (id: string): boolean => isTeamKind(kindOf(id))
   const isExternal = (id: string): boolean => isExternalMode(services.find((s) => s.id === id))
 
   // Tell main where each web view goes (window coordinates of each pane body).
@@ -113,8 +118,12 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
                 ))}
               </select>
             </div>
-            <div className={`pane-body${isInApp(id) ? ' cc-host' : ''}`}>
-              {isInApp(id) ? (
+            <div className={`pane-body${isTerminal(id) ? ' term-host-pane' : isInApp(id) ? ' cc-host' : ''}`}>
+              {isTerminal(id) ? (
+                <TerminalPane key={id} />
+              ) : isTeam(id) ? (
+                <TeamPane key={id} paneIndex={i} serviceId={id} />
+              ) : isInApp(id) ? (
                 // key: switching a pane between Claude Code and Codex must not carry the room over
                 <ClaudeCodePane
                   key={id}

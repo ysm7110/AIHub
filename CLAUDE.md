@@ -35,6 +35,12 @@
 - 작업 상태 알림 추가(2026-11-12, activity 영역 src/main/activity, src/renderer/Activity): 탭 점, 미니 상태창(#mini),
   알림 허용/거절, 작업 표시줄, Ctrl+Shift+J, 소리(settings.alerts). 미니창 승인·완료·소리 이벤트 확인됨.
   미검증: 개발 모드의 Windows 알림 버튼·썸네일 버튼, 실제 소리 출력. 배포 시 resources/badge-*.png, thumb-*.png 포함.
+- 2026-11-12 추가(claude-code-dev 영역 위주): 첨부·슬래시 명령어(config/commands.default.json), Antigravity(agy CLI) 탭,
+  사이드바 하단 사용량 한도+토큰 카드(하단 상태바 제거, 상세 패널은 카드 "상세"), 바뀐 파일 보기·되돌리기(git 스냅샷 refs/aihub/*),
+  대화 검색(FTS5)·Markdown 내보내기, 방 섹션, 모델·추론 강도, 비교 보내기, 다른 AI로 넘기기, 예약 실행(하루 상한),
+  작업 중 메시지(steer/queue/interrupt), AI 회의 탭(kind 'team', 마이그레이션 0012). 터미널 탭(electron-shell-dev, kind 'terminal', @lydell/node-pty).
+  미검증: Antigravity 실제 실행(agy 미설치), 한도 95% 건너뛰기, 큰 모델의 steer 반영.
+  배포 시: @lydell/node-pty* 는 asarUnpack(package.json build 에 있음), src/main/claudeCode/teamFake.ts 는 개발 전용(AIHUB_TEAM_FAKE, 패키지 앱에선 비활성) 확인.
 - 영역 간 연결: main 은 src/main/events.ts(hubEvents), 렌더러는 src/renderer/layout/appBus.ts,
   앱 위에 그리는 패널은 src/renderer/layout/overlay.ts 의 useOverlay(true) 필수.
 

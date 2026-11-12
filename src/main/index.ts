@@ -8,6 +8,7 @@ import { hubEvents } from './events'
 import { registerIpc, trustSender } from './ipc'
 import { closeDb, openDb } from './storage/db'
 import { settings } from './storage/settings'
+import { disposeTerminal, initTerminal } from './terminal'
 import { disposeUsage, initUsage } from './usage'
 import { initViews, destroyAllViews } from './views'
 import { closesToTray, createMainWindow, markQuitting, showMainWindow } from './windows/mainWindow'
@@ -45,6 +46,7 @@ if (!app.requestSingleInstanceLock()) {
     initCustom(win)
     initClaudeCode()
     initActivity(win)
+    initTerminal(win)
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) showMainWindow()
@@ -54,6 +56,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => markQuitting())
 
   app.on('will-quit', () => {
+    disposeTerminal()
     disposeActivity()
     disposeClaudeCode()
     disposeCustom()

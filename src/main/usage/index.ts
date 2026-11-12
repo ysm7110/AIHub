@@ -32,7 +32,16 @@ const offs: Array<() => void> = []
 const official = new Map<string, OfficialState>()
 const limitAt = new Map<string, number>()
 const limitNotifiedAt = new Map<string, number>()
-const injectErrors = new Map<string, string>()
+/** serviceId -> (source -> message). source: 'custom' | 'detect' | 'other' (selector failures from send/broadcast) */
+const injectErrors = new Map<string, Map<string, string>>()
+/** Injection/detector succeeded for that service: drop its old ⚠ (that source, plus unsourced ones) and refresh the UI. */
+export function clearInjectError(serviceId: string, source: 'custom' | 'detect'): void {
+  const m = injectErrors.get(serviceId)
+  if (!m) return
+  const had = m.delete(source) || m.delete('other')
+  if (!m.size) injectErrors.delete(serviceId)
+  if (had) schedulePush()
+}
 /** TODO(api-stage): exact tokens/cost per service, filled through setExactUsage() */
 const exact = new Map<string, { exactTokensToday?: number; costTodayKrw?: number }>()
 const notified = new Set<string>()
@@ -113,7 +122,7 @@ function buildStatuses(): UsageStatus[] {
       updatedAt: now,
       lastOkAt: o?.lastOkAt,
       hint: mode === 'official-page' ? o?.hint : undefined,
-      injectError: injectErrors.get(def.id)
+      injectError: [...(injectErrors.get(def.id)?.values() ?? [])].pop()
     }
   })
 }
@@ -261,8 +270,11 @@ export function initUsage(win: BrowserWindow): void {
       }
       schedulePush()
     }),
-    hubEvents.on('site:inject-error', ({ serviceId, message }) => {
-      injectErrors.set(serviceId, message)
+    hubEvents.on('site:inject-error', ({ serviceId, message, source }) => {
+      const m = injectErrors.get(serviceId) ?? new Map<string, string>()
+      m.delete(source ?? 'other') // re-insert so the newest message is last
+      m.set(source ?? 'other', message)
+      injectErrors.set(serviceId, m)
       schedulePush()
     }),
     hubEvents.on('window:visibility', ({ visible: v }) => {

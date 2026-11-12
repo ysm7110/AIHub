@@ -2,7 +2,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { isExternalMode, type LayoutState, type SplitDirection } from '../../shared/ipc'
 import { actClass, STATE_LABEL, useActivity } from '../Activity/useActivity'
+import { emitApp } from '../layout/appBus'
 import { useOverlay } from '../layout/overlay'
+import { useUsageStatuses } from '../StatusBar'
 import type { ShellModel } from '../layout/useShellState'
 
 interface Props {
@@ -23,6 +25,8 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
   const shown = layout.panes.slice(0, layout.count)
   const activeId = layout.panes[layout.count === 1 ? 0 : layout.focused]
   const activity = useActivity()
+  const injectErrors: Record<string, string> = {}
+  for (const u of useUsageStatuses()) if (u.injectError) injectErrors[u.serviceId] = u.injectError
 
   return (
     <header className="tabbar">
@@ -40,6 +44,27 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
           >
             <span className={`dot${actClass(activity.services[s.id])}`} />
             {s.name}
+            {injectErrors[s.id] && (
+              <span
+                className="tab-warn"
+                role="button"
+                tabIndex={0}
+                title={`${injectErrors[s.id]}\n클릭: 사용량 상세`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  emitApp('panel:open', { panel: 'usage' })
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    emitApp('panel:open', { panel: 'usage' })
+                  }
+                }}
+              >
+                ⚠
+              </span>
+            )}
             {isExternalMode(s) && <span className="ext-mark"> ↗</span>}
           </button>
         ))}

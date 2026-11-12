@@ -128,6 +128,20 @@
       "kind": "antigravity",
       "url": "",
       "usage": { "mode": "none" }
+    },
+    {
+      "id": "team",
+      "name": "AI 회의",
+      "kind": "team",
+      "url": "",
+      "usage": { "mode": "none" }
+    },
+    {
+      "id": "terminal",
+      "name": "터미널",
+      "kind": "terminal",
+      "url": "",
+      "usage": { "mode": "none" }
     }
   ]
 }

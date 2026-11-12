@@ -9,6 +9,8 @@ export interface Draft {
   /** last attach problem (refused files), shown above the chips */
   note: string
   busy: boolean
+  /** text to put into the input box once (handoff context, compare text); the Composer takes it */
+  prefill?: string
 }
 
 const EMPTY: Draft = { items: [], note: '', busy: false }
@@ -111,3 +113,14 @@ export function clearNote(roomId: string): void {
 
 export const fmtSize = (n: number): string =>
   n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`
+
+/** Put text into the room's input box (the Composer showing the room takes it once; nothing is sent). */
+export function setPrefill(roomId: string, text: string): void {
+  patch(roomId, { prefill: text })
+}
+
+export function takePrefill(roomId: string): string | undefined {
+  const p = get(roomId).prefill
+  if (p !== undefined) patch(roomId, { prefill: undefined })
+  return p
+}

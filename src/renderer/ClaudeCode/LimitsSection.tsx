@@ -9,7 +9,7 @@ import { cellWindows, fmtRemain, limitClass, limitTooltip, limitTop } from '../S
 /** settings.usage.alertPct, read once for every pane */
 let alertPctCache: number | null = null
 let alertPctAsk: Promise<number> | null = null
-function useAlertPct(): number {
+export function useAlertPct(): number {
   const [v, setV] = useState(alertPctCache ?? 80)
   useEffect(() => {
     if (alertPctCache !== null) return

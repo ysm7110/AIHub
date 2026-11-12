@@ -6,7 +6,9 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        input: { index: resolve('src/main/index.ts') }
+        input: { index: resolve('src/main/index.ts') },
+        // Native / prebuilt binaries are loaded from node_modules at run time (asarUnpack in package.json)
+        external: ['@lydell/node-pty', 'better-sqlite3']
       }
     }
   },

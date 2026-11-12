@@ -6,6 +6,7 @@ import { registerWebviewIpc } from '../views/ipc'
 import { registerUsageIpc } from '../usage'
 import { registerClaudeCodeIpc } from '../claudeCode'
 import { registerActivityIpc } from '../activity'
+import { registerTerminalIpc } from '../terminal'
 
 export { trustSender } from './handle'
 
@@ -17,4 +18,5 @@ export function registerIpc(): void {
   registerCustomIpc()
   registerClaudeCodeIpc()
   registerActivityIpc()
+  registerTerminalIpc()
 }

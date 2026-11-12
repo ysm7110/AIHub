@@ -1,11 +1,11 @@
 // [cc] Locate the user's Claude Code CLI (claude.exe) and read its version.
 // Order: settings claudeCode.exePath -> `where claude` (PATH) -> %USERPROFILE%\.local\bin\claude.exe
-import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
+import { cachedLookup, runQuick, whereAll } from './proc'
 
 const isFile = (p: string): boolean => {
   try {
@@ -23,62 +23,58 @@ export function configuredExePath(): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
-function fromPath(): string | null {
-  try {
-    const out = execFileSync('where.exe', ['claude'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-    return (
-      out
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => usable(l)) ?? null
-    )
-  } catch {
-    return null
-  }
+async function fromPath(): Promise<string | null> {
+  return (await whereAll('claude')).find((l) => usable(l)) ?? null
 }
 
-let cached: { path: string | null; version: string | null; error?: string } | null = null
-
-export function resetExeCache(): void {
-  cached = null
+interface Found {
+  path: string | null
+  version: string | null
+  error?: string
 }
 
-function resolve(): { path: string | null; error?: string } {
+async function resolve(): Promise<{ path: string | null; error?: string }> {
   const configured = configuredExePath()
   if (configured) {
     if (usable(configured)) return { path: configured }
     return { path: null, error: `설정된 경로에 claude.exe 가 없어요: ${configured}` }
   }
-  const viaPath = fromPath()
+  const viaPath = await fromPath()
   if (viaPath) return { path: viaPath }
   const fallback = join(homedir(), '.local', 'bin', 'claude.exe')
   if (existsSync(fallback) && usable(fallback)) return { path: fallback }
   return { path: null }
 }
 
-function readVersion(exe: string): Promise<string | null> {
-  return new Promise((res) => {
-    execFile(exe, ['--version'], { timeout: 10000, windowsHide: true }, (err, stdout) => {
-      if (err) return res(null)
-      const m = String(stdout).match(/\d+\.\d+\.\d+/)
-      res(m ? m[0] : String(stdout).trim().slice(0, 40) || null)
-    })
-  })
+async function readVersion(exe: string): Promise<string | null> {
+  const r = await runQuick(exe, ['--version'], 10_000)
+  if (!r.ok) return null
+  const m = r.stdout.match(/\d+\.\d+\.\d+/)
+  return m ? m[0] : r.stdout.trim().slice(0, 40) || null
+}
+
+// A miss is never cached: the user may have just installed Claude Code. Concurrent callers share one lookup.
+const lookup = cachedLookup<Found>(
+  async () => {
+    const r = await resolve()
+    return { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error }
+  },
+  (f) => !!f.path
+)
+
+export function resetExeCache(): void {
+  lookup.reset()
 }
 
 export async function getStatus(): Promise<CcStatus> {
-  // A miss is never cached: the user may have just installed Claude Code
-  if (!cached || !cached.path) {
-    const r = resolve()
-    cached = { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error }
-  }
+  const f = await lookup.get()
   return {
     engine: 'claude',
-    found: !!cached.path,
-    path: cached.path,
-    version: cached.version,
+    found: !!f.path,
+    path: f.path,
+    version: f.version,
     configuredPath: configuredExePath(),
-    error: cached.error
+    error: f.error
   }
 }
 

@@ -1,0 +1,242 @@
+/* [cc] AI 회의 tab. Engine colours: edit the three variables below. */
+.team-pane,
+.team-dialog {
+  --team-claude: #d97757;
+  --team-codex: #10a37f;
+  --team-antigravity: #4c8bf5;
+}
+.team-claude {
+  --team-c: var(--team-claude);
+}
+.team-codex {
+  --team-c: var(--team-codex);
+}
+.team-antigravity {
+  --team-c: var(--team-antigravity);
+}
+
+.team-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--team-c, var(--accent));
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* speaker tag + remark bubble */
+.team-speaker {
+  color: var(--team-c);
+}
+.team-speaker small {
+  color: var(--text-dim);
+}
+.team-typing {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-dim);
+  animation: team-blink 1.2s ease-in-out infinite;
+}
+.cc-msg.team-remark {
+  border-left: 3px solid var(--team-c);
+  padding-left: 10px;
+}
+.cc-msg.team-remark.error {
+  border-left-color: var(--danger);
+  opacity: 0.85;
+}
+
+/* participant chips under the header */
+.team-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.team-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 3px;
+  border: 1px solid color-mix(in srgb, var(--team-c) 45%, var(--border));
+  border-radius: 12px;
+  font-size: 12px;
+}
+.team-chip small {
+  color: var(--text-dim);
+}
+.team-chip.speaking {
+  background: color-mix(in srgb, var(--team-c) 18%, transparent);
+  border-color: var(--team-c);
+}
+.team-chip.skipped {
+  opacity: 0.55;
+}
+.team-chip.skipped b {
+  text-decoration: line-through;
+}
+.team-writer {
+  color: var(--team-c) !important;
+}
+.team-skip {
+  color: var(--danger) !important;
+}
+.team-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--team-c);
+  animation: team-blink 1s ease-in-out infinite;
+}
+@keyframes team-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.cc-chip.team-round.on {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* waiting messages, pause bar, notes */
+.team-queue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-end;
+}
+.team-queue small {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.team-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.team-pausebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--accent);
+  background: var(--accent-weak);
+  font-size: 13px;
+}
+.team-note {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+  border-top: 1px solid var(--border);
+}
+.team-note.error {
+  color: var(--danger);
+}
+.team-handles {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.team-handle {
+  border: 1px solid var(--team-c);
+  color: var(--team-c);
+  background: transparent;
+  border-radius: 10px;
+  padding: 1px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.team-handle:hover {
+  background: color-mix(in srgb, var(--team-c) 15%, transparent);
+}
+
+/* dialog */
+.team-member-row {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  margin-top: 4px;
+  opacity: 0.7;
+}
+.team-member-row.on {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--team-c) 50%, var(--border));
+}
+.team-member-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.team-member-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.team-member-head small,
+.team-dim {
+  color: var(--text-dim);
+}
+.team-member-model {
+  margin-top: 6px;
+  padding-left: 24px;
+}
+.team-dialog-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+}
+.team-dialog-row .cc-field {
+  width: 140px;
+  flex-shrink: 0;
+}
+.team-check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding-bottom: 8px;
+  font-size: 12px;
+}
+
+/* usage card */
+.team-usage-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+}
+.team-usage-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.team-usage-name {
+  flex: 1;
+}
+.team-usage-v {
+  font-variant-numeric: tabular-nums;
+}
+.team-usage-lim {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.team-usage-lim.warn {
+  color: var(--warn, #e8a93a);
+}
+.team-usage-lim.over {
+  color: var(--danger);
+}

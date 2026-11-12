@@ -284,7 +284,9 @@ export async function driveCodex(
     approvalPolicy: 'never',
     skipGitRepoCheck: true
   }
-  if (room.effort !== 'default') threadOpts.modelReasoningEffort = room.effort
+  // codex-sdk ThreadOptions: model (typed id) + modelReasoningEffort (validated against CC_EFFORTS_OF.codex)
+  if (room.modelSlug) threadOpts.model = room.modelSlug
+  if (room.effort !== 'default' && room.effort !== 'max') threadOpts.modelReasoningEffort = room.effort
   const codexOpts: CodexOptions = { codexPathOverride: exe }
   const env = childEnv(exe)
   if (env) codexOpts.env = env
@@ -318,6 +320,6 @@ export async function driveCodex(
       }
     }
   } finally {
-    endRun(run)
+    await endRun(run)
   }
 }

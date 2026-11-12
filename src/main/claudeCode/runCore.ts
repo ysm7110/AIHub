@@ -1,7 +1,7 @@
 // [cc] Engine-neutral run state shared by the Claude Code runner (./runner.ts) and the Codex runner
 // (../codex/runner.ts): one run per room, renderer events, persistence, progress log, streamed text.
 import { randomUUID } from 'node:crypto'
-import type { PermissionResult, Query } from '@anthropic-ai/claude-agent-sdk'
+import type { PermissionResult, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type {
   CcDecision,
   CcEngine,
@@ -9,10 +9,14 @@ import type {
   CcLogEntry,
   CcLogKind,
   CcMessage,
+  CcPermission,
   CcPermissionRequest,
+  CcRoom,
+  CcRunChanges,
   CcRunLog
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
+import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
 import * as rooms from './rooms'
 
@@ -28,9 +32,26 @@ export interface Pending {
 export interface Run {
   roomId: string
   engine: CcEngine
+  /** permission level used by this run (the room's, or a compare send's override) */
+  permission: CcPermission
+  /** started by a schedule: nobody can answer approval cards, so they are denied automatically */
+  scheduled: boolean
+  /** scheduled runs: approval requests denied automatically */
+  autoDenied: number
   abort: AbortController
   /** Claude only: the SDK query (graceful interrupt) */
   q: Query | null
+  /** Claude only: streaming input of the query (first prompt + messages sent during the run). Closed when the
+   *  CLI is idle after a result, on stop and at the end; a closed input takes no more messages. */
+  input: { push: (m: SDKUserMessage) => boolean; close: () => void; readonly closed: boolean } | null
+  /** Claude only: last session_state_changed state ('idle' | 'running' | 'requires_action'; undefined = none yet) */
+  sessionState?: string
+  /** Claude only: a result arrived after the last message written to the input */
+  resultSinceInput: boolean
+  inputCloseTimer?: NodeJS.Timeout
+  /** streamed text of the current block already saved before a message sent during the run (cut from the block's
+   *  final text so it is not saved twice) */
+  livePrefix: string
   /** Claude only: permission cards */
   pending: Map<string, Pending>
   /** streamed assistant text not yet persisted */
@@ -57,21 +78,34 @@ export interface Run {
   thinkOpen: CcLogEntry | null
   compactOpen: CcLogEntry | null
   model?: string
+  /** reasoning effort sent to the CLI (undefined = CLI default) */
+  effort?: string
   tokensIn?: number
   tokensOut?: number
   costUsd?: number
   error?: string
+  // ---- changed files (./changes.ts) ----
+  /** git snapshot taken at run start (absent = not a repo / git missing / failed: see changes) */
+  snap?: { top: string; start: string }
+  /** result saved with the log */
+  changes?: CcRunChanges
 }
 
 export const runs = new Map<string, Run>()
 rooms.setRunningProbe((id) => runs.has(id))
 
-export function newRun(roomId: string, engine: CcEngine): Run {
+export function newRun(roomId: string, engine: CcEngine, permission: CcPermission = 'ask', scheduled = false): Run {
   return {
     roomId,
     engine,
+    permission,
+    scheduled,
+    autoDenied: 0,
     abort: new AbortController(),
     q: null,
+    input: null,
+    resultSinceInput: false,
+    livePrefix: '',
     pending: new Map(),
     live: '',
     deltaBuf: '',
@@ -91,6 +125,17 @@ export function newRun(roomId: string, engine: CcEngine): Run {
   }
 }
 
+/** Model id the room asks the CLI for (undefined = CLI default). */
+export function requestedModel(room: CcRoom): string | undefined {
+  if (room.engine === 'claude') return room.model === 'custom' ? room.modelSlug || undefined : room.model === 'default' ? undefined : room.model
+  return room.modelSlug || undefined
+}
+
+/** Start step target: "claude-haiku-4-5 · 추론 high" (model = actual model when known, else requested / 기본 모델). */
+export function startTarget(run: Run, model: string | undefined): string {
+  return [model ?? '기본 모델', run.effort ? `추론 ${run.effort}` : '추론 기본'].join(' · ')
+}
+
 export function send(ev: CcEvent): void {
   const win = getMainWindow()
   if (win && !win.isDestroyed()) win.webContents.send('cc:event', ev)
@@ -106,10 +151,11 @@ export function persist(
   role: CcMessage['role'],
   text: string,
   tool?: CcMessage['tool'],
-  attachments?: CcMessage['attachments']
+  attachments?: CcMessage['attachments'],
+  extra?: rooms.MessageExtra
 ): CcMessage | null {
   try {
-    const m = rooms.addMessage(roomId, role, text, tool, attachments)
+    const m = rooms.addMessage(roomId, role, text, tool, attachments, extra)
     send({ roomId, type: 'message', message: m })
     return m
   } catch {
@@ -193,10 +239,12 @@ export function finishLog(run: Run): void {
       durationMs,
       outcome,
       model: run.model,
+      ...(run.effort ? { effort: run.effort } : {}),
       tokensIn: run.tokensIn,
       tokensOut: run.tokensOut,
       costUsd: run.costUsd,
-      entries: run.log
+      entries: run.log,
+      ...(run.changes ? { changes: run.changes } : {})
     })
     send({ roomId: run.roomId, type: 'message', message: m })
   } catch {
@@ -223,7 +271,13 @@ export function pushDelta(run: Run, text: string): void {
 
 // ---------- permissions (Claude rooms only; Codex runs never add pending cards) ----------
 
-export function resolvePending(run: Run, requestId: string, decision: CcDecision | 'cancelled'): void {
+/** message = what the user sent instead of answering (refusal reason given to the model) */
+export function resolvePending(
+  run: Run,
+  requestId: string,
+  decision: CcDecision | 'cancelled',
+  message?: string
+): void {
   const p = run.pending.get(requestId)
   if (!p) return
   run.pending.delete(requestId)
@@ -235,7 +289,7 @@ export function resolvePending(run: Run, requestId: string, decision: CcDecision
     cancelled: '취소'
   }[decision]
   logEnd(run, run.permEntries.get(requestId), allowed ? 'ok' : 'error', {
-    result: label
+    result: message ? '거절 (메시지 전달)' : label
   })
   run.permEntries.delete(requestId)
   if (allowed) {
@@ -243,7 +297,9 @@ export function resolvePending(run: Run, requestId: string, decision: CcDecision
   } else {
     p.resolve({
       behavior: 'deny',
-      message: decision === 'cancelled' ? '사용자가 작업을 중지했어요.' : '사용자가 이 도구 사용을 거절했어요.'
+      message:
+        message ??
+        (decision === 'cancelled' ? '사용자가 작업을 중지했어요.' : '사용자가 이 도구 사용을 거절했어요.')
     })
   }
   send({
@@ -259,13 +315,37 @@ export function denyAllPending(run: Run): void {
   for (const id of [...run.pending.keys()]) resolvePending(run, id, 'cancelled')
 }
 
-/** Common end of every run (call from the driver's finally). */
-export function endRun(run: Run): void {
+/** What a scheduled run did about approvals (nobody could answer). */
+function scheduledNote(run: Run): string {
+  if (run.engine === 'claude') {
+    return run.autoDenied
+      ? `⏰ 예약 실행이라 승인이 필요한 동작 ${run.autoDenied}개를 자동으로 거절했어요. (진행 로그의 '승인 요청' 참고)`
+      : '⏰ 예약 실행으로 끝났어요. 승인이 필요한 동작은 없었어요.'
+  }
+  if (run.engine === 'codex') {
+    return `⏰ 예약 실행: Codex 는 승인 없이 안전장치(${run.permission === 'edit' ? '작업 폴더 쓰기' : '읽기 전용'}) 안에서만 실행했어요.`
+  }
+  const denied = run.log.filter((e) => e.kind === 'tool' && e.tool === 'notice').length
+  return denied
+    ? `⏰ 예약 실행이라 승인이 필요한 동작 ${denied}개가 자동으로 거절됐어요.`
+    : '⏰ 예약 실행: 승인이 필요한 동작은 자동으로 거절돼요. (이번에는 없었어요)'
+}
+
+/** Common end of every run (call from the driver's finally; never rejects). The run stays registered (room shows
+ *  running, revert is blocked) until the end snapshot of changed files is taken and the log is saved. */
+export async function endRun(run: Run): Promise<void> {
+  run.input?.close()
   flushDelta(run)
   // A streamed tail that never got a final assistant message: keep it
   if (run.live.trim()) persist(run.roomId, 'assistant', run.live)
   run.live = ''
   denyAllPending(run)
+  if (run.scheduled) persist(run.roomId, 'system', scheduledNote(run))
+  try {
+    await endChanges(run)
+  } catch {
+    /* never blocks the end of a run */
+  }
   finishLog(run)
   runs.delete(run.roomId)
   send({ roomId: run.roomId, type: 'run-end' })

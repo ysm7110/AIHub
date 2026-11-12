@@ -17,6 +17,8 @@ export interface AppEventMap {
   'tab:selectService': { serviceId: string }
   /** [activity] Open this room in the Claude Code / Codex pane showing serviceId (absent = any CLI pane) */
   'cc:openRoom': { roomId: string; serviceId?: string }
+  /** [terminal] Show the terminal tab and open a new session there. cwd absent = user home; shell absent = default (PowerShell) */
+  'terminal:open': { cwd?: string; shell?: 'powershell' | 'cmd' | 'gitbash' }
 }
 
 type Key = keyof AppEventMap

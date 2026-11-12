@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { app, type WebContents } from 'electron'
 import { hubEvents } from '../events'
 import { getWebContents } from '../views/registry'
+import { clearInjectError } from '../usage'
 
 export interface CustomCode {
   css: string
@@ -67,42 +68,52 @@ const cssKeys = new Map<string, string>()
 const jsRan = new Map<string, string>()
 
 function reportError(serviceId: string, message: string): void {
-  hubEvents.emit('site:inject-error', { serviceId, message, at: Date.now() })
+  hubEvents.emit('site:inject-error', { serviceId, message, at: Date.now(), source: 'custom' })
 }
 
-async function applyCss(serviceId: string, wc: WebContents, code: CustomCode): Promise<void> {
+async function applyCss(serviceId: string, wc: WebContents, code: CustomCode): Promise<boolean> {
   const old = cssKeys.get(serviceId)
   if (old) {
     cssKeys.delete(serviceId)
     await wc.removeInsertedCSS(old).catch(() => {})
   }
-  if (!code.enabled.css || !code.css.trim()) return
+  if (!code.enabled.css || !code.css.trim()) return true
   try {
     cssKeys.set(serviceId, await wc.insertCSS(code.css))
+    return true
   } catch (e) {
     reportError(serviceId, `커스텀 CSS 적용 실패: ${(e as Error).message}`)
+    return false
   }
 }
 
-async function applyJs(serviceId: string, wc: WebContents, code: CustomCode, force: boolean): Promise<void> {
-  if (!code.enabled.js || !code.js.trim()) return
+async function applyJs(serviceId: string, wc: WebContents, code: CustomCode, force: boolean): Promise<boolean | null> {
+  if (!code.enabled.js || !code.js.trim()) return true
   const stamp = code.js
   // Same document + same code: run once (SPA navigation fires did-navigate-in-page often)
-  if (!force && jsRan.get(serviceId) === stamp) return
+  if (!force && jsRan.get(serviceId) === stamp) return null // already ran in this document: no new result
   jsRan.set(serviceId, stamp)
   try {
     await wc.executeJavaScriptInIsolatedWorld(CUSTOM_WORLD, [{ code: code.js }])
+    return true
   } catch (e) {
     reportError(serviceId, `커스텀 JS 오류: ${(e as Error).message}`)
+    return false
   }
+}
+
+/** CSS + JS; if nothing failed and JS actually (re)ran or is off, the old custom error is cleared (usage). */
+async function applyAll(serviceId: string, wc: WebContents, code: CustomCode, forceJs: boolean): Promise<void> {
+  const cssOk = await applyCss(serviceId, wc, code)
+  const jsOk = await applyJs(serviceId, wc, code, forceJs)
+  if (cssOk && jsOk === true) clearInjectError(serviceId, 'custom')
 }
 
 /** Called by views on did-finish-load / did-navigate-in-page. */
 export async function applyCustomOnLoad(serviceId: string, wc: WebContents): Promise<void> {
   if (wc.isDestroyed()) return
   const code = readCustom(serviceId)
-  await applyCss(serviceId, wc, code)
-  await applyJs(serviceId, wc, code, false)
+  await applyAll(serviceId, wc, code, false)
 }
 
 /** A full page load discards inserted CSS: forget keys and JS stamps. */
@@ -131,8 +142,7 @@ async function reapply(serviceId: string, forceJs: boolean): Promise<void> {
   const wc = getWebContents(serviceId)
   if (!wc) return
   const code = readCustom(serviceId)
-  await applyCss(serviceId, wc, code)
-  await applyJs(serviceId, wc, code, forceJs)
+  await applyAll(serviceId, wc, code, forceJs)
 }
 
 /** Open DevTools for that service's view (to find selectors). */

@@ -62,12 +62,13 @@ export function closeApproval(requestId: string): void {
   n.close()
 }
 
-export function notifyDone(key: string, label: string, onClick: () => void): void {
+/** title: full toast title (absent = "<label> 답변 완료"), e.g. "<회의> 회의 끝남" */
+export function notifyDone(key: string, label: string, onClick: () => void, title?: string): void {
   if (!Notification.isSupported()) return
   const now = Date.now()
   if (now - (lastDone.get(key) ?? 0) < DONE_COALESCE_MS) return
   lastDone.set(key, now)
-  const n = new Notification({ title: `${label} 답변 완료`.slice(0, 120), body: '눌러서 바로 보기', icon: iconPath, silent: true })
+  const n = new Notification({ title: (title ?? `${label} 답변 완료`).slice(0, 120), body: '눌러서 바로 보기', icon: iconPath, silent: true })
   keep(n)
   n.on('click', () => onClick())
   n.show()

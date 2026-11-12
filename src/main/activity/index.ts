@@ -11,6 +11,7 @@ import {
 } from '../../shared/ipc'
 import { answerPermission } from '../claudeCode/runner'
 import { getRoom } from '../claudeCode/rooms'
+import { getTeam, teamExists } from '../claudeCode/teamStore'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { getService, listServiceDefs } from '../services'
@@ -47,6 +48,11 @@ const ccServiceId = (engine: CcEngine = 'claude'): string => {
   const kind = engine === 'codex' ? 'codex' : engine === 'antigravity' ? 'antigravity' : 'claude-code'
   return listServiceDefs().find((d) => d.kind === kind)?.id ?? kind
 }
+/** [AI 회의] tab of the meetings; a participant room's approval cards are shown there too */
+const teamServiceId = (): string => listServiceDefs().find((d) => d.kind === 'team')?.id ?? 'team'
+const teamKey = (teamId: string): string => `team:${teamId}`
+/** meeting of an AI 회의 participant room (null = ordinary room) */
+const teamIdOf = (roomId: string): string | null => getRoom(roomId)?.teamId ?? null
 
 function sendMain(channel: string, payload: unknown): void {
   const w = getMainWindow()
@@ -98,7 +104,7 @@ function flush(): void {
   scheduled = false
   if (disposed || !getMainWindow()) return
   // Rooms deleted after their run ended: drop their targets
-  for (const t of st.allTargets()) if (t.roomId && !getRoom(t.roomId)) st.removeTarget(t.key)
+  for (const t of st.allTargets()) if (t.roomId && !getRoom(t.roomId) && !teamExists(t.roomId)) st.removeTarget(t.key)
 
   const snap = st.snapshot()
   sendMain('activity:update', snap)
@@ -120,7 +126,7 @@ function flush(): void {
 
 // ---------- state transitions ----------
 
-function markDone(base: ActivityTarget): void {
+function markDone(base: ActivityTarget, toastTitle?: string): void {
   const t: ActivityTarget = { ...base, state: 'done', since: Date.now(), approval: undefined }
   if (isViewed(t)) {
     st.removeTarget(t.key)
@@ -131,7 +137,7 @@ function markDone(base: ActivityTarget): void {
   playSound('done')
   if (!mainFocused()) {
     const a = readAlerts()
-    if (a.notifyDone) notifyDone(t.key, t.label, () => focusTarget(t.key))
+    if (a.notifyDone) notifyDone(t.key, t.label, () => focusTarget(t.key), toastTitle)
     if (a.taskbar) flash(getMainWindow(), true)
   }
 }
@@ -146,10 +152,14 @@ function setRoomApproval(roomId: string, label: string): void {
   const key = st.ccKey(roomId)
   const cur = st.getTarget(key)
   const queue = approvalQueue.get(roomId) ?? []
+  const inTeam = !!teamIdOf(roomId)
   if (queue.length) {
     const since = cur?.state === 'approval' ? cur.since : Date.now()
-    // permission cards exist only in Claude Code rooms (Codex runs never ask)
-    st.putTarget({ key, serviceId: ccServiceId('claude'), roomId, label, state: 'approval', since, approval: queue[0] })
+    // permission cards exist only in Claude Code rooms (Codex runs never ask); AI 회의 cards live in the team tab
+    const serviceId = inTeam ? teamServiceId() : ccServiceId('claude')
+    st.putTarget({ key, serviceId, roomId, label, state: 'approval', since, approval: queue[0] })
+  } else if (cur?.state === 'approval' && inTeam) {
+    st.removeTarget(key) // the meeting's own target shows that it is still working
   } else if (cur?.state === 'approval') {
     st.putTarget({ ...cur, state: 'working', since: Date.now(), approval: undefined })
   }
@@ -159,6 +169,7 @@ function wireSources(): void {
   offs.push(
     hubEvents.on('cc:run-start', ({ roomId, roomName, engine }) => {
       approvalQueue.delete(roomId)
+      if (teamIdOf(roomId)) return // AI 회의 participant: the meeting has its own target (cc:team-start)
       st.putTarget({
         key: st.ccKey(roomId, engine),
         serviceId: ccServiceId(engine),
@@ -170,7 +181,8 @@ function wireSources(): void {
       changed()
     }),
     hubEvents.on('cc:permission', ({ roomId, requestId, toolName, summary }) => {
-      const label = getRoom(roomId)?.name ?? st.getTarget(st.ccKey(roomId))?.label ?? 'Claude Code'
+      const tid = teamIdOf(roomId)
+      const label = (tid && getTeam(tid)?.name) || getRoom(roomId)?.name || st.getTarget(st.ccKey(roomId))?.label || 'Claude Code'
       const queue = approvalQueue.get(roomId) ?? []
       queue.push({ requestId, toolName, summary })
       approvalQueue.set(roomId, queue)
@@ -208,12 +220,25 @@ function wireSources(): void {
       const key = st.ccKey(roomId, engine)
       const cur = st.getTarget(key)
       const room = getRoom(roomId)
-      if (stopped || !room || !cur) {
+      if (stopped || !room || !cur || room.teamId) {
         st.removeTarget(key)
         return changed()
       }
       // success and error both mean "come and look"
       markDone({ ...cur, label: room.name })
+    }),
+    hubEvents.on('cc:team-start', ({ teamId, name }) => {
+      st.putTarget({ key: teamKey(teamId), serviceId: teamServiceId(), roomId: teamId, label: name, state: 'working', since: Date.now() })
+      changed()
+    }),
+    hubEvents.on('cc:team-end', ({ teamId, name, reason }) => {
+      const key = teamKey(teamId)
+      const cur = st.getTarget(key)
+      if (reason === 'stopped' || !cur) {
+        st.removeTarget(key)
+        return changed()
+      }
+      markDone({ ...cur, label: name }, reason === 'paused' ? `${name} 라운드 끝 (다음 라운드 대기)` : `${name} 회의 끝남`)
     }),
     hubEvents.on('site:message-sent', ({ serviceId, at }) => {
       const def = getService(serviceId)

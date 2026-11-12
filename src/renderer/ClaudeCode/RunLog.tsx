@@ -23,6 +23,8 @@ function entryLabel(e: CcLogEntry): { label: string; target?: string } {
       return { label: `승인 요청: ${toolVerb(e.tool)}`, target: e.target }
     case 'compact':
       return { label: '대화 정리(압축)' }
+    case 'input':
+      return { label: '내 메시지 전달', target: e.target }
     case 'done':
       return { label: '완료' }
     case 'error':
@@ -46,7 +48,7 @@ const LogRow = memo(function LogRow({ e }: { e: CcLogEntry }): React.JSX.Element
       <span className="cc-log-icon">{status === 'running' ? <span className="cc-spin" /> : ICON[status]}</span>
       <span className="cc-log-label">{label}</span>
       {target && <span className="cc-log-target">{target}</span>}
-      {e.result && (end || e.kind === 'permission' || status === 'error') && (
+      {e.result && (end || e.kind === 'permission' || e.kind === 'input' || status === 'error') && (
         <span className="cc-log-result">{e.result}</span>
       )}
       {e.durationMs !== undefined && !end && <span className="cc-log-dur">{fmtDuration(e.durationMs)}</span>}

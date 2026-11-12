@@ -1,19 +1,39 @@
 // [cc] Claude Code + Codex + Antigravity tabs: IPC handlers (cc:*) and lifecycle. engine selects the CLI where
 // it matters.
-import { dialog } from 'electron'
+import { app, dialog } from 'electron'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { CC_ATTACH_LIMITS, CcChannels, type CcDecision } from '../../shared/ipc'
+import {
+  CC_ATTACH_LIMITS,
+  CC_SECTIONS_MAX,
+  CC_SEND_MODES,
+  CcChannels,
+  type CcDecision,
+  type CcSection,
+  type CcSectionScope,
+  type CcSendMode
+} from '../../shared/ipc'
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
 import { getMainWindow } from '../windows/mainWindow'
 import { getAgyStatus, listAgyModels, setAgyPath } from '../antigravity/exe'
 import { getCodexStatus, setCodexExePath } from '../codex/exe'
 import { getStatus, setConfiguredExePath } from './exe'
+import { safeStatus } from './proc'
 import * as attachments from './attachments'
+import * as changes from './changes'
 import { listCommands } from './commands'
+import { checkCompare, compareSend } from './compare'
+import { handoff } from './handoff'
+import * as schedules from './schedules'
+import { exportRoom } from './exportRoom'
+import * as midrun from './midrun'
 import * as rooms from './rooms'
-import { answerPermission, killAllRuns, killRun, snapshot, startRun, stopRun } from './runner'
+import { runs, send } from './runCore'
+import { answerPermission, killAllRuns, killRun, snapshot, stopRun } from './runner'
+import { disposeTeams, emitAllTeams, registerTeamIpc } from './team'
+import { searchTeams } from './teamStore'
+import { installTeamFake } from './teamFake'
 
 const MAX_TEXT = 100_000
 const DECISIONS: CcDecision[] = ['allow', 'deny', 'allowAlways']
@@ -23,10 +43,21 @@ const sendRoom = (roomId: string): void => {
   if (win && !win.isDestroyed()) win.webContents.send('cc:event', { roomId, type: 'room', room: rooms.getRoom(roomId) })
 }
 
+/** AI 회의 participant rooms are driven only by their meeting (src/main/claudeCode/team.ts). */
+const TEAM_ROOM = 'AI 회의 참가자 방은 회의 탭에서만 쓸 수 있어요.'
+const notTeamRoom = (id: string): string => {
+  if (rooms.isTeamRoom(id)) throw new Error(TEAM_ROOM)
+  return id
+}
+
 export function registerClaudeCodeIpc(): void {
+  registerTeamIpc()
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
-    return engine === 'codex' ? getCodexStatus() : engine === 'antigravity' ? getAgyStatus() : getStatus()
+    // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
+    return safeStatus(engine, () =>
+      engine === 'codex' ? getCodexStatus() : engine === 'antigravity' ? getAgyStatus() : getStatus()
+    )
   })
   handle(CcChannels.setExePath, async (req) => {
     const path = typeof req?.path === 'string' ? req.path : ''
@@ -48,16 +79,20 @@ export function registerClaudeCodeIpc(): void {
     return rooms.listRooms(engine === undefined ? undefined : rooms.checkEngine(engine))
   })
   handle(CcChannels.createRoom, (req) => {
-    const room = rooms.createRoom(rooms.checkRoomInput(req, rooms.checkEngine(req?.engine)))
+    const engine = rooms.checkEngine(req?.engine)
+    const input = rooms.checkRoomInput(req, engine)
+    const room = rooms.createRoom({ ...input, sectionId: rooms.checkSectionRef(req?.sectionId, engine) ?? null })
     sendRoom(room.id)
     return room
   })
   handle(CcChannels.updateRoom, (req) => {
-    const id = rooms.checkId(req?.id)
+    const id = notTeamRoom(rooms.checkId(req?.id))
     const prev = rooms.getRoom(id)
     if (!prev) throw new Error('방을 찾을 수 없어요.')
     // the engine is fixed at creation; input.engine is ignored here
-    const { room, cwdChanged } = rooms.updateRoom(id, rooms.checkRoomInput(req, prev.engine))
+    const input = rooms.checkRoomInput(req, prev.engine)
+    const sectionId = rooms.checkSectionRef(req?.sectionId, prev.engine)
+    const { room, cwdChanged } = rooms.updateRoom(id, { ...input, sectionId })
     if (cwdChanged) {
       const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}`)
       getMainWindow()?.webContents.send('cc:event', { roomId: id, type: 'message', message: m })
@@ -66,10 +101,14 @@ export function registerClaudeCodeIpc(): void {
     return room
   })
   handle(CcChannels.deleteRoom, (req) => {
-    const id = rooms.checkId(req?.id)
+    const id = notTeamRoom(rooms.checkId(req?.id))
+    midrun.forgetRoom(id) // waiting messages are dropped with the room
     killRun(id)
+    changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
+    schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
     rooms.deleteRoom(id)
     sendRoom(id) // room: null => deleted
+    schedules.emitSchedules()
   })
   handle(CcChannels.pickFolder, async (req) => {
     const win = getMainWindow()
@@ -84,9 +123,13 @@ export function registerClaudeCodeIpc(): void {
     }
   })
 
-  handle(CcChannels.messages, (req) => snapshot(rooms.checkId(req?.roomId)))
+  handle(CcChannels.messages, (req) => {
+    const id = rooms.checkId(req?.roomId)
+    return { ...snapshot(id), ...midrun.queueSnapshot(id) }
+  })
   handle(CcChannels.send, async (req) => {
     const id = rooms.checkId(req?.roomId)
+    if (rooms.isTeamRoom(id)) return { ok: false, error: TEAM_ROOM }
     const text = typeof req?.text === 'string' ? req.text.trim() : ''
     if (text.length > MAX_TEXT) return { ok: false, error: '메시지가 너무 길어요.' }
     let att: ReturnType<typeof attachments.prepare>
@@ -96,10 +139,26 @@ export function registerClaudeCodeIpc(): void {
       return { ok: false, error: (e as Error).message }
     }
     if (!text && !att.prepared) return { ok: false, error: '보낼 내용을 입력해 주세요.' }
-    const r = await startRun(id, text, att.prepared)
+    if (req.mode !== undefined && !CC_SEND_MODES.includes(req.mode)) return { ok: false, error: '잘못된 보내기 방식' }
+    // files are read now (queued messages keep the read copy)
+    const r = await midrun.sendMessage(id, text, att.prepared, req.mode as CcSendMode | undefined)
     if (r.ok) attachments.consume(att.ids)
     return r
   })
+  handle(CcChannels.queueEdit, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const qid = typeof req.id === 'string' ? req.id.slice(0, 64) : ''
+    const text = typeof req.text === 'string' ? req.text.trim() : ''
+    if (!qid) throw new Error('잘못된 메시지')
+    if (text.length > MAX_TEXT) return { ok: false, error: '메시지가 너무 길어요.' }
+    return midrun.editQueued(id, qid, text)
+  })
+  handle(CcChannels.queueRemove, (req) => {
+    const id = roomOf(req?.roomId)
+    if (typeof req.id !== 'string' || !req.id || req.id.length > 64) throw new Error('잘못된 메시지')
+    midrun.removeQueued(id, req.id)
+  })
+  handle(CcChannels.queueSendNow, (req) => midrun.sendQueuedNow(notTeamRoom(roomOf(req?.roomId))))
 
   // ---- attachments: main opens/reads files; the renderer only gets names, sizes and thumbnails ----
   const roomOf = (v: unknown): string => {
@@ -108,7 +167,7 @@ export function registerClaudeCodeIpc(): void {
     return id
   }
   handle(CcChannels.pickFiles, async (req) => {
-    const id = roomOf(req?.roomId)
+    const id = notTeamRoom(roomOf(req?.roomId))
     const win = getMainWindow()
     const room = rooms.getRoom(id)
     const opts: Electron.OpenDialogOptions = {
@@ -124,8 +183,10 @@ export function registerClaudeCodeIpc(): void {
     if (r.canceled || !r.filePaths.length) return { added: [], errors: [] }
     return attachments.attachPaths(id, req?.keep, r.filePaths)
   })
-  handle(CcChannels.attachPaths, (req) => attachments.attachPaths(roomOf(req?.roomId), req?.keep, req?.paths))
-  handle(CcChannels.attachData, (req) => attachments.attachData(roomOf(req?.roomId), req?.keep, req?.name, req?.data))
+  handle(CcChannels.attachPaths, (req) => attachments.attachPaths(notTeamRoom(roomOf(req?.roomId)), req?.keep, req?.paths))
+  handle(CcChannels.attachData, (req) =>
+    attachments.attachData(notTeamRoom(roomOf(req?.roomId)), req?.keep, req?.name, req?.data)
+  )
   handle(CcChannels.discardAttachments, (req) => attachments.discard(req?.ids))
   handle(CcChannels.commands, (req) => listCommands(rooms.checkEngine(req?.engine)))
   handle(CcChannels.models, (req) =>
@@ -143,6 +204,153 @@ export function registerClaudeCodeIpc(): void {
     const rate = Number(settings().get('api')?.usdToKrw)
     return { ...rooms.usageSummary(engine, since), usdToKrw: Number.isFinite(rate) && rate > 0 ? rate : 0 }
   })
+  // ---- changed files / search / export ----
+  handle(CcChannels.runDiff, (req) =>
+    changes.runDiff(roomOf(req?.roomId), changes.checkRunId(req?.runId), changes.checkPath(req?.path))
+  )
+  handle(CcChannels.revert, (req) => {
+    const id = roomOf(req?.roomId)
+    const runId = changes.checkRunId(req?.runId)
+    let paths: string[] | undefined
+    if (req?.paths !== undefined) {
+      if (!Array.isArray(req.paths) || !req.paths.length || req.paths.length > 1000) throw new Error('잘못된 파일 목록')
+      paths = [...new Set(req.paths.map(changes.checkPath))]
+    }
+    const key = (p: string): string => p.toLowerCase().replace(/[\\/]+$/, '')
+    const within = (a: string, b: string): boolean => a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`)
+    return changes.revert(id, runId, paths, {
+      // this room, or any room whose run works in the same repository (snapshot taken or still being taken)
+      busy: (roomId, repo) =>
+        runs.has(roomId) ||
+        [...runs.values()].some((r) => {
+          const cwd = rooms.getRoom(r.roomId)?.cwd
+          const top = r.snap?.top
+          return (top && key(top) === key(repo)) || (cwd && (within(key(cwd), key(repo)) || within(key(repo), key(cwd))))
+        }),
+      emit: (message) => send({ roomId: id, type: 'message', message })
+    })
+  })
+  handle(CcChannels.search, (req) => {
+    if (req?.engine === undefined) throw new Error('엔진이 필요해요')
+    const scope = rooms.checkScope(req.engine)
+    const q = rooms.checkQuery(req.query)
+    return scope === 'team' ? searchTeams(q) : rooms.searchMessages(scope, q)
+  })
+  handle(CcChannels.exportRoom, (req) => exportRoom(roomOf(req?.roomId)))
+
+  // ---- sections (user groups of rooms, per engine) ----
+  const sendSections = (engine: CcSectionScope): void =>
+    send({ roomId: '', type: 'sections', engine, sections: rooms.listSections(engine) })
+  const sectionOf = (v: unknown): CcSection => {
+    const s = rooms.getSection(rooms.checkId(v))
+    if (!s) throw new Error('섹션을 찾을 수 없어요.')
+    return s
+  }
+  handle(CcChannels.listSections, (req) => {
+    const engine = (req as { engine?: unknown } | undefined)?.engine
+    return rooms.listSections(engine === undefined ? undefined : rooms.checkScope(engine))
+  })
+  handle(CcChannels.saveSection, (req) => {
+    if (req?.engine === undefined) throw new Error('엔진이 필요해요')
+    const engine = rooms.checkScope(req.engine)
+    const name = rooms.checkSectionName(req.name)
+    let s: CcSection
+    if (req.id === undefined) s = rooms.createSection(engine, name)
+    else {
+      const prev = sectionOf(req.id)
+      if (prev.engine !== engine) throw new Error('다른 탭의 섹션이에요.')
+      s = rooms.renameSection(prev.id, name)
+    }
+    sendSections(engine)
+    return s
+  })
+  handle(CcChannels.deleteSection, (req) => {
+    const s = sectionOf(req?.id)
+    const moved = rooms.deleteSection(s.id)
+    for (const id of moved) sendRoom(id)
+    if (s.engine === 'team') emitAllTeams() // cc_teams.section_id is cleared by the foreign key
+    sendSections(s.engine)
+  })
+  handle(CcChannels.collapseSection, (req) => {
+    const s = sectionOf(req?.id)
+    if (typeof req.collapsed !== 'boolean') throw new Error('잘못된 값')
+    rooms.setSectionCollapsed(s.id, req.collapsed)
+    sendSections(s.engine)
+  })
+  handle(CcChannels.reorderSections, (req) => {
+    if (req?.engine === undefined) throw new Error('엔진이 필요해요')
+    const engine = rooms.checkScope(req.engine)
+    if (!Array.isArray(req.ids) || req.ids.length > CC_SECTIONS_MAX) throw new Error('잘못된 섹션 목록')
+    const known = new Set(rooms.listSections(engine).map((s) => s.id))
+    const ids = [...new Set(req.ids.map((v) => rooms.checkId(v)))]
+    if (ids.some((id) => !known.has(id))) throw new Error('섹션을 찾을 수 없어요.')
+    const list = rooms.reorderSections(engine, ids)
+    sendSections(engine)
+    return list
+  })
+  handle(CcChannels.moveRoom, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const room = rooms.getRoom(id)!
+    if (req.sectionId === undefined) throw new Error('섹션이 필요해요')
+    rooms.moveRoom(id, rooms.checkSectionRef(req.sectionId, room.engine) ?? null)
+    sendRoom(id)
+    return rooms.getRoom(id)!
+  })
+  handle(CcChannels.setRoomModel, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const room = rooms.getRoom(id)!
+    const model = rooms.checkModel(req.model, room.engine)
+    const { effort, modelSlug } = rooms.checkModelEffort(req as unknown as Record<string, unknown>, room.engine, model)
+    rooms.setRoomModel(id, model, modelSlug, effort)
+    sendRoom(id)
+    return rooms.getRoom(id)!
+  })
+  // ---- 기능 A: compare send ----
+  handle(CcChannels.compareSend, async (req) => {
+    const c = checkCompare(req)
+    notTeamRoom(c.origin.id)
+    return compareSend(c)
+  })
+
+  // ---- 기능 B: hand over to another engine ----
+  handle(CcChannels.handoff, async (req) => handoff(notTeamRoom(roomOf(req?.roomId)), rooms.checkEngine(req?.target)))
+
+  // ---- 기능 C: scheduled runs ----
+  handle(CcChannels.listSchedules, (req) => {
+    const r = (req as { roomId?: unknown } | undefined)?.roomId
+    return schedules.listSchedules(r === undefined ? undefined : roomOf(r))
+  })
+  handle(CcChannels.saveSchedule, (req) => {
+    const roomId = notTeamRoom(roomOf(req?.roomId))
+    let id: string | undefined
+    if (req.id !== undefined) {
+      const prev = schedules.getSchedule(rooms.checkId(req.id))
+      if (!prev || prev.roomId !== roomId) throw new Error('예약을 찾을 수 없어요.')
+      id = prev.id
+    }
+    if (typeof req.enabled !== 'boolean') throw new Error('잘못된 값')
+    return schedules.saveSchedule({
+      id,
+      roomId,
+      prompt: schedules.checkPrompt(req.prompt),
+      rule: schedules.checkRule(req.rule),
+      enabled: req.enabled
+    })
+  })
+  handle(CcChannels.deleteSchedule, (req) => {
+    const s = schedules.getSchedule(rooms.checkId(req?.id))
+    if (!s) throw new Error('예약을 찾을 수 없어요.')
+    schedules.deleteSchedule(s.id)
+  })
+  handle(CcChannels.scheduleRuns, (req) => {
+    const id = (req as { scheduleId?: unknown } | undefined)?.scheduleId
+    return schedules.scheduleRuns(id === undefined ? undefined : rooms.checkId(id))
+  })
+  handle(CcChannels.scheduleLimit, (req) => {
+    const n = (req as { dailyMax?: unknown } | undefined)?.dailyMax
+    if (n !== undefined) schedules.setDailyMax(n)
+    return { dailyMax: schedules.dailyMax(), usedToday: schedules.usedToday() }
+  })
   handle(CcChannels.stop, (req) => stopRun(rooms.checkId(req?.roomId)))
   handle(CcChannels.answerPermission, (req) => {
     const id = rooms.checkId(req?.roomId)
@@ -156,10 +364,15 @@ export function registerClaudeCodeIpc(): void {
 export function initClaudeCode(): void {
   // runs are created on cc:send; only leftover pasted images from a previous session are removed
   attachments.clearPasteDir()
+  schedules.initScheduler()
+  // dev tests only: fake AI 회의 participants (never in a packaged app)
+  if (!app.isPackaged && process.env.AIHUB_TEAM_FAKE === '1') installTeamFake()
 }
 
 /** App quit: deny pending permission cards and kill every running CLI. */
 export function disposeClaudeCode(): void {
+  schedules.disposeScheduler()
+  disposeTeams()
   killAllRuns()
   attachments.clearPasteDir()
 }

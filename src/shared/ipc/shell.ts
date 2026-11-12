@@ -5,7 +5,8 @@ export interface ServiceInfo {
   id: string
   name: string
   url: string
-  /** 'web' (default when absent) = website in a WebContentsView; 'claude-code' / 'codex' / 'antigravity' = in-app CLI chat */
+  /** 'web' (default when absent) = website in a WebContentsView; 'claude-code' / 'codex' / 'antigravity' = in-app CLI chat,
+   *  'terminal' = in-app terminal, 'team' = AI 회의 (several CLIs in one meeting room) */
   kind?: ServiceKind
   /** 'embedded' (default when absent) = in-app web view; 'external' = opens in the default browser, no view */
   openMode?: OpenMode
@@ -17,10 +18,11 @@ export type OpenMode = 'embedded' | 'external'
 export const isExternalMode = (s: { kind?: string; openMode?: string } | undefined): boolean =>
   !!s && !isCliKind(s.kind) && s.openMode === 'external'
 
-export type ServiceKind = 'web' | 'claude-code' | 'codex' | 'antigravity'
+export type ServiceKind = 'web' | 'claude-code' | 'codex' | 'antigravity' | 'terminal' | 'team'
 
-/** In-app CLI chat tabs (no website, no views/broadcast/usage/custom editor). */
-export const CLI_KINDS: ServiceKind[] = ['claude-code', 'codex', 'antigravity']
+/** In-app tabs (no website, no views/broadcast/usage/custom editor): CLI chats + terminal + AI 회의.
+ *  Use isTerminalKind (./terminal) and isTeamKind (./team) to tell those from the engine chat tabs. */
+export const CLI_KINDS: ServiceKind[] = ['claude-code', 'codex', 'antigravity', 'terminal', 'team']
 export const isCliKind = (kind: string | undefined): boolean => !!kind && (CLI_KINDS as string[]).includes(kind)
 
 /** 'row' = side by side (가로), 'column' = stacked (세로), 'grid' = 2x2 (4분할 only). */

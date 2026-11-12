@@ -30,7 +30,7 @@ export interface AppSettings {
   /** [api] optional stage */
   api: { enabled: boolean; monthlyLimitKrw: number; usdToKrw: number }
   /** [cc] Claude Code tab. exePath '' = auto-detect (PATH, then %USERPROFILE%\.local\bin\claude.exe) */
-  claudeCode: { exePath: string }
+  claudeCode: { exePath: string; /** [cc] daily cap of all scheduled runs (absent = 24) */ scheduleDailyMax?: number }
   /** [cc] Codex tab. exePath '' = auto-detect (%APPDATA%\npm global install, then PATH) */
   codex: { exePath: string }
   /** [cc] Antigravity tab. exePath '' = auto-detect (%LOCALAPPDATA%\agy\bin, then PATH) */

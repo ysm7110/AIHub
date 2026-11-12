@@ -11,7 +11,7 @@ export interface HubEventMap {
   /** webview: the site shows a usage-limit message */
   'site:limit-hit': { serviceId: string; text: string; at: number }
   /** webview: custom CSS/JS or selector failure, shown as ⚠ in the status bar */
-  'site:inject-error': { serviceId: string; message: string; at: number }
+  'site:inject-error': { serviceId: string; message: string; at: number; source?: 'custom' | 'detect' }
   /** shell: main window shown/hidden/minimized (usage polls slower when hidden) */
   'window:visibility': { visible: boolean }
   /** webview/custom: registry or visibility/order changed */
@@ -26,6 +26,10 @@ export interface HubEventMap {
   'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string }
   /** cc: that permission card was answered or cancelled */
   'cc:permission-resolved': { roomId: string; requestId: string }
+  /** cc: an AI 회의 meeting started speaking (activity: working dot on the team tab) */
+  'cc:team-start': { teamId: string; name: string }
+  /** cc: the meeting ended (done), waits for the next round (paused) or was stopped / closed by the user (stopped) */
+  'cc:team-end': { teamId: string; name: string; reason: 'done' | 'paused' | 'stopped' }
   /** cc -> usage: Claude Code rate_limit_event (utilization raw as sent; resetsAt epoch seconds) */
   'limits:claude-hint': { rateLimitType?: string; utilization?: number; resetsAt?: number; status?: string }
 }

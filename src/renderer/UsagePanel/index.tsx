@@ -193,6 +193,26 @@ export function UsagePanel({
         </div>
         {msg && <div className="usage-note">{msg}</div>}
 
+        {statuses.some((s) => s.injectError) && (
+          <>
+            <h3>⚠ 사이트 스크립트 오류</h3>
+            <div className="usage-snap">
+              {statuses
+                .filter((s) => s.injectError)
+                .map((s) => (
+                  <div key={s.serviceId} className="usage-warn">
+                    <div>
+                      ⚠ {s.name}: {s.injectError}
+                    </div>
+                    <div className="usage-note">
+                      해결: 설정 → 사이트 커스텀 편집기에서 {s.name}의 CSS/JS를 확인하세요. 저장하거나 페이지를 다시 불러와 오류 없이 적용되면 이 표시는 자동으로 사라집니다.
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </>
+        )}
+
         {(limits?.claude?.windows.length || limits?.codex?.windows.length) ? (
           <>
             <div className="head">

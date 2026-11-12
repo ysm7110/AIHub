@@ -1,11 +1,15 @@
 // [cc] Korean labels for engines, models, permission levels and progress-log steps.
-import type { CcEffort, CcEngine, CcModel, CcPermission } from '../../shared/ipc'
+import type { CcEffort, CcEngine, CcModel, CcPermission, CcRoom, CcSectionScope } from '../../shared/ipc'
 
 export const ENGINE_NAME: Record<CcEngine, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   antigravity: 'Antigravity'
 }
+/** localStorage key prefix per engine: Claude keeps its original 'cc.' keys, Codex 'codex.', Antigravity 'agy.',
+ *  AI 회의 'team.' */
+export const enginePrefix = (engine: CcSectionScope): string =>
+  engine === 'codex' ? 'codex' : engine === 'antigravity' ? 'agy' : engine === 'team' ? 'team' : 'cc'
 /** speaker name tag in the chat */
 export const ENGINE_SPEAKER: Record<CcEngine, { name: string; avatar: string }> = {
   claude: { name: 'Claude', avatar: '✳' },
@@ -17,14 +21,16 @@ export const MODEL_LABEL: Record<CcModel, string> = {
   default: '기본 (Claude Code 설정)',
   opus: 'Opus (가장 똑똑함)',
   sonnet: 'Sonnet (균형)',
-  haiku: 'Haiku (빠르고 가벼움)'
+  haiku: 'Haiku (빠르고 가벼움)',
+  custom: '직접 입력 (전체 모델 ID)'
 }
 
 export const MODEL_SHORT: Record<CcModel, string> = {
   default: '기본',
   opus: 'Opus',
   sonnet: 'Sonnet',
-  haiku: 'Haiku'
+  haiku: 'Haiku',
+  custom: '직접 입력'
 }
 
 export const PERM_LABEL: Record<CcPermission, string> = {
@@ -73,18 +79,36 @@ export const permOption = (engine: CcEngine, p: CcPermission): string =>
 export const permHelp = (engine: CcEngine, p: CcPermission): string =>
   pick(engine, p, CODEX_PERM_HELP, AGY_PERM_HELP, PERM_HELP)
 
+const CLI_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'agy' }
+
 export const EFFORT_LABEL: Record<CcEffort, string> = {
-  default: '기본 (Codex 설정)',
+  default: '기본',
+  minimal: '최소 (가장 빠름)',
   low: '낮음 (빠르고 가벼움)',
   medium: '보통',
-  high: '높음 (꼼꼼하지만 느림)'
+  high: '높음 (꼼꼼하지만 느림)',
+  xhigh: '매우 높음',
+  max: '최대 (가장 느리고 사용량 많음)'
 }
 
 export const EFFORT_SHORT: Record<CcEffort, string> = {
   default: '기본',
+  minimal: '최소',
   low: '낮음',
   medium: '보통',
-  high: '높음'
+  high: '높음',
+  xhigh: '매우 높음',
+  max: '최대'
+}
+
+/** select option label: 'default' names the CLI whose setting is used */
+export const effortOption = (engine: CcEngine, e: CcEffort): string =>
+  e === 'default' ? `기본 (${CLI_NAME[engine]} 설정)` : EFFORT_LABEL[e]
+
+/** short model name for chips: alias / typed id / 기본 */
+export function modelShort(room: Pick<CcRoom, 'engine' | 'model' | 'modelSlug'>): string {
+  if (room.engine === 'claude') return room.model === 'custom' ? room.modelSlug : MODEL_SHORT[room.model]
+  return room.modelSlug || '기본 모델'
 }
 
 // ---------- progress log (진행 로그) ----------

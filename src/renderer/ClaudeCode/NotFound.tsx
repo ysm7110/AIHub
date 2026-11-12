@@ -100,8 +100,12 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
 
   const retry = async (): Promise<void> => {
     if (status.configuredPath) return apply(status.configuredPath)
-    const s = await refreshStatus(engine)
-    if (!s.found) setMsg('아직 찾지 못했어요.')
+    try {
+      const s = await refreshStatus(engine)
+      if (!s.found) setMsg('아직 찾지 못했어요.')
+    } catch (e) {
+      setMsg(`확인하지 못했어요: ${String((e as Error)?.message ?? e)}`)
+    }
   }
 
   return (

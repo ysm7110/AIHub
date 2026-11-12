@@ -2,7 +2,31 @@
 // panes filter by room.engine), per-room chat.
 // One cc:event subscription for the whole app; panes read via useCc().
 import { useSyncExternalStore } from 'react'
-import type { CcEngine, CcEvent, CcLogEntry, CcMessage, CcPermissionRequest, CcRoom, CcStatus } from '../../shared/ipc'
+import type {
+  CcCompareColumn,
+  CcCompareTarget,
+  CcEngine,
+  CcEvent,
+  CcLogEntry,
+  CcMessage,
+  CcPermissionRequest,
+  CcQueueHold,
+  CcQueuedMessage,
+  CcRoom,
+  CcSchedule,
+  CcSection,
+  CcStatus
+} from '../../shared/ipc'
+
+/** last compare send (기능 A), kept so the result window can be reopened */
+export interface CompareState {
+  groupId: string
+  text: string
+  startedAt: number
+  columns: CcCompareColumn[]
+  /** model / effort chosen for this send, per engine */
+  targets: CcCompareTarget[]
+}
 
 export interface RoomChat {
   loaded: boolean
@@ -15,26 +39,70 @@ export interface RoomChat {
   runId?: string
   runStartedAt?: number
   log: CcLogEntry[]
+  /** messages waiting for the run to end (main keeps them) */
+  queue: CcQueuedMessage[]
+  /** automatic sending paused (last run failed / stopped) */
+  queueHold: CcQueueHold | null
+}
+
+/** progress of the CLI check while no status has arrived yet (or a re-check failed) */
+export interface StatusCheck {
+  /** last failure (timeout / IPC error / main-side checkFailed), null = none yet */
+  error: string | null
+  /** failures in a row (decides the retry delay) */
+  failures: number
 }
 
 interface State {
-  /** per engine; null = not checked yet */
+  /** per engine; null = not checked yet. Once set it is only replaced by another real answer. */
   status: Record<CcEngine, CcStatus | null>
+  statusCheck: Record<CcEngine, StatusCheck>
   rooms: CcRoom[]
   roomsLoaded: boolean
+  /** user sections of every engine, sorted by sort (panes filter by engine) */
+  sections: CcSection[]
   chats: Record<string, RoomChat>
   /** bumped when a run log is saved or a room is deleted: token usage cards refetch */
   usageTick: number
+  /** search result clicked: the chat showing this room scrolls to the message and flashes it */
+  jump: { roomId: string; messageId: number; seq: number } | null
+  /** every schedule (기능 C) */
+  schedules: CcSchedule[]
+  compare: CompareState | null
+  /** compare result window open */
+  compareOpen: boolean
 }
 
-let state: State = {
+const noCheck = (): StatusCheck => ({ error: null, failures: 0 })
+const initialState = (): State => ({
   status: { claude: null, codex: null, antigravity: null },
+  statusCheck: { claude: noCheck(), codex: noCheck(), antigravity: noCheck() },
   rooms: [],
   roomsLoaded: false,
+  sections: [],
   chats: {},
-  usageTick: 0
+  usageTick: 0,
+  jump: null,
+  schedules: [],
+  compare: null,
+  compareOpen: false
+})
+
+// Dev only (electron-vite HMR): editing this file re-creates the module while the panes stay mounted. The
+// new copy used to start empty (status null = "확인 중…" in every pane) and nothing asked the status again.
+// The new copy now takes over the old one's state and stops the old copy (Vite does not call this module's
+// own hot.dispose when the update is accepted by an importing component, so a window slot is used).
+interface HotMemory {
+  readonly state: State
+  holders: Record<CcEngine, number>
+  dispose: () => void
 }
-const statusAsked = new Set<CcEngine>()
+const hotSlot = window as unknown as { __aihubCcStore?: HotMemory }
+const carried = import.meta.hot ? hotSlot.__aihubCcStore : undefined
+carried?.dispose()
+let state: State = carried ? { ...initialState(), ...carried.state } : initialState()
+/** mounted panes per engine: only these engines are retried after a failed check */
+const holders: Record<CcEngine, number> = carried?.holders ?? { claude: 0, codex: 0, antigravity: 0 }
 const listeners = new Set<() => void>()
 const set = (next: Partial<State>): void => {
   state = { ...state, ...next }
@@ -47,7 +115,9 @@ const emptyChat = (): RoomChat => ({
   pending: [],
   running: false,
   live: '',
-  log: []
+  log: [],
+  queue: [],
+  queueHold: null
 })
 
 function patchChat(roomId: string, fn: (c: RoomChat) => RoomChat): void {
@@ -57,10 +127,32 @@ function patchChat(roomId: string, fn: (c: RoomChat) => RoomChat): void {
 }
 
 const sortRooms = (list: CcRoom[]): CcRoom[] => [...list].sort((a, b) => b.updatedAt - a.updatedAt)
+const sortSections = (list: CcSection[]): CcSection[] =>
+  [...list].sort((a, b) => a.sort - b.sort || a.createdAt - b.createdAt)
+
+/** Fold / unfold a section at once (main confirms with a 'sections' event). */
+export function setSectionCollapsed(id: string, collapsed: boolean): void {
+  set({ sections: state.sections.map((s) => (s.id === id ? { ...s, collapsed } : s)) })
+  void window.hub.invoke('cc:collapseSection', { id, collapsed }).catch(() => undefined)
+}
 
 function onEvent(ev: CcEvent): void {
   const id = ev.roomId
   switch (ev.type) {
+    case 'sections': {
+      const known = new Set(ev.sections.map((s) => s.id))
+      set({
+        sections: sortSections([...state.sections.filter((s) => s.engine !== ev.engine), ...ev.sections]),
+        // rooms of a deleted section (their own 'room' events follow)
+        rooms: state.rooms.map((r) =>
+          r.engine === ev.engine && r.sectionId && !known.has(r.sectionId) ? { ...r, sectionId: null } : r
+        )
+      })
+      return
+    }
+    case 'schedules':
+      set({ schedules: ev.schedules })
+      return
     case 'room': {
       if (!ev.room) {
         const chats = { ...state.chats }
@@ -68,6 +160,8 @@ function onEvent(ev: CcEvent): void {
         set({ rooms: state.rooms.filter((r) => r.id !== id), chats, usageTick: state.usageTick + 1 })
       } else {
         const room = ev.room
+        // AI 회의 participant rooms never show in the engine tabs (their chat is still followed for the meeting view)
+        if (room.teamId) return patchChat(id, (c) => ({ ...c, running: room.running }))
         const exists = state.rooms.some((r) => r.id === id)
         set({
           rooms: sortRooms(exists ? state.rooms.map((r) => (r.id === id ? room : r)) : [...state.rooms, room])
@@ -124,6 +218,8 @@ function onEvent(ev: CcEvent): void {
         ...c,
         pending: c.pending.filter((p) => p.requestId !== ev.requestId)
       }))
+    case 'queue':
+      return patchChat(id, (c) => ({ ...c, queue: ev.items, queueHold: ev.hold }))
     case 'result':
       return patchChat(id, (c) => ({
         ...c,
@@ -133,29 +229,174 @@ function onEvent(ev: CcEvent): void {
 }
 
 let started = false
+let offEvent: (() => void) | null = null
 function start(): void {
   if (started) return
   started = true
-  window.hub.on('cc:event', onEvent)
+  offEvent = window.hub.on('cc:event', onEvent)
   void window.hub.invoke('cc:listRooms').then((rooms) => set({ rooms: sortRooms(rooms), roomsLoaded: true }))
+  void window.hub.invoke('cc:listSections').then((sections) => set({ sections: sortSections(sections) }))
+  void window.hub.invoke('cc:listSchedules').then((schedules) => set({ schedules }))
 }
 
-export async function refreshStatus(engine: CcEngine): Promise<CcStatus> {
-  const status = await window.hub.invoke('cc:status', { engine })
-  setStatus(engine, status)
-  return status
+/** Add / replace a room the renderer got from an invoke reply (before its 'room' event may have arrived). */
+export function upsertRoom(room: CcRoom): void {
+  const exists = state.rooms.some((r) => r.id === room.id)
+  set({ rooms: sortRooms(exists ? state.rooms.map((r) => (r.id === room.id ? room : r)) : [...state.rooms, room]) })
+}
+
+export function setCompare(c: CompareState | null, open = !!c): void {
+  set({ compare: c, compareOpen: open })
+}
+export function setCompareOpen(open: boolean): void {
+  set({ compareOpen: open && !!state.compare })
+}
+
+// ---------- CLI status (claude / codex / antigravity) ----------
+// A pane needs status before it can show anything. The check must never get stuck: a failed / lost / slow
+// answer is retried (1s, 2s, 5s, then every 10s) while a pane of that engine is mounted, and again at once
+// when the window becomes visible or focused. A status that was received once is never cleared by a failure.
+
+const STATUS_TIMEOUT_MS = 8000
+const RETRY_MS = [1000, 2000, 5000, 10_000]
+const inflight = new Map<CcEngine, Promise<CcStatus>>()
+const retryTimer = new Map<CcEngine, ReturnType<typeof setTimeout>>()
+
+const errText = (e: unknown): string =>
+  String((e as Error)?.message ?? e)
+    .replace(/^Error invoking remote method '[^']+': /, '')
+    .replace(/^Error: /, '')
+    .slice(0, 200)
+
+function setCheck(engine: CcEngine, c: StatusCheck): void {
+  set({ statusCheck: { ...state.statusCheck, [engine]: c } })
+}
+
+function clearRetry(engine: CcEngine): void {
+  const t = retryTimer.get(engine)
+  if (t !== undefined) clearTimeout(t)
+  retryTimer.delete(engine)
+}
+
+function scheduleRetry(engine: CcEngine, n: number): void {
+  clearRetry(engine)
+  if (state.status[engine] || holders[engine] <= 0) return
+  const delay = RETRY_MS[Math.min(Math.max(n - 1, 0), RETRY_MS.length - 1)]
+  retryTimer.set(
+    engine,
+    setTimeout(() => {
+      retryTimer.delete(engine)
+      ensureStatus(engine)
+    }, delay)
+  )
+}
+
+/** One cc:status call per engine at a time (8 s limit). Rejects on failure; the store records it. */
+function askStatus(engine: CcEngine): Promise<CcStatus> {
+  const running = inflight.get(engine)
+  if (running) return running
+  clearRetry(engine)
+  const p = new Promise<CcStatus>((resolve, reject) => {
+    let late = false
+    const t = setTimeout(() => {
+      late = true
+      reject(new Error(`${STATUS_TIMEOUT_MS / 1000}초 동안 응답이 없어요.`))
+    }, STATUS_TIMEOUT_MS)
+    window.hub.invoke('cc:status', { engine }).then(
+      (s) => {
+        clearTimeout(t)
+        // a real answer that arrives after the time limit is still used
+        if (late && s && typeof s === 'object' && !s.checkFailed && !state.status[engine]) setStatus(engine, s)
+        if (!s || typeof s !== 'object') reject(new Error('응답이 비어 있어요.'))
+        else if (s.checkFailed) reject(new Error(s.error || '확인하지 못했어요.'))
+        else resolve(s)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+  inflight.set(engine, p)
+  p.then(
+    (s) => {
+      if (inflight.get(engine) === p) inflight.delete(engine)
+      setStatus(engine, s)
+    },
+    (e) => {
+      if (inflight.get(engine) === p) inflight.delete(engine)
+      const failures = state.statusCheck[engine].failures + 1
+      scheduleRetry(engine, failures) // before the state change: the pane's self-heal effect sees the timer
+      setCheck(engine, { error: errText(e), failures })
+    }
+  )
+  return p
+}
+
+/** Ask now (dialogs, "다시 찾기"). Keeps the previous status on failure; rejects then. */
+export function refreshStatus(engine: CcEngine): Promise<CcStatus> {
+  return askStatus(engine)
 }
 
 export function setStatus(engine: CcEngine, status: CcStatus): void {
-  set({ status: { ...state.status, [engine]: status } })
+  // a failed check never replaces a real answer (the pane keeps its rooms / chat)
+  if (status.checkFailed && state.status[engine]) return
+  clearRetry(engine)
+  set({ status: { ...state.status, [engine]: status }, statusCheck: { ...state.statusCheck, [engine]: noCheck() } })
 }
 
-/** Check the engine's CLI once (first pane of that engine). */
+/** Make sure status is (being) fetched: no-op when known, already asking or waiting for a planned retry. */
 export function ensureStatus(engine: CcEngine): void {
-  if (statusAsked.has(engine)) return
-  statusAsked.add(engine)
-  void refreshStatus(engine)
+  if (state.status[engine] || inflight.has(engine) || retryTimer.has(engine)) return
+  void askStatus(engine).catch(() => undefined)
 }
+
+/** Like ensureStatus, but skips a planned retry's wait (pane mounted, window shown / focused). */
+function checkNow(engine: CcEngine): void {
+  if (state.status[engine] || inflight.has(engine)) return
+  void askStatus(engine).catch(() => undefined)
+}
+
+/** "다시 확인" button: ask now, restarting the retry schedule. */
+export function retryStatus(engine: CcEngine): void {
+  setCheck(engine, { ...state.statusCheck[engine], failures: 0 })
+  void askStatus(engine).catch(() => undefined)
+}
+
+/** A pane of `engine` is mounted: fetch status and keep retrying until it arrives. Returns the release. */
+export function holdStatus(engine: CcEngine): () => void {
+  holders[engine]++
+  checkNow(engine)
+  return () => {
+    holders[engine] = Math.max(0, holders[engine] - 1)
+    if (holders[engine] === 0) clearRetry(engine)
+  }
+}
+
+/** Window shown / focused again: missing statuses are asked at once (skipping the backoff wait). */
+function recheckMissing(): void {
+  if (document.visibilityState === 'hidden') return
+  for (const e of Object.keys(holders) as CcEngine[]) if (holders[e] > 0) checkNow(e)
+}
+document.addEventListener('visibilitychange', recheckMissing)
+window.addEventListener('focus', recheckMissing)
+if (import.meta.hot) {
+  hotSlot.__aihubCcStore = {
+    get state() {
+      return state
+    },
+    holders,
+    dispose: () => {
+      offEvent?.()
+      offEvent = null
+      for (const e of [...retryTimer.keys()]) clearRetry(e)
+      document.removeEventListener('visibilitychange', recheckMissing)
+      window.removeEventListener('focus', recheckMissing)
+    }
+  }
+}
+// carried-over panes (HMR) whose status is still missing
+for (const e of Object.keys(holders) as CcEngine[]) if (holders[e] > 0 && !state.status[e]) ensureStatus(e)
 
 /** Load (or reload) one room's messages + pending cards. */
 export async function openRoom(roomId: string): Promise<void> {
@@ -179,6 +420,16 @@ export function useCc(): State {
     },
     () => state
   )
+}
+
+let jumpSeq = 0
+/** Ask the chat of `roomId` to scroll to a message (search result). */
+export function requestJump(roomId: string, messageId: number): void {
+  set({ jump: { roomId, messageId, seq: ++jumpSeq } })
+}
+/** The chat handled (or gave up on) the jump. */
+export function clearJump(seq: number): void {
+  if (state.jump?.seq === seq) set({ jump: null })
 }
 
 export const EMPTY_CHAT: RoomChat = emptyChat()

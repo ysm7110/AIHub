@@ -1,0 +1,190 @@
+/* [terminal] Terminal pane. Colors come from the theme variables (:root) */
+.pane-body.term-host-pane {
+  display: block;
+  padding: 0;
+  gap: 0;
+  min-height: 0;
+  min-width: 0;
+  color: var(--text);
+}
+
+.term-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.term-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 0;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+.term-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  padding: 3px 4px 3px 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  border-radius: var(--radius) var(--radius) 0 0;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.term-tab:hover {
+  background: var(--bg-hover);
+}
+.term-tab.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.term-tab.exited .term-title {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+.term-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.term-rename {
+  width: 110px;
+  padding: 0 3px;
+  font-size: 12px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+.term-x,
+.term-btn {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  border-radius: 4px;
+  line-height: 1;
+}
+.term-x {
+  width: 18px;
+  height: 18px;
+  font-size: 14px;
+}
+.term-x:hover,
+.term-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.term-add {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+.term-btn {
+  height: 22px;
+  min-width: 22px;
+  font-size: 16px;
+}
+.term-caret {
+  font-size: 10px;
+  min-width: 16px;
+}
+.term-menu-back {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+.term-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  min-width: 170px;
+  padding: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.term-menu button {
+  padding: 6px 10px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.term-menu button:hover {
+  background: var(--bg-hover);
+}
+.term-menu-empty {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.term-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.term-host {
+  position: absolute;
+  inset: 0;
+}
+.term-screen {
+  position: absolute;
+  inset: 0;
+  display: none;
+  padding: 4px 0 2px 8px;
+  overflow: hidden;
+}
+.term-screen.on {
+  display: block;
+}
+.term-screen .xterm {
+  height: 100%;
+}
+.term-screen .xterm-viewport {
+  background-color: transparent !important;
+}
+.term-taken,
+.term-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--bg);
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.term-warn {
+  color: var(--danger);
+}
+
+.term-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

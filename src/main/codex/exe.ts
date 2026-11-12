@@ -2,11 +2,11 @@
 // Order: settings codex.exePath -> %APPDATA%\npm global install (vendor exe) -> `where codex` (resolve the
 // vendor exe next to the npm shim). The SDK spawns the path directly (no shell), so .cmd/.ps1 shims are
 // never used: we always resolve the native vendor codex.exe.
-import { execFile, execFileSync } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
+import { cachedLookup, runQuick, whereAll } from '../claudeCode/proc'
 
 const isFile = (p: string): boolean => {
   try {
@@ -48,14 +48,8 @@ function fromAppData(): string | null {
   return vendorCandidates(join(appData, 'npm', 'node_modules')).find(usable) ?? null
 }
 
-function fromPath(): string | null {
-  let out = ''
-  try {
-    out = execFileSync('where.exe', ['codex'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-  } catch {
-    return null
-  }
-  for (const line of out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+async function fromPath(): Promise<string | null> {
+  for (const line of await whereAll('codex')) {
     if (!isAbsolute(line)) continue
     // a real codex.exe on PATH (e.g. a standalone install)
     if (/\.exe$/i.test(line) && basename(line).toLowerCase() === 'codex.exe' && usable(line)) return line
@@ -74,45 +68,51 @@ export function codexPathDirs(exe: string): string[] {
   return []
 }
 
-let cached: { path: string | null; version: string | null; error?: string } | null = null
-
-export function resetCodexExeCache(): void {
-  cached = null
+interface Found {
+  path: string | null
+  version: string | null
+  error?: string
 }
 
-function resolve(): { path: string | null; error?: string } {
+async function resolve(): Promise<{ path: string | null; error?: string }> {
   const configured = configuredExePath()
   if (configured) {
     if (usable(configured)) return { path: configured }
     return { path: null, error: `설정된 경로에 codex.exe 가 없어요: ${configured}` }
   }
-  const p = fromAppData() ?? fromPath()
+  const p = fromAppData() ?? (await fromPath())
   return { path: p }
 }
 
-function readVersion(exe: string): Promise<string | null> {
-  return new Promise((res) => {
-    execFile(exe, ['--version'], { timeout: 10000, windowsHide: true }, (err, stdout) => {
-      if (err) return res(null)
-      const m = String(stdout).match(/\d+\.\d+\.\d+/)
-      res(m ? m[0] : String(stdout).trim().slice(0, 40) || null)
-    })
-  })
+async function readVersion(exe: string): Promise<string | null> {
+  const r = await runQuick(exe, ['--version'], 10_000)
+  if (!r.ok) return null
+  const m = r.stdout.match(/\d+\.\d+\.\d+/)
+  return m ? m[0] : r.stdout.trim().slice(0, 40) || null
+}
+
+// A miss is never cached: the user may have just installed Codex. Concurrent callers share one lookup.
+const lookup = cachedLookup<Found>(
+  async () => {
+    const r = await resolve()
+    return { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error }
+  },
+  (f) => !!f.path
+)
+
+export function resetCodexExeCache(): void {
+  lookup.reset()
 }
 
 export async function getCodexStatus(): Promise<CcStatus> {
-  // A miss is never cached: the user may have just installed Codex
-  if (!cached || !cached.path) {
-    const r = resolve()
-    cached = { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error }
-  }
+  const f = await lookup.get()
   return {
     engine: 'codex',
-    found: !!cached.path,
-    path: cached.path,
-    version: cached.version,
+    found: !!f.path,
+    path: f.path,
+    version: f.version,
     configuredPath: configuredExePath(),
-    error: cached.error
+    error: f.error
   }
 }
 

@@ -99,6 +99,16 @@ select {
   opacity: 1;
 }
 
+.tab .tab-warn {
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tab .tab-warn:hover {
+  filter: brightness(1.3);
+}
+
 .split-controls {
   display: flex;
   align-items: center;

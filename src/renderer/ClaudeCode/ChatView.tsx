@@ -1,13 +1,18 @@
 // [cc] One room's chat: header, message list (auto-scroll), input (./Composer: attachments, / commands, send/stop).
 // Files dropped anywhere on the pane are attached.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CcDecision, CcMessage, CcRoom } from '../../shared/ipc'
-import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, MODEL_SHORT, permHelp, permLabel } from './labels'
+import { CC_STEER_ENGINES, type CcDecision, type CcMessage, type CcRoom } from '../../shared/ipc'
+import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, modelShort, permHelp, permLabel } from './labels'
+import { ModelChip } from './ModelChip'
+import { CompareSetup } from './Compare'
+import { HandoffBanner } from './Handoff'
+import { RunChanges } from './Changes'
 import { Composer } from './Composer'
+import { QueueChips } from './QueueChips'
 import { addFiles } from './drafts'
 import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
-import { EMPTY_CHAT, openRoom, type RoomChat } from './store'
+import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
 
 interface Props {
   room: CcRoom
@@ -35,12 +40,8 @@ function speakerOf(role: CcMessage['role']): Speaker | null {
 function SpeakerLabel({ who, room }: { who: Speaker; room: CcRoom }): React.JSX.Element {
   if (who === 'me') return <div className="cc-speaker cc-speaker-me">나</div>
   const sp = ENGINE_SPEAKER[room.engine]
-  const sub =
-    room.engine === 'codex'
-      ? room.effort !== 'default' && `추론 ${EFFORT_SHORT[room.effort]}`
-      : room.engine === 'antigravity'
-        ? room.modelSlug
-        : room.model !== 'default' && MODEL_SHORT[room.model]
+  const model = room.engine === 'claude' ? room.model !== 'default' && modelShort(room) : room.modelSlug
+  const sub = [model, room.effort !== 'default' && `추론 ${EFFORT_SHORT[room.effort]}`].filter(Boolean).join(' · ')
   const extra = room.engine === 'codex' ? ' cc-speaker-codex' : room.engine === 'antigravity' ? ' cc-speaker-agy' : ''
   return (
     <div className={`cc-speaker cc-speaker-claude${extra}`}>
@@ -54,7 +55,8 @@ function SpeakerLabel({ who, room }: { who: Speaker; room: CcRoom }): React.JSX.
 }
 
 /**
- * Tool lines are folded into the turn's progress log: a turn (user message .. next user message)
+ * Tool lines are folded into the turn's progress log: a turn (user message .. next user message; messages sent
+ * during a run (midRun) stay in that run's turn)
  * that has a log (persisted, or the live one while running) hides its separate tool lines.
  * Older turns from before the log existed keep their tool lines.
  */
@@ -63,7 +65,7 @@ function visibleMessages(messages: CcMessage[], running: boolean): CcMessage[] {
   const withLog = new Set<number>()
   let turn = -1
   for (const m of messages) {
-    if (m.role === 'user') turn++
+    if (m.role === 'user' && !m.midRun) turn++
     turnOf.push(turn)
     if (m.role === 'log') withLog.add(turn)
   }
@@ -81,6 +83,8 @@ export function ChatView({
   onToggleWide
 }: Props): React.JSX.Element {
   const [dragging, setDragging] = useState(false)
+  /** compare send dialog: text to start with (undefined = closed); onSent clears the composer */
+  const [compare, setCompareDlg] = useState<{ text: string; onSent: () => void } | undefined>(undefined)
   const listRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 
@@ -93,7 +97,37 @@ export function ChatView({
   useLayoutEffect(() => {
     const el = listRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [chat.messages, chat.live, chat.pending, chat.running, chat.log])
+  }, [chat.messages, chat.live, chat.pending, chat.running, chat.log, chat.queue])
+
+  // Search result clicked: scroll to the message once this room's messages are loaded, then flash it
+  const { jump, compare: lastCompare } = useCc()
+  const hasCompare = !!lastCompare && !!room.compareGroupId && lastCompare.groupId === room.compareGroupId
+  const [jumpNote, setJumpNote] = useState('')
+  useEffect(() => {
+    if (!jump || jump.roomId !== room.id || !chat.loaded) return
+    const seq = jump.seq
+    // wait one frame so the freshly loaded list is laid out
+    const raf = requestAnimationFrame(() => {
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-mid="${jump.messageId}"]`)
+      clearJump(seq)
+      if (!el) {
+        setJumpNote('그 메시지는 너무 오래돼서 화면에 불러오지 않았어요. (최근 500개까지 보여요)')
+        return
+      }
+      stick.current = false
+      el.scrollIntoView({ block: 'center' })
+      el.classList.remove('cc-flash')
+      void el.offsetWidth // restart the animation
+      el.classList.add('cc-flash')
+      setTimeout(() => el.classList.remove('cc-flash'), 2200)
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [jump, room.id, chat.loaded, chat.messages])
+  useEffect(() => {
+    if (!jumpNote) return
+    const t = setTimeout(() => setJumpNote(''), 5000)
+    return () => clearTimeout(t)
+  }, [jumpNote])
 
   const shown = useMemo(() => visibleMessages(chat.messages, chat.running), [chat.messages, chat.running])
   // Name tag only when the speaker changes (render-time walk over `shown`)
@@ -147,17 +181,12 @@ export function ChatView({
             📁 {room.cwd}
           </div>
         </div>
-        {room.engine === 'codex' ? (
-          <span className="cc-chip" title="추론 강도">
-            추론 {EFFORT_SHORT[room.effort]}
-          </span>
-        ) : room.engine === 'antigravity' ? (
-          <span className="cc-chip" title="agy 모델">
-            {room.modelSlug || '기본'}
-          </span>
-        ) : (
-          <span className="cc-chip">{MODEL_SHORT[room.model]}</span>
+        {hasCompare && (
+          <button className="cc-chip cc-chip-btn" title="마지막 비교 결과 다시 보기" onClick={() => setCompareOpen(true)}>
+            ⚖ 비교 결과
+          </button>
         )}
+        <ModelChip room={room} />
         <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
           {permLabel(room.engine, room.permission)}
         </span>
@@ -173,6 +202,8 @@ export function ChatView({
         </button>
       </div>
 
+      {jumpNote && <div className="cc-jump-note">{jumpNote}</div>}
+      <HandoffBanner room={room} messages={chat.messages} running={chat.running} />
       <div className="cc-list" ref={listRef} onScroll={onScroll}>
         <div className="cc-col cc-col-list">
           {!chat.loaded && <div className="cc-empty">불러오는 중…</div>}
@@ -184,7 +215,18 @@ export function ChatView({
           )}
           {shown.map((m) => {
             const item =
-              m.role === 'log' ? m.log ? <RunLogBlock key={m.id} log={m.log} /> : null : <MessageItem key={m.id} m={m} />
+              m.role === 'log' ? (
+                m.log ? (
+                  <Fragment key={m.id}>
+                    <RunLogBlock log={m.log} />
+                    {m.log.changes && (
+                      <RunChanges roomId={room.id} runId={m.log.runId} changes={m.log.changes} running={chat.running} />
+                    )}
+                  </Fragment>
+                ) : null
+              ) : (
+                <MessageItem key={m.id} m={m} />
+              )
             const who = speakerOf(m.role)
             if (!who || who === lastSpeaker) return item
             lastSpeaker = who
@@ -202,15 +244,36 @@ export function ChatView({
             </div>
           )}
           {chat.pending.map((p) => (
-            <PermissionCard key={p.requestId} req={p} onAnswer={(d) => answer(p.requestId, d)} />
+            <PermissionCard
+              key={p.requestId}
+              req={p}
+              onAnswer={(d) => answer(p.requestId, d)}
+              replyHint={CC_STEER_ENGINES.includes(room.engine)}
+            />
           ))}
           {chat.running && (
             <LiveRunLog entries={chat.log} startedAt={chat.runStartedAt} pending={chat.pending} live={chat.live} />
           )}
+          <QueueChips roomId={room.id} items={chat.queue ?? []} hold={chat.queueHold ?? null} running={chat.running} />
         </div>
       </div>
 
-      <Composer room={room} running={chat.running} lastCostUsd={chat.lastCostUsd} onSend={() => (stick.current = true)} />
+      <Composer
+        room={room}
+        running={chat.running}
+        pendingCount={chat.pending.length}
+        lastCostUsd={chat.lastCostUsd}
+        onSend={() => (stick.current = true)}
+        onCompare={(text, onSent) => setCompareDlg({ text, onSent })}
+      />
+      {compare && (
+        <CompareSetup
+          origin={room}
+          initialText={compare.text}
+          onClose={() => setCompareDlg(undefined)}
+          onSent={compare.onSent}
+        />
+      )}
       {dragging && (
         <div className="cc-drop" aria-hidden>
           📎 여기에 놓으면 첨부돼요

@@ -1,0 +1,166 @@
+// [cc] 기능 B: continue a conversation in another engine ("다른 AI로 이어가기").
+// 1) summary of the conversation: a short AI summary (Claude Code, cheapest model, no tools, no saved session) when
+//    the conversation is long enough and Claude's limit is not exhausted; otherwise, or when that fails, a summary
+//    built without AI from the latest messages + the files changed by recent runs.
+// 2) a new room of the target engine: same work folder, section with the same name as the source room's section.
+// 3) link messages in both rooms. The context is returned as a draft: the renderer fills the input box, nothing is
+//    sent until the user presses send.
+// (summarize.ts only shortens tool inputs/results for the UI, so its helpers aren't a conversation summarizer.)
+import { tmpdir } from 'node:os'
+import { query, type Options } from '@anthropic-ai/claude-agent-sdk'
+import type { CcEngine, CcMessage, CcRoom } from '../../shared/ipc'
+import { getLimits } from '../usage/limits'
+import { isInstalled } from './compare'
+import { exePath } from './exe'
+import * as rooms from './rooms'
+import { emitRoom, persist, send } from './runCore'
+import { assertSafeOptions } from './runner'
+
+const ENGINE_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
+/** latest messages kept in the no-AI summary */
+const RECENT_N = 8
+const RECENT_CLIP = 600
+const FILES_MAX = 30
+/** shorter conversations are passed as they are (an AI summary would not save anything) */
+const AI_MIN_CHARS = 2500
+const AI_INPUT_MAX = 24_000
+const AI_TIMEOUT_MS = 90_000
+
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
+const flat = (s: string): string => s.replace(/\s+\n/g, '\n').trim()
+
+function childEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env }
+  delete env.CLAUDECODE
+  delete env.CLAUDE_CODE_ENTRYPOINT
+  delete env.CLAUDE_CODE_SSE_PORT
+  return env
+}
+
+/** Files changed by the room's runs (newest first, reverted ones left out). */
+function changedFiles(msgs: CcMessage[]): string[] {
+  const out: string[] = []
+  for (const m of [...msgs].reverse()) {
+    const ch = m.log?.changes
+    if (!ch || ch.state !== 'ok') continue
+    for (const f of ch.files) {
+      if (ch.reverted?.includes(f.path) || out.includes(f.path)) continue
+      out.push(f.path)
+      if (out.length >= FILES_MAX) return out
+    }
+  }
+  return out
+}
+
+const talk = (msgs: CcMessage[]): CcMessage[] =>
+  msgs.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text.trim())
+
+function recentSummary(source: CcRoom, msgs: CcMessage[]): string {
+  const who = (m: CcMessage): string => (m.role === 'user' ? '사용자' : ENGINE_NAME[source.engine])
+  const last = talk(msgs).slice(-RECENT_N)
+  if (!last.length) return '(이전 대화 내용이 없어요)'
+  return last.map((m) => `- ${who(m)}: ${clip(flat(m.text), RECENT_CLIP)}`).join('\n')
+}
+
+function claudeLimitOk(): boolean {
+  const src = getLimits().claude
+  if (!src || !src.windows.length) return true // unknown: try, the fallback covers a failure
+  return Math.max(...src.windows.map((w) => w.usedPct)) < 95
+}
+
+/** Short AI summary with Claude Code (haiku, no tools, nothing saved). null = skipped / failed. */
+async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | null> {
+  const lines = talk(msgs).map((m) => `[${m.role === 'user' ? '사용자' : 'AI'}] ${flat(m.text)}`)
+  let transcript = lines.join('\n\n')
+  if (transcript.length < AI_MIN_CHARS) return null
+  if (!claudeLimitOk() || !(await isInstalled('claude'))) return null
+  const exe = await exePath()
+  if (!exe) return null
+  if (transcript.length > AI_INPUT_MAX) transcript = `…(앞부분 생략)\n${transcript.slice(-AI_INPUT_MAX)}`
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), AI_TIMEOUT_MS)
+  const options: Options = {
+    cwd: tmpdir(), // never the work folder: this call needs no files
+    pathToClaudeCodeExecutable: exe,
+    model: 'haiku',
+    maxTurns: 1,
+    tools: [],
+    settingSources: [],
+    persistSession: false,
+    permissionMode: 'default',
+    abortController: abort,
+    env: childEnv(),
+    canUseTool: async () => ({ behavior: 'deny', message: '요약에서는 도구를 쓰지 않아요.' })
+  }
+  assertSafeOptions(options)
+  const prompt =
+    `다음은 작업 폴더 "${source.cwd}"에서 ${ENGINE_NAME[source.engine]}와 나눈 대화예요. ` +
+    '다른 AI가 이어서 일할 수 있게 한국어로 15줄 이내로 요약해 주세요. 목표, 지금까지 한 일, 정해진 결정, 남은 할 일을 ' +
+    '항목으로 적고, 대화에 없는 내용은 지어내지 마세요. 요약만 출력하세요.\n\n' +
+    transcript
+  try {
+    let out = ''
+    for await (const m of query({ prompt, options })) {
+      if (m.type === 'result') {
+        const r = m as unknown as { subtype: string; is_error?: boolean; result?: string }
+        if (r.subtype === 'success' && !r.is_error && r.result?.trim()) out = r.result.trim()
+      }
+    }
+    return out ? clip(out, 4000) : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function handoff(
+  sourceId: string,
+  target: CcEngine
+): Promise<{ room: CcRoom; draft: string; summaryBy: 'ai' | 'recent' }> {
+  const source = rooms.getRoom(sourceId)
+  if (!source) throw new Error('방을 찾을 수 없어요.')
+  if (source.engine === target) throw new Error('같은 AI로는 넘길 수 없어요.')
+  if (!(await isInstalled(target))) throw new Error(`${ENGINE_NAME[target]} 가 설치되어 있지 않아요.`)
+
+  const msgs = rooms.allMessages(source.id)
+  const ai = await aiSummary(source, msgs)
+  const summary = ai ?? recentSummary(source, msgs)
+  const files = changedFiles(msgs)
+
+  // same-named section in the target tab (sections belong to one engine)
+  const srcSection = source.sectionId ? rooms.getSection(source.sectionId) : null
+  const section = srcSection ? rooms.sectionByName(target, srcSection.name) : null
+  if (section) send({ roomId: '', type: 'sections', engine: target, sections: rooms.listSections(target) })
+  const created = rooms.createRoom({
+    name: `${source.name} (이어감)`.slice(0, 60),
+    cwd: source.cwd,
+    model: 'default',
+    permission: target === 'claude' ? 'ask' : 'read',
+    engine: target,
+    effort: 'default',
+    modelSlug: '',
+    sectionId: section?.id ?? null
+  })
+  persist(created.id, 'system', `← ${ENGINE_NAME[source.engine]} '${source.name}' 방에서 이어왔어요.`, undefined, undefined, {
+    link: { roomId: source.id, engine: source.engine, dir: 'from', name: source.name }
+  })
+  persist(source.id, 'system', `→ ${ENGINE_NAME[target]} '${created.name}' 방으로 이어갔어요.`, undefined, undefined, {
+    link: { roomId: created.id, engine: target, dir: 'to', name: created.name }
+  })
+  emitRoom(created.id)
+
+  const draft = [
+    `[이어받은 맥락] ${ENGINE_NAME[source.engine]}와 같은 작업 폴더에서 하던 일을 이어서 부탁해요.`,
+    '',
+    ai ? '## 지금까지의 요약' : `## 최근 대화 (마지막 ${Math.min(RECENT_N, talk(msgs).length)}개)`,
+    summary,
+    '',
+    files.length ? `## 바뀐 파일\n${files.map((f) => `- ${f}`).join('\n')}\n` : '',
+    '## 이어서 할 일',
+    ''
+  ]
+    .filter((l, i, a) => !(l === '' && a[i - 1] === ''))
+    .join('\n')
+  return { room: rooms.getRoom(created.id)!, draft, summaryBy: ai ? 'ai' : 'recent' }
+}

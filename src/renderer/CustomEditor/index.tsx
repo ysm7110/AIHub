@@ -136,7 +136,7 @@ export function CustomEditor({ onClose }: { onClose: () => void }): React.JSX.El
               예) <code>main .mx-auto {'{'} max-width: 95% !important; {'}'}</code>
             </>
           ) : (
-            <>팁: JS는 사이트를 불러올 때 실행돼요. 잘 안 되면 &quot;개발자도구 열기&quot;로 요소를 확인하고, 오류는 아래 상태바의 ⚠ 로 알려드려요.</>
+            <>팁: JS는 사이트를 불러올 때 실행돼요. 잘 안 되면 &quot;개발자도구 열기&quot;로 요소를 확인하고, 오류는 탭 이름 옆 ⚠ 와 사용량 상세 패널에서 알려드려요.</>
           )}{' '}
           Ctrl+S 로 저장하면 바로 적용됩니다.
         </div>

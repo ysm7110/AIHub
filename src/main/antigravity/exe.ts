@@ -4,12 +4,12 @@
 // and going through cmd.exe would re-parse the prompt with cmd metacharacters), so a .cmd shim is resolved to
 // the program it launches (an .exe, or node.exe + a .js script). Unresolvable shims are reported, never run
 // through cmd.exe.
-import { execFile, execFileSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { AGY_MODEL_RE, type CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
+import { cachedLookup, runQuick, whereAll } from '../claudeCode/proc'
 
 /** What to spawn: command (always an .exe) + leading args (e.g. the .js script for node.exe). */
 export interface AgySpawn {
@@ -39,42 +39,23 @@ function defaultDirCandidates(): string[] {
   return [join(dir, 'agy.exe'), join(dir, 'agy.cmd')]
 }
 
-function fromPath(): string[] {
-  let out = ''
-  try {
-    out = execFileSync('where.exe', ['agy'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-  } catch {
-    return []
-  }
-  const lines = out
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => isAbsolute(l) && usable(l))
+async function fromPath(): Promise<string[]> {
+  const lines = (await whereAll('agy')).filter((l) => isAbsolute(l) && usable(l))
   // a real exe first
   return [...lines.filter((l) => /\.exe$/i.test(l)), ...lines.filter((l) => /\.cmd$/i.test(l))]
 }
 
-function findNode(near: string): string | null {
+async function findNode(near: string): Promise<string | null> {
   const local = join(near, 'node.exe')
   if (isFile(local)) return local
-  try {
-    const out = execFileSync('where.exe', ['node'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-    return (
-      out
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => isAbsolute(l) && /\.exe$/i.test(l) && isFile(l)) ?? null
-    )
-  } catch {
-    return null
-  }
+  return (await whereAll('node')).find((l) => isAbsolute(l) && /\.exe$/i.test(l) && isFile(l)) ?? null
 }
 
 /**
  * Read a .cmd shim and find what it starts: `"%~dp0\x\agy.exe" %*`, `"%dp0%\node_modules\...\agy.js" %*`
  * (npm style) or an absolute path. Returns null when it can't be resolved safely.
  */
-function resolveCmd(cmdPath: string): AgySpawn | null {
+async function resolveCmd(cmdPath: string): Promise<AgySpawn | null> {
   let src = ''
   try {
     if (statSync(cmdPath).size > 64 * 1024) return null
@@ -103,13 +84,13 @@ function resolveCmd(cmdPath: string): AgySpawn | null {
   }
   if (exes[0]) return { command: exes[0], prefix: [] }
   if (scripts[0]) {
-    const node = findNode(dir)
+    const node = await findNode(dir)
     if (node) return { command: node, prefix: [scripts[0]] }
   }
   return null
 }
 
-function toSpawn(p: string): AgySpawn | null {
+async function toSpawn(p: string): Promise<AgySpawn | null> {
   if (/\.exe$/i.test(p)) return { command: p, prefix: [] }
   return resolveCmd(p)
 }
@@ -121,17 +102,11 @@ interface Found {
   error?: string
 }
 
-let cached: Found | null = null
-
-export function resetAgyCache(): void {
-  cached = null
-}
-
-function resolve(): Omit<Found, 'version'> {
+async function resolve(): Promise<Omit<Found, 'version'>> {
   const configured = configuredAgyPath()
   if (configured) {
     if (!usable(configured)) return { path: null, spawn: null, error: `설정된 경로에 agy 실행 파일이 없어요: ${configured}` }
-    const spawn = toSpawn(configured)
+    const spawn = await toSpawn(configured)
     if (!spawn)
       return {
         path: null,
@@ -141,23 +116,17 @@ function resolve(): Omit<Found, 'version'> {
     return { path: configured, spawn }
   }
   let shimError: string | undefined
-  for (const p of [...defaultDirCandidates().filter(usable), ...fromPath()]) {
-    const spawn = toSpawn(p)
+  for (const p of [...defaultDirCandidates().filter(usable), ...(await fromPath())]) {
+    const spawn = await toSpawn(p)
     if (spawn) return { path: p, spawn }
     shimError = `${p} 안에서 실행할 프로그램을 찾지 못했어요. agy.exe 경로를 직접 넣어 주세요.`
   }
   return { path: null, spawn: null, error: shimError }
 }
 
-function run(spawn: AgySpawn, args: string[], timeout: number): Promise<{ ok: boolean; out: string; err: string }> {
-  return new Promise((res) => {
-    execFile(
-      spawn.command,
-      [...spawn.prefix, ...args],
-      { timeout, windowsHide: true, cwd: homedir(), maxBuffer: 1024 * 1024 },
-      (err, stdout, stderr) => res({ ok: !err, out: String(stdout ?? ''), err: String(stderr ?? '') })
-    )
-  })
+async function run(spawn: AgySpawn, args: string[], timeout: number): Promise<{ ok: boolean; out: string; err: string }> {
+  const r = await runQuick(spawn.command, [...spawn.prefix, ...args], timeout, homedir())
+  return { ok: r.ok, out: r.stdout, err: r.stderr }
 }
 
 async function readVersion(spawn: AgySpawn): Promise<string | null> {
@@ -167,26 +136,34 @@ async function readVersion(spawn: AgySpawn): Promise<string | null> {
   return m ? m[0] : r.out.trim().slice(0, 40) || null
 }
 
+// A miss is never cached: the user may have just installed agy. Concurrent callers share one lookup.
+const lookup = cachedLookup<Found>(
+  async () => {
+    const r = await resolve()
+    return { ...r, version: r.spawn ? await readVersion(r.spawn) : null }
+  },
+  (f) => !!f.spawn
+)
+
+export function resetAgyCache(): void {
+  lookup.reset()
+}
+
 export async function getAgyStatus(): Promise<CcStatus> {
-  // A miss is never cached: the user may have just installed agy
-  if (!cached || !cached.spawn) {
-    const r = resolve()
-    cached = { ...r, version: r.spawn ? await readVersion(r.spawn) : null }
-  }
+  const f = await lookup.get()
   return {
     engine: 'antigravity',
-    found: !!cached.spawn,
-    path: cached.path,
-    version: cached.version,
+    found: !!f.spawn,
+    path: f.path,
+    version: f.version,
     configuredPath: configuredAgyPath(),
-    error: cached.error
+    error: f.error
   }
 }
 
 /** What to spawn, or null. */
 export async function agySpawn(): Promise<AgySpawn | null> {
-  await getAgyStatus()
-  return cached?.spawn ?? null
+  return (await lookup.get()).spawn
 }
 
 /** Validate and save a user-chosen path ('' = auto). Throws with a Korean message on bad input. */

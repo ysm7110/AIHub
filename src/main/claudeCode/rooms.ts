@@ -4,12 +4,15 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
 import {
-  AGY_MODEL_RE,
   AGY_PERMISSIONS,
+  CC_EFFORTS_OF,
   CC_ENGINES,
+  CC_MODEL_ID_RE,
   CC_MODELS,
   CC_PERMISSIONS,
-  CODEX_EFFORTS,
+  CC_SECTION_NAME_MAX,
+  CC_SECTION_SCOPES,
+  CC_SECTIONS_MAX,
   CODEX_PERMISSIONS,
   type CcEffort,
   type CcAttachmentInfo,
@@ -20,7 +23,11 @@ import {
   type CcRole,
   type CcRoom,
   type CcRoomInput,
+  type CcRoomLink,
   type CcRunLog,
+  type CcSearchHit,
+  type CcSection,
+  type CcSectionScope,
   type CcToolInfo,
   type CcUsageSummary,
   type CcUsageTotals
@@ -38,8 +45,20 @@ interface RoomRow {
   permission: string
   allowed_tools: string
   session_id: string | null
+  section_id?: string | null
+  compare_group_id?: string | null
+  team_id?: string | null
   created_at: number
   updated_at: number
+}
+
+interface SectionRow {
+  id: string
+  engine: string
+  name: string
+  sort: number
+  collapsed: number
+  created_at: number
 }
 
 interface MessageRow {
@@ -82,25 +101,42 @@ export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
     /* missing */
   }
   if (!isDir) throw new Error('작업 폴더가 없어요. 다시 골라 주세요.')
-  const model = CC_MODELS.includes(o.model as CcModel) ? (o.model as CcModel) : null
-  if (!model || (engine !== 'claude' && model !== 'default')) throw new Error('알 수 없는 모델')
+  const model = checkModel(o.model, engine)
   const perms = permsOf(engine)
   const permission = perms.includes(o.permission as CcPermission) ? (o.permission as CcPermission) : null
   if (!permission) throw new Error('알 수 없는 권한 단계')
+  const { effort, modelSlug } = checkModelEffort(o, engine, model)
+  return { name, cwd, model, permission, engine, effort, modelSlug }
+}
+
+export function checkModel(v: unknown, engine: CcEngine): CcModel {
+  const model = CC_MODELS.includes(v as CcModel) ? (v as CcModel) : null
+  if (!model || (engine !== 'claude' && model !== 'default')) throw new Error('알 수 없는 모델')
+  return model
+}
+
+/** effort / typed model id of a room input (shared by cc:updateRoom, cc:setRoomModel and the compare send). */
+export function checkModelEffort(
+  o: Record<string, unknown>,
+  engine: CcEngine,
+  model: CcModel
+): { effort: CcEffort; modelSlug: string } {
   let effort: CcEffort = 'default'
-  if (engine === 'codex' && o.effort !== undefined) {
-    if (!CODEX_EFFORTS.includes(o.effort as CcEffort)) throw new Error('알 수 없는 추론 강도')
+  if (o.effort !== undefined && o.effort !== null) {
+    if (!CC_EFFORTS_OF[engine].includes(o.effort as CcEffort)) throw new Error('이 엔진에서 쓸 수 없는 추론 강도예요.')
     effort = o.effort as CcEffort
   }
   let modelSlug = ''
-  if (engine === 'antigravity' && o.modelSlug !== undefined && o.modelSlug !== null) {
+  // Claude: only with model 'custom'; Codex / Antigravity: optional
+  if ((engine !== 'claude' || model === 'custom') && o.modelSlug !== undefined && o.modelSlug !== null) {
     if (typeof o.modelSlug !== 'string') throw new Error('알 수 없는 모델')
     modelSlug = o.modelSlug.trim()
-    // agy passes it as `--model <slug>`: a value starting with '-' or with spaces is never accepted
-    if (modelSlug && !AGY_MODEL_RE.test(modelSlug))
-      throw new Error('모델 이름은 영문·숫자·.-_:/ 만 쓸 수 있어요. (비워 두면 agy 기본 모델)')
+    // passed as `--model <id>`: a value starting with '-' or with spaces is never accepted
+    if (modelSlug && !CC_MODEL_ID_RE.test(modelSlug))
+      throw new Error('모델 이름은 영문·숫자·.-_:/@+ 만 쓸 수 있어요. (비워 두면 기본 모델)')
   }
-  return { name, cwd, model, permission, engine, effort, modelSlug }
+  if (engine === 'claude' && model === 'custom' && !modelSlug) throw new Error('직접 입력할 모델 ID를 적어 주세요.')
+  return { effort, modelSlug }
 }
 
 /** Permission levels a room of this engine may use. */
@@ -118,23 +154,29 @@ const parseTools = (s: string): string[] => {
 
 const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   const engine: CcEngine = CC_ENGINES.includes(r.engine as CcEngine) ? (r.engine as CcEngine) : 'claude'
-  const codex = engine === 'codex'
   const claude = engine === 'claude'
   const perms = permsOf(engine)
-  const slug = typeof r.model_slug === 'string' ? r.model_slug : ''
+  const raw = typeof r.model_slug === 'string' ? r.model_slug : ''
+  const slug = CC_MODEL_ID_RE.test(raw) ? raw : ''
+  let model: CcModel = claude && CC_MODELS.includes(r.model as CcModel) ? (r.model as CcModel) : 'default'
+  if (model === 'custom' && !slug) model = 'default'
   return {
   id: r.id,
   engine,
   name: r.name,
   cwd: r.cwd,
-  model: claude && CC_MODELS.includes(r.model as CcModel) ? (r.model as CcModel) : 'default',
+  model,
   permission: perms.includes(r.permission as CcPermission) ? (r.permission as CcPermission) : claude ? 'ask' : 'read',
-  effort: codex && CODEX_EFFORTS.includes(r.effort as CcEffort) ? (r.effort as CcEffort) : 'default',
-  modelSlug: engine === 'antigravity' && AGY_MODEL_RE.test(slug) ? slug : '',
+  effort: CC_EFFORTS_OF[engine].includes(r.effort as CcEffort) ? (r.effort as CcEffort) : 'default',
+  // Claude keeps a typed id only while 'custom' is chosen
+  modelSlug: claude && model !== 'custom' ? '' : slug,
   allowedTools: parseTools(r.allowed_tools),
   sessionId: r.session_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
+  sectionId: typeof r.section_id === 'string' ? r.section_id : null,
+  compareGroupId: typeof r.compare_group_id === 'string' ? r.compare_group_id : null,
+  teamId: typeof r.team_id === 'string' ? r.team_id : null,
   running
   }
 }
@@ -147,12 +189,12 @@ export function setRunningProbe(fn: (roomId: string) => boolean): void {
   isRunning = fn
 }
 
-/** engine undefined = every room */
+/** engine undefined = every room. AI 회의 participant rooms (team_id) are never listed. */
 export function listRooms(engine?: CcEngine): CcRoom[] {
   const rows = (
     engine
-      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? ORDER BY updated_at DESC').all(engine)
-      : getDb().prepare('SELECT * FROM cc_rooms ORDER BY updated_at DESC').all()
+      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL ORDER BY updated_at DESC').all(engine)
+      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL ORDER BY updated_at DESC').all()
   ) as RoomRow[]
   return rows.map((r) => toRoom(r, isRunning(r.id)))
 }
@@ -162,13 +204,14 @@ export function getRoom(id: string): CcRoom | null {
   return r ? toRoom(r, isRunning(r.id)) : null
 }
 
-export function createRoom(input: CcRoomInput): CcRoom {
+/** teamId: AI 회의 participant room (hidden from the engine tabs) */
+export function createRoom(input: CcRoomInput, teamId: string | null = null): CcRoom {
   const id = randomUUID()
   const now = Date.now()
   getDb()
     .prepare(
-      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?)`
+      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, section_id, team_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?)`
     )
     .run(
       id,
@@ -179,10 +222,17 @@ export function createRoom(input: CcRoomInput): CcRoom {
       input.permission,
       input.effort ?? 'default',
       input.modelSlug ?? '',
+      input.sectionId ?? null,
+      teamId,
       now,
       now
     )
   return getRoom(id)!
+}
+
+/** AI 회의 participant room: only the meeting may drive it (cc:send / settings / delete are refused). */
+export function isTeamRoom(id: string): boolean {
+  return !!getRoom(id)?.teamId
 }
 
 /** Returns the updated room and whether the work folder changed (session must restart). */
@@ -193,7 +243,8 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
   getDb()
     .prepare(
       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
-       session_id = CASE WHEN ? THEN NULL ELSE session_id END WHERE id = ?`
+       session_id = CASE WHEN ? THEN NULL ELSE session_id END,
+       section_id = CASE WHEN ? THEN ? ELSE section_id END WHERE id = ?`
     )
     .run(
       input.name,
@@ -204,9 +255,140 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.modelSlug ?? '',
       Date.now(),
       cwdChanged ? 1 : 0,
+      input.sectionId !== undefined ? 1 : 0,
+      input.sectionId ?? null,
       id
     )
   return { room: getRoom(id)!, cwdChanged }
+}
+
+/** Model / effort only (header chip, compare send). Keeps the session and the list order. */
+export function setRoomModel(id: string, model: CcModel, modelSlug: string, effort: CcEffort): CcRoom {
+  getDb()
+    .prepare('UPDATE cc_rooms SET model = ?, model_slug = ?, effort = ? WHERE id = ?')
+    .run(model, modelSlug, effort, id)
+  return getRoom(id)!
+}
+
+// ---------- sections (0010_cc_sections.sql) ----------
+
+/** Section owner from IPC input: an engine tab or 'team' (AI 회의). */
+export function checkScope(v: unknown): CcSectionScope {
+  if (!CC_SECTION_SCOPES.includes(v as CcSectionScope)) throw new Error('알 수 없는 탭')
+  return v as CcSectionScope
+}
+
+const toSection = (r: SectionRow): CcSection => ({
+  id: r.id,
+  engine: CC_SECTION_SCOPES.includes(r.engine as CcSectionScope) ? (r.engine as CcSectionScope) : 'claude',
+  name: r.name,
+  sort: r.sort,
+  collapsed: !!r.collapsed,
+  createdAt: r.created_at
+})
+
+/** Section name: trimmed, control characters removed, 1..CC_SECTION_NAME_MAX characters. */
+export function checkSectionName(v: unknown): string {
+  // eslint-disable-next-line no-control-regex
+  const name = typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : ''
+  if (!name) throw new Error('섹션 이름을 입력해 주세요.')
+  if ([...name].length > CC_SECTION_NAME_MAX) throw new Error(`섹션 이름은 ${CC_SECTION_NAME_MAX}자까지 쓸 수 있어요.`)
+  return name
+}
+
+export function getSection(id: string): CcSection | null {
+  const r = getDb().prepare('SELECT * FROM cc_sections WHERE id = ?').get(id) as SectionRow | undefined
+  return r ? toSection(r) : null
+}
+
+/** engine undefined = every engine */
+export function listSections(engine?: CcSectionScope): CcSection[] {
+  const rows = (
+    engine
+      ? getDb().prepare('SELECT * FROM cc_sections WHERE engine = ? ORDER BY sort, created_at').all(engine)
+      : getDb().prepare('SELECT * FROM cc_sections ORDER BY engine, sort, created_at').all()
+  ) as SectionRow[]
+  return rows.map(toSection)
+}
+
+/**
+ * Section reference from IPC input for a room of `engine`.
+ * undefined = not given; null / '' = no section; otherwise an existing section of the same engine.
+ */
+export function checkSectionRef(v: unknown, engine: CcSectionScope): string | null | undefined {
+  if (v === undefined) return undefined
+  if (v === null || v === '') return null
+  const id = checkId(v)
+  const s = getSection(id)
+  if (!s) throw new Error('섹션을 찾을 수 없어요.')
+  if (s.engine !== engine) throw new Error('다른 탭의 섹션으로는 옮길 수 없어요.')
+  return id
+}
+
+export function createSection(engine: CcSectionScope, name: string): CcSection {
+  const db = getDb()
+  const count = (db.prepare('SELECT COUNT(*) AS n FROM cc_sections WHERE engine = ?').get(engine) as { n: number }).n
+  if (count >= CC_SECTIONS_MAX) throw new Error(`섹션은 ${CC_SECTIONS_MAX}개까지 만들 수 있어요.`)
+  const max = (db.prepare('SELECT MAX(sort) AS m FROM cc_sections WHERE engine = ?').get(engine) as { m: number | null }).m
+  const id = randomUUID()
+  db.prepare('INSERT INTO cc_sections (id, engine, name, sort, collapsed, created_at) VALUES (?, ?, ?, ?, 0, ?)').run(
+    id,
+    engine,
+    name,
+    (max ?? -1) + 1,
+    Date.now()
+  )
+  return getSection(id)!
+}
+
+export function renameSection(id: string, name: string): CcSection {
+  getDb().prepare('UPDATE cc_sections SET name = ? WHERE id = ?').run(name, id)
+  return getSection(id)!
+}
+
+export function setSectionCollapsed(id: string, collapsed: boolean): void {
+  getDb().prepare('UPDATE cc_sections SET collapsed = ? WHERE id = ?').run(collapsed ? 1 : 0, id)
+}
+
+/** Deletes the section; returns the ids of rooms that were inside (now section_id = NULL). */
+export function deleteSection(id: string): string[] {
+  const db = getDb()
+  return db.transaction(() => {
+    const ids = (db.prepare('SELECT id FROM cc_rooms WHERE section_id = ?').all(id) as { id: string }[]).map((r) => r.id)
+    db.prepare('UPDATE cc_rooms SET section_id = NULL WHERE section_id = ?').run(id)
+    db.prepare('DELETE FROM cc_sections WHERE id = ?').run(id)
+    return ids
+  })()
+}
+
+/** ids: this engine's sections top to bottom (already validated); sections not listed keep their order after them. */
+export function reorderSections(engine: CcSectionScope, ids: string[]): CcSection[] {
+  const db = getDb()
+  const all = listSections(engine).map((s) => s.id)
+  const order = [...ids, ...all.filter((id) => !ids.includes(id))]
+  const upd = db.prepare('UPDATE cc_sections SET sort = ? WHERE id = ? AND engine = ?')
+  db.transaction(() => order.forEach((id, i) => upd.run(i, id, engine)))()
+  return listSections(engine)
+}
+
+/** Move a room to a section (null = none). updated_at is kept so the list order does not jump. */
+/** Section of `engine` with this name (case-insensitive), or a new one at the bottom. */
+export function sectionByName(engine: CcEngine, name: string): CcSection {
+  const hit = listSections(engine).find((s) => s.name.toLowerCase() === name.toLowerCase())
+  return hit ?? createSection(engine, name)
+}
+
+export function setCompareGroup(roomId: string, groupId: string | null): void {
+  getDb().prepare('UPDATE cc_rooms SET compare_group_id = ? WHERE id = ?').run(groupId, roomId)
+}
+
+export function compareRooms(groupId: string): CcRoom[] {
+  const rows = getDb().prepare('SELECT * FROM cc_rooms WHERE compare_group_id = ? ORDER BY created_at').all(groupId) as RoomRow[]
+  return rows.map((r) => toRoom(r, isRunning(r.id)))
+}
+
+export function moveRoom(roomId: string, sectionId: string | null): void {
+  getDb().prepare('UPDATE cc_rooms SET section_id = ? WHERE id = ?').run(sectionId, roomId)
 }
 
 export function deleteRoom(id: string): void {
@@ -246,7 +428,15 @@ const parseAttachments = (v: unknown): CcAttachmentInfo[] | undefined => {
 }
 
 const toMessage = (r: MessageRow): CcMessage => {
-  let c: { text?: unknown; tool?: CcToolInfo; log?: CcRunLog; attachments?: unknown } = {}
+  let c: {
+    text?: unknown
+    tool?: CcToolInfo
+    log?: CcRunLog
+    attachments?: unknown
+    scheduled?: unknown
+    link?: unknown
+    midRun?: unknown
+  } = {}
   try {
     c = JSON.parse(r.content)
   } catch {
@@ -260,8 +450,32 @@ const toMessage = (r: MessageRow): CcMessage => {
     tool: c.tool,
     log: r.role === 'log' && c.log && Array.isArray(c.log.entries) ? c.log : undefined,
     attachments: r.role === 'user' ? parseAttachments(c.attachments) : undefined,
+    ...(r.role === 'user' && c.scheduled === true ? { scheduled: true } : {}),
+    ...(r.role === 'user' && (c.midRun === 'steer' || c.midRun === 'deny') ? { midRun: c.midRun } : {}),
+    ...(r.role === 'system' ? linkOf(c.link) : {}),
     createdAt: r.created_at
   }
+}
+
+const linkOf = (v: unknown): { link?: CcRoomLink } => {
+  if (!v || typeof v !== 'object') return {}
+  const o = v as Record<string, unknown>
+  if (typeof o.roomId !== 'string' || !ID_RE.test(o.roomId) || !CC_ENGINES.includes(o.engine as CcEngine)) return {}
+  return {
+    link: {
+      roomId: o.roomId,
+      engine: o.engine as CcEngine,
+      dir: o.dir === 'from' ? 'from' : 'to',
+      name: typeof o.name === 'string' ? o.name.slice(0, 60) : ''
+    }
+  }
+}
+
+export interface MessageExtra {
+  scheduled?: boolean
+  link?: CcRoomLink
+  /** user message sent while a run was in progress */
+  midRun?: 'steer' | 'deny'
 }
 
 export function listMessages(roomId: string): CcMessage[] {
@@ -276,11 +490,17 @@ export function addMessage(
   role: CcRole,
   text: string,
   tool?: CcToolInfo,
-  attachments?: CcAttachmentInfo[]
+  attachments?: CcAttachmentInfo[],
+  extra: MessageExtra = {}
 ): CcMessage {
   const now = Date.now()
   const att = attachments?.length ? attachments : undefined
-  const content = JSON.stringify({ text, ...(tool ? { tool } : {}), ...(att ? { attachments: att } : {}) })
+  const ex: MessageExtra = {
+    ...(extra.scheduled && role === 'user' ? { scheduled: true } : {}),
+    ...(extra.link && role === 'system' ? { link: extra.link } : {}),
+    ...(extra.midRun && role === 'user' ? { midRun: extra.midRun } : {})
+  }
+  const content = JSON.stringify({ text, ...(tool ? { tool } : {}), ...(att ? { attachments: att } : {}), ...ex })
   const info = getDb()
     .prepare('INSERT INTO cc_messages (room_id, role, content, created_at) VALUES (?, ?, ?, ?)')
     .run(roomId, role, content, now)
@@ -291,6 +511,7 @@ export function addMessage(
     text,
     tool,
     attachments: att,
+    ...ex,
     createdAt: now
   }
 }
@@ -356,6 +577,75 @@ export function usageSummary(engine: CcEngine, since?: number): Omit<CcUsageSumm
     total.costUsd += t.costUsd
   }
   return { total, byRoom }
+}
+
+// ---------- search (cc:search) ----------
+
+const SEARCH_MAX = 50
+/** characters of context before / after the match */
+const CTX_BEFORE = 30
+const CTX_AFTER = 70
+
+export function checkQuery(v: unknown): string {
+  const q = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : ''
+  if (!q || q.length > 200) throw new Error('검색어는 1~200자로 입력해 주세요.')
+  return q
+}
+
+/**
+ * user/assistant messages of one engine's rooms containing `q` (case-insensitive substring), newest first.
+ * 3+ characters: trigram FTS index (0009_cc_changes.sql). Shorter (e.g. two Korean syllables): scan of the same
+ * index table (trigram needs 3 characters).
+ */
+export function searchMessages(engine: CcEngine, q: string): CcSearchHit[] {
+  const base = `SELECT m.id AS id, m.room_id AS room_id, m.role AS role, m.created_at AS created_at,
+                       cc_msg_fts.text AS text, r.name AS room_name
+                  FROM cc_msg_fts
+                  JOIN cc_messages m ON m.id = cc_msg_fts.rowid
+                  JOIN cc_rooms r ON r.id = m.room_id
+                 WHERE r.engine = ? AND r.team_id IS NULL AND m.role IN ('user', 'assistant') AND `
+  const tail = ' ORDER BY m.id DESC LIMIT ?'
+  const rows = (
+    [...q].length >= 3
+      ? getDb()
+          .prepare(`${base} cc_msg_fts MATCH ?${tail}`)
+          .all(engine, `"${q.replace(/"/g, '""')}"`, SEARCH_MAX)
+      : getDb()
+          .prepare(`${base} instr(lower(cc_msg_fts.text), lower(?)) > 0${tail}`)
+          .all(engine, q, SEARCH_MAX)
+  ) as { id: number; room_id: string; role: string; created_at: number; text: string; room_name: string }[]
+  return rows.map((r) => {
+    const flat = String(r.text ?? '').replace(/\s+/g, ' ')
+    const found = flat.toLowerCase().indexOf(q.toLowerCase())
+    const at = Math.max(0, found)
+    const len = found < 0 ? 0 : q.length
+    const from = Math.max(0, at - CTX_BEFORE)
+    const to = Math.min(flat.length, at + len + CTX_AFTER)
+    return {
+      messageId: r.id,
+      roomId: r.room_id,
+      roomName: r.room_name,
+      role: r.role === 'user' ? 'user' : 'assistant',
+      createdAt: r.created_at,
+      before: (from > 0 ? '…' : '') + flat.slice(from, at),
+      match: flat.slice(at, at + len),
+      after: flat.slice(at + len, to) + (to < flat.length ? '…' : '')
+    }
+  })
+}
+
+/** Messages of a room newer than afterId, oldest first (AI 회의: the replies of one run). */
+export function messagesAfter(roomId: string, afterId: number): CcMessage[] {
+  const rows = getDb()
+    .prepare('SELECT * FROM cc_messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT 2000')
+    .all(roomId, afterId) as MessageRow[]
+  return rows.map(toMessage)
+}
+
+/** Every message of a room, oldest first (export; no MAX_MESSAGES cap). */
+export function allMessages(roomId: string): CcMessage[] {
+  const rows = getDb().prepare('SELECT * FROM cc_messages WHERE room_id = ? ORDER BY id').all(roomId) as MessageRow[]
+  return rows.map(toMessage)
 }
 
 export function updateToolMessage(msg: CcMessage, tool: CcToolInfo): CcMessage {

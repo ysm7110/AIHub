@@ -4,6 +4,7 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { CcAttachmentInfo, CcDecision, CcMessage, CcPermissionRequest } from '../../shared/ipc'
 import { fmtSize } from './drafts'
+import { goToRoom } from './nav'
 
 // Links must never navigate the app window; remote images are not loaded.
 const mdComponents: Components = {
@@ -65,14 +66,31 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
   switch (m.role) {
     case 'user':
       return (
-        <div className="cc-msg cc-user">
+        <div className={`cc-msg cc-user${m.scheduled ? ' scheduled' : ''}${m.midRun ? ' midrun' : ''}`} data-mid={m.id}>
+          {m.scheduled && (
+            <span className="cc-sched-tag" title="예약 실행으로 보낸 메시지">
+              ⏰ 예약 실행
+            </span>
+          )}
+          {m.midRun && (
+            <span
+              className="cc-sched-tag cc-midrun-tag"
+              title={
+                m.midRun === 'deny'
+                  ? '승인 요청을 거절하면서 이 메시지를 이유로 전달했어요'
+                  : 'AI 가 작업하는 중에 보내 다음 단계에 반영된 메시지'
+              }
+            >
+              {m.midRun === 'deny' ? '✋ 거절하며 전달' : '↪ 작업 중 전송'}
+            </span>
+          )}
           {m.text}
           {m.attachments?.length ? <SentAttachments list={m.attachments} /> : null}
         </div>
       )
     case 'assistant':
       return (
-        <div className="cc-msg cc-assistant">
+        <div className="cc-msg cc-assistant" data-mid={m.id}>
           <MarkdownText text={m.text} />
         </div>
       )
@@ -81,6 +99,17 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
     case 'error':
       return <div className="cc-msg cc-error">{m.text}</div>
     default:
+      if (m.link) {
+        const l = m.link
+        return (
+          <div className="cc-msg cc-system cc-link-msg">
+            {m.text}{' '}
+            <button className="cx-btn" onClick={() => goToRoom(l.roomId, l.engine)}>
+              {l.dir === 'to' ? '이어간 방 열기 →' : '← 원래 방 열기'}
+            </button>
+          </div>
+        )
+      }
       return <div className="cc-msg cc-system">{m.text}</div>
   }
 })
@@ -88,9 +117,11 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
 interface CardProps {
   req: CcPermissionRequest
   onAnswer: (decision: CcDecision) => void
+  /** show "sending a message refuses this card with it" (Claude, 바로 끼워 넣기) */
+  replyHint?: boolean
 }
 
-export function PermissionCard({ req, onAnswer }: CardProps): React.JSX.Element {
+export function PermissionCard({ req, onAnswer, replyHint }: CardProps): React.JSX.Element {
   return (
     <div className="cc-perm-card" role="group" aria-label="도구 사용 허락 요청">
       <div className="cc-perm-title">
@@ -110,6 +141,9 @@ export function PermissionCard({ req, onAnswer }: CardProps): React.JSX.Element 
           이 방에서 '{req.toolName}' 계속 허용
         </button>
       </div>
+      {replyHint && (
+        <div className="cc-perm-hint">💬 아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.</div>
+      )}
     </div>
   )
 }

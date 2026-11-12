@@ -3,6 +3,7 @@
 import type { WebContents } from 'electron'
 import { hubEvents } from '../events'
 import { getService } from '../services'
+import { clearInjectError } from '../usage'
 import { allViews, getWebContents } from '../views/registry'
 import detectScript from './scripts/detect.js?raw'
 
@@ -35,11 +36,13 @@ export async function installDetector(serviceId: string, wc: WebContents): Promi
   if (wc.isDestroyed()) return
   try {
     await runScript(wc, detectScript, selectorsOf(serviceId))
+    clearInjectError(serviceId, 'detect')
   } catch (e) {
     hubEvents.emit('site:inject-error', {
       serviceId,
       message: `메시지 감지 설치 실패: ${(e as Error).message}`,
-      at: Date.now()
+      at: Date.now(),
+      source: 'detect'
     })
   }
 }
