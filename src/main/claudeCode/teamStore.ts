@@ -286,6 +286,7 @@ interface Content {
   ref?: unknown
   log?: CcRunLog
   error?: unknown
+  notice?: unknown
 }
 
 const toMessage = (r: MessageRow): CcTeamMessage => {
@@ -307,6 +308,7 @@ const toMessage = (r: MessageRow): CcTeamMessage => {
       : {}),
     ...(c.log && Array.isArray(c.log.entries) ? { log: c.log } : {}),
     ...(c.error === true ? { error: true } : {}),
+    ...(c.notice === true ? { notice: true } : {}),
     createdAt: r.created_at
   }
 }
@@ -340,7 +342,7 @@ export function addTeamMessage(
   teamId: string,
   speaker: CcTeamSpeaker,
   text: string,
-  extra: { round?: number; ref?: { roomId: string; runId: string }; log?: CcRunLog; error?: boolean } = {}
+  extra: { round?: number; ref?: { roomId: string; runId: string }; log?: CcRunLog; error?: boolean; notice?: boolean } = {}
 ): CcTeamMessage {
   const now = Date.now()
   const content = JSON.stringify({ text, ...extra })

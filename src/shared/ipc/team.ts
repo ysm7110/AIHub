@@ -88,6 +88,8 @@ export interface CcTeamMessage {
   log?: CcRunLog
   /** participant remark failed / system note about a problem */
   error?: boolean
+  /** system note the participants must hear too (meeting settings changed) */
+  notice?: boolean
   createdAt: number
 }
 

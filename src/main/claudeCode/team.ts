@@ -215,17 +215,34 @@ function roleText(team: CcTeam, engine: CcEngine): string {
   return '토론 참가자'
 }
 
-function rules(team: CcTeam, engine: CcEngine): string {
-  const others = team.members
+const othersText = (team: CcTeam, engine: CcEngine): string =>
+  team.members
     .filter((m) => m.engine !== engine)
     .map((m) => `${ENGINE_LABEL[m.engine]}(@${TEAM_HANDLE[m.engine]})`)
     .join(', ')
-  const perm =
-    team.writer === engine
-      ? '당신은 이 회의의 작성자라 작업 폴더의 파일을 고칠 수 있어요. 다른 참가자는 읽기만 해요.'
-      : team.writer
-        ? `파일은 작성자(${ENGINE_LABEL[team.writer]})만 고쳐요. 당신은 읽기만 할 수 있으니 파일을 고치지 말고 의견만 내세요.`
-        : '이 회의에서는 모두 읽기만 해요. 파일을 고치지 말고 의견만 내세요.'
+
+const permText = (team: CcTeam, engine: CcEngine): string =>
+  team.writer === engine
+    ? '당신은 이 회의의 작성자라 작업 폴더의 파일을 고칠 수 있어요. 다른 참가자는 읽기만 해요.'
+    : team.writer
+      ? `파일은 작성자(${ENGINE_LABEL[team.writer]})만 고쳐요. 당신은 읽기만 할 수 있으니 파일을 고치지 말고 의견만 내세요.`
+      : '이 회의에서는 모두 읽기만 해요. 파일을 고치지 말고 의견만 내세요.'
+
+/** Told to a participant whose session already heard the old rules (settings changed mid-meeting). */
+function settingsUpdate(team: CcTeam, engine: CcEngine): string {
+  return [
+    '[회의 설정 변경]',
+    '사용자가 회의 설정을 바꿨어요. 처음 안내받은 내용과 다르면 아래가 지금 기준이에요.',
+    `함께 있는 참가자: ${othersText(team, engine)}, 그리고 사용자.`,
+    `진행 방식: ${MODE_TEXT[team.mode]}`,
+    `당신의 역할: ${roleText(team, engine)}`,
+    permText(team, engine)
+  ].join('\n')
+}
+
+function rules(team: CcTeam, engine: CcEngine): string {
+  const others = othersText(team, engine)
+  const perm = permText(team, engine)
   // examples name another participant, never the reader itself
   const ex = team.members.find((m) => m.engine !== engine)?.engine ?? 'codex'
   return [
@@ -349,9 +366,12 @@ async function turn(team: CcTeam, live: Live, member: CcTeamMember): Promise<voi
   const fresh = !room.sessionId
   const seen = fresh ? 0 : store.seenOf(team.id, engine)
   const lastId = store.lastTeamMessageId(team.id)
-  const news = store.teamMessagesAfter(team.id, seen).filter((m) => m.speaker !== engine && m.speaker !== 'system')
+  const unseen = store.teamMessagesAfter(team.id, seen)
+  const news = unseen.filter((m) => m.speaker !== engine && m.speaker !== 'system')
+  // settings changed since this participant last spoke: its session still believes the old rules
+  const changed = !fresh && unseen.some((m) => m.notice)
   const prompt = [
-    fresh ? rules(team, engine) : '',
+    fresh ? rules(team, engine) : changed ? settingsUpdate(team, engine) : '',
     news.length ? `[새 발언]\n${newsText(news)}` : '(새 발언 없음)',
     '---',
     instruction(team, live, engine)
@@ -755,6 +775,13 @@ export function registerTeamIpc(): void {
     const live = lives.get(team.id)
     if (live) live.maxRounds = team.maxRounds
     if (prev.cwd.toLowerCase() !== team.cwd.toLowerCase()) say(team.id, 'system', `작업 폴더가 바뀌어 참가자들이 새 대화로 시작해요: ${team.cwd}`)
+    // participants heard the rules once, when their session started: tell them what changed on their next turn
+    const notes: string[] = []
+    if (prev.writer !== team.writer) notes.push(team.writer ? `작성자: ${ENGINE_LABEL[team.writer]} (파일을 고칠 수 있어요)` : '작성자 없음 (모두 읽기만)')
+    if (prev.mode !== team.mode) notes.push(`진행 방식: ${MODE_TEXT[team.mode]}`)
+    const names = (t: CcTeam): string => t.members.map((m) => m.engine).join(',')
+    if (names(prev) !== names(team)) notes.push(`참가자: ${team.members.map((m) => ENGINE_LABEL[m.engine]).join(', ')}`)
+    if (notes.length) say(team.id, 'system', `회의 설정이 바뀌었어요. 참가자들에게 다음 차례에 알려요. ${notes.join(' · ')}`, { notice: true })
     emitTeam(team.id)
     emitState(team.id)
     return team
