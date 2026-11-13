@@ -49,6 +49,7 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "katex": "^0.16.47",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "rehype-harden": "^1.1.8",

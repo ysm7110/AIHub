@@ -1,4 +1,5 @@
 // [shell] Main process entry.
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog } from 'electron'
 import { disposeActivity, initActivity } from './activity'
@@ -21,7 +22,21 @@ import { createTray, destroyTray } from './windows/tray'
 // user's rooms/logins and can run while the user's own window is open (the single-instance lock is per userData).
 const profile = !app.isPackaged ? (process.env.AIHUB_PROFILE ?? '').replace(/[^a-z0-9-]/gi, '') : ''
 app.setPath('userData', join(app.getPath('appData'), profile ? `ai-hub-${profile}` : 'ai-hub'))
-app.setAppUserModelId('com.personal.aihub')
+// Windows toast buttons are routed by AppUserModelId + a Toast Activator CLSID. The installed app and `npm run dev`
+// must NOT share them, or a button press is delivered to the wrong process (or to none). Installed: the appId
+// from electron-builder.yml (also what its Start-menu shortcut carries). Dev / test profiles: their own ids.
+const AUMID = app.isPackaged ? 'com.personal.aihub' : `com.personal.aihub.dev${profile ? `.${profile}` : ''}`
+app.setAppUserModelId(AUMID)
+if (process.platform === 'win32') {
+  // Fixed per AUMID (Electron would otherwise generate a random CLSID each run, and old shortcuts keep stale ones)
+  const h = createHash('sha1').update(`ai-hub-toast:${AUMID}`).digest('hex')
+  const clsid = `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
+  try {
+    app.setToastActivatorCLSID(`{${clsid}}`)
+  } catch (e) {
+    console.warn('[notify] setToastActivatorCLSID failed:', (e as Error)?.message)
+  }
+}
 
 if (!app.requestSingleInstanceLock()) {
   // Dev mode started while another AI Hub (usually the installed one) uses the same data folder: say so instead of closing silently.

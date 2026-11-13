@@ -19,7 +19,7 @@ import { getMainWindow, showMainWindow } from '../windows/mainWindow'
 import { setTrayTooltip } from '../windows/tray'
 import { patchAlerts, readAlerts } from './alerts'
 import { destroyMini, resizeMini, sendToMini, setMiniVisible } from './miniWindow'
-import { closeAllToasts, closeApproval, notifyApproval, notifyDone } from './notify'
+import { closeAllToasts, closeApproval, initToastActivation, notifyApproval, notifyDone } from './notify'
 import { newTopic, phoneNotify, sendTest } from './phone'
 import { pickSound, resetSound, soundDataUrl } from './sounds'
 import * as st from './state'
@@ -338,6 +338,8 @@ export function registerActivityIpc(): void {
 /** Called once after the main window exists. */
 export function initActivity(win: BrowserWindow): void {
   wireSources()
+  // click/button on a toast whose request cannot be identified: bring the user to whatever waits for them
+  initToastActivation(() => jumpNext())
   win.on('focus', () => {
     flash(win, false)
     clearViewed()

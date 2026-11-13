@@ -1,5 +1,7 @@
 // [activity] Windows toast notifications: approval (with 허용/거절 buttons) and done (coalesced).
-import { Notification } from 'electron'
+import { appendFileSync, existsSync, renameSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { app, Notification } from 'electron'
 import iconPath from '../../../resources/icon.png?asset'
 
 const DONE_COALESCE_MS = 30_000
@@ -7,6 +9,87 @@ const DONE_COALESCE_MS = 30_000
 /** Strong references so notifications are not garbage-collected while shown (events would be lost). */
 const live = new Set<Notification>()
 const approvals = new Map<string, Notification>()
+/**
+ * Approval requests still waiting, with what to do for each button. Kept until the request is answered
+ * (closeApproval), NOT until the toast is closed: a toast that slid into the Action Center fires 'close',
+ * but its buttons still work and then arrive only through Notification.handleActivation.
+ */
+const pending = new Map<string, { onDecision: (d: 'allow' | 'deny') => void; onClick: () => void }>()
+let lastHandled = { at: 0, type: '' }
+let onUnmatched: (() => void) | null = null
+
+// ---------- activation diagnostics (no room names, tool names or summaries: only type / button / result) ----------
+
+const LOG_MAX = 100_000
+function logActivation(line: string): void {
+  try {
+    const file = join(app.getPath('userData'), 'notify-activation.log')
+    if (existsSync(file) && statSync(file).size > LOG_MAX) renameSync(file, `${file}.old`)
+    appendFileSync(file, `${new Date().toISOString()} ${line}
+`, 'utf8')
+  } catch {
+    /* diagnostics must never break notifications */
+  }
+}
+
+function handleButton(requestId: string, idx: unknown, source: 'instance' | 'central'): string {
+  const p = pending.get(requestId)
+  if (!p) return 'not-found'
+  if (idx === 0) p.onDecision('allow')
+  else if (idx === 1) p.onDecision('deny')
+  else return 'bad-index'
+  lastHandled = { at: Date.now(), type: `action:${source}` }
+  return 'handled'
+}
+
+/**
+ * One central receiver for every toast click / button, also for toasts whose Notification object is gone
+ * (Action Center, GC). Electron 45 documents this as the reliable path. Call once after app ready.
+ */
+export function initToastActivation(fallback: () => void): void {
+  onUnmatched = fallback
+  if (process.platform !== 'win32' || typeof Notification.handleActivation !== 'function') return
+  Notification.handleActivation((d) => {
+    const type = String(d?.type ?? '')
+    const idx = typeof d?.actionIndex === 'number' ? d.actionIndex : -1
+    const argLen = typeof d?.arguments === 'string' ? d.arguments.length : 0
+    // the instance event of a still-living toast may already have done the work
+    if (Date.now() - lastHandled.at < 1500) {
+      logActivation(`central type=${type} button=${idx} argLen=${argLen} result=already-handled-by-instance`)
+      return
+    }
+    if (type !== 'action' && type !== 'click') {
+      logActivation(`central type=${type} button=${idx} argLen=${argLen} result=ignored-type`)
+      return
+    }
+    // Which request? Only an id found in the raw arguments identifies it. A button is NEVER applied to "the only
+    // waiting request" by guesswork: an old toast left in the Action Center (answered in the app, or from an earlier
+    // run) would then approve a different command than the one its text shows.
+    const ids = [...pending.keys()]
+    const byArg = typeof d?.arguments === 'string' ? ids.filter((id) => d.arguments.includes(id)) : []
+    const target = byArg.length === 1 ? byArg[0] : null
+    if (target) {
+      let result: string
+      if (type === 'action') result = `request-found:${handleButton(target, idx, 'central')}`
+      else {
+        pending.get(target)?.onClick()
+        result = 'request-found:click'
+      }
+      logActivation(`central type=${type} button=${idx} argLen=${argLen} pending=${ids.length} result=${result}`)
+      return
+    }
+    // Not identifiable here. A toast that is still alive gets its own instance event (which knows its request):
+    // give that a moment, and only if it did not come, open the app at the waiting card so the user decides there.
+    const at = Date.now()
+    setTimeout(() => {
+      const byInstance = lastHandled.at >= at - 1500
+      if (!byInstance) onUnmatched?.()
+      logActivation(
+        `central type=${type} button=${idx} argLen=${argLen} pending=${ids.length} result=${byInstance ? 'handled-by-instance' : 'unidentified:opened-app'}`
+      )
+    }, 400)
+  })
+}
 const lastDone = new Map<string, number>()
 
 function keep(n: Notification, onGone?: () => void): void {
@@ -42,20 +125,28 @@ export function notifyApproval(a: ApprovalToast): void {
     ]
   })
   approvals.set(a.requestId, n)
-  keep(n, () => {
+  pending.set(a.requestId, { onDecision: a.onDecision, onClick: a.onClick })
+  // `approvals` keeps the toast until the request is answered (not until 'close': that also fires when the toast
+  // slides into the Action Center), so closeApproval() can still remove an answered toast from the Action Center.
+  keep(n)
+  n.on('failed', () => {
     if (approvals.get(a.requestId) === n) approvals.delete(a.requestId)
   })
   n.on('action', (e, legacyIndex) => {
     const idx = typeof e?.actionIndex === 'number' ? e.actionIndex : legacyIndex
-    if (idx === 0) a.onDecision('allow')
-    else if (idx === 1) a.onDecision('deny')
+    logActivation(`instance type=action button=${String(idx)} result=${handleButton(a.requestId, idx, 'instance')}`)
   })
-  n.on('click', () => a.onClick())
+  n.on('click', () => {
+    lastHandled = { at: Date.now(), type: 'click' }
+    logActivation(`instance type=click result=${pending.has(a.requestId) ? 'request-found' : 'not-found'}`)
+    a.onClick()
+  })
   n.show()
 }
 
 /** The request was answered elsewhere: remove its toast. */
 export function closeApproval(requestId: string): void {
+  pending.delete(requestId)
   const n = approvals.get(requestId)
   if (!n) return
   approvals.delete(requestId)
@@ -70,12 +161,17 @@ export function notifyDone(key: string, label: string, onClick: () => void, titl
   lastDone.set(key, now)
   const n = new Notification({ title: (title ?? `${label} 답변 완료`).slice(0, 120), body: '눌러서 바로 보기', icon: iconPath, silent: true })
   keep(n)
-  n.on('click', () => onClick())
+  n.on('click', () => {
+    lastHandled = { at: Date.now(), type: 'click' }
+    logActivation('instance type=click result=done-toast')
+    onClick()
+  })
   n.show()
 }
 
 export function closeAllToasts(): void {
-  for (const n of live) n.close()
+  pending.clear()
+  for (const n of new Set([...live, ...approvals.values()])) n.close()
   live.clear()
   approvals.clear()
 }

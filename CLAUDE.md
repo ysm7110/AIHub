@@ -58,6 +58,10 @@
   방(Claude Code·Codex·AI 회의)만 보내고 웹사이트 탭 완료는 제외).
   확인됨: 빌드·설치 파일 생성, 개발 모드 배지·확인·pull(임시 clone), ntfy 실제 전송(같은 본문).
   미검증(사용자 확인 필요): 설치된 앱에서 업데이트 끝까지(dist·설치 파일 실행·종료), 설정 화면의 휴대폰 알림 묶음, 자리 비움 판정·하루 상한.
+- 2026-11-14 수리(개발 모드에서 확인됨: 화면에 뜬 알림의 "허용" → 승인 처리, 로그 instance handled. 설치된 앱·알림 센터 경로는 미검증): 알림 승인 버튼. 개발 모드 AppUserModelId 를 com.personal.aihub.dev(.프로필)로 분리,
+  AUMID 별 고정 Toast Activator CLSID(src/main/index.ts), Notification.handleActivation 중앙 수신(notify.ts).
+  요청 id 를 못 찾은 버튼은 추측으로 승인하지 않고 앱의 승인 카드로 이동. 진단 로그: %APPDATA%\ai-hub\notify-activation.log.
+  휴대폰 알림: 사용자 휴대폰 도착 확인됨(2026-11-14, 실제 작업 알림 1건 전송 기록도 있음), 구독용 QR(ntfy://, 안드로이드용) 추가.
 - 영역 간 연결: main 은 src/main/events.ts(hubEvents), 렌더러는 src/renderer/layout/appBus.ts,
   앱 위에 그리는 패널은 src/renderer/layout/overlay.ts 의 useOverlay(true) 필수.
 

@@ -1,5 +1,5 @@
 # AI Hub - Windows x64 installer (NSIS, per-user, unsigned). Run: npm.cmd run dist   (quick test: npm.cmd run dist:dir)
-appId: com.personal.aihub          # must equal app.setAppUserModelId() in src/main/index.ts (toast buttons need it)
+appId: com.personal.aihub          # installed app: must equal AUMID in src/main/index.ts (dev mode uses com.personal.aihub.dev)
 productName: AI Hub
 copyright: Personal use
 artifactName: AI-Hub-Setup-${version}.${ext}

@@ -1,6 +1,7 @@
 // [activity] Settings > 알림·소리: mini window, toasts, taskbar, sounds (built-in or my own file).
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Play, RefreshCw, Send, ShieldAlert, TriangleAlert } from 'lucide-react'
+import { Copy, Eye, EyeOff, Play, QrCode, RefreshCw, Send, ShieldAlert, TriangleAlert } from 'lucide-react'
+import qrcode from 'qrcode-generator'
 import type { AlertsPatch, AlertsSettings, BuiltinSound, SoundEvent } from '../../shared/ipc'
 
 const BUILTIN_LABEL: Record<BuiltinSound, string> = {
@@ -130,6 +131,34 @@ export function AlertsSection(): React.JSX.Element {
   )
 }
 
+/** ntfy app deep link (docs: ntfy://<server>/<topic> subscribes; https only here, so no ?secure=false). */
+function ntfyLink(server: string, topic: string): string | null {
+  try {
+    const u = new URL(server)
+    if (u.protocol !== 'https:' || !topic) return null
+    return u.pathname.replace(/\/+$/, '') === '' ? `ntfy://${u.host}/${topic}` : `${u.origin}${u.pathname.replace(/\/+$/, '')}/${topic}`
+  } catch {
+    return null
+  }
+}
+
+/** Drawn locally as SVG: the topic never leaves this window. */
+function QrSvg({ text }: { text: string }): React.JSX.Element {
+  const q = qrcode(0, 'M')
+  q.addData(text)
+  q.make()
+  const n = q.getModuleCount()
+  const m = 3
+  let d = ''
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x + m} ${y + m}h1v1h-1z`
+  return (
+    <svg viewBox={`0 0 ${n + m * 2} ${n + m * 2}`} width={200} height={200} role="img" aria-label="ntfy 구독 QR 코드" shapeRendering="crispEdges">
+      <rect width="100%" height="100%" fill="#fff" />
+      <path d={d} fill="#000" />
+    </svg>
+  )
+}
+
 function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsPatch) => Promise<void>; setA: (v: AlertsSettings) => void }): React.JSX.Element {
   const ph = a.phone
   const [server, setServer] = useState(ph.server)
@@ -137,10 +166,13 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
   const [res, setRes] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [showQr, setShowQr] = useState(false)
   const serverOk = /^https:\/\/[^\s/]+/i.test(server.trim())
   const shortTopic = topic.length > 0 && topic.length < 16
 
   useEffect(() => setTopic(ph.topic), [ph.topic])
+  useEffect(() => setShowQr(false), [ph.topic, ph.server])
+  const link = ntfyLink(ph.server, ph.topic)
 
   const check = (key: 'enabled' | 'onDone' | 'onApproval' | 'onError' | 'includeRoomName' | 'onlyWhenAway', label: string, hint?: string) => (
     <div className="cx-row">
@@ -222,6 +254,21 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
         )}
       </div>
       <p className="cx-hint">이 이름을 아는 사람은 누구나 알림을 볼 수 있어요. 남에게 알려 주지 마세요.</p>
+      <div className="cx-row">
+        <span className="grow">휴대폰 카메라로 구독하기 (이름을 손으로 치지 않아도 돼요)</span>
+        <button className="cx-btn cx-small" disabled={!link} onClick={() => setShowQr((v) => !v)}>
+          {showQr ? <EyeOff size={14} strokeWidth={1.75} aria-hidden /> : <QrCode size={14} strokeWidth={1.75} aria-hidden />} {showQr ? 'QR 숨기기' : 'QR 보기'}
+        </button>
+      </div>
+      {showQr && link && (
+        <div style={{ margin: '4px 0 8px' }}>
+          <QrSvg text={link} />
+          <p className="cx-hint">
+            <Eye size={14} strokeWidth={1.75} aria-hidden /> 휴대폰에 ntfy 앱을 먼저 설치하고, 카메라로 이 QR 을 찍어 "ntfy 로 열기"를 눌러 주세요. QR 에는 주제 이름이 들어 있으니 남에게 보여 주지 마세요.
+            이 QR 은 이 창 안에서만 만들어지고 어디로도 전송되지 않아요. 이 QR 은 안드로이드용이에요. 아이폰에서 안 열리면 "복사"한 이름을 메신저로 휴대폰에 보내서 붙여 넣어 주세요.
+          </p>
+        </div>
+      )}
 
       {check('onDone', '작업이 끝났을 때')}
       {check('onApproval', '승인을 기다리며 멈췄을 때')}
@@ -238,6 +285,13 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
         </button>
         {res && <span className={res.ok ? 'cx-ok' : 'cx-warn'} role="status">{res.text}</span>}
       </div>
+      {res?.ok && (
+        <div className="cx-hint">
+          <p>안 오면 확인할 것</p>
+          <p>1. 휴대폰 ntfy 앱에서 이 주제를 열어 보세요. "시험 알림"이 목록에 있으면 구독은 맞아요. 그럼 휴대폰의 알림 권한이나 절전(배터리 최적화) 설정을 확인하세요.</p>
+          <p>2. 목록에 없으면 휴대폰에 입력한 주제 이름이 달라요. 위의 QR 로 다시 구독해 보세요.</p>
+        </div>
+      )}
     </>
   )
 }
