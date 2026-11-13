@@ -42,6 +42,8 @@ export interface AppSettings {
   quickAsk: { defaultCwd: string; openAfterSend: boolean; lastRoomId: string }
   /** [cc] richHint: tell the model that the chat draws mermaid / tables / math (claudeCode/richHint.ts). absent = true */
   chat?: { richHint?: boolean }
+  /** [update] sourceDir: git folder the in-app updater uses. '' = the folder baked in at build time (src/main/update) */
+  update: { sourceDir: string }
 }
 
 export const DEFAULT_JUMP_SHORTCUT = 'Control+Shift+J'
@@ -50,6 +52,20 @@ export const DEFAULT_QUICK_SHORTCUT = 'Control+Alt+Q' // not Ctrl+Alt+Space: the
 export const DEFAULT_CAPTURE_SHORTCUT = 'Control+Alt+S'
 
 export const DEFAULT_ALERTS: AlertsSettings = {
+  phone: {
+    enabled: false,
+    server: 'https://ntfy.sh',
+    topic: '',
+    onDone: true,
+    onApproval: true,
+    onError: true,
+    includeRoomName: true,
+    onlyWhenAway: true,
+    idleSeconds: 180,
+    dedupeSeconds: 60,
+    dailyLimit: 50,
+    sentToday: { date: '', count: 0 }
+  },
   miniWindow: true,
   notifyDone: true,
   notifyApproval: true,
@@ -88,7 +104,8 @@ const defaults: AppSettings = {
   antigravity: { exePath: '', enabled: false },
   alerts: DEFAULT_ALERTS,
   quickAsk: { defaultCwd: '', openAfterSend: false, lastRoomId: '' },
-  chat: { richHint: true }
+  chat: { richHint: true },
+  update: { sourceDir: '' }
 }
 
 let store: Store<AppSettings> | null = null

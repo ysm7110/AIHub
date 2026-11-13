@@ -20,6 +20,7 @@ import { setTrayTooltip } from '../windows/tray'
 import { patchAlerts, readAlerts } from './alerts'
 import { destroyMini, resizeMini, sendToMini, setMiniVisible } from './miniWindow'
 import { closeAllToasts, closeApproval, notifyApproval, notifyDone } from './notify'
+import { newTopic, phoneNotify, sendTest } from './phone'
 import { pickSound, resetSound, soundDataUrl } from './sounds'
 import * as st from './state'
 import { flash, resetTaskbar, updateTaskbar } from './taskbar'
@@ -126,7 +127,7 @@ function flush(): void {
 
 // ---------- state transitions ----------
 
-function markDone(base: ActivityTarget, toastTitle?: string): void {
+function markDone(base: ActivityTarget, toastTitle?: string, failed = false): void {
   const t: ActivityTarget = { ...base, state: 'done', since: Date.now(), approval: undefined }
   if (isViewed(t)) {
     st.removeTarget(t.key)
@@ -135,6 +136,8 @@ function markDone(base: ActivityTarget, toastTitle?: string): void {
   st.putTarget(t)
   changed()
   playSound('done')
+  // Phone push only for rooms (Claude Code / Codex / AI 회의). Website tabs have no roomId: their answer detection is unverified.
+  if (t.roomId) phoneNotify(failed ? 'error' : 'done', t.key, t.label, mainFocused())
   if (!mainFocused()) {
     const a = readAlerts()
     if (a.notifyDone) notifyDone(t.key, t.label, () => focusTarget(t.key), toastTitle)
@@ -189,7 +192,10 @@ function wireSources(): void {
       setRoomApproval(roomId, label)
       changed()
       const t = st.getTarget(st.ccKey(roomId))
-      if (t && !isViewed(t)) playSound('approval')
+      if (t && !isViewed(t)) {
+        playSound('approval')
+        phoneNotify('approval', st.ccKey(roomId), label, mainFocused())
+      }
       if (!mainFocused()) {
         const a = readAlerts()
         if (a.notifyApproval) {
@@ -214,7 +220,7 @@ function wireSources(): void {
       if (cur) setRoomApproval(roomId, cur.label)
       changed()
     }),
-    hubEvents.on('cc:run-end', ({ roomId, engine, stopped }) => {
+    hubEvents.on('cc:run-end', ({ roomId, engine, stopped, ok }) => {
       for (const q of approvalQueue.get(roomId) ?? []) closeApproval(q.requestId)
       approvalQueue.delete(roomId)
       const key = st.ccKey(roomId, engine)
@@ -225,7 +231,7 @@ function wireSources(): void {
         return changed()
       }
       // success and error both mean "come and look"
-      markDone({ ...cur, label: room.name })
+      markDone({ ...cur, label: room.name }, undefined, !ok)
     }),
     hubEvents.on('cc:team-start', ({ teamId, name }) => {
       st.putTarget({ key: teamKey(teamId), serviceId: teamServiceId(), roomId: teamId, label: name, state: 'working', since: Date.now() })
@@ -312,6 +318,8 @@ export function registerActivityIpc(): void {
     changed()
     return a
   })
+  handle('activity:phoneNewTopic', () => newTopic())
+  handle('activity:phoneTest', () => sendTest())
   handle('activity:testSound', (req) => sendMain('activity:sound', { event: checkEvent(req?.event), test: true }))
   handle('activity:pickSound', (req) => pickSound(checkEvent(req?.event)))
   handle('activity:resetSound', (req) => resetSound(checkEvent(req?.event)))

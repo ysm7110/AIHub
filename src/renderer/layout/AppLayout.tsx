@@ -6,6 +6,7 @@ import { UsagePanelHost } from '../StatusBar'
 import { CustomRoot, CustomToolbar } from '../Settings'
 import { SplitView } from '../SplitView/SplitView'
 import { TabBar } from '../TabBar/TabBar'
+import { UpdateBadge } from '../Update/UpdateBadge'
 import { useAnyOverlayOpen } from './overlay'
 import { useShellState } from './useShellState'
 
@@ -18,7 +19,12 @@ export function AppLayout(): React.JSX.Element {
 
   return (
     <div className="app">
-      <TabBar shell={shell} toolbar={<CustomToolbar />} />
+      <TabBar shell={shell} toolbar={
+          <>
+            <UpdateBadge />
+            <CustomToolbar />
+          </>
+        } />
       {shell.ready && <SplitView shell={shell} overlayOpen={overlayOpen} />}
       <BroadcastBar />
       <UsagePanelHost />

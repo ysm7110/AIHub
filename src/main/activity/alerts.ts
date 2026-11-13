@@ -3,6 +3,7 @@ import {
   BUILTIN_SOUNDS,
   type AlertsPatch,
   type AlertsSettings,
+  type PhoneAlertsSettings,
   type BuiltinSound,
   type SoundChoice,
   type SoundEvent
@@ -24,6 +25,42 @@ function choice(v: unknown, d: SoundChoice): SoundChoice {
   }
 }
 
+export const TOPIC_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+/** https only, no credentials; returns origin+path without trailing slash, or null */
+export function cleanServer(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  try {
+    const u = new URL(v.trim())
+    if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null
+    return (u.origin + u.pathname).replace(/\/+$/, '')
+  } catch {
+    return null
+  }
+}
+const num = (v: unknown, d: number, lo: number, hi: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : d
+
+function readPhone(raw: unknown): PhoneAlertsSettings {
+  const o = isObj(raw) ? raw : {}
+  const d = DEFAULT_ALERTS.phone
+  const st = isObj(o.sentToday) ? o.sentToday : {}
+  return {
+    enabled: bool(o.enabled, d.enabled),
+    server: cleanServer(o.server) ?? d.server,
+    topic: typeof o.topic === 'string' && TOPIC_RE.test(o.topic) ? o.topic : '',
+    onDone: bool(o.onDone, d.onDone),
+    onApproval: bool(o.onApproval, d.onApproval),
+    onError: bool(o.onError, d.onError),
+    includeRoomName: bool(o.includeRoomName, d.includeRoomName),
+    onlyWhenAway: bool(o.onlyWhenAway, d.onlyWhenAway),
+    idleSeconds: num(o.idleSeconds, d.idleSeconds, 10, 3600),
+    dedupeSeconds: num(o.dedupeSeconds, d.dedupeSeconds, 5, 3600),
+    dailyLimit: num(o.dailyLimit, d.dailyLimit, 1, 1000),
+    sentToday: { date: typeof st.date === 'string' ? st.date : '', count: num(st.count, 0, 0, 100000) }
+  }
+}
+
 /** Current alerts with every missing / invalid key replaced by its default. */
 export function readAlerts(): AlertsSettings {
   const raw = settings().get('alerts') as unknown
@@ -35,6 +72,7 @@ export function readAlerts(): AlertsSettings {
     ? { x: Math.round(o.miniPos.x as number), y: Math.round(o.miniPos.y as number) }
     : null
   return {
+    phone: readPhone(o.phone),
     miniWindow: bool(o.miniWindow, d.miniWindow),
     notifyDone: bool(o.notifyDone, d.notifyDone),
     notifyApproval: bool(o.notifyApproval, d.notifyApproval),
@@ -49,7 +87,7 @@ export function readAlerts(): AlertsSettings {
   }
 }
 
-function write(a: AlertsSettings): AlertsSettings {
+export function write(a: AlertsSettings): AlertsSettings {
   settings().set('alerts', a)
   return a
 }
@@ -60,6 +98,21 @@ export function patchAlerts(p: AlertsPatch): AlertsSettings {
   if (!isObj(p)) return a
   for (const k of ['miniWindow', 'notifyDone', 'notifyApproval', 'taskbar'] as const) {
     if (typeof p[k] === 'boolean') a[k] = p[k]
+  }
+  if (isObj(p.phone)) {
+    const q = p.phone
+    const ph = a.phone
+    for (const k of ['enabled', 'onDone', 'onApproval', 'onError', 'includeRoomName', 'onlyWhenAway'] as const) {
+      if (typeof q[k] === 'boolean') ph[k] = q[k]
+    }
+    if (q.server !== undefined) {
+      const sv = cleanServer(q.server)
+      if (sv) ph.server = sv
+    }
+    if (typeof q.topic === 'string' && (q.topic === '' || TOPIC_RE.test(q.topic))) ph.topic = q.topic
+    if (q.idleSeconds !== undefined) ph.idleSeconds = num(q.idleSeconds, ph.idleSeconds, 10, 3600)
+    if (q.dedupeSeconds !== undefined) ph.dedupeSeconds = num(q.dedupeSeconds, ph.dedupeSeconds, 5, 3600)
+    if (q.dailyLimit !== undefined) ph.dailyLimit = num(q.dailyLimit, ph.dailyLimit, 1, 1000)
   }
   if (isObj(p.sound)) {
     const s = p.sound

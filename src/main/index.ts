@@ -1,6 +1,6 @@
 // [shell] Main process entry.
 import { join } from 'node:path'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { disposeActivity, initActivity } from './activity'
 import { disposeClaudeCode, initClaudeCode } from './claudeCode'
 import { disposeCustom, initCustom } from './custom'
@@ -10,6 +10,7 @@ import { disposeQuickAsk } from './quickAsk'
 import { closeDb, openDb } from './storage/db'
 import { settings } from './storage/settings'
 import { disposeTerminal, initTerminal } from './terminal'
+import { disposeUpdate, initUpdate } from './update'
 import { disposeUsage, initUsage } from './usage'
 import { initViews, destroyAllViews } from './views'
 import { closesToTray, createMainWindow, markQuitting, showMainWindow } from './windows/mainWindow'
@@ -23,6 +24,13 @@ app.setPath('userData', join(app.getPath('appData'), profile ? `ai-hub-${profile
 app.setAppUserModelId('com.personal.aihub')
 
 if (!app.requestSingleInstanceLock()) {
+  // Dev mode started while another AI Hub (usually the installed one) uses the same data folder: say so instead of closing silently.
+  if (!app.isPackaged) {
+    dialog.showErrorBox(
+      'AI Hub 개발 모드',
+      '같은 데이터 폴더를 쓰는 AI Hub 가 이미 켜져 있어서 개발 창을 열 수 없어요.\n설치된 AI Hub 를 먼저 종료하거나, 개발용으로 따로 쓰려면 AIHUB_PROFILE=dev 를 지정해서 실행하세요.'
+    )
+  }
   app.quit()
 } else {
   app.on('second-instance', () => showMainWindow())
@@ -48,6 +56,7 @@ if (!app.requestSingleInstanceLock()) {
     initClaudeCode()
     initActivity(win)
     initTerminal(win)
+    initUpdate()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) showMainWindow()
@@ -57,6 +66,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => markQuitting())
 
   app.on('will-quit', () => {
+    disposeUpdate()
     disposeTerminal()
     disposeActivity()
     disposeClaudeCode()

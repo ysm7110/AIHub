@@ -52,6 +52,12 @@
   단축키 등록·모델 목록·한도 확인됨. 설치 프로그램 실행 자체와 알림 버튼은 사용자 확인 필요. 점검표: docs/TEST_CHECKLIST.md
 - 2026-11-13 추가(2): 답변 빠른 버튼(config/quick-actions.default.json) · 대화 용량 표시와 정리(cc_rooms.context, /compact) ·
   오늘 한 일 요약(cc:dailySummary) · 채팅 표시 Streamdown · 링크 클릭(views:openLink) · MCP 연결 관리(claude mcp / codex mcp 래핑).
+- 2026-11-14 추가: 앱 안 업데이트(electron-shell-dev, src/main/update, src/renderer/Update, 탭바 배지 "개발 모드 · 해시" / "v버전 · 해시",
+  git fetch 비교 → git pull --ff-only → 필요 시 npm install → npm run dist → 설치 파일 실행, settings.update.sourceDir, 토큰 저장 없음) ·
+  휴대폰 알림(usage-tracker-dev, src/main/activity/phone.ts, ntfy, settings.alerts.phone, 상태 문구+방 이름만 전송,
+  방(Claude Code·Codex·AI 회의)만 보내고 웹사이트 탭 완료는 제외).
+  확인됨: 빌드·설치 파일 생성, 개발 모드 배지·확인·pull(임시 clone), ntfy 실제 전송(같은 본문).
+  미검증(사용자 확인 필요): 설치된 앱에서 업데이트 끝까지(dist·설치 파일 실행·종료), 설정 화면의 휴대폰 알림 묶음, 자리 비움 판정·하루 상한.
 - 영역 간 연결: main 은 src/main/events.ts(hubEvents), 렌더러는 src/renderer/layout/appBus.ts,
   앱 위에 그리는 패널은 src/renderer/layout/overlay.ts 의 useOverlay(true) 필수.
 

@@ -1,0 +1,171 @@
+/* [update] version badge (tab bar) + update panel. Uses the shared design tokens in styles.css. */
+.up-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  height: var(--btn-h-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--font-xs);
+  font-family: var(--font-mono);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--ease), color var(--ease), border-color var(--ease);
+}
+.up-badge:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+/* 개발 모드는 눈에 띄게: 설치된 앱과 헷갈리지 않도록 */
+.up-badge.dev {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.up-badge.has-new {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.up-new {
+  font-family: var(--font);
+  color: var(--accent);
+}
+.up-badge.dev .up-new {
+  color: var(--text);
+}
+@media (max-width: 1100px) {
+  .up-badge-text {
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.up-body {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: var(--font-md);
+}
+.up-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+}
+.up-confirm {
+  border-color: var(--accent);
+}
+.up-confirm.danger {
+  border-color: var(--danger);
+}
+.up-confirm p {
+  margin: 0;
+}
+.up-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 600;
+}
+.up-kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+}
+.up-kv > span {
+  color: var(--text-dim);
+}
+.up-kv em {
+  font-style: normal;
+  color: var(--text-dim);
+  font-weight: 400;
+}
+.up-mono {
+  font-family: var(--font-mono);
+  font-size: var(--font-sm);
+  font-weight: 400;
+}
+.up-path {
+  word-break: break-all;
+}
+.up-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.up-commits {
+  margin: 0;
+  padding-left: var(--space-4);
+  max-height: 180px;
+  overflow-y: auto;
+}
+.up-commits code {
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+}
+.up-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.up-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-dim);
+}
+.up-step em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: var(--font-xs);
+}
+.up-step.running {
+  color: var(--text);
+}
+.up-step.done {
+  color: var(--ok);
+}
+.up-step.failed {
+  color: var(--danger);
+}
+.up-log {
+  margin: 0;
+  height: 200px;
+  overflow: auto;
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.up-spin {
+  animation: up-spin 1s linear infinite;
+}
+@keyframes up-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

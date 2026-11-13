@@ -42,8 +42,38 @@ export interface SoundChoice {
   file: string
 }
 
+/** settings.json alerts.phone: push to a phone through ntfy (only status words + optional room name leave the PC) */
+export interface PhoneAlertsSettings {
+  enabled: boolean
+  /** https only */
+  server: string
+  /** acts as the password: long random name */
+  topic: string
+  onDone: boolean
+  onApproval: boolean
+  onError: boolean
+  includeRoomName: boolean
+  onlyWhenAway: boolean
+  /** "away" = no keyboard/mouse input for this many seconds (or app window not focused) */
+  idleSeconds: number
+  /** same room + same event within this many seconds is sent once */
+  dedupeSeconds: number
+  dailyLimit: number
+  /** internal counter (not editable through the settings screen) */
+  sentToday: { date: string; count: number }
+}
+
+export type PhoneAlertsPatch = Partial<Omit<PhoneAlertsSettings, 'sentToday'>>
+export type PhoneEvent = 'done' | 'approval' | 'error'
+export interface PhoneTestResult {
+  ok: boolean
+  /** easy Korean reason when !ok */
+  error?: string
+}
+
 /** settings.json "alerts" */
 export interface AlertsSettings {
+  phone: PhoneAlertsSettings
   miniWindow: boolean
   notifyDone: boolean
   notifyApproval: boolean
@@ -61,7 +91,8 @@ export interface ActivitySeen {
   ccRooms: string[]
 }
 
-export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos'>> & {
+export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos' | 'phone'>> & {
+  phone?: PhoneAlertsPatch
   sound?: Partial<Pick<AlertsSettings['sound'], 'enabled' | 'volume'>> & {
     done?: { builtin?: BuiltinSound }
     approval?: { builtin?: BuiltinSound }
@@ -86,6 +117,10 @@ export interface ActivityInvoke {
   'activity:resetSound': { req: { event: SoundEvent }; res: AlertsSettings }
   /** data: URL of the custom sound file for that event (null = none / unreadable) */
   'activity:soundData': { req: { event: SoundEvent }; res: string | null }
+  /** Replace the topic with a new random one (saved in settings) */
+  'activity:phoneNewTopic': { req: void; res: AlertsSettings }
+  /** Send a test push using the SAVED settings only (no address is taken from the renderer) */
+  'activity:phoneTest': { req: void; res: PhoneTestResult }
   /** Mini window reports its content height (px) */
   'activity:miniResize': { req: { height: number }; res: void }
   /** Mini window × : hide until something new happens */

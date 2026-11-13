@@ -1,6 +1,6 @@
 // [activity] Settings > 알림·소리: mini window, toasts, taskbar, sounds (built-in or my own file).
 import { useEffect, useRef, useState } from 'react'
-import { Play } from 'lucide-react'
+import { Copy, Play, RefreshCw, Send, ShieldAlert, TriangleAlert } from 'lucide-react'
 import type { AlertsPatch, AlertsSettings, BuiltinSound, SoundEvent } from '../../shared/ipc'
 
 const BUILTIN_LABEL: Record<BuiltinSound, string> = {
@@ -60,6 +60,8 @@ export function AlertsSection(): React.JSX.Element {
       {toggle('notifyDone', '답변이 끝나면 윈도우 알림 받기')}
       {toggle('notifyApproval', 'Claude Code 가 승인을 기다리면 알림 받기', '알림의 [허용]/[거절] 버튼으로 바로 답할 수 있어요. (개발 실행 중에는 버튼이 안 보일 수 있어요)')}
       {toggle('taskbar', '작업 표시줄에 표시 (진행 막대, 배지, 깜빡임)')}
+
+      <PhoneAlerts a={a} patch={patch} setA={setA} />
 
       <h3 style={{ marginTop: 18 }}>소리</h3>
       <div className="cx-row">
@@ -124,6 +126,118 @@ export function AlertsSection(): React.JSX.Element {
         내 소리 파일은 wav·mp3·ogg (5MB 이하)를 쓸 수 있어요. 고른 파일은 %APPDATA%\ai-hub\sounds 폴더에 복사돼요.
         settings.json 의 "alerts" 항목에서 직접 고칠 수도 있어요.
       </p>
+    </>
+  )
+}
+
+function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsPatch) => Promise<void>; setA: (v: AlertsSettings) => void }): React.JSX.Element {
+  const ph = a.phone
+  const [server, setServer] = useState(ph.server)
+  const [topic, setTopic] = useState(ph.topic)
+  const [res, setRes] = useState<{ ok: boolean; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const serverOk = /^https:\/\/[^\s/]+/i.test(server.trim())
+  const shortTopic = topic.length > 0 && topic.length < 16
+
+  useEffect(() => setTopic(ph.topic), [ph.topic])
+
+  const check = (key: 'enabled' | 'onDone' | 'onApproval' | 'onError' | 'includeRoomName' | 'onlyWhenAway', label: string, hint?: string) => (
+    <div className="cx-row">
+      <label className="cx-check grow">
+        <input type="checkbox" checked={ph[key]} onChange={(e) => void patch({ phone: { [key]: e.target.checked } })} />
+        {label}
+        {hint && <p className="cx-hint">{hint}</p>}
+      </label>
+    </div>
+  )
+
+  const test = async (): Promise<void> => {
+    setBusy(true)
+    setRes(null)
+    try {
+      const r = await window.hub.invoke('activity:phoneTest')
+      setRes(r.ok ? { ok: true, text: '보냈어요. 휴대폰에 "AI Hub · 시험 알림"이 떴는지 확인해 보세요.' } : { ok: false, text: r.error ?? '보내지 못했어요.' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <h3 style={{ marginTop: 18 }}>휴대폰 알림 (ntfy)</h3>
+      <p className="cx-hint">자리를 비웠을 때 작업이 끝나거나 멈추면 휴대폰으로 알려 줘요. 무료이고 가입이 필요 없어요.</p>
+      <ol className="cx-hint" style={{ paddingLeft: 18 }}>
+        <li>휴대폰에 "ntfy" 앱을 설치해요 (안드로이드 Play 스토어, 아이폰 App Store).</li>
+        <li>아래 "주제 이름"을 복사해서 앱의 [+] 버튼으로 구독해요. (서버는 기본값 그대로)</li>
+        <li>아래 "시험 알림 보내기"를 눌러 휴대폰에 알림이 오는지 확인해요.</li>
+      </ol>
+      <p className="cx-hint">
+        <ShieldAlert size={14} strokeWidth={1.75} aria-hidden /> 서버로 전송되는 것: "작업 끝남 / 승인 대기 중 / 오류로 멈춤" 문구와 (켠 경우) 방 이름뿐이에요. 대화·답변·코드·명령·파일 경로는 보내지 않아요.
+      </p>
+
+      {check('enabled', '휴대폰으로 알림 보내기')}
+      <div className="cx-row">
+        <span className="grow">서버 주소 (https만 가능)</span>
+        <input
+          className="cx-input"
+          style={{ width: 240 }}
+          value={server}
+          aria-label="서버 주소"
+          onChange={(e) => setServer(e.target.value)}
+          onBlur={() => (serverOk ? void patch({ phone: { server: server.trim() } }) : setServer(ph.server))}
+        />
+      </div>
+      <div className="cx-row has-warn">
+        <span className="grow">주제 이름 (비밀번호 역할)</span>
+        <input
+          className="cx-input"
+          style={{ width: 300 }}
+          value={topic}
+          aria-label="주제 이름"
+          placeholder="새로 만들기를 눌러 주세요"
+          onChange={(e) => setTopic(e.target.value.replace(/[^A-Za-z0-9_-]/g, ''))}
+          onBlur={() => void patch({ phone: { topic } })}
+        />
+        <button className="cx-btn cx-small" onClick={async () => setA(await window.hub.invoke('activity:phoneNewTopic'))}>
+          <RefreshCw size={14} strokeWidth={1.75} aria-hidden /> 새로 만들기
+        </button>
+        <button
+          className="cx-btn cx-small"
+          disabled={!ph.topic}
+          onClick={() => {
+            void navigator.clipboard.writeText(ph.topic).then(() => {
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 1500)
+            })
+          }}
+        >
+          <Copy size={14} strokeWidth={1.75} aria-hidden /> {copied ? '복사됨' : '복사'}
+        </button>
+        {shortTopic && (
+          <p className="cx-row-warn">
+            <TriangleAlert size={14} strokeWidth={1.75} aria-hidden />
+            짧은 이름은 남이 맞힐 수 있어요. 맞히면 알림 내용(방 이름)을 볼 수 있으니 "새로 만들기"를 권해요.
+          </p>
+        )}
+      </div>
+      <p className="cx-hint">이 이름을 아는 사람은 누구나 알림을 볼 수 있어요. 남에게 알려 주지 마세요.</p>
+
+      {check('onDone', '작업이 끝났을 때')}
+      {check('onApproval', '승인을 기다리며 멈췄을 때')}
+      {check('onError', '오류로 멈췄을 때')}
+      {check('includeRoomName', '방 이름 함께 보내기', '끄면 방 이름 없이 상태 문구만 가요.')}
+      {check('onlyWhenAway', '자리에 없을 때만 보내기', `앱 창이 뒤에 있거나, 키보드·마우스를 ${ph.idleSeconds}초 이상 안 썼을 때만 보내요.`)}
+      <p className="cx-hint">
+        같은 방의 같은 알림은 {ph.dedupeSeconds}초 안에 한 번만, 하루 최대 {ph.dailyLimit}번까지 보내요. 값은 settings.json 의 alerts.phone 에서 바꿀 수 있어요.
+      </p>
+
+      <div className="cx-row">
+        <button className="cx-btn primary" disabled={busy || !ph.topic} onClick={() => void test()}>
+          <Send size={14} strokeWidth={1.75} aria-hidden /> {busy ? '보내는 중…' : '시험 알림 보내기'}
+        </button>
+        {res && <span className={res.ok ? 'cx-ok' : 'cx-warn'} role="status">{res.text}</span>}
+      </div>
     </>
   )
 }
