@@ -1,13 +1,13 @@
 /* [webview] Broadcast bar styles (uses theme vars from styles.css) */
 .bc-bar {
   flex: none;
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
   background: var(--bg-elev);
   border-top: 1px solid var(--border);
 }
 .bc-row {
   display: flex;
-  gap: 10px;
+  gap: var(--space-3);
   align-items: stretch;
 }
 .bc-input {
@@ -15,15 +15,20 @@
   min-width: 0;
   resize: none;
   padding: 6px 8px;
+  line-height: 1.4;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font: inherit;
 }
-.bc-input:focus {
+.bc-input:focus-visible {
   outline: none;
   border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+.bc-input::placeholder {
+  color: var(--text-dim);
 }
 .bc-side {
   display: flex;
@@ -34,8 +39,9 @@
 .bc-targets {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
   max-width: 280px;
+  font-size: var(--font-sm);
 }
 .bc-target {
   display: flex;
@@ -51,12 +57,21 @@
 }
 .bc-send,
 .bc-close {
-  padding: 4px 12px;
+  height: var(--btn-h);
+  padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
   color: var(--text);
   cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--ease);
+}
+.bc-send:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.bc-send:active:not(:disabled) {
+  filter: brightness(0.95);
 }
 .bc-send {
   background: var(--accent);
@@ -64,8 +79,13 @@
   color: #fff;
 }
 .bc-send:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: default;
+}
+.bc-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .bc-close:hover {
   background: var(--bg-hover);
@@ -77,8 +97,12 @@
   margin-top: 6px;
 }
 .bc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   padding: 2px 8px;
-  border-radius: 10px;
+  font-size: var(--font-sm);
+  border-radius: var(--radius-lg);
   background: var(--bg);
   border: 1px solid var(--border);
 }

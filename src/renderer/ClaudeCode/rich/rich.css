@@ -33,9 +33,7 @@
   --color-ring: var(--accent);
   --color-primary: var(--accent);
   --color-primary-foreground: #ffffff;
-  --color-destructive: var(--danger);
-  --font-mono: Consolas, 'Cascadia Mono', 'D2Coding', 'Courier New', monospace;
-  --font-sans: var(--font);
+  --color-destructive: var(--danger);  --font-sans: var(--font);
 }
 
 /* ---------- the small part of a reset Streamdown relies on, only inside rich messages ---------- */
@@ -61,7 +59,7 @@
   display: block;
 }
 :where(.cc-rich, .cc-rich-portal) :where(code, kbd, samp, pre) {
-  font-family: Consolas, 'Cascadia Mono', 'D2Coding', 'Courier New', monospace;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
 }
 
 /* ---------- chat look ---------- */
@@ -75,8 +73,23 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.cc-rich a:hover {
+  filter: brightness(1.15);
+}
 .cc-rich hr {
   border-top-width: 1px;
+}
+/* 문단·목록 사이 간격. Streamdown 은 space-y 로 띄우는데, 위의 작은 reset(margin: 0)과 우선순위가 같아서
+   뒤에 오는 reset 이 이겨 문단이 붙어 보였어요. 여기서 채팅 간격(8px)으로 다시 정해 줘요. */
+.cc-rich :is(p, ul, ol, blockquote, hr):not(:last-child) {
+  margin-bottom: var(--space-2, 8px);
+}
+.cc-rich li > :is(p, ul, ol):not(:last-child) {
+  margin-bottom: var(--space-1, 4px);
+}
+/* 긴 경로·주소·띄어쓰기 없는 낱말도 칸 안에서 줄바꿈 (코드 블록과 표는 가로 스크롤) */
+.cc-rich :is(p, li, blockquote, h1, h2, h3, h4, h5, h6) {
+  overflow-wrap: anywhere;
 }
 /* headings in chat size (Streamdown's defaults are page-sized) */
 .cc-rich h1 {
@@ -91,7 +104,7 @@
 }
 .cc-rich h5,
 .cc-rich h6 {
-  font-size: 13px;
+  font-size: var(--font-md, 13px);
 }
 .cc-rich :is(h1, h2, h3, h4, h5, h6) {
   line-height: 1.3;
@@ -109,22 +122,25 @@
 /* zoom buttons sit on top of the drawing: show them only while the pointer is over the diagram */
 .cc-rich [data-streamdown='mermaid-block'] [class~='smd:absolute'][class~='smd:flex-col'] {
   opacity: 0;
-  transition: opacity 0.15s;
+  transition: opacity var(--ease, 120ms ease);
 }
 .cc-rich [data-streamdown='mermaid-block']:hover [class~='smd:absolute'][class~='smd:flex-col'],
 .cc-rich [data-streamdown='mermaid-block']:focus-within [class~='smd:absolute'][class~='smd:flex-col'] {
   opacity: 1;
 }
 .cc-rich table {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
-.cc-rich th,
-.cc-rich td {
+.cc-rich th {
   white-space: nowrap;
 }
+/* 칸 안의 글은 낱말 단위로만 줄바꿈 (경로가 중간에서 잘리지 않게). 넘치면 표가 가로로 스크롤돼요 */
 .cc-rich td {
   white-space: normal;
-  min-width: 60px;
+  min-width: 72px;
+  /* 한글도 낱말 중간("아|이콘")에서 끊기지 않게 */
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 .cc-rich .katex-display {
   overflow-x: auto;
@@ -138,7 +154,7 @@
   border-radius: var(--radius);
   background: var(--bg-elev);
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-rich-err-title {
   display: flex;
@@ -150,7 +166,7 @@
 }
 .cc-rich-err-title .cx-btn {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   padding: 2px 10px;
 }
 .cc-rich-err pre {

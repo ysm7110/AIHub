@@ -16,6 +16,8 @@ import {
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { ENGINE_SPEAKER } from './labels'
+import { ArrowDown, ArrowUp, X } from 'lucide-react'
+import { Ic } from './icons'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { ensureStatus, useCc } from './store'
 import '../Settings/settings.css'
@@ -161,7 +163,7 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
         <div className="cx-head">
           <h2>{team ? '회의방 설정' : '새 회의방 만들기'} · AI 회의</h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">
@@ -220,11 +222,11 @@ export function TeamDialog({ team, onClose, onSaved, onDeleted }: Props): React.
                     {ok === false && <small className="team-dim">설치되어 있지 않아요</small>}
                     {ok === null && <small className="team-dim">확인 중…</small>}
                     <span style={{ flex: 1 }} />
-                    <button className="cc-icon" title="앞으로" disabled={i === 0} onClick={() => shift(i, -1)}>
-                      ↑
+                    <button className="cc-icon" title="앞으로" aria-label="앞으로" disabled={i === 0} onClick={() => shift(i, -1)}>
+                      <Ic icon={ArrowUp} size="md" />
                     </button>
-                    <button className="cc-icon" title="뒤로" disabled={i === rows.length - 1} onClick={() => shift(i, 1)}>
-                      ↓
+                    <button className="cc-icon" title="뒤로" aria-label="뒤로" disabled={i === rows.length - 1} onClick={() => shift(i, 1)}>
+                      <Ic icon={ArrowDown} size="md" />
                     </button>
                   </div>
                   {r.on && ok !== false && !off && (

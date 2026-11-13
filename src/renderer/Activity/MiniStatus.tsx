@@ -1,12 +1,18 @@
 // [activity] Floating mini status window content (loaded with #mini). Lists AIs that are working,
 // finished, or waiting for approval. Row click = jump to it in the main window.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { CircleAlert, CircleCheck, LoaderCircle, X } from 'lucide-react'
 import type { ActivityTarget } from '../../shared/ipc'
 import { applyTheme } from '../Settings/theme'
 import { STATE_LABEL, useActivity } from './useActivity'
 import './mini.css'
 
-const ICON = { working: '⏳', done: '✅', approval: '🔴', idle: '' } as const
+const ICON = {
+  working: <LoaderCircle className="spin" size={16} strokeWidth={1.75} aria-hidden />,
+  done: <CircleCheck size={16} strokeWidth={1.75} aria-hidden />,
+  approval: <CircleAlert size={16} strokeWidth={1.75} aria-hidden />,
+  idle: null
+} as const
 
 function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -55,8 +61,8 @@ export function MiniStatus(): React.JSX.Element {
     <div className="mini" ref={ref}>
       <div className="mini-head">
         <span className="mini-title">AI Hub</span>
-        <button className="mini-x" title="숨기기 (새 소식이 오면 다시 나타나요)" onClick={() => void window.hub.invoke('activity:miniDismiss')}>
-          ✕
+        <button className="mini-x" title="숨기기 (새 소식이 오면 다시 나타나요)" aria-label="숨기기" onClick={() => void window.hub.invoke('activity:miniDismiss')}>
+          <X size={14} strokeWidth={1.75} aria-hidden />
         </button>
       </div>
       {targets.map((t) => (

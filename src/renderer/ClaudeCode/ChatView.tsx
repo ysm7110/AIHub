@@ -1,11 +1,20 @@
 // [cc] One room's chat: header, message list (auto-scroll), input (./Composer: attachments, / commands, send/stop).
 // Files dropped anywhere on the pane are attached.
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { CC_STEER_ENGINES, type CcDecision, type CcMessage, type CcRoom, type CcRule } from '../../shared/ipc'
+import {
+  CC_CONTEXT_DANGER_PCT,
+  CC_CONTEXT_WARN_PCT,
+  CC_STEER_ENGINES,
+  type CcDecision,
+  type CcMessage,
+  type CcRoom,
+  type CcRule
+} from '../../shared/ipc'
 import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, permHelp, permLabel } from './labels'
 import { modelTag, modelTip, useModelCatalogs } from './models'
 import { ModelChip } from './ModelChip'
 import { ContextMeter } from './ContextMeter'
+import { HeadTools } from './HeadTools'
 import { AnswerActions, useQuickActions } from './QuickActions'
 import { CompareSetup } from './Compare'
 import { HandoffBanner } from './Handoff'
@@ -16,6 +25,8 @@ import { addFiles } from './drafts'
 import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
+import { Folder, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
+import { Ic } from './icons'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
 
 interface Props {
@@ -146,6 +157,9 @@ export function ChatView({
   }, [chat.messages])
   const [rulesOpen, setRulesOpen] = useState(false)
   const claude = room.engine === 'claude'
+  // narrow pane: the header chips fold behind "⋯"; keep a 대화 용량 warning visible there as a dot
+  const ctxPct = room.context?.pct ?? null
+  const ctxLevel = ctxPct === null ? '' : ctxPct >= CC_CONTEXT_DANGER_PCT ? 'danger' : ctxPct >= CC_CONTEXT_WARN_PCT ? 'warn' : ''
   // 답변 아래 빠른 버튼: always under the newest answer, on hover under older ones
   const quick = useQuickActions(room.engine, room.id)
   const lastAnswerId = useMemo(() => {
@@ -202,45 +216,58 @@ export function ChatView({
       onDrop={onDrop}
     >
       <div className="cc-head">
-        <button className="cc-icon" title={listOpen ? '방 목록 접기' : '방 목록 펴기'} onClick={onToggleList}>
-          {listOpen ? '⟨' : '☰'}
+        <button
+          className="cc-icon"
+          title={listOpen ? '방 목록 접기' : '방 목록 펴기'}
+          aria-label={listOpen ? '방 목록 접기' : '방 목록 펴기'}
+          onClick={onToggleList}
+        >
+          <Ic icon={listOpen ? PanelLeftClose : PanelLeft} size="md" />
         </button>
         <div className="cc-head-main">
-          <div className="cc-head-name">{room.name}</div>
+          <div className="cc-head-name" title={room.name}>
+            {room.name}
+          </div>
           <div className="cc-head-sub" title={room.cwd}>
-            📁 {room.cwd}
+            <Ic icon={Folder} size="xs" className="lead" />
+            {room.cwd}
           </div>
         </div>
-        {hasCompare && (
-          <button className="cc-chip cc-chip-btn" title="마지막 비교 결과 다시 보기" onClick={() => setCompareOpen(true)}>
-            ⚖ 비교 결과
-          </button>
-        )}
-        <ContextMeter room={room} running={chat.running} />
-        <ModelChip room={room} />
-        {claude ? (
-          <button
-            className={`cc-chip cc-chip-btn perm-${room.permission}`}
-            title={`${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
-            onClick={() => setRulesOpen(true)}
-          >
-            {permLabel(room.engine, room.permission)}
-            {room.rules?.length ? ` · 규칙 ${room.rules.length}` : ''}
-          </button>
-        ) : (
-          <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
-            {permLabel(room.engine, room.permission)}
-          </span>
-        )}
+        <HeadTools level={ctxLevel} label="모델 · 권한 · 대화 용량">
+          {hasCompare && (
+            <button className="cc-chip cc-chip-btn" title="마지막 비교 결과 다시 보기" onClick={() => setCompareOpen(true)}>
+              <Ic icon={Scale} size="xs" />
+              비교 결과
+            </button>
+          )}
+          <ContextMeter room={room} running={chat.running} />
+          <ModelChip room={room} />
+          {claude ? (
+            <button
+              className={`cc-chip cc-chip-btn perm-${room.permission}`}
+              title={`${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
+              onClick={() => setRulesOpen(true)}
+            >
+              {permLabel(room.engine, room.permission)}
+              {room.rules?.length ? ` · 규칙 ${room.rules.length}` : ''}
+            </button>
+          ) : (
+            <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
+              {permLabel(room.engine, room.permission)}
+            </span>
+          )}
+        </HeadTools>
         <button
-          className={`cc-icon${wide ? ' on' : ''}`}
+          className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
           title={wide ? '좁게 보기' : '넓게 보기'}
+          aria-label={wide ? '좁게 보기' : '넓게 보기'}
+          aria-pressed={wide}
           onClick={onToggleWide}
         >
-          ⇔
+          <Ic icon={MoveHorizontal} size="md" />
         </button>
-        <button className="cc-icon" title="방 설정" onClick={onEdit}>
-          ⚙
+        <button className="cc-icon" title="방 설정" aria-label="방 설정" onClick={onEdit}>
+          <Ic icon={Settings} size="md" />
         </button>
       </div>
 
@@ -338,7 +365,8 @@ export function ChatView({
       {rulesOpen && <RulesDialog room={room} onClose={() => setRulesOpen(false)} />}
       {dragging && (
         <div className="cc-drop" aria-hidden>
-          📎 여기에 놓으면 첨부돼요
+          <Ic icon={Paperclip} size="md" />
+          여기에 놓으면 첨부돼요
         </div>
       )}
     </div>

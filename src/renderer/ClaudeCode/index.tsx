@@ -17,6 +17,9 @@ import { SERVICE_OF } from './nav'
 import { SearchBox } from './Search'
 import { ensureStatus, holdStatus, requestJump, retryStatus, useCc, type StatusCheck } from './store'
 import { UsageCard } from './UsageCard'
+import { Plug, Plus } from 'lucide-react'
+import { Ic } from './icons'
+import { useSidebar } from './useSidebar'
 import { USAGE_PERIODS, useUsage, type UsagePeriod } from './usage'
 import './claude-code.css'
 
@@ -136,6 +139,13 @@ export function ClaudeCodePane({
       return !v
     })
 
+  // very narrow pane (4칸 분할): the list is folded for display only and opens over the chat (useSidebar.ts)
+  const side = useSidebar(listOpen, toggleList)
+  const pickRoom = (id: string): void => {
+    setRoomId(id)
+    side.close()
+  }
+
   const pickPeriod = (p: UsagePeriod): void => {
     save(usagePeriodKey(engine), p)
     setPeriod(p)
@@ -146,8 +156,9 @@ export function ClaudeCodePane({
   if (!status.found) return <NotFound status={status} engine={engine} />
 
   return (
-    <div className="cc-pane">
-      {listOpen && (
+    <div className={`cc-pane${side.narrow ? ' narrow' : ''}`} ref={side.paneRef}>
+      {side.overlay && <div className="cc-rooms-scrim" aria-hidden onMouseDown={side.close} />}
+      {side.open && (
         <aside className="cc-rooms">
           <div className="cc-rooms-head">
             <span>방</span>
@@ -158,11 +169,12 @@ export function ClaudeCodePane({
                   title="AI가 쓸 바깥 도구(MCP) 연결을 보고, 추가하고, 지워요"
                   onClick={() => setMcpOpen(true)}
                 >
-                  🔌 연결(MCP)
+                  <Ic icon={Plug} size="xs" />
+                  연결(MCP)
                 </button>
               )}
-              <button className="cc-icon" title="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
-                ＋
+              <button className="cc-icon" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
+                <Ic icon={Plus} size="md" />
               </button>
             </span>
           </div>
@@ -171,7 +183,7 @@ export function ClaudeCodePane({
             query={search}
             onQuery={setSearch}
             onPick={(h) => {
-              setRoomId(h.roomId)
+              pickRoom(h.roomId)
               requestJump(h.roomId, h.messageId)
             }}
           />
@@ -183,7 +195,7 @@ export function ClaudeCodePane({
             currentId={room?.id ?? null}
             allByRoom={usage.allByRoom}
             hidden={!!search.trim()}
-            onOpen={setRoomId}
+            onOpen={pickRoom}
             onEdit={(r) => setDialog({ mode: 'edit', room: r })}
             onSchedules={setSchedFor}
           />
@@ -195,8 +207,8 @@ export function ClaudeCodePane({
         <ChatView
           room={room}
           chat={cc.chats[room.id]}
-          listOpen={listOpen}
-          onToggleList={toggleList}
+          listOpen={side.open}
+          onToggleList={side.toggle}
           wide={wide}
           onToggleWide={toggleWide}
           onEdit={() => setDialog({ mode: 'edit', room })}
@@ -211,7 +223,7 @@ export function ClaudeCodePane({
               먼저 <b>방</b>을 만들어 일할 폴더를 정해 주세요.
             </p>
             <button className="cx-btn primary" onClick={() => setDialog({ mode: 'create' })}>
-              ＋ 새 방 만들기
+              <Ic icon={Plus} />새 방 만들기
             </button>
             {status.version && (
               <small>

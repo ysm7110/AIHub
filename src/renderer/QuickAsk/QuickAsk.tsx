@@ -1,5 +1,6 @@
 // [quick] Quick ask window content (#quick). One input, a target (CLI room or a new room), optional screenshot.
 // Enter = send, Shift+Enter = newline, Esc = hide. The draft stays here while the window is hidden.
+import { Camera, Folder, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CcEngine, CcRoom, QuickCapture, QuickConfig } from '../../shared/ipc'
 import { applyTheme } from '../Settings/theme'
@@ -169,7 +170,7 @@ export function QuickAsk(): React.JSX.Element {
                 setCapture(null)
               }}
             >
-              ✕
+              <X size={12} strokeWidth={1.75} aria-hidden />
             </button>
           </span>
           <span className="qa-meta">
@@ -189,21 +190,23 @@ export function QuickAsk(): React.JSX.Element {
                     {r.running ? ' (답변 중)' : ''}
                   </option>
                 ))}
-              <option value={`${NEW}${eng}`}>＋ 새 방으로 ({ENGINE_LABEL[eng]})</option>
+              <option value={`${NEW}${eng}`}>+ 새 방으로 ({ENGINE_LABEL[eng]})</option>
             </optgroup>
           ))}
         </select>
         {isNew && (
           <button className="qa-btn" onClick={() => void pickFolder()} title={cfg.defaultCwd || '작업 폴더 고르기'}>
-            📁 {cfg.defaultCwd ? cfg.defaultCwd.split(/[\\/]/).filter(Boolean).pop() : '폴더 고르기'}
+            <Folder size={14} strokeWidth={1.75} aria-hidden />
+            {cfg.defaultCwd ? cfg.defaultCwd.split(/[\\/]/).filter(Boolean).pop() : '폴더 고르기'}
           </button>
         )}
         <button
           className="qa-btn"
           title="화면 일부를 캡처해서 붙여요"
+          aria-label="화면 캡처"
           onClick={() => void window.hub.invoke('quick:startCapture')}
         >
-          📷
+          <Camera size={14} strokeWidth={1.75} aria-hidden />
         </button>
         <button className="qa-btn qa-send" disabled={busy || needFolder} onClick={() => void send()}>
           {busy ? '보내는 중…' : '보내기'}

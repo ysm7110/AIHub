@@ -4,6 +4,8 @@
 // waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer, on hover under older ones.
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CcEngine, CcMessage, CcQuickAction } from '../../shared/ipc'
+import { Copy } from 'lucide-react'
+import { Ic } from './icons'
 
 /** re-read at most this often (picks up edits of quick-actions.user.json without a restart) */
 const RELOAD_MS = 30_000
@@ -121,7 +123,7 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
         </button>
       ))}
       <button className="cc-qa-chip cc-qa-copy" title="이 답변을 원래 글(마크다운) 그대로 복사해요" onClick={() => void copy()}>
-        <span aria-hidden>⧉</span>
+        <Ic icon={Copy} size="xs" />
         복사
       </button>
       {note && (

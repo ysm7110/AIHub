@@ -11,6 +11,9 @@ import {
   type CcTeamState
 } from '../../shared/ipc'
 import { RunChanges } from './Changes'
+import { HeadTools } from './HeadTools'
+import { Folder, Hourglass, MoveHorizontal, PanelLeft, PanelLeftClose, Pause, Pencil, Play, Settings, Square, X } from 'lucide-react'
+import { Ic } from './icons'
 import { EFFORT_SHORT, ENGINE_SPEAKER } from './labels'
 import { modelChip, useModelCatalogs } from './models'
 import { MarkdownText, PermissionCard } from './Messages'
@@ -218,37 +221,53 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
   return (
     <div className={`cc-chat team-chat${wide ? ' wide' : ''}`}>
       <div className="cc-head">
-        <button className="cc-icon" title={listOpen ? '회의방 목록 접기' : '회의방 목록 펴기'} onClick={onToggleList}>
-          {listOpen ? '⟨' : '☰'}
+        <button
+          className="cc-icon"
+          title={listOpen ? '회의방 목록 접기' : '회의방 목록 펴기'}
+          aria-label={listOpen ? '회의방 목록 접기' : '회의방 목록 펴기'}
+          onClick={onToggleList}
+        >
+          <Ic icon={listOpen ? PanelLeftClose : PanelLeft} size="md" />
         </button>
         <div className="cc-head-main">
-          <div className="cc-head-name">{team.name}</div>
+          <div className="cc-head-name" title={team.name}>
+            {team.name}
+          </div>
           <div className="cc-head-sub" title={team.cwd}>
-            📁 {team.cwd}
+            <Ic icon={Folder} size="xs" className="lead" />
+            {team.cwd}
           </div>
         </div>
-        <span className="cc-chip" title={TEAM_MODE_HELP[team.mode]}>
-          {TEAM_MODE_LABEL[team.mode]}
-        </span>
-        <span
-          className={`cc-chip team-round${st.phase !== 'idle' ? ' on' : ''}`}
-          title={`라운드 ${st.round} / 최대 ${st.maxRounds}${team.pauseEachRound ? '\n라운드마다 멈춤' : ''}`}
+        <HeadTools label="회의 방식 · 라운드 · 토큰">
+          <span className="cc-chip" title={TEAM_MODE_HELP[team.mode]}>
+            {TEAM_MODE_LABEL[team.mode]}
+          </span>
+          <span
+            className={`cc-chip team-round${st.phase !== 'idle' ? ' on' : ''}`}
+            title={`라운드 ${st.round} / 최대 ${st.maxRounds}${team.pauseEachRound ? '\n라운드마다 멈춤' : ''}`}
+          >
+            라운드 {st.round}/{st.maxRounds}
+          </span>
+          <span
+            className="cc-chip"
+            title={`이 회의의 토큰 합계: ${exact(tokens.sum)}\n${team.members
+              .map((m) => `${ENGINE_SPEAKER[m.engine].name}: ${exact(tokens.by[m.engine] ?? 0)}`)
+              .join('\n')}`}
+          >
+            토큰 {fmtTok(tokens.sum)}
+          </span>
+        </HeadTools>
+        <button
+          className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
+          title={wide ? '좁게 보기' : '넓게 보기'}
+          aria-label={wide ? '좁게 보기' : '넓게 보기'}
+          aria-pressed={wide}
+          onClick={onToggleWide}
         >
-          라운드 {st.round}/{st.maxRounds}
-        </span>
-        <span
-          className="cc-chip"
-          title={`이 회의의 토큰 합계: ${exact(tokens.sum)}\n${team.members
-            .map((m) => `${ENGINE_SPEAKER[m.engine].name}: ${exact(tokens.by[m.engine] ?? 0)}`)
-            .join('\n')}`}
-        >
-          토큰 {fmtTok(tokens.sum)}
-        </span>
-        <button className={`cc-icon${wide ? ' on' : ''}`} title={wide ? '좁게 보기' : '넓게 보기'} onClick={onToggleWide}>
-          ⇔
+          <Ic icon={MoveHorizontal} size="md" />
         </button>
-        <button className="cc-icon" title="회의방 설정" onClick={onEdit}>
-          ⚙
+        <button className="cc-icon" title="회의방 설정" aria-label="회의방 설정" onClick={onEdit}>
+          <Ic icon={Settings} size="md" />
         </button>
       </div>
       <div className="team-members">
@@ -266,7 +285,10 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
               <Avatar engine={m.engine} />
               <b>{ENGINE_SPEAKER[m.engine].name}</b>
               <small>{memberSub(m)}</small>
-              {team.writer === m.engine && <small className="team-writer">✎ 작성자</small>}
+              {team.writer === m.engine && <small className="team-writer">
+                  <Ic icon={Pencil} size="xs" />
+                  작성자
+                </small>}
               {skipped && <small className="team-skip">건너뜀</small>}
               {speaking && <i className="team-pulse" aria-label="말하는 중" />}
             </span>
@@ -314,13 +336,15 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
             <div className="team-queue" aria-label="기다리는 메시지">
               {st.queue.map((q) => (
                 <span key={q.id} className="team-queue-chip" title={q.text}>
-                  ⏳ {q.text.length > 60 ? `${q.text.slice(0, 60)}…` : q.text}
+                  <Ic icon={Hourglass} size="xs" />
+                  {q.text.length > 60 ? `${q.text.slice(0, 60)}…` : q.text}
                   <button
                     className="cc-icon"
                     title="보내지 않고 빼기"
+                    aria-label="보내지 않고 빼기"
                     onClick={() => void window.hub.invoke('cc:teamQueueRemove', { teamId: team.id, id: q.id })}
                   >
-                    ✕
+                    <Ic icon={X} size="xs" />
                   </button>
                 </span>
               ))}
@@ -333,10 +357,12 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
 
       {st.phase === 'paused' && (
         <div className="team-pausebar" role="status">
-          <span>⏸ {st.note || `라운드 ${st.round}/${st.maxRounds} 끝`}</span>
-          <span style={{ flex: 1 }} />
+          <span className="team-pause-text">
+            <Ic icon={Pause} className="lead" />
+            {st.note || `라운드 ${st.round}/${st.maxRounds} 끝`}</span>
           <button className="cx-btn primary" onClick={() => void next()}>
-            다음 라운드 ▶
+            다음 라운드
+            <Ic icon={Play} size="xs" />
           </button>
           <button className="cx-btn" onClick={end}>
             끝내기
@@ -345,41 +371,47 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
       )}
       {note && <div className={`team-note${note.error ? ' error' : ''}`}>{note.text}</div>}
       <div className="cc-input">
-      <div className="cc-col cc-composer team-composer">
-        {team.mode === 'mention' && (
-          <div className="team-handles">
-            {callable.map((m) => (
-              <button key={m.engine} className={`team-handle team-${m.engine}`} onClick={() => insertHandle(m.engine)}>
-                @{TEAM_HANDLE[m.engine]}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="cc-input-row">
-          <textarea
-            className="team-input"
-            value={text}
-            rows={2}
-            maxLength={100_000}
-            placeholder={placeholder}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.shiftKey) return
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return // Korean IME still composing
-              e.preventDefault()
-              void send()
-            }}
-          />
-          {running && (
-            <button className="cx-btn danger cc-send" title="지금 말하는 참가자를 멈추고 회의를 멈춰요" onClick={stop} disabled={st.phase === 'stopping'}>
-              ■ 멈춤
-            </button>
+        <div className="cc-col cc-composer team-composer">
+          {team.mode === 'mention' && (
+            <div className="team-handles">
+              {callable.map((m) => (
+                <button
+                  key={m.engine}
+                  className={`team-handle team-${m.engine}`}
+                  title={`${ENGINE_SPEAKER[m.engine].name} 부르기 (@${TEAM_HANDLE[m.engine]} 넣기)`}
+                  onClick={() => insertHandle(m.engine)}
+                >
+                  @{TEAM_HANDLE[m.engine]}
+                </button>
+              ))}
+            </div>
           )}
-          <button className="cx-btn primary cc-send" disabled={!text.trim() || sending} onClick={() => void send()}>
-            {running ? '끼어들기' : '보내기'}
-          </button>
+          <div className="cc-input-row">
+            <textarea
+              className="team-input"
+              value={text}
+              rows={2}
+              maxLength={100_000}
+              placeholder={placeholder}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.shiftKey) return
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return // Korean IME still composing
+                e.preventDefault()
+                void send()
+              }}
+            />
+            {running && (
+              <button className="cx-btn danger cc-send" title="지금 말하는 참가자를 멈추고 회의를 멈춰요" onClick={stop} disabled={st.phase === 'stopping'}>
+                <Ic icon={Square} size="xs" />
+                멈춤
+              </button>
+            )}
+            <button className="cx-btn primary cc-send" disabled={!text.trim() || sending} onClick={() => void send()}>
+              {running ? '끼어들기' : '보내기'}
+            </button>
+          </div>
         </div>
-      </div>
       </div>
     </div>
   )

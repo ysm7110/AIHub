@@ -13,6 +13,8 @@ import {
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, fmtClock, fmtDuration } from './labels'
+import { FileText, Timer, TriangleAlert, Type, X } from 'lucide-react'
+import { Ic } from './icons'
 import { modelChip, modelIdName, useModelCatalogs } from './models'
 import { MarkdownText } from './Messages'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
@@ -107,7 +109,7 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
         <div className="cx-head">
           <h2>비교 보내기 · 같은 질문을 여러 AI에</h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">
@@ -176,7 +178,8 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
             </label>
             {permission === 'edit' && (
               <p className="cx-warn">
-                ⚠ 같은 폴더를 여러 AI가 동시에 고칠 수 있어요. 서로의 수정을 덮어쓰거나 결과가 섞일 수 있으니, git 으로
+                <Ic icon={TriangleAlert} className="lead" />
+                같은 폴더를 여러 AI가 동시에 고칠 수 있어요. 서로의 수정을 덮어쓰거나 결과가 섞일 수 있으니, git 으로
                 되돌릴 수 있는 폴더에서만 쓰세요.
               </p>
             )}
@@ -306,9 +309,18 @@ export function CompareView(): React.JSX.Element | null {
           <span className={`cc-cmp-status s-${status}`}>{status}</span>
         </div>
         <div className="cc-cmp-stats">
-          <span title="걸린 시간">⏱ {time}</span>
-          <span title="토큰">🔤 {tok}</span>
-          <span title="바뀐 파일 수">📄 {changesText(v.log)}</span>
+          <span title="걸린 시간">
+            <Ic icon={Timer} size="xs" />
+            {time}
+          </span>
+          <span title="토큰">
+            <Ic icon={Type} size="xs" />
+            {tok}
+          </span>
+          <span title="바뀐 파일 수">
+            <Ic icon={FileText} size="xs" />
+            {changesText(v.log)}
+          </span>
           {v.log && (v.log.model || v.log.effort) && (
             <span title={`실제로 실행한 모델 · 추론 강도 (진행 로그 기준)${v.log.model ? `\n${v.log.model}` : ''}`}>
               {[v.log.model && modelIdName(c.engine, v.log.model), v.log.effort && `추론 ${v.log.effort}`].filter(Boolean).join(' · ')}
@@ -357,7 +369,7 @@ export function CompareView(): React.JSX.Element | null {
         <div className="cx-head">
           <h2 title={cmp.text}>비교 결과 · {cmp.text.length > 60 ? `${cmp.text.slice(0, 60)}…` : cmp.text}</h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc) · 답변은 각 방에 계속 쌓여요" onClick={() => setCompareOpen(false)}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         {narrow && cols.length > 1 && (

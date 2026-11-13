@@ -1,5 +1,6 @@
 // [custom] Prompt library: save/edit/delete, tags, search, {{variable}} fill-in, insert into tab or broadcast bar.
 import { useCallback, useEffect, useState } from 'react'
+import { Plus } from 'lucide-react'
 import type { PromptItem } from '../../shared/ipc'
 import { emitApp, getActiveServiceId } from '../layout/appBus'
 import { Modal } from '../Settings/Modal'
@@ -82,7 +83,8 @@ export function PromptLibrary({ onClose }: { onClose: () => void }): React.JSX.E
       onClose={onClose}
       actions={
         <button className="cx-btn primary" onClick={() => { setSelected(null); setDraft({ ...EMPTY }); setMsg('') }}>
-          + 새 프롬프트
+          <Plus size={14} strokeWidth={1.75} aria-hidden />
+          새 프롬프트
         </button>
       }
     >

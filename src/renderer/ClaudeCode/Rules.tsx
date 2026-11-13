@@ -14,6 +14,8 @@ import {
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { useCc } from './store'
+import { X } from 'lucide-react'
+import { Ic } from './icons'
 import '../Settings/settings.css'
 
 export const RULE_ACTION_LABEL: Record<CcRuleAction, string> = { allow: '허용', ask: '묻기', deny: '거절' }
@@ -135,7 +137,7 @@ export function RulesEditor({ room }: { room: CcRoom }): React.JSX.Element {
                 aria-label="이 규칙 지우기"
                 onClick={() => void save(rules.filter((x) => x.id !== r.id))}
               >
-                ✕
+                <Ic icon={X} size="md" />
               </button>
             </div>
           ))}
@@ -232,7 +234,7 @@ export function RulesDialog({ room, onClose }: { room: CcRoom; onClose: () => vo
         <div className="cx-head">
           <h2>승인 규칙 · {room.name}</h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">

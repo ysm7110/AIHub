@@ -13,6 +13,8 @@ import { useOverlay } from '../layout/overlay'
 import { ENGINE_NAME, ENGINE_SPEAKER, permHelp, permOption } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
+import { X } from 'lucide-react'
+import { Ic } from './icons'
 import { useCc } from './store'
 import '../Settings/settings.css'
 
@@ -111,7 +113,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             {room ? '방 설정' : '새 방 만들기'} · {ENGINE_NAME[engine]}
           </h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">

@@ -1,6 +1,7 @@
 // [custom] Settings modal: general, services, layout presets, shortcuts, usage, theme, API.
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
 import { isCliKind, type LayoutState, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { AlertsSection } from './AlertsSection'
@@ -173,14 +174,15 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
             {r.name}
             {r.userAdded && <span className="cx-tag">직접 추가</span>}
           </label>
-          <button className="cx-btn cx-small" disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로">
-            ▲
+          <button className="cx-btn cx-small" disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로" title="위로">
+            <ArrowUp size={14} strokeWidth={1.75} aria-hidden />
           </button>
-          <button className="cx-btn cx-small" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로">
-            ▼
+          <button className="cx-btn cx-small" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로" title="아래로">
+            <ArrowDown size={14} strokeWidth={1.75} aria-hidden />
           </button>
           {!isCliKind(r.kind) && (
             <select
+              className="cx-select"
               value={r.openMode ?? 'embedded'}
               onChange={(e) => void setMode(r, e.target.value as 'embedded' | 'external')}
               aria-label={`${r.name} 열기 방식`}
@@ -205,7 +207,8 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
       <AntigravitySwitch onChanged={reload} />
       {!adding ? (
         <button className="cx-btn" style={{ marginTop: 10 }} onClick={() => setAdding(true)}>
-          + 새 서비스 추가
+          <Plus size={14} strokeWidth={1.75} aria-hidden />
+          새 서비스 추가
         </button>
       ) : (
         <div className="cx-form">
@@ -423,8 +426,21 @@ function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] 
     void window.hub.invoke('custom:jumpShortcutStatus').then((s) => setJumpFail(s.ok ? '' : (s.reason ?? '등록 실패')))
   }, [cfg.shortcuts.toggleWindow, cfg.shortcuts.jumpNext, cfg.shortcuts.quickAsk, cfg.shortcuts.quickCapture])
 
-  const field = (key: 'toggleWindow' | 'broadcast' | 'jumpNext' | 'quickAsk' | 'quickCapture', label: string, hint: string): React.JSX.Element => (
-    <div className="cx-row">
+  // 경고는 해당 단축키 줄 안(입력칸 바로 아래)에 붙인다. 어느 줄 것인지는 경고 문장에 든 이름으로 찾는다.
+  const NAMES = { toggleWindow: '창 호출', broadcast: '한 번에 보내기', jumpNext: '나를 기다리는 곳으로', quickAsk: '빠른 질문 창', quickCapture: '화면 캡처 질문' } as const
+  const fails: Record<string, string> = { toggleWindow: fail, jumpNext: jumpFail, quickAsk: quickFail, quickCapture: capFail }
+  const failText = (v: string): string => `단축키를 등록하지 못했어요: ${v} 다른 조합을 눌러 보세요.`
+  const rowWarnings = (key: keyof typeof NAMES): string[] => {
+    const own = warnings.filter((w) => w.includes(NAMES[key]))
+    // 등록 실패는 저장 직후 경고에도 같은 내용이 있으니 겹치면 한 번만 보여 준다
+    const showFail = fails[key] && !own.some((w) => w.includes('등록 실패'))
+    return [...(showFail ? [failText(fails[key])] : []), ...own]
+  }
+  const claimed = new Set(Object.keys(NAMES).flatMap((k) => warnings.filter((w) => w.includes(NAMES[k as keyof typeof NAMES]))))
+  const field = (key: keyof typeof NAMES, label: string, hint: string): React.JSX.Element => {
+    const msgs = rowWarnings(key)
+    return (
+    <div className={`cx-row${msgs.length ? ' has-warn' : ''}`}>
       <div className="grow">
         {label}
         <p className="cx-hint">{hint}</p>
@@ -441,29 +457,35 @@ function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] 
           if (acc) void save('shortcuts', { [key]: acc })
         }}
       />
+      {msgs.map((m) => (
+        <p className="cx-row-warn" role="alert" key={m}>
+          <TriangleAlert size={14} strokeWidth={1.75} aria-hidden />
+          {m}
+        </p>
+      ))}
     </div>
-  )
+    )
+  }
   return (
     <>
       <h3>단축키</h3>
       {field('toggleWindow', '창 불러오기 / 숨기기', '다른 프로그램을 쓰는 중에도 동작하는 전체 단축키예요.')}
-      {fail && <p className="cx-warn">단축키를 등록하지 못했어요: {fail} 다른 조합을 눌러 보세요.</p>}
       {field('jumpNext', '나를 기다리는 곳으로', '승인을 기다리거나 답변이 끝난 AI로 바로 가요. 누를 때마다 다음 곳으로 넘어가요. (다른 프로그램에서도 동작)')}
-      {jumpFail && <p className="cx-warn">단축키를 등록하지 못했어요: {jumpFail} 다른 조합을 눌러 보세요.</p>}
       {field('quickAsk', '빠른 질문 창', '어디서든 작은 입력창을 열어 Claude Code / Codex 방으로 바로 질문해요. 한 번 더 누르면 닫혀요.')}
-      {quickFail && <p className="cx-warn">단축키를 등록하지 못했어요: {quickFail} 다른 조합을 눌러 보세요.</p>}
       {field('quickCapture', '화면 캡처 질문', '화면에서 영역을 골라 캡처한 뒤, 그 이미지를 붙여서 질문해요. 누를 때만 캡처하고 자동으로는 캡처하지 않아요.')}
-      {capFail && <p className="cx-warn">단축키를 등록하지 못했어요: {capFail} 다른 조합을 눌러 보세요.</p>}
       {field('broadcast', '한 번에 보내기 열기', '앱 안에서 쓰는 단축키예요.')}
       <div className="cx-row">
         <div className="grow">탭 이동</div>
         <span className="cx-ok">Ctrl + 1 ~ 9 (바꿀 수 없어요)</span>
       </div>
-      {warnings.map((w) => (
-        <p className="cx-warn" key={w}>
-          {w}
-        </p>
-      ))}
+      {warnings
+        .filter((w) => !claimed.has(w))
+        .map((w) => (
+          <p className="cx-warn with-icon" key={w}>
+            <TriangleAlert size={14} strokeWidth={1.75} aria-hidden />
+            {w}
+          </p>
+        ))}
       <p className="cx-hint">입력칸을 클릭한 뒤 원하는 키 조합을 누르면 바로 저장돼요.</p>
     </>
   )

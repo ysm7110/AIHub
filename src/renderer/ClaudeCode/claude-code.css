@@ -16,6 +16,7 @@
 }
 
 .cc-pane {
+  position: relative;
   /* 대화 칸의 최대 너비. 넓은 모니터에서 질문과 답이 멀어지지 않게 가운데로 모아요.
      원하는 값으로 바꿔도 돼요 (예: 720px, 1000px). 머리줄의 ⇔ 버튼은 이 제한을 끄고 꽉 차게 보여 줘요. */
   --cc-column-width: 860px;
@@ -34,25 +35,43 @@
   padding: 16px;
   overflow: auto;
 }
+/* 아이콘 버튼 (머리줄·사이드바·입력창 공통): 높이 26px, 글자 크기는 쓰는 곳에서 정해요 */
 .cc-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
   border: 0;
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  padding: 3px 7px;
-  border-radius: var(--radius);
+  padding: 0 6px;
+  border-radius: var(--radius-md, 6px);
   flex-shrink: 0;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background var(--ease, 120ms ease), color var(--ease, 120ms ease);
 }
-.cc-icon:hover {
+.cc-icon:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
+}
+.cc-icon:active:not(:disabled) {
+  background: var(--accent-weak);
 }
 .cc-icon.on {
   color: var(--accent);
 }
+.cc-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 
 /* ---------- room list ---------- */
 .cc-rooms {
+  /* 사이드바 높이에 맞춰 아래 사용량 카드를 줄이려고 크기를 재요 (아래 @container cc-rooms) */
+  container: cc-rooms / size;
   width: 170px;
   min-height: 0;
   overflow: hidden;
@@ -66,29 +85,39 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 6px 6px 10px;
+  gap: var(--space-1, 4px);
+  min-height: 34px;
+  padding: var(--space-1, 4px) var(--space-1, 4px) var(--space-1, 4px) var(--space-2, 8px);
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
+  font-weight: 600;
+}
+.cc-rooms-head .cc-icon {
+  height: var(--btn-h-sm, 24px);
+  min-width: 24px;
 }
 .cc-rooms-list {
   flex: 1;
   /* 창이 낮아도 방이 3줄쯤은 보이게 (아래 토큰 사용량 카드는 항상 고정) */
   min-height: 92px;
   overflow-y: auto;
-  padding: 0 4px 6px;
+  padding: 0 var(--space-1, 4px) var(--space-1, 4px);
 }
 .cc-room {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-height: 28px;
   border: 0;
   background: transparent;
   color: var(--text-dim);
   text-align: left;
-  padding: 6px 8px;
-  border-radius: var(--radius);
+  line-height: 1.3;
+  padding: var(--space-1, 4px) var(--space-2, 8px);
+  border-radius: var(--radius-md, 6px);
   cursor: pointer;
+  transition: background var(--ease, 120ms ease), color var(--ease, 120ms ease);
 }
 .cc-room:hover {
   background: var(--bg-hover);
@@ -98,7 +127,13 @@
   background: var(--accent-weak);
   color: var(--text);
 }
+.cc-room:focus-visible {
+  /* 목록 가장자리에서 잘리지 않게 안쪽 테두리로 */
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 .cc-room-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -111,14 +146,10 @@
   flex-shrink: 0;
   animation: cc-pulse 1.2s ease-in-out infinite;
 }
-.cc-room-name {
-  min-width: 0;
-  flex: 1;
-}
 /* room's all-time token total (dim, right side) */
 .cc-room-tok {
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   opacity: 0.75;
   font-variant-numeric: tabular-nums;
@@ -131,7 +162,7 @@
   --cc-usage-out: var(--text-dim);
   flex-shrink: 0;
   border-top: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   white-space: nowrap;
 }
 .cc-usage-title {
@@ -141,8 +172,8 @@
 .cc-usage-body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 8px 8px;
+  gap: var(--space-1, 4px);
+  padding: 6px var(--space-2, 8px) var(--space-2, 8px);
 }
 .cc-usage-seg {
   display: flex;
@@ -156,12 +187,17 @@
   background: transparent;
   color: var(--text-dim);
   font: inherit;
-  font-size: 11px;
-  padding: 2px 0;
+  font-size: var(--font-xs, 11px);
+  height: 20px;
+  padding: 0;
   cursor: pointer;
+  transition: background var(--ease, 120ms ease), color var(--ease, 120ms ease);
 }
 .cc-usage-seg button + button {
   border-left: 1px solid var(--border);
+}
+.cc-usage-seg button:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .cc-usage-seg button:hover {
   background: var(--bg-hover);
@@ -228,7 +264,7 @@
 }
 .cc-usage-room {
   color: var(--text-dim);
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   padding-top: 4px;
   border-top: 1px dashed var(--border);
   overflow: hidden;
@@ -236,10 +272,32 @@
   white-space: nowrap;
 }
 
-.cc-rooms-empty {
+/* 사이드바가 낮을 때(작은 창, 위아래 분할): 방 목록이 밀려나지 않게 카드의 자세한 줄을 접어요.
+   합계·기간·한도 막대·오늘 한 일은 그대로 보이고, 접힌 숫자는 합계에 마우스를 올리거나 "상세"에서 볼 수 있어요. */
+@container cc-rooms (max-height: 560px) {
+  .cc-usage-grid,
+  .cc-usage-bar,
+  .cc-usage-cost,
+  .cc-usage-room,
+  .team-usage-rows {
+    display: none;
+  }
+}
+@container cc-rooms (max-height: 400px) {
+  .cc-usage-body > .cc-usage-title,
+  .cc-rooms .cc-daily-hint {
+    display: none;
+  }
+}
+
+/* 빈 상태·불러오는 중 문구 (사이드바·대화상자 공통 모양) */
+.cc-rooms-empty,
+.cc-sch-empty,
+.cc-rules-empty,
+.cc-cmp-wait {
   color: var(--text-dim);
-  font-size: 12px;
-  padding: 8px;
+  font-size: var(--font-sm, 12px);
+  padding: var(--space-2, 8px);
 }
 @keyframes cc-pulse {
   50% {
@@ -257,17 +315,22 @@
   min-width: 0;
   min-height: 0;
 }
+/* 머리줄: [목록] 이름·폴더 … [칩들] [⇔] [⚙]. 한 줄, 높이 44px.
+   칸이 좁으면(아래 @container) 칩들은 "⋯" 버튼 뒤로 접혀 둘째 줄에 펼쳐져요. */
 .cc-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
+  min-height: 44px;
+  padding: var(--space-1, 4px) var(--space-2, 8px);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 .cc-head-main {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 96px;
+  min-width: 72px;
+  line-height: 1.3;
 }
 .cc-head-name {
   font-weight: 600;
@@ -276,20 +339,111 @@
   white-space: nowrap;
 }
 .cc-head-sub {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 칩 묶음 (HeadTools.tsx): 자리가 모자라면 칩 글자가 …로 줄어요 (겹치지 않게) */
+.cc-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.cc-head-more {
+  display: none;
+  position: relative;
+  font-weight: 700;
+}
+/* 접혀 있을 때 대화 용량 경고를 놓치지 않게 "⋯" 위에 점 */
+.cc-head-more.warn::after,
+.cc-head-more.danger::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn, #e8a93a);
+}
+.cc-head-more.danger::after {
+  background: var(--danger);
+}
+/* 칩: 높이 22px 알약 모양 (머리줄·회의 머리줄 공통) */
 .cc-chip {
-  font-size: 11px;
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  height: var(--btn-h-xs, 22px);
+  font-size: var(--font-xs, 11px);
+  line-height: 1;
+  padding: 0 var(--space-2, 8px);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-pill, 999px);
   color: var(--text-dim);
   white-space: nowrap;
   flex-shrink: 0;
+}
+.cc-head-tools > .cc-chip {
+  display: inline-block;
+  line-height: 20px;
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* "넓게 보기"는 칸이 대화 칸 최대 너비(--cc-column-width)보다 넓을 때만 쓸모가 있어요 */
+@container cc-chat (max-width: 900px) {
+  .cc-head-wide {
+    display: none;
+  }
+}
+@container cc-chat (max-width: 700px) {
+  .cc-ctx-bar {
+    display: none;
+  }
+}
+/* 좁은 칸 (2~3칸 분할): 칩은 "⋯" 뒤로 */
+@container cc-chat (max-width: 560px) {
+  .cc-head {
+    flex-wrap: wrap;
+  }
+  .cc-head-more {
+    display: inline-flex;
+  }
+  .cc-head-main {
+    flex: 1 1 0;
+    min-width: 40px;
+  }
+  .cc-head-tools {
+    display: none;
+  }
+  .cc-head-tools.open {
+    display: flex;
+    flex-wrap: wrap;
+    flex: 0 0 100%;
+    order: 9;
+    padding: 2px 0 var(--space-1, 4px);
+  }
+  .cc-ctx-bar {
+    display: block;
+  }
+  /* 칩에서 여는 창(모델, 대화 정리)은 칸 너비에 맞춰 머리줄 바로 아래에 */
+  .cc-head .cc-modelchip,
+  .cc-head .cc-ctx {
+    position: static;
+  }
+  .cc-head .cc-modelpop,
+  .cc-head .cc-ctxpop {
+    left: var(--space-2, 8px);
+    right: var(--space-2, 8px);
+    top: 100%;
+    width: auto;
+    max-width: none;
+  }
 }
 .cc-chip.perm-edit {
   border-color: var(--accent);
@@ -303,10 +457,15 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: var(--space-3, 12px) 14px;
   display: flex;
   flex-direction: column;
   user-select: text;
+}
+@container cc-chat (max-width: 480px) {
+  .cc-list {
+    padding: var(--space-2, 8px) 10px;
+  }
 }
 /* readable centered column shared by the message list and the input */
 .cc-col {
@@ -330,11 +489,14 @@
   color: var(--text-dim);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 15px;
+  gap: var(--space-1, 4px);
+  padding: var(--space-4, 16px) var(--space-2, 8px);
+  font-size: var(--font-lg, 15px);
+  word-break: keep-all;
 }
 .cc-empty small {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
+  line-height: 1.5;
 }
 
 .cc-msg {
@@ -349,7 +511,12 @@
   background: var(--accent-weak);
   border: 1px solid var(--border);
   padding: 7px 11px;
-  border-radius: 10px 10px 2px 10px;
+  border-radius: var(--radius-lg, 10px) var(--radius-lg, 10px) 2px var(--radius-lg, 10px);
+}
+@container cc-chat (max-width: 480px) {
+  .cc-user {
+    max-width: 92%;
+  }
 }
 .cc-assistant {
   align-self: stretch;
@@ -360,17 +527,19 @@
 .cc-system {
   align-self: center;
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   white-space: pre-wrap;
   text-align: center;
+  padding: 2px 0;
 }
 .cc-error {
   white-space: pre-wrap;
   color: var(--danger);
   border: 1px solid var(--danger);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 /* ---------- progress log (진행 로그) ---------- */
 .cc-spin {
@@ -404,7 +573,7 @@
   background: var(--bg-elev);
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   padding: 5px 9px;
   cursor: pointer;
   text-align: left;
@@ -413,7 +582,7 @@
   border-color: var(--accent);
 }
 .cc-status-time {
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
   color: var(--text-dim);
   flex-shrink: 0;
 }
@@ -430,11 +599,11 @@
 }
 .cc-status-toggle {
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   flex-shrink: 0;
 }
 .cc-log {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
   border-left: 2px solid var(--border);
   padding-left: 8px;
@@ -456,8 +625,9 @@
   color: var(--text);
 }
 .cc-log-caret {
-  display: inline-block;
-  transition: transform 0.15s;
+  display: inline-flex;
+  align-items: center;
+  transition: transform var(--ease, 120ms ease);
 }
 .cc-log[open] > .cc-log-head .cc-log-caret {
   transform: rotate(90deg);
@@ -475,7 +645,7 @@
   margin-top: 0;
 }
 .cc-log-more {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   opacity: 0.8;
   margin-bottom: 2px;
 }
@@ -487,8 +657,8 @@
   line-height: 1.6;
 }
 .cc-log-at {
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 11px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-xs, 11px);
   width: 52px;
   flex-shrink: 0;
   opacity: 0.75;
@@ -514,8 +684,8 @@
   white-space: nowrap;
 }
 .cc-log-target {
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 11px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-xs, 11px);
 }
 .cc-log-row.error .cc-log-result {
   color: var(--danger);
@@ -524,7 +694,7 @@
   margin-left: auto;
   padding-left: 8px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   opacity: 0.8;
 }
 .cc-log-item > summary {
@@ -541,8 +711,8 @@
   margin: 2px 0 4px 70px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 11px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-xs, 11px);
 }
 /* narrow panes (split view): drop the timestamps column */
 @container cc-chat (max-width: 480px) {
@@ -557,88 +727,14 @@
   }
 }
 
-/* markdown */
-.cc-md > :first-child {
-  margin-top: 0;
-}
-.cc-md > :last-child {
-  margin-bottom: 0;
-}
-.cc-md p,
-.cc-md ul,
-.cc-md ol,
-.cc-md pre,
-.cc-md table,
-.cc-md blockquote {
-  margin: 0 0 8px;
-}
-.cc-md h1,
-.cc-md h2,
-.cc-md h3,
-.cc-md h4 {
-  margin: 12px 0 6px;
-  line-height: 1.3;
-}
-.cc-md h1 {
-  font-size: 18px;
-}
-.cc-md h2 {
-  font-size: 16px;
-}
-.cc-md h3,
-.cc-md h4 {
-  font-size: 14px;
-}
-.cc-md ul,
-.cc-md ol {
-  padding-left: 22px;
-}
-.cc-md code {
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 12px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0 4px;
-}
-.cc-md pre {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  overflow-x: auto;
-}
-.cc-md pre code {
-  border: 0;
-  padding: 0;
-  background: transparent;
-}
-.cc-md blockquote {
-  border-left: 3px solid var(--border);
-  padding-left: 10px;
-  color: var(--text-dim);
-}
-.cc-md table {
-  border-collapse: collapse;
-  display: block;
-  overflow-x: auto;
-}
-.cc-md th,
-.cc-md td {
-  border: 1px solid var(--border);
-  padding: 4px 8px;
-}
-.cc-md a {
-  color: var(--accent);
-  cursor: default;
-}
+/* blocked image placeholder in rich messages ("[이미지: …]") */
 .cc-img {
   color: var(--text-dim);
 }
 
 /* tool lines */
 .cc-tool {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
   border-left: 2px solid var(--border);
   padding-left: 8px;
@@ -679,7 +775,7 @@
   margin: 4px 0 2px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
 }
 .cc-tool-result.dim {
   font-family: inherit;
@@ -690,19 +786,19 @@
 .cc-perm-card {
   border: 1px solid var(--accent);
   background: var(--accent-weak);
-  border-radius: 8px;
+  border-radius: var(--radius-md, 6px);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 .cc-perm-sum {
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 12px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-sm, 12px);
   overflow-wrap: anywhere;
 }
 .cc-perm-reason {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-perm-detail {
@@ -713,7 +809,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -727,13 +823,22 @@
 .cc-input {
   flex-shrink: 0;
   border-top: 1px solid var(--border);
-  padding: 8px;
+  padding: var(--space-2, 8px);
   background: var(--bg-elev);
 }
+/* 입력창 위에 쌓이는 것들(한도 안내 → 대화 용량 안내 → 오류 → 첨부 → 거절 안내 → 입력 줄 → 비용)은
+   모두 같은 간격(6px)으로 쌓여요. 각 줄에 margin 을 따로 주지 마세요. */
+.cc-composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 입력 줄: 📎 [입력칸] ⚖ [보내기]. 버튼은 높이 28px 로 입력칸 아래쪽에 맞춰요 */
 .cc-input-row {
   display: flex;
-  gap: 8px;
-  align-items: stretch;
+  gap: 6px;
+  align-items: flex-end;
 }
 .cc-input textarea {
   flex: 1;
@@ -742,33 +847,60 @@
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 6px 8px;
+  border-radius: var(--radius-md, 6px);
+  padding: 6px var(--space-2, 8px);
   font: inherit;
   line-height: 1.45;
+  transition: border-color var(--ease, 120ms ease);
 }
-.cc-input textarea:focus {
-  outline: 1px solid var(--accent);
+.cc-input textarea::placeholder {
+  color: var(--text-dim);
+}
+.cc-input textarea:hover {
+  border-color: var(--text-dim);
+}
+.cc-input textarea:focus,
+.cc-input textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring, 0 0 0 2px var(--accent-weak), 0 0 0 1px var(--accent));
+}
+.cc-input-row .cx-btn,
+.cc-input-row .cc-icon {
+  height: var(--btn-h, 28px);
+  flex-shrink: 0;
 }
 .cc-send {
   min-width: 64px;
 }
+/* 위험 버튼(중지·멈춤)은 평소에도 --danger 색 */
+.cx-btn.danger.cc-send {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+/* 좁은 칸: 입력칸을 한 줄 통째로 쓰고, 버튼은 그 아래 줄에 (📎 왼쪽, 나머지 오른쪽) */
+@container cc-chat (max-width: 480px) {
+  .cc-input-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .cc-input-row textarea {
+    flex: 1 0 100%;
+    order: -1;
+  }
+  .cc-input-row .cc-attach {
+    margin-right: auto;
+  }
+}
 .cc-input-error {
   color: var(--danger);
-  font-size: 12px;
-  margin-bottom: 6px;
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
 }
 /* ---------- attachments (Composer / sent messages) ---------- */
-.cc-composer {
-  position: relative;
-}
 .cc-attach {
-  align-self: flex-start;
-  font-size: 16px;
-}
-.cc-attach:disabled {
-  opacity: 0.4;
-  cursor: default;
+  min-width: 28px;
+  font-size: var(--font-lg, 15px);
 }
 .cc-att-note {
   white-space: pre-wrap;
@@ -779,9 +911,6 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-.cc-att-draft {
-  margin-bottom: 6px;
-}
 .cc-att-sent {
   margin-top: 6px;
   justify-content: flex-end;
@@ -790,13 +919,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 240px;
-  padding: 3px 4px 3px 6px;
+  max-width: min(240px, 100%);
+  min-height: 24px;
+  padding: 2px var(--space-1, 4px) 2px 6px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   white-space: nowrap;
 }
 .cc-att-sent .cc-att-chip {
@@ -807,7 +937,7 @@
   width: 32px;
   height: 32px;
   object-fit: cover;
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   flex-shrink: 0;
 }
 .cc-att-name {
@@ -818,24 +948,38 @@
 .cc-att-size,
 .cc-att-busy {
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   flex-shrink: 0;
 }
 .cc-att-busy {
   align-self: center;
 }
-.cc-att-x {
+/* 작은 닫기(×) 버튼: 첨부 칩, 대화 용량 안내, 어제 한 일 안내 공통 */
+.cc-att-x,
+.cc-ctxhint-x,
+.cc-daily-hint-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
   border: 0;
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  font-size: 15px;
+  font-size: var(--font-lg, 15px);
   line-height: 1;
-  padding: 0 4px;
-  border-radius: 3px;
+  padding: 0;
+  border-radius: var(--radius-sm, 4px);
+}
+.cc-att-x:hover,
+.cc-ctxhint-x:hover,
+.cc-daily-hint-x:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 .cc-att-x:hover {
-  background: var(--bg-hover);
   color: var(--danger);
 }
 .cc-drop {
@@ -846,10 +990,11 @@
   align-items: center;
   justify-content: center;
   border: 2px dashed var(--accent);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: color-mix(in srgb, var(--bg) 80%, transparent);
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--font-lg, 15px);
+  text-align: center;
   pointer-events: none;
 }
 
@@ -860,20 +1005,21 @@
   right: 0;
   bottom: calc(100% + 4px);
   z-index: 6;
-  max-height: 260px;
+  max-height: min(260px, 50vh);
   overflow-y: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg-elev);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
-  padding: 4px;
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+  padding: var(--space-1, 4px);
 }
 .cc-slash-item {
   display: flex;
-  gap: 10px;
+  gap: var(--space-2, 8px);
   align-items: baseline;
-  padding: 5px 8px;
-  border-radius: var(--radius);
+  min-height: 26px;
+  padding: var(--space-1, 4px) var(--space-2, 8px);
+  border-radius: var(--radius-sm, 4px);
   cursor: pointer;
 }
 .cc-slash-item b {
@@ -882,7 +1028,7 @@
 }
 .cc-slash-item span {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -891,16 +1037,15 @@
   background: var(--accent-weak);
 }
 .cc-slash-hint {
-  padding: 4px 8px 2px;
-  font-size: 11px;
+  padding: var(--space-1, 4px) var(--space-2, 8px) 2px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   border-top: 1px solid var(--border);
-  margin-top: 4px;
+  margin-top: var(--space-1, 4px);
 }
 
 .cc-cost {
-  margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   text-align: right;
 }
@@ -918,7 +1063,10 @@
 .cc-welcome h3 {
   margin: 0;
   color: var(--text);
-  font-size: 18px;
+  font-size: 18px; /* 제목 크기 (토큰에 없는 큰 글자) */
+}
+.cc-welcome small {
+  font-size: var(--font-xs, 11px);
 }
 .cc-welcome p {
   margin: 0;
@@ -935,21 +1083,24 @@
 }
 .cc-notfound pre,
 .cc-notfound code {
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-sm, 4px);
   padding: 1px 5px;
   color: var(--text);
 }
+.cc-notfound code {
+  word-break: break-all;
+}
 .cc-notfound pre {
-  margin: 4px 0;
-  padding: 6px 8px;
+  margin: var(--space-1, 4px) 0;
+  padding: 6px var(--space-2, 8px);
   white-space: pre-wrap;
 }
 .cc-dim {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-row-gap {
   display: flex;
@@ -962,20 +1113,29 @@
   max-height: calc(100vh - 48px);
   width: min(520px, calc(100vw - 48px));
 }
+/* 대화상자 공통: 머리줄(.cx-head) · 본문(안쪽 스크롤) · 버튼 줄(주 버튼 오른쪽, 위험 버튼 왼쪽) */
 .cc-dialog-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 14px 16px;
+  gap: var(--space-3, 12px);
+  padding: var(--space-4, 16px);
   overflow-y: auto;
+  min-height: 0;
+}
+/* 여러 줄 입력칸: 공통 입력칸(.cx-input)의 한 줄 높이(28px)를 풀어 줘요 */
+.cc-pane textarea.cx-input,
+.team-pane textarea.cx-input {
+  height: auto;
+  padding: 6px var(--space-2, 8px);
+  line-height: 1.45;
 }
 .cc-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--space-1, 4px);
 }
 .cc-field > span {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-folder-row {
@@ -987,19 +1147,25 @@
 }
 .cc-perm-opt {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2, 8px);
   align-items: flex-start;
-  padding: 7px 9px;
+  padding: 6px var(--space-2, 8px);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   cursor: pointer;
+  transition: border-color var(--ease, 120ms ease), background var(--ease, 120ms ease);
 }
+.cc-perm-opt:hover {
+  border-color: var(--text-dim);
+}
+
 .cc-perm-opt.on {
   border-color: var(--accent);
   background: var(--accent-weak);
 }
 .cc-perm-opt input {
-  margin-top: 3px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
 }
 .cc-perm-opt span {
   display: flex;
@@ -1008,33 +1174,55 @@
 }
 .cc-perm-opt small {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
+}
+/* 안내·경고 문구: 간격은 본문의 gap 이 맡으니 문구 자체의 바깥 여백은 없애요 */
+.cc-dialog .cx-hint,
+.cc-dialog .cx-warn,
+.cc-modelpop .cx-hint,
+.cc-modelpop .cx-warn,
+.cc-welcome .cx-warn {
+  margin: 0;
+  line-height: 1.5;
 }
 .cc-dialog-foot {
   display: flex;
-  gap: 6px;
-  padding: 10px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-3, 12px) var(--space-4, 16px);
   border-top: 1px solid var(--border);
   background: var(--bg-elev);
+  flex-shrink: 0;
+}
+/* 위험 버튼(삭제 등)은 평소에도 --danger 색 */
+.cc-dialog .cx-btn.danger,
+.cc-perm-actions .cx-btn.danger {
+  color: var(--danger);
 }
 
 /* ---- Speaker name tags ("나" / "Claude"), shown when the speaker changes. Edit freely. ---- */
 .cc-speaker {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
+  max-width: 100%;
   margin-top: 10px;
   margin-bottom: -4px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   font-weight: 600;
   color: var(--text-dim);
 }
 .cc-speaker small {
   font-weight: 400;
+  font-size: var(--font-xs, 11px);
+  line-height: 16px;
   opacity: 0.8;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-pill, 999px);
   padding: 0 6px;
+  white-space: nowrap;
 }
 .cc-speaker-me {
   align-self: flex-end;
@@ -1051,7 +1239,7 @@
   border-radius: 50%;
   background: var(--accent);
   color: #fff;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
 }
 /* Codex rooms: neutral avatar so the two engines are easy to tell apart */
 .cc-speaker-codex .cc-speaker-avatar {
@@ -1066,45 +1254,49 @@
 }
 .cc-dialog .cc-perm-note {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
-}
-.cc-notfound code {
-  word-break: break-all;
 }
 
 /* ---------- plan limits ("사용량 한도") at the top of the usage card ---------- */
 .cc-lim {
-  /* 경고 색 (경고 % 이상). 한도(95% 이상)는 --danger */
-  --cc-warn: var(--warn, #e8a93a);
+  /* 경고 색 (경고 % 이상)은 공통 --warn, 한도(95% 이상)는 --danger */
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
+  gap: var(--space-1, 4px);
+  padding: 6px var(--space-2, 8px);
   border-bottom: 1px solid var(--border);
 }
 .cc-lim-head {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
+/* 170px 사이드바: 자리가 모자라면 제목이 …로 줄어요 (요금제·새로 고침·상세는 그대로) */
 .cc-lim-head .cc-usage-title {
-  flex-shrink: 0;
-}
-.cc-lim-plan {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 10px;
+  white-space: nowrap;
+}
+.cc-lim-plan {
+  flex-shrink: 0;
+  max-width: 44px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px; /* 170px 사이드바에 맞춘 아주 작은 표시 */
+  line-height: 14px;
   color: var(--text-dim);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   padding: 0 3px;
 }
 .cc-lim-stale {
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   cursor: help;
 }
 .cc-lim-btn,
@@ -1113,9 +1305,10 @@
   background: transparent;
   color: var(--text-dim);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
+  height: 18px;
   padding: 0 3px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1140,7 +1333,7 @@
   grid-template-columns: 38px 1fr 30px;
   align-items: center;
   column-gap: 5px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
 }
 .cc-lim-label {
   color: var(--text-dim);
@@ -1149,7 +1342,7 @@
 }
 .cc-lim-bar {
   height: 5px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   background: var(--bg-hover);
   overflow: hidden;
 }
@@ -1165,17 +1358,17 @@
 }
 .cc-lim-eta {
   grid-column: 2 / 4;
-  font-size: 10px;
+  font-size: var(--font-xs, 11px);
   text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .cc-lim-row.warn .cc-lim-bar i {
-  background: var(--cc-warn);
+  background: var(--warn, #e8a93a);
 }
 .cc-lim-row.warn .cc-lim-pct,
 .cc-lim-row.warn .cc-lim-eta {
-  color: var(--cc-warn);
+  color: var(--warn, #e8a93a);
 }
 .cc-lim-row.limit .cc-lim-bar i {
   background: var(--danger);
@@ -1187,7 +1380,7 @@
 .cc-lim-empty {
   color: var(--text-dim);
   opacity: 0.8;
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   /* 170px 폭에서 잘리지 않게 두 줄까지 허용 */
   white-space: normal;
   word-break: keep-all;
@@ -1195,7 +1388,7 @@
 }
 .cc-lim-note {
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--font-xs, 11px);
   white-space: normal;
 }
 
@@ -1203,18 +1396,25 @@
 .cc-search {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1, 4px);
+  height: 26px;
+  flex-shrink: 0;
   margin: 0 6px 6px;
   padding: 0 6px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg);
+  transition: border-color var(--ease, 120ms ease);
+}
+.cc-search:hover {
+  border-color: var(--text-dim);
 }
 .cc-search:focus-within {
   border-color: var(--accent);
+  box-shadow: var(--focus-ring, 0 0 0 2px var(--accent-weak), 0 0 0 1px var(--accent));
 }
 .cc-search-icon {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   opacity: 0.7;
 }
 .cc-search-input {
@@ -1225,16 +1425,26 @@
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 12px;
-  padding: 5px 0;
+  font-size: var(--font-sm, 12px);
+  height: 100%;
+  padding: 0;
+}
+.cc-search-input:focus-visible {
+  box-shadow: none; /* 테두리는 바깥 .cc-search 가 보여 줘요 */
+}
+.cc-search-input::placeholder {
+  color: var(--text-dim);
 }
 .cc-search-x {
   border: 0;
   background: none;
   color: var(--text-dim);
   cursor: pointer;
-  font-size: 11px;
-  padding: 2px;
+  font-size: var(--font-xs, 11px);
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-sm, 4px);
 }
 .cc-search-x:hover {
   color: var(--text);
@@ -1249,8 +1459,8 @@
   background: transparent;
   color: var(--text-dim);
   text-align: left;
-  padding: 6px 8px;
-  border-radius: var(--radius);
+  padding: var(--space-1, 4px) var(--space-2, 8px);
+  border-radius: var(--radius-md, 6px);
   cursor: pointer;
   font: inherit;
 }
@@ -1258,12 +1468,13 @@
 .cc-hit:focus-visible {
   background: var(--bg-hover);
   color: var(--text);
+  box-shadow: none;
 }
 .cc-hit-head {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   min-width: 0;
 }
 .cc-hit-room {
@@ -1281,7 +1492,7 @@
   opacity: 0.75;
 }
 .cc-hit-text {
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1311,26 +1522,28 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
-  padding: 6px 12px;
-  border-radius: var(--radius);
+  max-width: calc(100% - 24px);
+  padding: 6px var(--space-3, 12px);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg-elev);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 
 /* ---------- changed files of a run (under the progress log) ---------- */
 .cc-chg,
 .cc-chg-info {
-  /* 추가 = 초록, 삭제 = --danger. 테마에서 --success 를 정하면 그 색을 써요 */
-  --cc-add: var(--success, #3fb950);
+  /* 추가 = 초록(공통 --ok), 삭제 = --danger */
+  --cc-add: var(--ok, #4cc38a);
   --cc-del: var(--danger);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-chg-info {
   opacity: 0.75;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   padding-left: 10px;
   margin-top: -4px;
 }
@@ -1408,9 +1621,9 @@
 }
 .cc-chg-st {
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   border: 1px solid var(--border);
 }
 .cc-chg-st.st-A {
@@ -1430,14 +1643,9 @@
 .cc-chg-num.dim {
   opacity: 0.7;
 }
-.cc-chg-btn {
-  flex-shrink: 0;
-  font-size: 11px;
-  padding: 2px 8px;
-}
 .cc-chg-done {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   opacity: 0.8;
 }
@@ -1447,7 +1655,7 @@
 }
 .cc-chg-note {
   padding: 4px 6px;
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   opacity: 0.85;
 }
 .cc-chg-note.err {
@@ -1455,12 +1663,13 @@
 }
 .cc-chg-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 4px;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-1, 4px);
 }
 .cc-chg-msg {
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   white-space: pre-wrap;
 }
 .cc-diff {
@@ -1471,8 +1680,8 @@
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  font-family: Consolas, 'Cascadia Mono', monospace;
-  font-size: 11.5px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-sm, 12px);
   line-height: 1.45;
   color: var(--text);
   white-space: pre;
@@ -1502,8 +1711,9 @@
 .cc-rooms-view {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 6px 4px 8px;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 0 var(--space-1, 4px) var(--space-1, 4px) 6px;
 }
 .cc-rooms-view[hidden] {
   display: none;
@@ -1512,24 +1722,30 @@
   flex: 1;
   min-width: 0;
   font: inherit;
-  font-size: 11px;
-  padding: 1px 2px;
+  font-size: var(--font-xs, 11px);
+  height: var(--btn-h-sm, 24px);
+  padding: 0 2px;
+  margin-right: 2px;
   color: var(--text-dim);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   cursor: pointer;
+  transition: border-color var(--ease, 120ms ease), color var(--ease, 120ms ease);
 }
-.cc-view-select:hover,
-.cc-view-select:focus {
+.cc-view-select:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+.cc-view-select:focus-visible {
   color: var(--text);
   border-color: var(--accent);
-  outline: none;
 }
-.cc-add-section {
-  font-size: 11px;
-  padding: 2px 5px;
-  white-space: nowrap;
+.cc-rooms-view .cc-icon {
+  height: var(--btn-h-sm, 24px);
+  min-width: 24px;
+  padding: 0 var(--space-1, 4px);
+  font-size: var(--font-xs, 11px);
 }
 .cc-group {
   border-radius: var(--radius);
@@ -1544,34 +1760,37 @@
 .cc-group-head {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1, 4px);
   min-width: 0;
-  padding: 4px 4px 4px 4px;
+  min-height: 26px;
+  padding: 0 var(--space-1, 4px);
   margin-top: 2px;
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: var(--font-xs, 11px);
   font-weight: 600;
   cursor: pointer;
   user-select: none;
+  transition: background var(--ease, 120ms ease), color var(--ease, 120ms ease);
 }
 .cc-group-head:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 .cc-group-head:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 /* folded group holding the open room */
 .cc-group-head.has-on .cc-group-name {
   color: var(--accent);
 }
 .cc-group-caret {
-  width: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
   flex-shrink: 0;
-  font-size: 10px;
-  text-align: center;
 }
 .cc-group-name {
   flex: 1;
@@ -1583,7 +1802,7 @@
 .cc-group-count {
   flex-shrink: 0;
   font-weight: 400;
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   opacity: 0.75;
   font-variant-numeric: tabular-nums;
 }
@@ -1594,8 +1813,10 @@
   color: var(--text-dim);
   font: inherit;
   line-height: 1;
-  padding: 0 3px;
-  border-radius: var(--radius);
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-sm, 4px);
   cursor: pointer;
   visibility: hidden;
 }
@@ -1612,7 +1833,7 @@
   min-width: 0;
   font: inherit;
   font-weight: 400;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   padding: 1px 4px;
   color: var(--text);
   background: var(--bg);
@@ -1628,7 +1849,7 @@
 }
 .cc-group-empty {
   padding: 2px 8px 6px 18px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   opacity: 0.7;
   white-space: nowrap;
@@ -1639,7 +1860,7 @@
   flex-shrink: 0;
   margin: 0 6px 4px;
   padding: 4px 6px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   background: var(--bg-hover);
   border-radius: var(--radius);
@@ -1657,12 +1878,12 @@
   z-index: 1000;
   min-width: 150px;
   max-width: 220px;
-  padding: 4px;
+  padding: var(--space-1, 4px);
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  font-size: 12px;
+  border-radius: var(--radius-md, 6px);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+  font-size: var(--font-sm, 12px);
   color: var(--text);
 }
 .cc-menu.sub {
@@ -1689,14 +1910,17 @@
   color: var(--text);
   font: inherit;
   text-align: left;
-  padding: 5px 8px;
-  border-radius: var(--radius);
+  min-height: 26px;
+  padding: var(--space-1, 4px) var(--space-2, 8px);
+  border-radius: var(--radius-sm, 4px);
   cursor: pointer;
   white-space: nowrap;
 }
 .cc-menu-item:hover:not(:disabled),
+.cc-menu-item:focus-visible,
 .cc-menu-sub.open > .cc-menu-item {
   background: var(--accent-weak);
+  box-shadow: none;
 }
 .cc-menu-item:disabled {
   color: var(--text-dim);
@@ -1711,7 +1935,7 @@
 }
 .cc-menu-arrow {
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--font-xs, 11px);
 }
 .cc-menu-check {
   width: 12px;
@@ -1733,22 +1957,46 @@
 /* ---------- model / effort chip (ModelChip.tsx) ---------- */
 .cc-modelchip {
   position: relative;
+  display: flex;
   flex-shrink: 1;
   min-width: 0;
 }
-.cc-chip-btn {
-  background: none;
-  cursor: pointer;
-  font: inherit;
-  font-size: 11px;
-  max-width: 260px;
+/* 모델 칩: 글자는 …로 줄고 화살표는 항상 보여요 */
+.cc-modelchip > .cc-chip.cc-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.cc-chip-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cc-chip-btn:hover,
+/* 누를 수 있는 칩 */
+.cc-chip.cc-chip-btn {
+  display: inline-block;
+  line-height: 20px;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--font-xs, 11px);
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color var(--ease, 120ms ease), color var(--ease, 120ms ease), background var(--ease, 120ms ease);
+}
+.cc-chip-btn:hover:not(:disabled),
 .cc-chip-btn.on {
   border-color: var(--accent);
   color: var(--text);
+}
+.cc-chip-btn:active:not(:disabled) {
+  background: var(--accent-weak);
+}
+.cc-chip-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .cc-modelpop {
   position: absolute;
@@ -1759,14 +2007,14 @@
   max-width: 80vw;
   max-height: calc(100vh - 140px);
   overflow-y: auto;
-  padding: 10px;
+  padding: var(--space-3, 12px);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg-elev);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2, 8px);
 }
 .cc-modelpop .cc-field {
   margin: 0;
@@ -1779,14 +2027,15 @@
 .cc-modelpop-foot small {
   flex: 1;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
 }
 
 /* ---------- compare send (Compare.tsx) ---------- */
 .cc-compare-btn {
-  min-width: 34px;
-  padding: 0 8px;
-  font-size: 15px;
+  min-width: 32px;
+  padding: 0 6px;
+  font-size: var(--font-lg, 15px);
+  line-height: 1;
 }
 .cx-modal.cc-dialog.cc-cmp-setup {
   height: min(760px, calc(100vh - 48px));
@@ -1832,7 +2081,7 @@
 .cc-cmp-eng-head small {
   margin-left: auto;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
 }
 .cx-modal.cc-cmp-view {
   width: calc(100vw - 48px);
@@ -1847,12 +2096,17 @@
 .cc-cmp-tab {
   border: 1px solid var(--border);
   border-bottom: 0;
-  border-radius: var(--radius) var(--radius) 0 0;
+  border-radius: var(--radius-md, 6px) var(--radius-md, 6px) 0 0;
   background: transparent;
   color: var(--text-dim);
-  padding: 4px 10px;
+  height: var(--btn-h, 28px);
+  padding: 0 var(--space-3, 12px);
   cursor: pointer;
   font: inherit;
+}
+.cc-cmp-tab:hover {
+  color: var(--text);
+  background: var(--bg-hover);
 }
 .cc-cmp-tab.on {
   color: var(--text);
@@ -1886,16 +2140,16 @@
 }
 .cc-cmp-col-head small {
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .cc-cmp-status {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   padding: 1px 7px;
-  border-radius: 10px;
+  border-radius: var(--radius-pill, 999px);
   border: 1px solid var(--border);
   white-space: nowrap;
 }
@@ -1912,7 +2166,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   border-bottom: 1px solid var(--border);
 }
@@ -1926,10 +2180,6 @@
   gap: 6px;
   user-select: text;
 }
-.cc-cmp-wait {
-  color: var(--text-dim);
-  font-size: 12px;
-}
 .cc-cmp-foot {
   display: flex;
   justify-content: flex-end;
@@ -1942,16 +2192,22 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 6px 10px;
+  gap: 6px var(--space-2, 8px);
+  padding: 6px var(--space-2, 8px) 6px var(--space-3, 12px);
   border-bottom: 1px solid var(--border);
   background: var(--accent-weak);
-  font-size: 12.5px;
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
   flex-shrink: 0;
 }
 .cc-handoff-text {
-  flex: 1;
-  min-width: 200px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.cc-handoff .cx-btn {
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-2, 8px);
+  font-size: var(--font-sm, 12px);
 }
 .cc-handoff-err {
   color: var(--danger);
@@ -1971,11 +2227,12 @@
   top: calc(100% + 4px);
   z-index: 8;
   min-width: 170px;
-  padding: 4px;
+  padding: var(--space-1, 4px);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg-elev);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+  font-size: var(--font-sm, 12px);
 }
 .cc-menu-item.dim {
   color: var(--text-dim);
@@ -1983,23 +2240,47 @@
 }
 .cc-link-msg .cx-btn {
   margin-left: 6px;
-  font-size: 11px;
-  padding: 1px 8px;
+}
+/* 글 사이에 끼는 아주 작은 버튼 (높이 22px): 되돌리기, 방 열기, 지금 보내기, 규칙 지우기 … */
+.cc-chg-btn,
+.cc-link-msg .cx-btn,
+.cc-revert-msg .cx-btn,
+.cc-queue-now,
+.cc-rule-del,
+.cc-mp-foot .cx-btn,
+.cc-ctxhint .cx-btn,
+.cc-rich-err-title .cx-btn {
+  height: var(--btn-h-xs, 22px);
+  padding: 0 var(--space-2, 8px);
+  font-size: var(--font-xs, 11px);
+  flex-shrink: 0;
+}
+/* 띠·카드·목록 안의 작은 버튼 (높이 24px) */
+.cc-adv .cx-btn,
+.cc-ctxpanel-foot .cx-btn,
+.cc-rule-preset .cx-btn,
+.cc-mcp-actions .cx-btn,
+.cc-mcp-presets .cx-btn,
+.cc-mcp-addrow,
+.cc-sch-btns .cx-btn,
+.cc-perm-actions .cx-btn,
+.cc-queue-edit-actions .cx-btn {
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-2, 8px);
+  font-size: var(--font-sm, 12px);
+  flex-shrink: 0;
 }
 
 /* ---------- scheduled runs (Schedules.tsx) ---------- */
 .cc-room-sch {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
+  line-height: 1;
   cursor: pointer;
-}
-.cc-sch-all {
-  font-size: 12px;
-  padding: 2px 5px;
 }
 .cc-sched-tag {
   display: block;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   margin-bottom: 2px;
 }
@@ -2011,7 +2292,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-sch-num {
   width: 64px;
@@ -2020,10 +2301,6 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-.cc-sch-empty {
-  color: var(--text-dim);
-  font-size: 12px;
 }
 .cc-sch-item {
   display: flex;
@@ -2048,11 +2325,11 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   align-items: baseline;
-  font-size: 12.5px;
+  font-size: var(--font-md, 13px);
 }
 .cc-sch-rule span {
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-sch-room {
   border: 0;
@@ -2060,17 +2337,17 @@
   color: var(--accent);
   cursor: pointer;
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   padding: 0;
 }
 .cc-sch-prompt {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .cc-sch-last {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-sch-last.st-error,
@@ -2101,7 +2378,7 @@
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: var(--font-md, 13px);
 }
 .cc-sch-form-title small {
   font-weight: normal;
@@ -2119,7 +2396,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-sch-rulebox .cx-select,
 .cc-sch-rulebox .cx-input {
@@ -2128,7 +2405,7 @@
 .cc-sch-days {
   display: flex;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-sch-days label {
   display: flex;
@@ -2139,7 +2416,7 @@
   color: var(--accent);
 }
 .cc-sch-enable {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-sch-form-foot {
   display: flex;
@@ -2150,14 +2427,14 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   border-top: 1px solid var(--border);
   padding-top: 4px;
 }
 .cc-sch-badge {
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   padding: 0 6px;
-  border-radius: 8px;
+  border-radius: var(--radius-pill, 999px);
   border: 1px solid var(--accent);
   color: var(--accent);
 }
@@ -2175,7 +2452,7 @@
 }
 .cc-checking-error {
   max-width: 420px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   opacity: 0.85;
   word-break: break-all;
@@ -2195,7 +2472,8 @@
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: 1px solid color-mix(in srgb, var(--bg) 35%, transparent);
-  padding: 0 7px;
+  min-width: 24px;
+  padding: 0 6px;
 }
 .cc-send-more.on {
   filter: brightness(0.9);
@@ -2215,19 +2493,19 @@
 }
 .cc-send-menu .cc-slash-item em {
   font-style: normal;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-send-menu .cc-slash-item:hover {
   background: var(--accent-weak);
 }
 .cc-input-hint {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
   color: var(--text-dim);
-  margin-bottom: 6px;
 }
 .cc-perm-hint {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-msg.cc-user.midrun {
@@ -2247,29 +2525,26 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-queue-head small {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
 }
 .cc-queue.paused .cc-queue-head {
   color: var(--text);
-}
-.cc-queue-now {
-  font-size: 12px;
-  padding: 2px 8px;
 }
 .cc-queue-chip {
   display: flex;
   align-items: center;
   gap: 6px;
   max-width: min(560px, 90%);
-  padding: 4px 4px 4px 8px;
+  min-height: 28px;
+  padding: 2px var(--space-1, 4px) 2px var(--space-2, 8px);
   border: 1px dashed var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg-elev);
-  font-size: 13px;
+  font-size: var(--font-md, 13px);
 }
 .cc-queue-chip.editing {
   width: min(560px, 90%);
@@ -2277,7 +2552,7 @@
 }
 .cc-queue-n {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-queue-text {
@@ -2289,7 +2564,7 @@
 }
 .cc-queue-att {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-queue-edit {
@@ -2312,7 +2587,7 @@
   align-items: center;
   gap: 6px;
   justify-content: flex-end;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-queue-edit-actions span {
@@ -2388,10 +2663,10 @@
   align-items: center;
   gap: 5px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--font-md, 13px);
 }
 .cc-mp-desc {
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-mp-id {
@@ -2399,17 +2674,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 10.5px/1.3 Consolas, 'Cascadia Mono', monospace;
+  font: var(--font-xs, 11px) / 1.3 var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
   color: var(--text-dim);
   opacity: 0.75;
 }
 .cc-mp-badge {
   font-style: normal;
   font-weight: 500;
-  font-size: 10px;
+  font-size: var(--font-xs, 11px);
   line-height: 1.5;
   padding: 0 5px;
-  border-radius: 8px;
+  border-radius: var(--radius-pill, 999px);
   border: 1px solid var(--border);
   color: var(--text-dim);
 }
@@ -2432,7 +2707,7 @@
 .cc-mp-family {
   margin-top: 4px;
   padding: 0 8px;
-  font-size: 10.5px;
+  font-size: var(--font-xs, 11px);
   letter-spacing: 0.04em;
   color: var(--text-dim);
 }
@@ -2443,7 +2718,7 @@
   background: none;
   border: none;
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   color: var(--accent);
   cursor: pointer;
 }
@@ -2462,16 +2737,12 @@
 .cc-mp-foot small {
   flex: 1;
   min-width: 120px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
-}
-.cc-mp-foot .cx-btn {
-  font-size: 11px;
-  padding: 2px 8px;
 }
 .cc-mp-error {
   margin: 2px 4px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-mp-note {
@@ -2479,36 +2750,47 @@
 }
 
 /* ===== [usage] 한도 도우미 (LimitAdvisor / forecast line) ===== */
-.cc-lim-fc {
-  grid-column: 1 / 4;
-  font-size: 10px;
-  color: var(--text-dim);
-  white-space: normal;
-  word-break: keep-all;
-  line-height: 1.3;
+/* 예상 소진이 초기화보다 빠른 창에만: 줄 오른쪽에 작은 시계 + 짧은 시간 (자세한 문구는 줄의 툴팁) */
+.cc-lim-row.risky {
+  grid-template-columns: 38px 1fr 30px auto;
 }
-.cc-lim-fc.warn {
-  color: var(--cc-warn);
+.cc-lim-row.risky .cc-lim-eta {
+  grid-column: 2 / 5;
+}
+.cc-lim-fc {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--font-xs, 11px);
+  color: var(--warn, #e8a93a);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .cc-lim-adv {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  gap: var(--space-1, 4px);
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   cursor: pointer;
+}
+.cc-lim-adv input {
+  margin: 0;
+  width: 12px;
+  height: 12px;
+  accent-color: var(--accent);
 }
 .cc-adv {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  padding: 6px 10px;
-  margin-bottom: 6px;
-  border: 1px solid var(--cc-warn);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  font-size: 12px;
+  gap: 6px var(--space-2, 8px);
+  padding: 6px var(--space-2, 8px) 6px var(--space-3, 12px);
+  border: 1px solid var(--warn, #e8a93a);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
 }
 .cc-adv.full {
   border-color: var(--danger);
@@ -2527,7 +2809,7 @@
 }
 .cc-adv-note {
   flex-basis: 100%;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-adv-note.err {
@@ -2537,23 +2819,18 @@
 /* ===== [cc] 되돌리기 지점 + 승인 규칙 (claude-code-dev) — start ===== */
 /* 되돌리기 결과 줄 ([되돌리기 취소] 버튼이 붙는 시스템 메시지) */
 .cc-revert-msg .cx-btn {
-  font-size: 11px;
-  padding: 2px 8px;
-  margin-left: 4px;
+  margin-left: var(--space-1, 4px);
 }
 .cc-revert-err {
   flex-basis: 100%;
   color: var(--danger);
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   white-space: pre-wrap;
-}
-.cc-chg-foot {
-  flex-wrap: wrap;
 }
 
 /* 승인 카드: 어떤 '묻기' 규칙 때문에 떴는지 + "규칙으로 저장…" 입력 줄 */
 .cc-perm-rule {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   font-weight: 600;
   color: var(--accent);
 }
@@ -2564,13 +2841,13 @@
   gap: 6px;
   padding-top: 6px;
   border-top: 1px dashed var(--border);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-perm-ruleform .cx-input {
   flex: 1;
   min-width: 160px;
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 12px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-sm, 12px);
 }
 .cc-perm-ruleform .cx-select {
   width: auto;
@@ -2581,11 +2858,6 @@
 }
 
 /* 방 설정 / 권한 표시에서 여는 승인 규칙 목록 */
-.cc-rules-empty {
-  font-size: 12px;
-  color: var(--text-dim);
-  padding: 6px 2px;
-}
 .cc-rules-list {
   display: flex;
   flex-direction: column;
@@ -2597,11 +2869,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 30px;
   padding: 3px 6px;
   border: 1px solid var(--border);
   border-left-width: 3px;
   border-radius: var(--radius);
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   min-width: 0;
 }
 .cc-rule.act-ask {
@@ -2611,7 +2884,7 @@
   border-left-color: var(--danger);
 }
 .cc-rule.act-allow {
-  border-left-color: var(--success, #3fb950);
+  border-left-color: var(--ok, #4cc38a);
 }
 .cc-rule-tool {
   flex-shrink: 0;
@@ -2626,7 +2899,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
 }
 .cc-rule-match.dim {
   font-family: inherit;
@@ -2634,14 +2907,9 @@
 }
 .cc-rules .cx-select.cc-rule-act {
   width: auto;
+  height: var(--btn-h-xs, 22px);
   flex-shrink: 0;
-  padding-top: 2px;
-  padding-bottom: 2px;
-}
-.cc-rule-del {
-  flex-shrink: 0;
-  padding: 1px 7px;
-  font-size: 11px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-rule-add {
   display: flex;
@@ -2658,7 +2926,7 @@
   min-width: 120px;
 }
 .cc-rule-presets {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-rule-presets > summary {
   cursor: pointer;
@@ -2683,11 +2951,6 @@
 .cc-rule-preset small {
   color: var(--text-dim);
 }
-.cc-rule-preset .cx-btn {
-  flex-shrink: 0;
-  font-size: 11px;
-  padding: 2px 10px;
-}
 /* ===== [cc] 되돌리기 지점 + 승인 규칙 — end ===== */
 
 /* ===== [cc/mcp] MCP 연결 관리 (Mcp.tsx) — start ===== */
@@ -2698,9 +2961,8 @@
   min-width: 0;
 }
 .cc-mcp-open {
-  font-size: 11px;
-  padding: 3px 5px;
-  white-space: nowrap;
+  font-size: var(--font-xs, 11px);
+  padding: 0 var(--space-1, 4px);
 }
 .cx-modal.cc-dialog.cc-mcp {
   width: min(760px, calc(100vw - 48px));
@@ -2742,11 +3004,11 @@
   background: var(--text-dim);
 }
 .cc-mcp-dot.connected {
-  background: #4cc38a;
+  background: var(--ok, #4cc38a);
 }
 .cc-mcp-dot.needs-login,
 .cc-mcp-dot.pending {
-  background: #e0a83c;
+  background: var(--warn, #e8a93a);
 }
 .cc-mcp-dot.failed {
   background: var(--danger);
@@ -2767,14 +3029,14 @@
   flex-wrap: wrap;
 }
 .cc-mcp-tag {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   padding: 0 6px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill, 999px);
   color: var(--text-dim);
 }
 .cc-mcp-status {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-mcp-status.failed {
@@ -2782,13 +3044,13 @@
 }
 .cc-mcp-status.needs-login,
 .cc-mcp-status.pending {
-  color: #e0a83c;
+  color: var(--warn, #e8a93a);
 }
 .cc-mcp-target {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
-  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2797,11 +3059,6 @@
   display: flex;
   gap: 4px;
   flex-shrink: 0;
-}
-.cc-mcp-actions .cx-btn,
-.cc-mcp-addrow {
-  font-size: 12px;
-  padding: 3px 9px;
 }
 .cc-mcp-job {
   border: 1px solid var(--accent);
@@ -2819,12 +3076,12 @@
 }
 .cc-mcp-notice {
   margin: 0;
-  font-size: 12px;
-  color: #4cc38a;
+  font-size: var(--font-sm, 12px);
+  color: var(--ok, #4cc38a);
 }
 .cc-mcp-more > summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-mcp-out {
@@ -2835,8 +3092,8 @@
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  font-family: Consolas, 'Cascadia Mono', monospace;
-  font-size: 12px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-sm, 12px);
   white-space: pre-wrap;
   word-break: break-all;
   user-select: text;
@@ -2869,13 +3126,10 @@
 .cc-mcp-presets .cx-hint {
   margin: 0;
 }
-.cc-mcp-presets .cx-btn {
-  font-size: 12px;
-  padding: 2px 10px;
-}
 .cc-mcp-add .cx-seg button {
-  padding: 4px 10px;
-  font-size: 12px;
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-3, 12px);
+  font-size: var(--font-sm, 12px);
 }
 .cc-mcp-add .cx-warn,
 .cc-mcp-add .cx-hint {
@@ -2885,8 +3139,8 @@
 .cc-mcp-args {
   min-height: 64px;
   resize: vertical;
-  font-family: Consolas, 'Cascadia Mono', monospace;
-  font-size: 12px;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-sm, 12px);
 }
 .cc-mcp-json {
   min-height: 110px;
@@ -2915,7 +3169,7 @@
   grid-template-columns: max-content 1fr;
   gap: 4px 12px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-mcp-dl dt {
   color: var(--text-dim);
@@ -2926,37 +3180,37 @@
 }
 .cc-mcp-strong {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--font-md, 13px);
 }
 /* ===== [cc/mcp] MCP 연결 관리 — end ===== */
 
 /* ===== [daily] 오늘 한 일 (Daily.tsx) — edit freely ===== */
 .cc-daily-open {
   width: 100%;
-  margin-top: 6px;
+  height: 26px;
+  margin-top: var(--space-1, 4px);
+  font-size: var(--font-sm, 12px);
 }
 .cc-daily-hint {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 6px;
-  font-size: 11px;
+  gap: var(--space-1, 4px);
+  margin-top: var(--space-1, 4px);
+  font-size: var(--font-xs, 11px);
 }
 .cc-daily-hint-go {
   flex: 1;
+  min-width: 0;
+  height: var(--btn-h-sm, 24px);
   text-align: left;
   background: var(--accent-weak);
   color: var(--text);
   border: 1px solid var(--accent);
-  border-radius: var(--radius);
-  padding: 3px 8px;
+  border-radius: var(--radius-md, 6px);
+  padding: 0 var(--space-2, 8px);
   cursor: pointer;
-}
-.cc-daily-hint-x {
-  background: none;
-  border: 0;
-  color: var(--text-dim);
-  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .cx-modal.cc-dialog.cc-daily {
   width: min(860px, calc(100vw - 48px));
@@ -2977,10 +3231,16 @@
   border: 1px solid var(--border);
   background: none;
   color: var(--text-dim);
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 12px;
+  border-radius: var(--radius-pill, 999px);
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-3, 12px);
+  font-size: var(--font-sm, 12px);
   cursor: pointer;
+  transition: border-color var(--ease, 120ms ease), color var(--ease, 120ms ease);
+}
+.cc-daily-chip:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
 }
 .cc-daily-chip.on {
   border-color: var(--accent);
@@ -2994,6 +3254,7 @@
 .cc-daily-empty {
   text-align: center;
   color: var(--text-dim);
+  font-size: var(--font-sm, 12px);
   padding: 48px 0;
 }
 .cc-daily-tiles {
@@ -3012,7 +3273,7 @@
 }
 .cc-daily-tile span,
 .cc-daily-tile small {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-daily-tile b {
@@ -3025,7 +3286,7 @@
 }
 .cc-daily-h {
   margin: 4px 0 0;
-  font-size: 13px;
+  font-size: var(--font-md, 13px);
   color: var(--text-dim);
 }
 .cc-daily-rooms {
@@ -3055,23 +3316,23 @@
   gap: 8px;
 }
 .cc-daily-tag {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill, 999px);
   padding: 0 7px;
 }
 .cc-daily-folder {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-daily-room-stats {
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-daily-line {
-  font-size: 12.5px;
+  font-size: var(--font-md, 13px);
 }
 .cc-daily-line i {
   font-style: normal;
@@ -3082,17 +3343,17 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .cc-daily-files code {
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-sm, 4px);
   padding: 0 5px;
 }
 .cc-daily-err {
-  font-size: 12px;
-  color: var(--danger, #d9534f);
+  font-size: var(--font-sm, 12px);
+  color: var(--danger);
 }
 .cc-daily-tl {
   list-style: none;
@@ -3101,7 +3362,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12.5px;
+  font-size: var(--font-md, 13px);
 }
 .cc-daily-tl li {
   display: grid;
@@ -3124,7 +3385,7 @@
   align-items: center;
 }
 .cc-daily-note {
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 
@@ -3153,12 +3414,12 @@
   z-index: 3;
   padding: 3px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-pill, 999px);
   background: var(--bg-elev);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s;
+  transition: opacity var(--ease, 120ms ease);
 }
 .cc-ans:not(.last):hover .cc-qa,
 .cc-ans:not(.last) .cc-qa:focus-within {
@@ -3170,14 +3431,16 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
-  padding: 2px 9px;
+  font-size: var(--font-xs, 11px);
+  height: var(--btn-h-xs, 22px);
+  padding: 0 var(--space-2, 8px);
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: var(--radius-pill, 999px);
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
   white-space: nowrap;
+  transition: border-color var(--ease, 120ms ease), color var(--ease, 120ms ease), background var(--ease, 120ms ease);
 }
 .cc-qa-chip:hover:not(:disabled),
 .cc-qa-chip:focus-visible {
@@ -3190,7 +3453,7 @@
   cursor: default;
 }
 .cc-qa-note {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   margin-left: 2px;
 }
@@ -3203,14 +3466,14 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
 }
 .cc-ctx-meter {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -3219,31 +3482,27 @@
 .cc-ctx-bar {
   width: 44px;
   height: 5px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   background: var(--bg-hover);
   overflow: hidden;
 }
 .cc-ctx-bar i {
   display: block;
   height: 100%;
-  border-radius: 3px;
+  border-radius: var(--radius-sm, 4px);
   background: var(--accent);
 }
 .cc-ctx-meter.warn {
-  color: var(--cc-warn, var(--warn, #e8a93a));
+  color: var(--warn, #e8a93a);
 }
 .cc-ctx-meter.warn .cc-ctx-bar i {
-  background: var(--cc-warn, var(--warn, #e8a93a));
+  background: var(--warn, #e8a93a);
 }
 .cc-ctx-meter.danger {
   color: var(--danger);
 }
 .cc-ctx-meter.danger .cc-ctx-bar i {
   background: var(--danger);
-}
-.cc-ctx-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 .cc-ctxpop {
   position: absolute;
@@ -3252,17 +3511,19 @@
   z-index: 8;
   width: 340px;
   max-width: 80vw;
-  padding: 10px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  padding: var(--space-3, 12px);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md, 6px);
   background: var(--bg-elev);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
 }
 .cc-ctxpanel {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--font-md, 13px);
 }
 .cc-ctxpanel p {
   margin: 0;
@@ -3271,13 +3532,13 @@
 }
 .cc-ctxpanel p.dim {
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
 }
 .cc-ctxpanel-note {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
 .cc-ctxpanel-err {
@@ -3293,19 +3554,14 @@
 .cc-ctxpanel-gap {
   flex: 1;
 }
-.cc-ctxpanel-foot .cx-btn {
-  font-size: 12px;
-  padding: 3px 10px;
-}
 
 /* --- "대화가 거의 찼어요" 한 줄 (입력창 위) --- */
 .cc-ctxhint {
-  margin-bottom: 6px;
-  padding: 4px 8px;
+  padding: var(--space-1, 4px) var(--space-1, 4px) var(--space-1, 4px) var(--space-3, 12px);
   border: 1px solid var(--danger);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  font-size: 12px;
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+  font-size: var(--font-sm, 12px);
 }
 .cc-ctxhint-row {
   display: flex;
@@ -3321,22 +3577,6 @@
   white-space: nowrap;
   color: var(--danger);
 }
-.cc-ctxhint .cx-btn {
-  font-size: 11.5px;
-  padding: 2px 8px;
-}
-.cc-ctxhint-x {
-  border: 0;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  padding: 2px 4px;
-}
-.cc-ctxhint-x:hover {
-  color: var(--text);
-}
 .cc-ctxhint .cc-ctxpanel {
   margin-top: 6px;
   padding-top: 6px;
@@ -3345,7 +3585,7 @@
 /* 한도 안내(LimitAdvisor)와 같이 뜰 때: 둘 다 한 줄짜리로 줄여서 겹겹이 시끄럽지 않게 */
 .cc-composer:has(.cc-ctxhint) .cc-adv {
   flex-wrap: nowrap;
-  padding: 4px 8px;
+  padding: var(--space-1, 4px) var(--space-1, 4px) var(--space-1, 4px) var(--space-3, 12px);
 }
 .cc-composer:has(.cc-ctxhint) .cc-adv-text {
   flex: 1 1 0;
@@ -3359,10 +3599,141 @@
   flex-shrink: 0;
 }
 .cc-composer:has(.cc-ctxhint) .cc-adv .cx-btn {
-  font-size: 11.5px;
-  padding: 2px 8px;
+  height: var(--btn-h-xs, 22px);
+  font-size: var(--font-xs, 11px);
+}
+/* 좁은 칸에서는 두 안내 모두 버튼이 아래 줄로 내려가게 */
+@container cc-chat (max-width: 480px) {
+  .cc-ctxhint-row,
+  .cc-composer:has(.cc-ctxhint) .cc-adv,
+  .cc-composer:has(.cc-ctxhint) .cc-adv-btns {
+    flex-wrap: wrap;
+  }
+  .cc-ctxhint-text,
+  .cc-composer:has(.cc-ctxhint) .cc-adv-text {
+    flex: 1 1 100%;
+    white-space: normal;
+  }
 }
 .cc-composer:has(.cc-ctxhint) .cc-adv-note {
   display: none;
 }
 /* ===== [cc] 답변 아래 빠른 버튼 + 대화 용량·정리하기 — end ===== */
+
+/* ===== [icons] lucide 아이콘 (icons.tsx) =====
+   크기: 글자 옆 14px, 아이콘만 있는 버튼 16px, 작은 표시 12px. 색은 글자색(currentColor)을 따라가요.
+   아이콘과 글자 사이는 var(--space-1, 4px). */
+.cc-ic {
+  flex: none;
+  vertical-align: -2px;
+}
+/* 글 앞에 놓인 아이콘 (flex 가 아닌 줄) */
+.cc-ic.lead {
+  margin-right: var(--space-1, 4px);
+}
+.cc-icon {
+  gap: var(--space-1, 4px);
+}
+.cc-chip > .cc-ic:first-child {
+  margin-right: var(--space-1, 4px);
+}
+.cc-drop {
+  gap: 6px;
+}
+.cc-room-sch,
+.cc-lim-stale,
+.cc-search-icon,
+.cc-menu-arrow,
+.cc-menu-check,
+.cc-tool-icon,
+.cc-tool-status,
+.cc-log-outcome,
+.cc-att-icon,
+.cc-daily-out {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cc-group-more,
+.cc-search-x,
+.cc-lim-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cc-lim-btn {
+  width: 18px;
+  padding: 0;
+}
+.cc-room-sch:hover {
+  color: var(--accent);
+}
+.cc-sched-tag .cc-ic {
+  margin-right: 3px;
+}
+.cc-queue-att,
+.cc-cmp-stats > span,
+.team-chip small.team-writer {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.cc-mp-caret {
+  display: inline-flex;
+}
+.cc-mp-more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 4px);
+}
+.cc-daily-out.ok {
+  color: var(--ok, #4cc38a);
+}
+.cc-daily-out.error {
+  color: var(--danger);
+}
+.cc-daily-out.stopped {
+  color: var(--text-dim);
+}
+
+/* ===== 아주 좁은 칸 (4칸 분할, 약 420px 이하; useSidebar.ts) =====
+   방 목록은 접혀 있다가 목록 버튼을 누르면 대화 위에 겹쳐서 열려요. 방을 고르거나 바깥을 누르거나 Esc 로 닫혀요. */
+.cc-pane.narrow > .cc-rooms {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 21;
+  width: min(230px, 84%);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+}
+.cc-rooms-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+
+/* 대기 중 머리줄: "대기 중 N개"는 한 줄로, 설명만 줄바꿈 */
+.cc-queue-head > span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+/* 대화 칸이 아주 좁을 때(3칸 분할 + 목록 열림, 4칸 분할): 실행 중 버튼(보내기 방식 ▾ · 중지)이 한 줄에 들어가게 */
+@container cc-chat (max-width: 350px) {
+  .cc-input-row .cx-btn {
+    padding: 0 var(--space-2, 8px);
+  }
+  .cc-input-row .cc-send {
+    min-width: 0;
+  }
+  .cc-input-row .cc-send-more,
+  .cc-input-row .cc-compare-btn {
+    padding: 0 var(--space-1, 4px);
+  }
+}
+
+/* 대화상자 안의 code 글자도 앱의 고정폭 글꼴로 (기본 monospace 는 한글 글꼴이라 \ 가 ₩ 로 보여요) */
+.cc-dialog code {
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+}

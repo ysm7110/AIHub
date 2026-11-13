@@ -5,6 +5,8 @@ import { AGY_OFF_MSG, type CcRoom, type CcSchedule, type CcScheduleRule, type Cc
 import { useOverlay } from '../layout/overlay'
 import { setScheduleDefer, useAdvisorPrefs } from './advisor'
 import { ENGINE_NAME, permLabel } from './labels'
+import { AlarmClock, Plus, X } from 'lucide-react'
+import { Ic } from './icons'
 import { goToRoom } from './nav'
 import { useCc } from './store'
 import '../Settings/settings.css'
@@ -230,9 +232,12 @@ export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
     <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="cx-modal cc-dialog cc-sch" role="dialog" aria-label="예약 실행">
         <div className="cx-head">
-          <h2>⏰ 예약 실행{room ? ` · ${room.name}` : ' · 모든 방'}</h2>
+          <h2>
+            <Ic icon={AlarmClock} size="md" className="lead" />
+            예약 실행{room ? ` · ${room.name}` : ' · 모든 방'}
+          </h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">
@@ -419,14 +424,14 @@ export function ScheduleDialog({ room, onClose }: Props): React.JSX.Element {
             전체 기록
           </button>
           <span style={{ flex: 1 }} />
-          {room && !form && (
-            <button className="cx-btn primary" onClick={() => setForm(formOf(room.id))}>
-              ＋ 새 예약
-            </button>
-          )}
           <button className="cx-btn" onClick={onClose}>
             닫기
           </button>
+          {room && !form && (
+            <button className="cx-btn primary" onClick={() => setForm(formOf(room.id))}>
+              <Ic icon={Plus} />새 예약
+            </button>
+          )}
         </div>
       </div>
     </div>

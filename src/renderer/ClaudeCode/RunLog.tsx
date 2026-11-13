@@ -2,6 +2,8 @@
 import { memo, useEffect, useState } from 'react'
 import type { CcLogEntry, CcPermissionRequest, CcRunLog } from '../../shared/ipc'
 import { fmtAt, fmtClock, fmtDuration, toolDoing, toolVerb } from './labels'
+import { Check, ChevronRight, Square, X } from 'lucide-react'
+import { Ic } from './icons'
 
 /** Live view shows only the newest steps; the full list is in the folded log after the run. */
 const LIVE_MAX = 8
@@ -36,7 +38,7 @@ function entryLabel(e: CcLogEntry): { label: string; target?: string } {
   }
 }
 
-const ICON = { running: '', ok: '✓', error: '✗' } as const
+const ICON = { ok: Check, error: X } as const
 
 const LogRow = memo(function LogRow({ e }: { e: CcLogEntry }): React.JSX.Element {
   const { label, target } = entryLabel(e)
@@ -45,7 +47,7 @@ const LogRow = memo(function LogRow({ e }: { e: CcLogEntry }): React.JSX.Element
   return (
     <div className={`cc-log-row ${status} k-${e.kind}`} title={e.result || undefined}>
       <span className="cc-log-at">{fmtAt(e.at)}</span>
-      <span className="cc-log-icon">{status === 'running' ? <span className="cc-spin" /> : ICON[status]}</span>
+      <span className="cc-log-icon">{status === 'running' ? <span className="cc-spin" /> : <Ic icon={ICON[status]} size="xs" />}</span>
       <span className="cc-log-label">{label}</span>
       {target && <span className="cc-log-target">{target}</span>}
       {e.result && (end || e.kind === 'permission' || e.kind === 'input' || status === 'error') && (
@@ -79,17 +81,19 @@ function LogList({ entries }: { entries: CcLogEntry[] }): React.JSX.Element {
 
 /** Finished turn: folded "진행 로그 (n단계 · 12초)". */
 export const RunLogBlock = memo(function RunLogBlock({ log }: { log: CcRunLog }): React.JSX.Element {
-  const icon = log.outcome === 'ok' ? '✓' : log.outcome === 'stopped' ? '■' : '✗'
+  const icon = log.outcome === 'ok' ? Check : log.outcome === 'stopped' ? Square : X
   return (
     <details className={`cc-log ${log.outcome}`}>
       <summary className="cc-log-head">
         <span className="cc-log-caret" aria-hidden>
-          ▸
+          <Ic icon={ChevronRight} size="xs" />
         </span>
         <span>
           진행 로그 ({stepCount(log.entries)}단계 · {fmtDuration(log.durationMs)})
         </span>
-        <span className="cc-log-outcome">{icon}</span>
+        <span className="cc-log-outcome">
+          <Ic icon={icon} size="xs" />
+        </span>
       </summary>
       <LogList entries={log.entries} />
     </details>

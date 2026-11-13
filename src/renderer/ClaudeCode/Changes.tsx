@@ -3,6 +3,8 @@
 // per file, "↩ 이 답변 전으로" (every file of this run) and, on older runs, "↩ 여기까지 되돌리기" (this run and all
 // later runs of the room). What was reverted is reported in the chat by main (system line with 되돌리기 취소).
 import { memo, useState } from 'react'
+import { ChevronRight, Undo2 } from 'lucide-react'
+import { Ic } from './icons'
 import type { CcChangeStatus, CcFileChange, CcRunChanges } from '../../shared/ipc'
 
 const STATUS_LABEL: Record<CcChangeStatus, string> = { A: '추가', M: '수정', D: '삭제', T: '형식 변경' }
@@ -162,7 +164,7 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
     <details className="cc-chg">
       <summary className="cc-chg-head">
         <span className="cc-log-caret" aria-hidden>
-          ▸
+          <Ic icon={ChevronRight} size="xs" />
         </span>
         <span>
           바뀐 파일 {changes.total}개 (<span className="add">+{changes.add}</span>{' '}
@@ -196,7 +198,7 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
               title={running ? '실행 중에는 되돌릴 수 없어요' : '이 답변에서 바뀐 파일을 모두 이 답변 전 상태로 되돌려요'}
               onClick={() => void revert()}
             >
-              ↩ 이 답변 전으로
+              <Ic icon={Undo2} />이 답변 전으로
             </button>
           )}
           {hasLater && (
@@ -210,7 +212,8 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
               }
               onClick={() => void revert(undefined, true)}
             >
-              ↩ 여기까지 되돌리기
+              <Ic icon={Undo2} />
+              여기까지 되돌리기
             </button>
           )}
         </div>

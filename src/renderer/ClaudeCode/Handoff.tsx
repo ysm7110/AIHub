@@ -7,6 +7,8 @@ import { useLimits } from '../StatusBar'
 import { limitTop } from '../StatusBar/format'
 import { setPrefill } from './drafts'
 import { ENGINE_NAME } from './labels'
+import { ChevronDown } from 'lucide-react'
+import { Ic } from './icons'
 import { useAlertPct } from './LimitsSection'
 import { goToRoom } from './nav'
 import { refreshStatus, upsertRoom, useCc } from './store'
@@ -132,8 +134,8 @@ export function HandoffBanner({
         </button>
         {targets.length > 1 && (
           <span className="cc-handoff-pick">
-            <button className="cx-btn" title="넘길 AI 고르기" disabled={busy} onClick={() => setMenu((m) => !m)}>
-              ▾
+            <button className="cx-btn" title="넘길 AI 고르기" aria-label="넘길 AI 고르기" disabled={busy} onClick={() => setMenu((m) => !m)}>
+              <Ic icon={ChevronDown} />
             </button>
             {menu && (
               <div className="cc-handoff-menu" role="menu">

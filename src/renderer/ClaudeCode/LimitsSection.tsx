@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react'
 import type { CcEngine, LimitSource } from '../../shared/ipc'
 import { emitApp } from '../layout/appBus'
 import { useLimits } from '../StatusBar'
-import { FORECAST_TIP, forecastLine, setAdvisorEnabled, useAdvisorPrefs } from './advisor'
+import { History, RefreshCw, Timer } from 'lucide-react'
+import { FORECAST_TIP, fmtSpanShort, forecastLine, setAdvisorEnabled, useAdvisorPrefs } from './advisor'
+import { Ic } from './icons'
 import { cellWindows, fmtRemain, limitClass, limitTooltip, limitTop } from '../StatusBar/format'
 
 /** settings.usage.alertPct, read once for every pane */
@@ -93,7 +95,7 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
         )}
         {src?.stale && (
           <span className="cc-lim-stale" title={`마지막으로 읽은 값이에요. 이후 읽기 실패: ${src.error ?? '알 수 없음'}`}>
-            ⟳
+            <Ic icon={History} size="xs" />
           </span>
         )}
         <button
@@ -103,7 +105,7 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
           aria-label="한도 새로 고치기"
           onClick={() => void refresh()}
         >
-          ↻
+          <Ic icon={RefreshCw} size="xs" />
         </button>
         <button
           className="cc-lim-link"
@@ -119,20 +121,28 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
           const cls = limitClass(w.usedPct, alertPct)
           const pct = Math.max(0, Math.min(100, Math.round(w.usedPct)))
           const rem = remainText(w.resetsAt)
+          // 한도 도우미: the forecast sentence lives in the tooltip; only a risky window (runs out before its
+          // reset) gets a small mark on the row
           const fc = adv.enabled ? forecastLine(w) : null
+          const risky = fc?.warn && fc.left !== undefined
+          const tip = `${limitTooltip(name, src)}${fc ? `
+
+${w.label}: ${fc.text}
+${FORECAST_TIP}` : ''}`
           return (
-            <div key={w.key} className={`cc-lim-row${cls ? ` ${cls}` : ''}`} title={limitTooltip(name, src)}>
+            <div key={w.key} className={`cc-lim-row${cls ? ` ${cls}` : ''}${risky ? ' risky' : ''}`} title={tip}>
               <span className="cc-lim-label">{w.label}</span>
               <span className="cc-lim-bar">
                 <i style={{ width: `${pct}%` }} />
               </span>
               <span className="cc-lim-pct">{pct}%</span>
-              {cls && rem && <span className="cc-lim-eta">{rem}</span>}
-              {fc && (
-                <span className={`cc-lim-fc${fc.warn ? ' warn' : ''}`} title={FORECAST_TIP}>
-                  {fc.text}
+              {risky && (
+                <span className="cc-lim-fc" aria-label={fc.text}>
+                  <Ic icon={Timer} size="xs" />
+                  {fmtSpanShort(fc.left ?? 0)}
                 </span>
               )}
+              {cls && rem && <span className="cc-lim-eta">{rem}</span>}
             </div>
           )
         })

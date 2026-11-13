@@ -12,6 +12,8 @@ import {
   type CcRoom,
   type CcSendMode
 } from '../../shared/ipc'
+import { ChevronDown, FileText, Hand, Image as ImageIcon, Paperclip, Scale, X } from 'lucide-react'
+import { Ic } from './icons'
 import { LimitAdvisor } from './LimitAdvisor'
 import { ContextHint } from './ContextMeter'
 import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, takePrefill, useDraft } from './drafts'
@@ -264,12 +266,14 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
                 {a.kind === 'image' && a.preview ? (
                   <img src={a.preview} alt="" />
                 ) : (
-                  <span className="cc-att-icon">{a.kind === 'image' ? '🖼' : '📄'}</span>
+                  <span className="cc-att-icon">
+                    <Ic icon={a.kind === 'image' ? ImageIcon : FileText} />
+                  </span>
                 )}
                 <span className="cc-att-name">{a.name}</span>
                 <span className="cc-att-size">{fmtSize(a.size)}</span>
-                <button className="cc-att-x" title="첨부 빼기" onClick={() => removeItem(room.id, a.id)}>
-                  ×
+                <button className="cc-att-x" title="첨부 빼기" aria-label="첨부 빼기" onClick={() => removeItem(room.id, a.id)}>
+                  <Ic icon={X} size="xs" />
                 </button>
               </span>
             ))}
@@ -278,7 +282,8 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
         )}
         {denyHint && (
           <div className="cc-input-hint">
-            ✋ 승인 요청이 열려 있어요. 지금 보내면 그 요청을 거절하고, 이 메시지를 이유로 Claude 에게 전해요.
+            <Ic icon={Hand} className="lead" />
+            승인 요청이 열려 있어요. 지금 보내면 그 요청을 거절하고, 이 메시지를 이유로 Claude 에게 전해요.
           </div>
         )}
         {menuOpen && (
@@ -329,6 +334,7 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
         <div className="cc-input-row">
           <button
             className="cc-icon cc-attach"
+            aria-label="파일 첨부"
             title={
               full
                 ? `첨부는 ${CC_ATTACH_LIMITS.maxFiles}개까지예요`
@@ -337,7 +343,7 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
             disabled={full || draft.busy}
             onClick={() => void pickFiles(room.id)}
           >
-            📎
+            <Ic icon={Paperclip} size="md" />
           </button>
           <textarea
             ref={inputRef}
@@ -356,10 +362,10 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
           />
           <button
             className="cx-btn cc-compare-btn"
-            title="비교 보내기: 같은 질문을 여러 AI에 한 번에 보내고 나란히 비교해요 (/compare)"
+            title="비교 보내기: 같은 질문을 여러 AI에 한 번에 보내고 나란히 비교해요 (/compare)" aria-label="비교 보내기"
             onClick={() => openCompare(text.trim().replace(COMPARE_RE, '$1').trim())}
           >
-            ⚖
+            <Ic icon={Scale} size="md" />
           </button>
           {running ? (
             <>
@@ -376,13 +382,13 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
                   ref={moreRef}
                   className={`cx-btn primary cc-send-more${menuOpen ? ' on' : ''}`}
                   disabled={!canSend}
-                  title="다른 보내기 방식"
+                  title="다른 보내기 방식" aria-label="다른 보내기 방식"
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setMenuOpen((o) => !o)}
                 >
-                  ▾
+                  <Ic icon={ChevronDown} />
                 </button>
               </div>
               <button className="cx-btn danger cc-send" onClick={stop}>

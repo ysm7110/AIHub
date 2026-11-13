@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CcDailyDay, CcDailyEngine, CcDailySummary } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { ENGINE_NAME } from './labels'
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Folder, Square, TriangleAlert, X } from 'lucide-react'
+import { Ic } from './icons'
 import { MarkdownText } from './Messages'
 import { goToRoom } from './nav'
 
@@ -34,7 +36,7 @@ const fmtDur = (ms: number): string => {
 }
 const hm = (t: number): string => `${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`
 const KIND = { A: '추가', M: '수정', D: '삭제', T: '변경' } as const
-const OUT = { ok: '✅', error: '❌', stopped: '⏹' } as const
+const OUT = { ok: Check, error: X, stopped: Square } as const
 
 const CHIPS: { id: CcDailyEngine | undefined; label: string }[] = [
   { id: undefined, label: '전체' },
@@ -162,18 +164,19 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
       <div className="cx-modal cc-dialog cc-daily" role="dialog" aria-label="오늘 한 일">
         <div className="cx-head">
           <h2>
-            📅 {title} · {dayLabel(date)}
+            <Ic icon={CalendarDays} size="md" className="lead" />
+            {title} · {dayLabel(date)}
           </h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-daily-nav">
-          <button className="cx-btn" title="전날" onClick={() => setDate(shiftDay(date, -1))}>
-            ◀
+          <button className="cx-btn" title="전날" aria-label="전날" onClick={() => setDate(shiftDay(date, -1))}>
+            <Ic icon={ChevronLeft} />
           </button>
-          <button className="cx-btn" title="다음 날" disabled={date >= today} onClick={() => setDate(shiftDay(date, 1))}>
-            ▶
+          <button className="cx-btn" title="다음 날" aria-label="다음 날" disabled={date >= today} onClick={() => setDate(shiftDay(date, 1))}>
+            <Ic icon={ChevronRight} />
           </button>
           <button className="cx-btn" disabled={date === today} onClick={() => setDate(today)}>
             오늘
@@ -255,7 +258,8 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
                       <b>{r.name}</b>
                       <span className="cc-daily-tag">{r.team ? 'AI 회의' : ENGINE_NAME[r.engine]}</span>
                       <span className="cc-daily-folder" title={r.cwd}>
-                        📁 {r.folder}
+                        <Ic icon={Folder} size="xs" className="lead" />
+                        {r.folder}
                       </span>
                     </div>
                     <div className="cc-daily-room-stats">
@@ -285,7 +289,8 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
                     )}
                     {r.errors.map((e) => (
                       <div key={e} className="cc-daily-err">
-                        ⚠ {e}
+                        <Ic icon={TriangleAlert} size="xs" className="lead" />
+                        {e}
                       </div>
                     ))}
                   </button>
@@ -306,7 +311,9 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
                           {r.label || '-'}
                         </span>
                         <span className="cc-daily-dur">{fmtDur(r.ms)}</span>
-                        <span title={r.outcome === 'ok' ? '완료' : r.outcome === 'stopped' ? '중지' : '오류'}>{OUT[r.outcome]}</span>
+                        <span className={`cc-daily-out ${r.outcome}`} title={r.outcome === 'ok' ? '완료' : r.outcome === 'stopped' ? '중지' : '오류'}>
+                          <Ic icon={OUT[r.outcome]} size="xs" />
+                        </span>
                       </li>
                     ))}
                   </ul>

@@ -6,6 +6,9 @@ import { setPaneRoom } from '../Activity/seen'
 import { useAppEvent } from '../layout/appBus'
 import { useLimits } from '../StatusBar'
 import { ENGINE_SPEAKER } from './labels'
+import { Plus } from 'lucide-react'
+import { Ic } from './icons'
+import { useSidebar } from './useSidebar'
 import { modelChip, useModelCatalogs } from './models'
 import { RoomList } from './RoomList'
 import { SearchBox } from './Search'
@@ -113,14 +116,22 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
       return !v
     })
 
+  // very narrow pane (4칸 분할): the list is folded for display only and opens over the chat (useSidebar.ts)
+  const side = useSidebar(listOpen, toggleList)
+  const pickTeam = (id: string): void => {
+    setTeamId(id)
+    side.close()
+  }
+
   return (
-    <div className="cc-pane team-pane">
-      {listOpen && (
+    <div className={`cc-pane team-pane${side.narrow ? ' narrow' : ''}`} ref={side.paneRef}>
+      {side.overlay && <div className="cc-rooms-scrim" aria-hidden onMouseDown={side.close} />}
+      {side.open && (
         <aside className="cc-rooms">
           <div className="cc-rooms-head">
             <span>회의방</span>
-            <button className="cc-icon" title="새 회의방 만들기" onClick={() => setDialog({ mode: 'create' })}>
-              ＋
+            <button className="cc-icon" title="새 회의방 만들기" aria-label="새 회의방 만들기" onClick={() => setDialog({ mode: 'create' })}>
+              <Ic icon={Plus} size="md" />
             </button>
           </div>
           <SearchBox
@@ -128,7 +139,7 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
             query={search}
             onQuery={setSearch}
             onPick={(h) => {
-              setTeamId(h.roomId)
+              pickTeam(h.roomId)
               requestJump(h.roomId, h.messageId)
             }}
           />
@@ -140,7 +151,7 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
             currentId={team?.id ?? null}
             allByRoom={usage.allByTeam}
             hidden={!!search.trim()}
-            onOpen={setTeamId}
+            onOpen={pickTeam}
             onEdit={(r) => {
               const t = ts.teams.find((x) => x.id === r.id)
               if (t) setDialog({ mode: 'edit', team: t })
@@ -167,8 +178,8 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
       {team ? (
         <TeamChat
           team={team}
-          listOpen={listOpen}
-          onToggleList={toggleList}
+          listOpen={side.open}
+          onToggleList={side.toggle}
           wide={wide}
           onToggleWide={toggleWide}
           onEdit={() => setDialog({ mode: 'edit', team })}
@@ -183,7 +194,7 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
               먼저 <b>회의방</b>을 만들어 참가자와 진행 방식을 정해 주세요.
             </p>
             <button className="cx-btn primary" onClick={() => setDialog({ mode: 'create' })}>
-              ＋ 새 회의방 만들기
+              <Ic icon={Plus} />새 회의방 만들기
             </button>
             <small>참가자는 이 PC에 설치된 CLI 중에서 2~3개를 골라요.</small>
           </div>

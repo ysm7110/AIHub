@@ -104,7 +104,8 @@ export function CustomEditor({ onClose }: { onClose: () => void }): React.JSX.El
             기본값으로 되돌리기
           </button>
           <button className="cx-btn primary" onClick={() => void save(code)} title="Ctrl+S">
-            저장 {dirty ? '●' : ''}
+            저장
+            {dirty && <span className="cx-dirty" title="저장하지 않은 변경" aria-label="저장하지 않은 변경" />}
           </button>
           <button
             className="cx-btn"

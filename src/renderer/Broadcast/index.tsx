@@ -2,6 +2,7 @@
 // Normal-flow layout between split view and status bar. Toggle: appBus 'broadcast:toggle',
 // prefill + open: 'broadcast:insert'. Sends one user action to the selected services.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { CircleCheck, CircleX, X } from 'lucide-react'
 import { isCliKind, isExternalMode, type BroadcastResult, type ServiceInfo } from '../../shared/ipc'
 import { useAppEvent } from '../layout/appBus'
 import './broadcast.css'
@@ -115,8 +116,8 @@ export function BroadcastBar(): React.JSX.Element | null {
             <button className="bc-send" disabled={sending || !text.trim() || selected.size === 0} onClick={() => void send()}>
               {sending ? '보내는 중…' : '보내기'}
             </button>
-            <button className="bc-close" title="닫기 (Esc)" onClick={() => setOpen(false)}>
-              ✕
+            <button className="bc-close" title="닫기 (Esc)" aria-label="닫기" onClick={() => setOpen(false)}>
+              <X size={14} strokeWidth={1.75} aria-hidden />
             </button>
           </div>
         </div>
@@ -125,7 +126,8 @@ export function BroadcastBar(): React.JSX.Element | null {
         <div className="bc-results">
           {results.map((r) => (
             <span key={r.id} className={r.ok ? 'bc-chip bc-ok' : 'bc-chip bc-fail'}>
-              {r.ok ? '✅' : '❌'} {nameOf(r.id)}
+              {r.ok ? <CircleCheck size={14} strokeWidth={1.75} aria-hidden /> : <CircleX size={14} strokeWidth={1.75} aria-hidden />}
+              {nameOf(r.id)}
               {!r.ok && r.reason ? `(${REASONS[r.reason] ?? r.reason})` : ''}
             </span>
           ))}

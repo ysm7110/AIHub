@@ -7,6 +7,8 @@ import type { CcEngine, CcModelCatalog, CcModelInfo } from '../../shared/ipc'
 import { ccFindModel, ccIsLatest } from '../../shared/ccModels'
 import { familyLabel, fmtWhen, modelDescKo } from './labels'
 import { refreshCatalog } from './models'
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { Ic } from './icons'
 
 const CLI_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'agy' }
 const SOURCE_NOTE: Record<CcModelCatalog['source'], string> = {
@@ -153,7 +155,7 @@ export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): 
         </span>
         {!custom && (current ? current.idLine : value) && <code className="cc-mp-id">{current ? current.idLine : value}</code>}
         <i className="cc-mp-caret" aria-hidden>
-          {open ? '▴' : '▾'}
+          <Ic icon={open ? ChevronUp : ChevronDown} />
         </i>
       </button>
       {open && (
@@ -171,7 +173,8 @@ export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): 
           })}
           {view.oldCount > 0 && !view.selectedOld && (
             <button type="button" className="cc-mp-more" onClick={() => setShowOld((s) => !s)}>
-              {showOld ? '이전 모델 접기 ▴' : `이전 모델 보기 (${view.oldCount}개) ▾`}
+              {showOld ? '이전 모델 접기' : `이전 모델 보기 (${view.oldCount}개)`}
+              <Ic icon={showOld ? ChevronUp : ChevronDown} size="xs" />
             </button>
           )}
           <button

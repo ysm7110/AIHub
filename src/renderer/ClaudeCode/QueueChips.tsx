@@ -1,6 +1,8 @@
 // [cc] "대기 중" chips at the bottom of the chat: messages sent with 끝나면 보내기 (queue). Main keeps the list and
 // sends them in order when the run ends well; after an error / stop it waits for [지금 보내기].
 import { useEffect, useRef, useState } from 'react'
+import { Hourglass, Paperclip, Pencil, X } from 'lucide-react'
+import { Ic } from './icons'
 import type { CcQueueHold, CcQueuedMessage } from '../../shared/ipc'
 
 interface Props {
@@ -76,14 +78,15 @@ function QueueChip({ roomId, q, n }: { roomId: string; q: CcQueuedMessage; n: nu
           </span>
           {q.attachments?.length ? (
             <span className="cc-queue-att" title={q.attachments.map((a) => a.name).join('\n')}>
-              📎{q.attachments.length}
+              <Ic icon={Paperclip} size="xs" />
+              {q.attachments.length}
             </span>
           ) : null}
-          <button className="cc-att-x" title="고치기" onClick={() => setEditing(true)}>
-            ✎
+          <button className="cc-att-x" title="고치기" aria-label="고치기" onClick={() => setEditing(true)}>
+            <Ic icon={Pencil} size="xs" />
           </button>
-          <button className="cc-att-x" title="보내지 않고 빼기" onClick={remove}>
-            ×
+          <button className="cc-att-x" title="보내지 않고 빼기" aria-label="보내지 않고 빼기" onClick={remove}>
+            <Ic icon={X} size="xs" />
           </button>
         </>
       )}
@@ -111,7 +114,8 @@ export function QueueChips({ roomId, items, hold, running }: Props): React.JSX.E
   return (
     <div className={`cc-queue${paused ? ' paused' : ''}`} aria-label="대기 중인 메시지">
       <div className="cc-queue-head">
-        ⏳ 대기 중 {items.length}개
+        <Ic icon={Hourglass} />
+        <span>대기 중 {items.length}개</span>
         <small>
           {paused
             ? hold?.reason === 'stopped'

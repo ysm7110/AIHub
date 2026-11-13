@@ -14,6 +14,8 @@ import { startHandoff, useHandoffTargets } from './Handoff'
 import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
 import { setSectionCollapsed, useCc } from './store'
 import { exact, fmtTok, periodStart } from './usage'
+import { AlarmClock, Check, ChevronDown, ChevronRight, Ellipsis, Plus } from 'lucide-react'
+import { Ic } from './icons'
 
 type View = 'sections' | 'folder' | 'date'
 const VIEWS: View[] = ['sections', 'folder', 'date']
@@ -487,7 +489,7 @@ export function RoomList({
               onSchedules(r)
             }}
           >
-            ⏰
+            <Ic icon={AlarmClock} size="xs" />
           </span>
         )}
         {u && tok > 0 && <span className="cc-room-tok">{fmtTok(tok)}</span>}
@@ -529,7 +531,9 @@ export function RoomList({
             setEditing({ key: g.section.id, value: g.section.name })
           }}
         >
-          <span className="cc-group-caret">{collapsed ? '▸' : '▾'}</span>
+          <span className="cc-group-caret">
+            <Ic icon={collapsed ? ChevronRight : ChevronDown} size="xs" />
+          </span>
           {renaming ? nameBox('섹션 이름') : <span className="cc-group-name">{g.title}</span>}
           {st && <span className={`cc-dot${actClass(st)}`} aria-label={STATE_LABEL[st]} />}
           <span className="cc-group-count">{g.rooms.length}</span>
@@ -540,7 +544,7 @@ export function RoomList({
               aria-label="섹션 메뉴"
               onClick={(e) => openSectionMenu(e, e.currentTarget)}
             >
-              ⋯
+              <Ic icon={Ellipsis} />
             </button>
           )}
         </div>
@@ -575,7 +579,9 @@ export function RoomList({
           >
             <button className="cc-menu-item" role="menuitem" aria-haspopup="menu" onClick={() => setSub('section')}>
               <span>섹션으로 이동</span>
-              <span className="cc-menu-arrow">▸</span>
+              <span className="cc-menu-arrow">
+                <Ic icon={ChevronRight} size="xs" />
+              </span>
             </button>
             {sub === 'section' && (
               <div className="cc-menu sub" role="menu">
@@ -591,7 +597,7 @@ export function RoomList({
                       void moveRoom(menu.room.id, s.id)
                     }}
                   >
-                    <span className="cc-menu-check">{menu.room.sectionId === s.id ? '✓' : ''}</span>
+                    <span className="cc-menu-check">{menu.room.sectionId === s.id && <Ic icon={Check} size="xs" />}</span>
                     <span className="cc-menu-label">{s.name}</span>
                   </button>
                 ))}
@@ -604,8 +610,10 @@ export function RoomList({
                     startNew(menu.room.id)
                   }}
                 >
-                  <span className="cc-menu-check" />
-                  <span className="cc-menu-label">＋ 새 섹션 만들어 넣기</span>
+                  <span className="cc-menu-check">
+                    <Ic icon={Plus} size="xs" />
+                  </span>
+                  <span className="cc-menu-label">새 섹션 만들어 넣기</span>
                 </button>
               </div>
             )}
@@ -618,7 +626,9 @@ export function RoomList({
           >
             <button className="cc-menu-item" role="menuitem" aria-haspopup="menu" onClick={() => setSub('handoff')}>
               <span>다른 AI로 이어가기</span>
-              <span className="cc-menu-arrow">▸</span>
+              <span className="cc-menu-arrow">
+                <Ic icon={ChevronRight} size="xs" />
+              </span>
             </button>
             {sub === 'handoff' && (
               <div className="cc-menu sub" role="menu">
@@ -741,20 +751,24 @@ export function RoomList({
           ))}
         </select>
         <button className="cc-icon cc-add-section" title="새 섹션 만들기 (방을 묶는 폴더)" onClick={() => startNew()}>
-          ＋ 섹션
+          <Ic icon={Plus} size="xs" />
+          섹션
         </button>
         {!team && <button
           className="cc-icon cc-sch-all"
+          aria-label="예약 실행 관리 (모든 방)"
           title={`예약 실행 관리 (모든 방)${cc.schedules.length ? ` · ${cc.schedules.length}개` : ''}`}
           onClick={() => onSchedules(null)}
         >
-          ⏰
+          <Ic icon={AlarmClock} size="md" />
         </button>}
       </div>
       <div className="cc-rooms-list" hidden={hidden}>
         {editing?.key === 'new' && (
           <div className="cc-group-head new">
-            <span className="cc-group-caret">▾</span>
+            <span className="cc-group-caret">
+              <Ic icon={ChevronDown} size="xs" />
+            </span>
             {nameBox('새 섹션 이름')}
           </div>
         )}

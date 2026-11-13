@@ -1,7 +1,7 @@
 /* [activity] Tab / room badge dots. working = pulsing accent, done = green, approval = red */
 :root {
-  --act-done: #2fbf71;
-  --act-approval: #ef4b55;
+  --act-done: var(--ok, #2fbf71);
+  --act-approval: var(--danger, #ef4b55);
 }
 
 .tab .dot.act-working,
@@ -43,9 +43,9 @@
 @keyframes act-blink {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(239, 75, 85, 0.6);
+    box-shadow: 0 0 0 0 var(--act-approval);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(239, 75, 85, 0);
+    box-shadow: 0 0 0 4px transparent;
   }
 }

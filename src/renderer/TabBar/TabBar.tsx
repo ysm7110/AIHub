@@ -1,5 +1,6 @@
 // [shell] Service tabs + split controls + layout presets.
 import { useEffect, useRef, useState } from 'react'
+import { ChevronDown, Columns2, ExternalLink, LayoutGrid, Rows2, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 import { isExternalMode, type LayoutState, type SplitDirection } from '../../shared/ipc'
 import { actClass, STATE_LABEL, useActivity } from '../Activity/useActivity'
 import { emitApp } from '../layout/appBus'
@@ -14,10 +15,10 @@ interface Props {
 }
 
 const COUNTS: LayoutState['count'][] = [1, 2, 3, 4]
-const DIRS: { dir: SplitDirection; label: string; title: string }[] = [
-  { dir: 'row', label: '⇆', title: '가로로 나란히' },
-  { dir: 'column', label: '⇅', title: '세로로 쌓기' },
-  { dir: 'grid', label: '▦', title: '격자 (4분할)' }
+const DIRS: { dir: SplitDirection; Icon: LucideIcon; title: string }[] = [
+  { dir: 'row', Icon: Columns2, title: '가로로 나란히' },
+  { dir: 'column', Icon: Rows2, title: '세로로 쌓기' },
+  { dir: 'grid', Icon: LayoutGrid, title: '격자 (4분할)' }
 ]
 
 export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
@@ -25,12 +26,36 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
   const shown = layout.panes.slice(0, layout.count)
   const activeId = layout.panes[layout.count === 1 ? 0 : layout.focused]
   const activity = useActivity()
+  const tabsRef = useRef<HTMLElement>(null)
+  // 탭이 넘칠 때 가려진 쪽 가장자리를 흐리게 보여 줘서 "더 있다"는 걸 알려 준다
+  const [edge, setEdge] = useState({ l: false, r: false })
+  useEffect(() => {
+    const el = tabsRef.current
+    if (!el) return
+    const update = (): void => {
+      const l = el.scrollLeft > 1
+      const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+      setEdge((o) => (o.l === l && o.r === r ? o : { l, r }))
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro.disconnect()
+    }
+  }, [services.length])
+  // 좁은 창에서 활성 탭이 가려지지 않게 보이는 위치로 스크롤
+  useEffect(() => {
+    tabsRef.current?.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeId, services.length])
   const injectErrors: Record<string, string> = {}
   for (const u of useUsageStatuses()) if (u.injectError) injectErrors[u.serviceId] = u.injectError
 
   return (
     <header className="tabbar">
-      <nav className="tabs">
+      <nav className={`tabs${edge.l ? ' fade-l' : ''}${edge.r ? ' fade-r' : ''}`} ref={tabsRef}>
         {services.map((s) => (
           <button
             key={s.id}
@@ -43,7 +68,7 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
             title={`${isExternalMode(s) ? '기본 브라우저에서 열기' : layout.count > 1 ? '선택된 칸(보라색 테두리)에 표시' : s.url}${activity.services[s.id] ? `\n${STATE_LABEL[activity.services[s.id]]}` : ''}`}
           >
             <span className={`dot${actClass(activity.services[s.id])}`} />
-            {s.name}
+            <span className="tab-name">{s.name}</span>
             {injectErrors[s.id] && (
               <span
                 className="tab-warn"
@@ -62,10 +87,10 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
                   }
                 }}
               >
-                ⚠
+                <TriangleAlert size={14} strokeWidth={1.75} aria-hidden />
               </span>
             )}
-            {isExternalMode(s) && <span className="ext-mark"> ↗</span>}
+            {isExternalMode(s) && <ExternalLink className="ext-mark" size={12} strokeWidth={1.75} aria-hidden />}
           </button>
         ))}
       </nav>
@@ -89,10 +114,11 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
               key={d.dir}
               className={layout.count > 1 && layout.direction === d.dir ? 'on' : ''}
               title={d.title}
+              aria-label={d.title}
               disabled={layout.count === 1 || (d.dir === 'grid' && layout.count !== 4)}
               onClick={() => shell.setMode(layout.count, d.dir)}
             >
-              {d.label}
+              <d.Icon size={14} strokeWidth={1.75} aria-hidden />
             </button>
           ))}
         </div>
@@ -137,7 +163,8 @@ function PresetMenu({ shell }: { shell: ShellModel }): React.JSX.Element {
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button className="btn" onClick={() => setOpen((o) => !o)} title="레이아웃 프리셋">
-        프리셋 ▾
+        프리셋
+        <ChevronDown size={14} strokeWidth={1.75} aria-hidden />
       </button>
       {open && (
         <div className="popover">
@@ -169,8 +196,8 @@ function PresetMenu({ shell }: { shell: ShellModel }): React.JSX.Element {
                   >
                     {n}
                   </button>
-                  <button className="del" title="삭제" onClick={() => void shell.deletePreset(n)}>
-                    ✕
+                  <button className="del" title="삭제" aria-label="삭제" onClick={() => void shell.deletePreset(n)}>
+                    <X size={14} strokeWidth={1.75} aria-hidden />
                   </button>
                 </li>
               ))}

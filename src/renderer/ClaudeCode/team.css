@@ -1,4 +1,6 @@
-/* [cc] AI 회의 tab. Engine colours: edit the three variables below. */
+/* [cc] AI 회의 tab. Engine colours: edit the three variables below.
+   Header, chips, message list, input and dialogs reuse the engine tabs' rules (claude-code.css: .cc-head, .cc-chip,
+   .cc-list, .cc-composer, .cc-dialog …); only what is special to a meeting lives here. */
 .team-pane,
 .team-dialog {
   --team-claude: #d97757;
@@ -24,8 +26,9 @@
   border-radius: 50%;
   background: var(--team-c, var(--accent));
   color: #fff;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   font-weight: 700;
+  line-height: 1;
 }
 
 /* speaker tag + remark bubble */
@@ -37,13 +40,13 @@
 }
 .team-typing {
   font-weight: 400;
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
   animation: team-blink 1.2s ease-in-out infinite;
 }
 .cc-msg.team-remark {
-  border-left: 3px solid var(--team-c);
-  padding-left: 10px;
+  border-left: 2px solid var(--team-c);
+  padding-left: var(--space-2, 8px);
 }
 .cc-msg.team-remark.error {
   border-left-color: var(--danger);
@@ -55,20 +58,30 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 6px var(--space-2, 8px);
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
+  flex-shrink: 0;
 }
+/* 참가자 칩: 머리줄 칩과 같은 알약 모양 (아바타가 들어가서 높이만 24px) */
 .team-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px 2px 3px;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+  max-width: 100%;
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-2, 8px) 0 2px;
   border: 1px solid color-mix(in srgb, var(--team-c) 45%, var(--border));
-  border-radius: 12px;
-  font-size: 12px;
+  border-radius: var(--radius-pill, 999px);
+  font-size: var(--font-sm, 12px);
+  white-space: nowrap;
 }
 .team-chip small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .team-chip.speaking {
@@ -81,11 +94,13 @@
 .team-chip.skipped b {
   text-decoration: line-through;
 }
-.team-writer {
-  color: var(--team-c) !important;
+.team-chip small.team-writer {
+  flex-shrink: 0;
+  color: var(--team-c);
 }
-.team-skip {
-  color: var(--danger) !important;
+.team-chip small.team-skip {
+  flex-shrink: 0;
+  color: var(--danger);
 }
 .team-pulse {
   width: 7px;
@@ -114,50 +129,74 @@
 }
 .team-queue small {
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
 }
+/* 기다리는 메시지: 엔진 탭의 대기 칩(.cc-queue-chip)과 같은 모양 */
 .team-queue-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 4px 2px 8px;
+  gap: var(--space-1, 4px);
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px var(--space-1, 4px) 2px var(--space-2, 8px);
   border: 1px dashed var(--border);
-  border-radius: 10px;
-  font-size: 12px;
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg-elev);
+  font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
+.team-queue-chip .cc-icon {
+  height: var(--btn-h-xs, 22px);
+  min-width: 22px;
+}
+/* 라운드 사이 멈춤 띠: 엔진 탭의 넘기기 띠(.cc-handoff)와 같은 모양 */
 .team-pausebar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--accent);
+  gap: 6px var(--space-2, 8px);
+  padding: 6px var(--space-2, 8px) 6px var(--space-3, 12px);
+  border-top: 1px solid var(--border);
   background: var(--accent-weak);
-  font-size: 13px;
+  font-size: var(--font-sm, 12px);
+  flex-shrink: 0;
+}
+.team-pause-text {
+  flex: 1 1 60px;
+  min-width: 0;
+}
+.team-pausebar .cx-btn {
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-2, 8px);
+  font-size: var(--font-sm, 12px);
 }
 .team-note {
-  padding: 4px 12px;
-  font-size: 12px;
+  padding: var(--space-1, 4px) var(--space-3, 12px);
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
   color: var(--text-dim);
   border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .team-note.error {
   color: var(--danger);
 }
 .team-handles {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 6px;
 }
 .team-handle {
   border: 1px solid var(--team-c);
   color: var(--team-c);
   background: transparent;
-  border-radius: 10px;
-  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  height: var(--btn-h-xs, 22px);
+  padding: 0 var(--space-2, 8px);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--font-xs, 11px);
   cursor: pointer;
+  transition: background var(--ease, 120ms ease);
 }
 .team-handle:hover {
   background: color-mix(in srgb, var(--team-c) 15%, transparent);
@@ -166,9 +205,9 @@
 /* dialog */
 .team-member-row {
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 6px 8px;
-  margin-top: 4px;
+  border-radius: var(--radius-md, 6px);
+  padding: 6px var(--space-2, 8px);
+  margin-top: var(--space-1, 4px);
   opacity: 0.7;
 }
 .team-member-row.on {
@@ -191,12 +230,16 @@
   color: var(--text-dim);
 }
 .team-member-model {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
   margin-top: 6px;
   padding-left: 24px;
 }
 .team-dialog-row {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
   align-items: flex-end;
 }
 .team-dialog-row .cc-field {
@@ -207,8 +250,14 @@
   display: flex;
   gap: 6px;
   align-items: center;
-  padding-bottom: 8px;
-  font-size: 12px;
+  min-height: 28px;
+  font-size: var(--font-sm, 12px);
+  cursor: pointer;
+}
+.team-check input,
+.team-member-head input {
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 /* usage card */
@@ -216,13 +265,13 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  margin: 6px 0;
+  margin: 2px 0;
 }
 .team-usage-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--font-sm, 12px);
 }
 .team-usage-name {
   flex: 1;
@@ -231,7 +280,7 @@
   font-variant-numeric: tabular-nums;
 }
 .team-usage-lim {
-  font-size: 11px;
+  font-size: var(--font-xs, 11px);
   color: var(--text-dim);
 }
 .team-usage-lim.warn {

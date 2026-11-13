@@ -1,5 +1,6 @@
 // [custom] Shared modal over the pane area. Hides web views while mounted (useOverlay).
 import { useEffect } from 'react'
+import { X } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import './settings.css'
 
@@ -29,7 +30,7 @@ export function Modal({ title, onClose, children, wide, actions }: Props): React
           <h2>{title}</h2>
           <div className="cx-head-actions">{actions}</div>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            ✕
+            <X size={16} strokeWidth={1.75} aria-hidden />
           </button>
         </div>
         <div className="cx-body">{children}</div>

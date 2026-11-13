@@ -1,6 +1,8 @@
 // [cc] Conversation search above the room list: user/assistant messages of every room of this tab's engine
 // (cc:search, SQL in main). Esc closes; clicking a result opens the room and scrolls to the message.
 import { useEffect, useRef, useState } from 'react'
+import { Search as SearchIcon, X } from 'lucide-react'
+import { Ic } from './icons'
 import type { CcSearchHit, CcSectionScope } from '../../shared/ipc'
 
 const DEBOUNCE_MS = 250
@@ -75,7 +77,7 @@ export function SearchBox({ engine, query, onQuery, onPick }: Props): React.JSX.
     <>
       <div className="cc-search">
         <span className="cc-search-icon" aria-hidden>
-          🔍
+          <Ic icon={SearchIcon} size="xs" />
         </span>
         <input
           ref={input}
@@ -93,7 +95,7 @@ export function SearchBox({ engine, query, onQuery, onPick }: Props): React.JSX.
         />
         {query && (
           <button className="cc-search-x" title="검색 닫기 (Esc)" aria-label="검색 닫기" onClick={close}>
-            ✕
+            <Ic icon={X} size="xs" />
           </button>
         )}
       </div>

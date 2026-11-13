@@ -10,6 +10,23 @@ import {
   type CcRuleAction
 } from '../../shared/ipc'
 import { fmtSize } from './drafts'
+import {
+  AlarmClock,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CornerDownRight,
+  FileText,
+  Hand,
+  Hourglass,
+  Image as ImageIcon,
+  LockKeyhole,
+  MessageSquare,
+  Settings,
+  Wrench,
+  X
+} from 'lucide-react'
+import { Ic } from './icons'
 import { goToRoom } from './nav'
 
 interface TextProps {
@@ -42,7 +59,7 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming }: Text
   )
 })
 
-const STATUS_ICON = { running: '⏳', ok: '✓', error: '✗' } as const
+const STATUS_ICON = { running: Hourglass, ok: Check, error: X } as const
 
 function ToolLine({ m }: { m: CcMessage }): React.JSX.Element | null {
   const t = m.tool
@@ -50,10 +67,14 @@ function ToolLine({ m }: { m: CcMessage }): React.JSX.Element | null {
   return (
     <details className={`cc-tool ${t.status}`}>
       <summary>
-        <span className="cc-tool-icon">🔧</span>
+        <span className="cc-tool-icon">
+          <Ic icon={Wrench} />
+        </span>
         <b>{t.name}</b>
         <span className="cc-tool-sum">{t.summary}</span>
-        <span className="cc-tool-status">{STATUS_ICON[t.status]}</span>
+        <span className="cc-tool-status">
+          <Ic icon={STATUS_ICON[t.status]} />
+        </span>
       </summary>
       {t.result ? <div className="cc-tool-result">{t.result}</div> : <div className="cc-tool-result dim">결과 없음</div>}
     </details>
@@ -66,7 +87,9 @@ function SentAttachments({ list }: { list: CcAttachmentInfo[] }): React.JSX.Elem
     <div className="cc-att-list cc-att-sent">
       {list.map((a, i) => (
         <span key={i} className={`cc-att-chip ${a.kind}`} title={`${a.name} · ${fmtSize(a.size)}`}>
-          <span className="cc-att-icon">{a.kind === 'image' ? '🖼' : '📄'}</span>
+          <span className="cc-att-icon">
+            <Ic icon={a.kind === 'image' ? ImageIcon : FileText} />
+          </span>
           <span className="cc-att-name">{a.name}</span>
         </span>
       ))}
@@ -114,7 +137,8 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
         <div className={`cc-msg cc-user${m.scheduled ? ' scheduled' : ''}${m.midRun ? ' midrun' : ''}`} data-mid={m.id}>
           {m.scheduled && (
             <span className="cc-sched-tag" title="예약 실행으로 보낸 메시지">
-              ⏰ 예약 실행
+              <Ic icon={AlarmClock} size="xs" />
+              예약 실행
             </span>
           )}
           {m.midRun && (
@@ -126,7 +150,8 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
                   : 'AI 가 작업하는 중에 보내 다음 단계에 반영된 메시지'
               }
             >
-              {m.midRun === 'deny' ? '✋ 거절하며 전달' : '↪ 작업 중 전송'}
+              <Ic icon={m.midRun === 'deny' ? Hand : CornerDownRight} size="xs" />
+              {m.midRun === 'deny' ? '거절하며 전달' : '작업 중 전송'}
             </span>
           )}
           {m.text}
@@ -150,7 +175,9 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
           <div className="cc-msg cc-system cc-link-msg">
             {m.text}{' '}
             <button className="cx-btn" onClick={() => goToRoom(l.roomId, l.engine)}>
-              {l.dir === 'to' ? '이어간 방 열기 →' : '← 원래 방 열기'}
+              {l.dir === 'from' && <Ic icon={ArrowLeft} />}
+              {l.dir === 'to' ? '이어간 방 열기' : '원래 방 열기'}
+              {l.dir === 'to' && <Ic icon={ArrowRight} />}
             </button>
           </div>
         )
@@ -199,7 +226,8 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule }: CardPro
   return (
     <div className="cc-perm-card" role="group" aria-label="도구 사용 허락 요청">
       <div className="cc-perm-title">
-        🔐 Claude 가 <b>{req.toolName}</b> 도구를 쓰려고 해요
+        <Ic icon={LockKeyhole} className="lead" />
+        Claude 가 <b>{req.toolName}</b> 도구를 쓰려고 해요
       </div>
       {req.summary && <div className="cc-perm-sum">{req.summary}</div>}
       {req.rule && <div className="cc-perm-rule">규칙: {req.rule}</div>}
@@ -255,14 +283,22 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule }: CardPro
           </button>
           {ruleError && <div className="cc-revert-err">{ruleError}</div>}
           <small>
-            {action === 'ask'
-              ? "'항상 묻기' 규칙은 \"계속 허용\"보다 먼저예요. 이 요청은 위 버튼으로 따로 답해 주세요."
-              : '이 방의 승인 규칙에 저장돼요. 방 설정(⚙)이나 위쪽 권한 표시를 눌러 지울 수 있어요.'}
+            {action === 'ask' ? (
+              "'항상 묻기' 규칙은 \"계속 허용\"보다 먼저예요. 이 요청은 위 버튼으로 따로 답해 주세요."
+            ) : (
+              <>
+                이 방의 승인 규칙에 저장돼요. 방 설정(
+                <Ic icon={Settings} size="xs" />
+                )이나 위쪽 권한 표시를 눌러 지울 수 있어요.
+              </>
+            )}
           </small>
         </div>
       )}
       {replyHint && (
-        <div className="cc-perm-hint">💬 아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.</div>
+        <div className="cc-perm-hint">
+          <Ic icon={MessageSquare} className="lead" />
+          아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.</div>
       )}
     </div>
   )

@@ -16,6 +16,8 @@ import type {
   CcRoom
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
+import { Plus, X } from 'lucide-react'
+import { Ic } from './icons'
 import '../Settings/settings.css'
 
 const CLI: Record<CcMcpEngine, string> = { claude: 'Claude Code', codex: 'Codex' }
@@ -170,7 +172,7 @@ export function McpDialog({
         <div className="cx-head">
           <h2>연결 (MCP)</h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" disabled={isBusy} onClick={onClose}>
-            ✕
+            <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">
@@ -192,7 +194,14 @@ export function McpDialog({
               {loading ? '확인 중…' : '새로 고침'}
             </button>
             <button className="cx-btn primary" disabled={isBusy} onClick={() => setAdding((v) => !v)}>
-              {adding ? '추가 닫기' : '＋ 연결 추가'}
+              {adding ? (
+                '추가 닫기'
+              ) : (
+                <>
+                  <Ic icon={Plus} />
+                  연결 추가
+                </>
+              )}
             </button>
           </div>
 
@@ -241,7 +250,7 @@ export function McpDialog({
             )}
             {data?.error && <p className="cx-warn">{data.error}</p>}
             {data && !data.error && servers.length === 0 && (
-              <p className="cx-hint">아직 연결이 없어요. [＋ 연결 추가]로 첫 연결을 만들어 보세요.</p>
+              <p className="cx-hint">아직 연결이 없어요. [연결 추가]로 첫 연결을 만들어 보세요.</p>
             )}
             {servers.map((s) => (
               <div key={s.name} className="cc-mcp-row">
@@ -317,8 +326,8 @@ export function McpDialog({
           <div className="cx-modal cc-dialog cc-mcp-sub" role="dialog" aria-label="연결 정보">
             <div className="cx-head">
               <h2>{detail.name}</h2>
-              <button className="cx-x" aria-label="닫기" onClick={() => setDetail(null)}>
-                ✕
+              <button className="cx-x" aria-label="닫기" title="닫기" onClick={() => setDetail(null)}>
+                <Ic icon={X} size="md" />
               </button>
             </div>
             <div className="cc-dialog-body">
@@ -424,13 +433,14 @@ function PairRows({
             disabled={disabled}
             onChange={(e) => set(i, { v: e.target.value })}
           />
-          <button className="cc-icon" title="이 줄 지우기" disabled={disabled} onClick={() => onChange(rows.filter((_, j) => j !== i))}>
-            ✕
+          <button className="cc-icon" title="이 줄 지우기" aria-label="이 줄 지우기" disabled={disabled} onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+            <Ic icon={X} size="md" />
           </button>
         </div>
       ))}
       <button className="cx-btn cc-mcp-addrow" disabled={disabled || rows.length >= 16} onClick={() => onChange([...rows, { k: '', v: '' }])}>
-        ＋ {addLabel}
+        <Ic icon={Plus} />
+        {addLabel}
       </button>
     </div>
   )

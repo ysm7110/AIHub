@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
 import { Daily, localDay } from './Daily'
 import { LimitsSection } from './LimitsSection'
+import { CalendarDays, X } from 'lucide-react'
+import { Ic } from './icons'
 import {
   exact,
   fmtKrw,
@@ -141,12 +143,13 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
               어제 한 일 보기
             </button>
             <button className="cc-daily-hint-x" aria-label="닫기" title="닫기" onClick={dismissHint}>
-              ✕
+              <Ic icon={X} size="xs" />
             </button>
           </div>
         )}
         <button className="cx-btn cc-daily-open" onClick={() => setDaily(localDay(new Date()))}>
-          📅 오늘 한 일
+          <Ic icon={CalendarDays} />
+          오늘 한 일
         </button>
       </div>
       {daily && <Daily initialDate={daily} onClose={() => setDaily(null)} />}

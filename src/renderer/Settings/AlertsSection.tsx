@@ -1,5 +1,6 @@
 // [activity] Settings > 알림·소리: mini window, toasts, taskbar, sounds (built-in or my own file).
 import { useEffect, useRef, useState } from 'react'
+import { Play } from 'lucide-react'
 import type { AlertsPatch, AlertsSettings, BuiltinSound, SoundEvent } from '../../shared/ipc'
 
 const BUILTIN_LABEL: Record<BuiltinSound, string> = {
@@ -103,8 +104,8 @@ export function AlertsSection(): React.JSX.Element {
             <button className="cx-btn cx-small" onClick={() => void pick(ev)}>
               내 파일 고르기…
             </button>
-            <button className="cx-btn cx-small" title="미리 듣기" onClick={() => void window.hub.invoke('activity:testSound', { event: ev })}>
-              ▶
+            <button className="cx-btn cx-small" title="미리 듣기" aria-label="미리 듣기" onClick={() => void window.hub.invoke('activity:testSound', { event: ev })}>
+              <Play size={14} strokeWidth={1.75} aria-hidden />
             </button>
             <button
               className="cx-btn cx-small"

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CcRoom } from '../../shared/ipc'
 import { EFFORT_SHORT } from './labels'
+import { ChevronDown } from 'lucide-react'
+import { Ic } from './icons'
 import { modelChip, modelTip, useModelCatalogs } from './models'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 
@@ -65,7 +67,8 @@ export function ModelChip({ room }: { room: CcRoom }): React.JSX.Element {
         }\n눌러서 모델·추론 강도 바꾸기 (다음 메시지부터 적용)`}
         onClick={() => setOpen((o) => !o)}
       >
-        {label} ▾
+        <span className="cc-chip-text">{label}</span>
+        <Ic icon={ChevronDown} size="xs" />
       </button>
       {open && (
         <div className="cc-modelpop" role="dialog" aria-label="모델과 추론 강도">

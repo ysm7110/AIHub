@@ -1,5 +1,6 @@
 // [terminal] Terminal pane: session tabs ([+] new, ▾ shell, × close, double-click rename) + xterm screen.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronDown, Plus, TriangleAlert, X } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 import { useOverlay } from '../layout/overlay'
@@ -80,7 +81,7 @@ export function TerminalPane(): React.JSX.Element {
               />
             ) : (
               <span className="term-title">
-                {t.note && <span className="term-warn">⚠ </span>}
+                {t.note && <TriangleAlert className="term-warn" size={12} strokeWidth={1.75} aria-hidden />}
                 {t.title}
               </span>
             )}
@@ -90,13 +91,13 @@ export function TerminalPane(): React.JSX.Element {
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => closeSession(t.key)}
             >
-              ×
+              <X size={14} strokeWidth={1.75} aria-hidden />
             </button>
           </div>
         ))}
         <div className="term-add">
           <button className="term-btn" title={full ? `터미널은 최대 ${MAX_SESSIONS}개까지예요` : '새 터미널'} aria-label="새 터미널" disabled={full} onClick={() => openSession()}>
-            +
+            <Plus size={14} strokeWidth={1.75} aria-hidden />
           </button>
           <button
             className="term-btn term-caret"
@@ -105,7 +106,7 @@ export function TerminalPane(): React.JSX.Element {
             aria-label="셸 고르기"
             onClick={() => setMenu((v) => !v)}
           >
-            ▾
+            <ChevronDown size={14} strokeWidth={1.75} aria-hidden />
           </button>
           {menu && (
             <>

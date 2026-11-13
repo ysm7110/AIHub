@@ -78,7 +78,7 @@ export function CaptureOverlay(): React.JSX.Element {
       {!rect && <div className="cap-dim" />}
       {rect && (
         <div className="cap-sel" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
-          <span className="cap-size">
+          <span className={`cap-size${rect.y < 28 ? ' inside' : ''}`}>
             {Math.round(rect.w * scale)} × {Math.round(rect.h * scale)}
           </span>
         </div>

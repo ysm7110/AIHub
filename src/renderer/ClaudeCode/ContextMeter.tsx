@@ -13,6 +13,8 @@ import {
   type CcRoom
 } from '../../shared/ipc'
 import { startHandoff } from './Handoff'
+import { X } from 'lucide-react'
+import { Ic } from './icons'
 
 const fmtTok = (n: number): string => (n >= 10000 ? `${(n / 10000).toFixed(1)}만` : n.toLocaleString())
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
@@ -265,7 +267,7 @@ export function ContextHint({ room, running }: { room: CcRoom; running: boolean 
           새 방으로 이어가기
         </button>
         <button className="cc-ctxhint-x" title="이 방에서는 대화를 정리할 때까지 다시 안 보여요" aria-label="닫기" onClick={dismiss}>
-          ×
+          <Ic icon={X} size="xs" />
         </button>
       </div>
       {panel && <CompactPanel room={room} running={running} freshOnly={panel === 'fresh'} onClose={() => setPanel('')} />}

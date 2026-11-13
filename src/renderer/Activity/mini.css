@@ -10,7 +10,7 @@ html.mini-root #root {
   margin: 1px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
   color: var(--text);
 }
@@ -18,15 +18,20 @@ html.mini-root #root {
 .mini-head {
   display: flex;
   align-items: center;
-  height: 24px;
+  height: var(--btn-h-sm);
   padding: 0 4px 0 10px;
-  font-size: 11px;
+  font-size: var(--font-xs);
   color: var(--text-dim);
   -webkit-app-region: drag; /* drag the window by this bar */
   cursor: move;
 }
 .mini-title {
   flex: 1;
+}
+.mini-x:focus-visible,
+.mini-act button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 .mini-x {
   -webkit-app-region: no-drag;
@@ -35,9 +40,11 @@ html.mini-root #root {
   color: var(--text-dim);
   width: 22px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .mini-x:hover {
   background: var(--bg-hover);
@@ -57,18 +64,40 @@ html.mini-root #root {
   background: var(--bg-hover);
 }
 .mini-row.st-approval {
-  box-shadow: inset 3px 0 0 var(--act-approval, #ef4b55);
+  box-shadow: inset 3px 0 0 var(--act-approval);
 }
 .mini-row.st-done {
-  box-shadow: inset 3px 0 0 var(--act-done, #2fbf71);
+  box-shadow: inset 3px 0 0 var(--act-done);
 }
 .mini-row.st-working {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 .mini-ic {
-  font-size: 13px;
-  width: 16px;
-  text-align: center;
+  display: inline-flex;
+  width: var(--icon-md);
+  color: var(--text-dim);
+}
+.mini-row.st-done .mini-ic {
+  color: var(--ok);
+}
+.mini-row.st-approval .mini-ic {
+  color: var(--warn);
+}
+.mini-row.st-working .mini-ic {
+  color: var(--accent);
+}
+.mini-ic .spin {
+  animation: mini-spin 1.2s linear infinite;
+}
+@keyframes mini-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mini-ic .spin {
+    animation: none;
+  }
 }
 .mini-main {
   flex: 1;
@@ -82,12 +111,12 @@ html.mini-root #root {
 }
 .mini-tag {
   margin-left: 6px;
-  font-size: 10px;
+  font-size: var(--font-xs);
   font-weight: 400;
   color: var(--text-dim);
 }
 .mini-sub {
-  font-size: 11px;
+  font-size: var(--font-xs);
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -100,11 +129,18 @@ html.mini-root #root {
 }
 .mini-act button {
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   padding: 3px 8px;
-  font-size: 11px;
+  font-size: var(--font-xs);
   cursor: pointer;
   background: var(--bg);
+  transition: background var(--ease), border-color var(--ease);
+}
+.mini-act button:hover:not(.ok):not(.no) {
+  background: var(--bg-hover);
+}
+.mini-act .ok:hover {
+  filter: brightness(1.1);
 }
 .mini-act .ok {
   background: var(--accent);
@@ -117,7 +153,7 @@ html.mini-root #root {
 }
 .mini-empty {
   padding: 8px 10px;
-  font-size: 11px;
+  font-size: var(--font-xs);
   color: var(--text-dim);
   border-top: 1px solid var(--border);
 }
