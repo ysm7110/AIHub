@@ -115,3 +115,38 @@
   padding: 12px 0;
   text-align: center;
 }
+
+.cc-ledger-daily {
+  margin-top: 6px;
+  font-size: var(--font-sm, 12px);
+}
+.cc-ledger-budget {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+.cc-ledger-budget i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.cc-ledger-budget i.near,
+.cc-ledger-daily span.near {
+  background: var(--warn);
+}
+.cc-ledger-budget i.over,
+.cc-ledger-daily span.over {
+  background: var(--danger);
+}
+.cc-ledger-daily span.near,
+.cc-ledger-daily span.over {
+  background: none;
+}
+.cc-ledger-daily span.near {
+  color: var(--warn);
+}
+.cc-ledger-daily span.over {
+  color: var(--danger);
+}

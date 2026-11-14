@@ -41,6 +41,26 @@
       "target": "serena",
       "args": ["start-mcp-server", "--project-from-cwd", "--context=codex"],
       "docs": "https://oraios.github.io/serena/02-usage/030_clients.html"
+    },
+    {
+      "id": "context7",
+      "name": "context7",
+      "label": "Context7 (토큰 절약 · 라이브러리 문서)",
+      "description": "토큰 절약: 라이브러리(Electron, React 등)의 최신 공식 문서에서 필요한 부분만 가져와요. 웹 검색보다 가벼워요. Node 20 이상이 필요해요.",
+      "transport": "stdio",
+      "target": "npx",
+      "args": ["-y", "@upstash/context7-mcp"],
+      "docs": "https://github.com/upstash/context7"
+    },
+    {
+      "id": "ccusage",
+      "name": "ccusage",
+      "label": "ccusage (사용량 점검)",
+      "description": "Claude Code 사용 기록(~/.claude)을 집계해 줘요. 토큰 가계부 숫자를 교차 확인할 때 써요. 읽기만 해요.",
+      "transport": "stdio",
+      "target": "npx",
+      "args": ["-y", "@ccusage/mcp@latest"],
+      "docs": "https://ccusage.com/guide/mcp-server"
     }
   ]
 }

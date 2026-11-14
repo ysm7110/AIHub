@@ -53,6 +53,21 @@ function weights(): Weights {
   return w
 }
 
+/** dailyBudget in ledger.user.json, in millions of relative cost (0 / missing = off) */
+function dailyBudget(): number {
+  try {
+    const p = join(app.getPath('userData'), 'ledger.user.json')
+    if (existsSync(p)) {
+      const v = (JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { dailyBudget?: unknown }).dailyBudget
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1_000_000) return v * 1_000_000
+    }
+  } catch {
+    /* broken user file: off */
+  }
+  const d = (defaults as { dailyBudget?: number }).dailyBudget
+  return typeof d === 'number' && d > 0 ? d * 1_000_000 : 0
+}
+
 function listJsonl(dir: string, out: string[]): void {
   let ents
   try {
@@ -140,7 +155,14 @@ async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {
   } catch {
     /* no rooms table yet */
   }
-  return summarize(aggs, localDay(start.getTime()), days, weights(), (s) => rooms.get(s))
+  const weekFrom = new Date()
+  weekFrom.setHours(0, 0, 0, 0)
+  weekFrom.setDate(weekFrom.getDate() - 7)
+  return summarize(aggs, localDay(start.getTime()), days, weights(), (s) => rooms.get(s), {
+    today: localDay(Date.now()),
+    weekFrom: localDay(weekFrom.getTime()),
+    budget: dailyBudget()
+  })
 }
 
 export function registerLedgerIpc(): void {

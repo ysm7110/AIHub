@@ -114,6 +114,10 @@ export interface LedgerOut {
   totals: { input: number; cacheWrite: number; cacheRead: number; output: number; calls: number }
   share: { input: number; cacheWrite: number; cacheRead: number; output: number }
   weights: Weights
+  /** whole-period cache hit rate, 0..1 (null = no input at all) */
+  cacheHit: number | null
+  /** today's relative cost vs the budget line (budget 0 = use the average of the previous days that had usage, last 7 days) */
+  daily: { today: number; line: number; lineKind: 'budget' | 'average' | 'none' }
   rooms: Array<{
     sessionId: string
     roomId: string | null
@@ -121,6 +125,8 @@ export interface LedgerOut {
     project: string
     calls: number
     avgCacheRead: number
+    /** cacheRead / (input + cacheWrite + cacheRead), 0..1 */
+    cacheHit: number
     cost: number
     costShare: number
   }>
@@ -129,6 +135,7 @@ export interface LedgerOut {
   computedAt: number
 }
 
+const hit = (i: number, w: number, r: number): number | null => (i + w + r > 0 ? r / (i + w + r) : null)
 const baseName = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
 
 export function summarize(
@@ -136,7 +143,8 @@ export function summarize(
   from: string,
   days: 1 | 7 | 30,
   weights: Weights,
-  roomOf: (sessionId: string) => RoomRef | undefined
+  roomOf: (sessionId: string) => RoomRef | undefined,
+  daily: { today: string; weekFrom: string; budget: number } = { today: '', weekFrom: '', budget: 0 }
 ): LedgerOut {
   const tot = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, calls: 0 }
   const bySess = new Map<string, { cwd: string; t: TokRow; cost: number }>()
@@ -152,8 +160,12 @@ export function summarize(
       else for (let i = 4; i < 8; i++) p[i] = Math.max(p[i] as number, m[i] as number) as never
     }
   }
+  const dayCost = new Map<string, number>()
   for (const m of all.values()) {
     const [day, sid, cwd] = m
+    if (daily.weekFrom && day >= daily.weekFrom) {
+      dayCost.set(day, (dayCost.get(day) ?? 0) + cost([m[4], m[5], m[6], m[7], 0]))
+    }
     if (day < from) continue
     const r: TokRow = [m[4], m[5], m[6], m[7], 1]
     tot.input += r[0]
@@ -178,6 +190,9 @@ export function summarize(
   }
   const c = cost([tot.input, tot.cacheWrite, tot.cacheRead, tot.output, 0])
   const sh = (v: number, w: number): number => (c > 0 ? (v * w) / c : 0)
+  const prev = [...dayCost.entries()].filter(([d, v]) => d < daily.today && v > 0)
+  const avg = prev.length ? prev.reduce((a, [, v]) => a + v, 0) / prev.length : 0
+  const line = daily.budget > 0 ? daily.budget : avg
   const rooms = [...bySess.entries()]
     .map(([sessionId, s]) => {
       const ref = roomOf(sessionId)
@@ -188,6 +203,7 @@ export function summarize(
         project: baseName(s.cwd),
         calls: s.t[4],
         avgCacheRead: s.t[4] > 0 ? Math.round(s.t[2] / s.t[4]) : 0,
+        cacheHit: hit(s.t[0], s.t[1], s.t[2]) ?? 0,
         cost: s.cost,
         costShare: c > 0 ? s.cost / c : 0
       }
@@ -210,6 +226,8 @@ export function summarize(
       output: sh(tot.output, weights.output)
     },
     weights,
+    cacheHit: hit(tot.input, tot.cacheWrite, tot.cacheRead),
+    daily: { today: dayCost.get(daily.today) ?? 0, line, lineKind: daily.budget > 0 ? 'budget' : avg > 0 ? 'average' : 'none' },
     rooms,
     tools,
     files: files.length,

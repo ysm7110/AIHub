@@ -31,6 +31,27 @@ function hint(r: LedgerResult): string {
   return '한쪽으로 치우친 곳은 없어요.'
 }
 
+const fmtM = (n: number): string => `${(n / 1_000_000).toFixed(1)}M`
+
+function Daily({ d }: { d: LedgerResult['daily'] }): React.JSX.Element {
+  if (d.lineKind === 'none')
+    return <p className="cc-ledger-sub">오늘 {fmtM(d.today)} · 비교할 지난 기록이 아직 없어요. 목표를 정하려면 ledger.user.json 에 dailyBudget 을 적으세요.</p>
+  const ratio = d.line > 0 ? d.today / d.line : 0
+  const level = ratio >= 1 ? 'over' : ratio >= 0.8 ? 'near' : ''
+  const kind = d.lineKind === 'budget' ? '오늘 목표' : '지난 7일 하루 평균'
+  return (
+    <div className="cc-ledger-daily" title="상대 비용이에요. 실제 요금이 아니에요">
+      <div className="cc-ledger-budget" role="img" aria-label={`${kind} 대비 ${Math.round(ratio * 100)}%`}>
+        <i className={level} style={{ width: `${Math.min(ratio, 1) * 100}%` }} />
+      </div>
+      <span className={level}>
+        오늘 {fmtM(d.today)} / {kind} {fmtM(d.line)} ({Math.round(ratio * 100)}%)
+        {ratio >= 1 ? ' · 넘었어요. 새 방으로 이어가기를 써 보세요' : ''}
+      </span>
+    </div>
+  )
+}
+
 export function Ledger({ onClose }: { onClose: () => void }): React.JSX.Element {
   useOverlay(true)
   const [days, setDays] = useState<1 | 7 | 30>(7)
@@ -101,6 +122,10 @@ export function Ledger({ onClose }: { onClose: () => void }): React.JSX.Element 
                   ))}
                 </div>
                 <p className="cc-ledger-hint">{hint(data)}</p>
+                <p className="cc-ledger-sub" title="이어 말할 때 앞 대화를 싸게 읽은 비율이에요. 낮으면 모델·지침 파일을 중간에 바꿨거나 오래 쉬어서 캐시가 초기화된 거예요">
+                  캐시 적중 {data.cacheHit === null ? '-' : pct(data.cacheHit)}
+                </p>
+                <Daily d={data.daily} />
                 <p className="cc-ledger-sub">API 호출 {data.totals.calls.toLocaleString('ko-KR')}회 · 파일 {data.files}개</p>
               </section>
               <section>
@@ -116,8 +141,9 @@ export function Ledger({ onClose }: { onClose: () => void }): React.JSX.Element 
                       <i style={{ width: `${Math.max(r.costShare * 100, 1)}%` }} />
                     </span>
                     <span className="v">{pct(r.costShare)}</span>
-                    <span className="v dim" title="호출 수 / 호출당 평균 다시 읽기 토큰">
-                      {r.calls}회 · 평균 {fmtTok(r.avgCacheRead)}
+                    <span className="v dim" title={`호출 수 / 캐시 적중률 (⚠ 는 50% 미만: 캐시가 자주 초기화됐어요)
+호출당 평균 다시 읽기 ${fmtTok(r.avgCacheRead)} 토큰`}>
+                      {r.calls}회 · 적중 {pct(r.cacheHit)}{r.calls >= 5 && r.cacheHit < 0.5 ? ' ⚠' : ''}
                     </span>
                   </div>
                 ))}

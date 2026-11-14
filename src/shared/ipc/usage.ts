@@ -84,6 +84,10 @@ export interface LedgerResult {
   totals: { input: number; cacheWrite: number; cacheRead: number; output: number; calls: number }
   share: { input: number; cacheWrite: number; cacheRead: number; output: number }
   weights: { input: number; cacheWrite: number; cacheRead: number; output: number }
+  /** whole-period cache hit rate 0..1 (null = no data) */
+  cacheHit: number | null
+  /** today's relative cost vs the line (budget from ledger.user.json, else the average of earlier days) */
+  daily: { today: number; line: number; lineKind: 'budget' | 'average' | 'none' }
   rooms: Array<{
     sessionId: string
     roomId: string | null
@@ -91,6 +95,8 @@ export interface LedgerResult {
     project: string
     calls: number
     avgCacheRead: number
+    /** cache hit rate 0..1 */
+    cacheHit: number
     cost: number
     costShare: number
   }>
