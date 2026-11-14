@@ -962,6 +962,9 @@ export interface CcMcpPreview {
   stdio: boolean
   /** where the CLI saves it (Korean) */
   savedTo: string
+  /** stdio only: the program was not found on this PC (adding still works, but the connection closes at once).
+   *  hint = the preset's "install" text, '' when there is none */
+  missing?: { command: string; hint: string }
 }
 
 export interface CcMcpResult {
@@ -994,6 +997,8 @@ export interface CcMcpPreset {
   target: string
   args: string[]
   docs: string
+  /** stdio: how to install the program first (shown when it is not found on this PC) */
+  install?: string
 }
 
 export const CcChannels = {

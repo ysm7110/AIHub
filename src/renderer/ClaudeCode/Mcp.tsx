@@ -586,7 +586,7 @@ function AddForm({
         <div className="cc-mcp-presets">
           <span className="cx-hint">자주 쓰는 연결 (누르면 아래 칸만 채워요):</span>
           {shownPresets.map((p) => (
-            <button key={p.id} className="cx-btn" title={`${p.description}\n${p.target}${p.docs ? `\n안내: ${p.docs}` : ''}`} onClick={() => prefill(p)}>
+            <button key={p.id} className="cx-btn" title={`${p.description}\n${p.target}${p.install ? `\n준비: ${p.install}` : ''}${p.docs ? `\n안내: ${p.docs}` : ''}`} onClick={() => prefill(p)}>
               {p.label}
             </button>
           ))}
@@ -719,6 +719,13 @@ function AddForm({
               </dl>
               {confirm.preview.stdio && (
                 <p className="cx-warn cc-mcp-strong">이 연결은 내 PC에서 프로그램을 실행해요. 믿을 수 있는 것만 추가하세요.</p>
+              )}
+              {confirm.preview.missing && (
+                <p className="cx-warn cc-mcp-strong" role="alert">
+                  이 PC에서 '{confirm.preview.missing.command}' 프로그램을 찾지 못했어요. 먼저 설치해야 연결돼요.{' '}
+                  {confirm.preview.missing.hint || '설치한 뒤 AI Hub 를 완전히 껐다 켜고 다시 추가해 주세요.'} 지금 추가할 수는 있지만, 설치하기 전에는
+                  연결이 바로 끊겨요.
+                </p>
               )}
             </div>
             <div className="cc-dialog-foot">

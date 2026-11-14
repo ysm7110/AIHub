@@ -23,6 +23,7 @@ import {
   type CcMcpServer
 } from '../../shared/ipc'
 import presetDefaults from '../../../config/mcp-presets.default.json'
+import { isOnPath } from './onPath'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
 import { codexExePath } from '../codex/exe'
@@ -374,11 +375,26 @@ const SAVED_TO: Record<CcMcpScope, string> = {
 export function preview(spec: CcMcpAddSpec): CcMcpPreview {
   const c = buildAdd(spec)
   const engine = checkMcpEngine(spec?.engine)
-  return {
+  const out: CcMcpPreview = {
     command: c.display,
     cwd: addCwd(engine, c.scope, spec?.roomId),
     stdio: c.stdio,
     savedTo: engine === 'codex' ? 'Codex 설정 파일(내 사용자 폴더의 .codex\\config.toml)' : SAVED_TO[c.scope ?? 'user']
+  }
+  // the form's program name (not the JSON way): warn before adding when it is not installed here
+  const cmd = c.stdio && typeof spec?.command === 'string' ? spec.command.trim() : ''
+  if (cmd && !isOnPath(cmd, process.env, isFile)) {
+    const hint = listPresets().find((p) => p.transport === 'stdio' && p.target === cmd && p.install)?.install ?? ''
+    out.missing = { command: cmd.slice(0, 200), hint }
+  }
+  return out
+}
+
+function isFile(p: string): boolean {
+  try {
+    return statSync(p).isFile()
+  } catch {
+    return false
   }
 }
 
@@ -464,7 +480,18 @@ function cleanPreset(o: Raw): CcMcpPreset | null {
     transport === 'stdio' && Array.isArray(o.args)
       ? o.args.filter((a): a is string => typeof a === 'string' && a.length <= 2048 && !/[\r\n\u0000]/.test(a)).slice(0, 64)
       : []
-  return { id, name, label: str(o.label, 60) || name, description: str(o.description, 200), transport, target, args, docs }
+  const install = transport === 'stdio' ? str(o.install, 400) : ''
+  return {
+    id,
+    name,
+    label: str(o.label, 60) || name,
+    description: str(o.description, 200),
+    transport,
+    target,
+    args,
+    docs,
+    ...(install ? { install } : {})
+  }
 }
 
 export function listPresets(): CcMcpPreset[] {

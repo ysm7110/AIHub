@@ -100,3 +100,9 @@
 - 3b·4(claude-code-dev): ErrorRetry.tsx([다시 시도], 한도 오류·실행 중엔 숨김), config/error-explain.default.json(+ user 파일 병합), cc:errorExplain.
   explainAi.ts + cc:explainPermission(haiku 1회, 카드 내용만 전송, 판정·권유 문장 삭제, requestId 별 1회). handoff.ts 의 askSmallModel 재사용.
   미검증: 화면에서 버튼 동작, 실제 오류 문구가 기본 패턴에 맞는지.
+
+## 2026-11-15 MCP 추가 전 "프로그램 없음" 안내 (총괄 직접, 타입 검사·빌드·로직 시험 통과, 미커밋)
+- 배경: Serena 프리셋을 추가했는데 uv / serena-agent 가 없어 연결이 바로 끊김(Connection closed).
+- src/main/claudeCode/onPath.ts(isOnPath, 순수 함수) + mcp.ts preview(): stdio 프로그램을 앱의 PATH 에서 못 찾으면 CcMcpPreview.missing 을 채움. 추가는 막지 않음.
+- config/mcp-presets.default.json 프리셋에 "install"(설치 방법) 추가: serena, serena-codex, context7, ccusage. Mcp.tsx 확인 창에 경고 + 설치 방법 표시.
+- .serena/ 는 .gitignore 로 제외(PC별 설정). 미검증: 확인 창 모습.
