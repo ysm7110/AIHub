@@ -9,6 +9,7 @@ import { registerActivityIpc } from '../activity'
 import { registerTerminalIpc } from '../terminal'
 import { registerQuickIpc } from '../quickAsk'
 import { registerUpdateIpc } from '../update'
+import { registerBackupIpc } from '../storage/backup'
 
 export { trustSender } from './handle'
 
@@ -23,4 +24,5 @@ export function registerIpc(): void {
   registerTerminalIpc()
   registerQuickIpc()
   registerUpdateIpc()
+  registerBackupIpc()
 }

@@ -10,6 +10,7 @@ import {
   CC_SECTIONS_MAX,
   CC_SEND_MODES,
   CcChannels,
+  type CcAiExplain,
   type CcDecision,
   type CcEffort,
   type CcModel,
@@ -32,7 +33,9 @@ import { catalogFor, onCatalogChange } from './models'
 import { ccModelFields } from '../../shared/ccModels'
 import { saverHints, setModelHintEnabled } from './tokenSaver'
 import { checkCompare, compareSend } from './compare'
-import { handoff } from './handoff'
+import { askSmallModel, handoff } from './handoff'
+import { AI_EXPLAIN_TIMEOUT_MS, aiExplainPrompt, cleanAiExplain } from './explainAi'
+import { errorExplainEntries } from './errorExplainRules'
 import { instructionWeight } from './instructionWeight'
 import { clearInterrupted, initInterrupted, interruptedOf, quitInterrupted, resumeText } from './interrupted'
 import * as schedules from './schedules'
@@ -53,6 +56,11 @@ import { installTeamFake } from './teamFake'
 
 const MAX_TEXT = 100_000
 const DECISIONS: CcDecision[] = ['allow', 'deny', 'allowAlways']
+/** approval card ids are randomUUID() */
+const REQUEST_ID_RE = /^[A-Za-z0-9-]{1,64}$/
+/** "쉬운 말로 풀어 줘": one call per card, its result (also a failure) is remembered; oldest dropped past this */
+const AI_EXPLAIN_KEEP = 200
+const aiExplains = new Map<string, Promise<CcAiExplain>>()
 
 const sendRoom = (roomId: string): void => {
   const win = getMainWindow()
@@ -459,6 +467,29 @@ export function registerClaudeCodeIpc(): void {
     if (!requestId || !DECISIONS.includes(req.decision)) throw new Error('bad permission answer')
     answerPermission(id, requestId, req.decision, true) // true = from the card in the room's chat
   })
+  // ---- 승인 카드 "쉬운 말로 풀어 줘" (./explainAi.ts): only from this click, a reading aid, never an answer ----
+  handle(CcChannels.explainPermission, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const requestId = typeof req?.requestId === 'string' && REQUEST_ID_RE.test(req.requestId) ? req.requestId : ''
+    if (!requestId) throw new Error('잘못된 요청')
+    const known = aiExplains.get(requestId)
+    if (known) return known
+    // what is explained is the card as main made it (never text from the renderer), and only while it is open
+    const p = runs.get(id)?.pending.get(requestId)
+    if (!p || p.kind || rooms.getRoom(id)?.engine !== 'claude' || p.request.explain?.length) return { ok: false as const }
+    const { toolName, summary, detail } = p.request
+    const job = askSmallModel(aiExplainPrompt(toolName, summary, detail), AI_EXPLAIN_TIMEOUT_MS).then(
+      (out): CcAiExplain => {
+        const text = cleanAiExplain(out)
+        return text ? { ok: true, text } : { ok: false }
+      },
+      (): CcAiExplain => ({ ok: false })
+    )
+    if (aiExplains.size >= AI_EXPLAIN_KEEP) aiExplains.delete(aiExplains.keys().next().value as string)
+    aiExplains.set(requestId, job)
+    return job
+  })
+  handle(CcChannels.errorExplain, () => errorExplainEntries())
   // ---- 질문 카드 / 계획 먼저 받기 ----
   handle(CcChannels.answerQuestion, (req) => {
     const id = rooms.checkId(req?.roomId)

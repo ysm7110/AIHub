@@ -91,10 +91,12 @@ function playSound(event: SoundEvent): void {
 
 function trayText(targets: ActivityTarget[]): string {
   const n = (s: ActivityTarget['state']): number => targets.filter((t) => t.state === s).length
+  const failed = targets.filter((t) => t.state === 'done' && t.failed).length
   const parts = [
     n('working') && `일하는 중 ${n('working')}`,
     n('approval') && `승인 대기 ${n('approval')}`,
-    n('done') && `완료 ${n('done')}`
+    n('done') - failed > 0 && `완료 ${n('done') - failed}`,
+    failed > 0 && `오류 ${failed}`
   ].filter(Boolean)
   return parts.length ? `AI Hub · ${parts.join(' · ')}` : 'AI Hub'
 }
@@ -135,7 +137,8 @@ function flush(): void {
 // ---------- state transitions ----------
 
 function markDone(base: ActivityTarget, toastTitle?: string, failed = false): void {
-  const t: ActivityTarget = { ...base, state: 'done', since: Date.now(), approval: undefined }
+  const t: ActivityTarget = { ...base, state: 'done', since: Date.now(), approval: undefined, failed: failed || undefined }
+  if (failed) toastTitle = `${t.label} 오류로 멈춤`
   if (isViewed(t)) {
     st.removeTarget(t.key)
     return changed()

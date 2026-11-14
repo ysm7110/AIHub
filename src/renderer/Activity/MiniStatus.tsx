@@ -26,6 +26,7 @@ function sub(t: ActivityTarget, now: number): string {
   if (t.state === 'approval' && t.approval?.kind === 'question') return '질문에 답해 주세요 · 눌러서 방으로 가기'
   if (t.state === 'approval' && t.approval?.kind === 'plan') return '계획을 확인해 주세요 · 눌러서 방으로 가기'
   if (t.state === 'approval' && t.approval) return `${t.approval.toolName}: ${t.approval.summary}`
+  if (t.state === 'done' && t.failed) return '오류로 멈춤 · 눌러서 확인'
   return `${STATE_LABEL[t.state]} · 눌러서 보기`
 }
 
@@ -71,13 +72,13 @@ export function MiniStatus(): React.JSX.Element {
       {targets.map((t) => (
         <div
           key={t.key}
-          className={`mini-row st-${t.stalled ? 'approval' : t.state}`}
+          className={`mini-row st-${t.stalled ? 'approval' : t.state === 'done' && t.failed ? 'failed' : t.state}`}
           role="button"
           tabIndex={0}
           title="눌러서 바로 가기"
           onClick={() => void window.hub.invoke('activity:jump', { key: t.key })}
         >
-          <span className="mini-ic">{t.stalled ? ICON.approval : ICON[t.state]}</span>
+          <span className="mini-ic">{t.stalled || (t.state === 'done' && t.failed) ? ICON.approval : ICON[t.state]}</span>
           <div className="mini-main">
             <div className="mini-label">
               {t.label}

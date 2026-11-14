@@ -66,6 +66,12 @@ html.mini-root #root {
 .mini-row.st-approval {
   box-shadow: inset 3px 0 0 var(--act-approval);
 }
+.mini-row.st-failed {
+  box-shadow: inset 3px 0 0 var(--act-failed);
+}
+.mini-row.st-failed .mini-sub {
+  color: var(--act-failed);
+}
 .mini-row.st-done {
   box-shadow: inset 3px 0 0 var(--act-done);
 }

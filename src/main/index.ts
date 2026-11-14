@@ -8,7 +8,8 @@ import { disposeCustom, initCustom } from './custom'
 import { hubEvents } from './events'
 import { registerIpc, trustSender } from './ipc'
 import { disposeQuickAsk } from './quickAsk'
-import { closeDb, openDb } from './storage/db'
+import { disposeBackup, initBackup, openDbWithRecovery } from './storage/backup'
+import { closeDb } from './storage/db'
 import { settings } from './storage/settings'
 import { disposeTerminal, initTerminal } from './terminal'
 import { disposeUpdate, initUpdate } from './update'
@@ -53,7 +54,10 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     settings() // create settings.json with defaults
-    openDb()
+    if (!openDbWithRecovery()) {
+      app.exit(0) // user chose to quit at the damaged-file question (or the file cannot be opened at all)
+      return
+    }
     registerIpc()
 
     const win = createMainWindow()
@@ -74,6 +78,7 @@ if (!app.requestSingleInstanceLock()) {
     initActivity(win)
     initTerminal(win)
     initUpdate()
+    initBackup()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) showMainWindow()
@@ -87,6 +92,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     disposeUpdate()
+    disposeBackup()
     disposeTerminal()
     disposeActivity()
     disposeClaudeCode()

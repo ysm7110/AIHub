@@ -449,6 +449,9 @@ export function RoomList({
   // ---- rendering ----
   const roomRow = (r: CcRoom): React.JSX.Element => {
     const act = stateOf(r)
+    // ended with an error: red dot + "오류로 멈춤" instead of the green "답변 완료"
+    const failed = act === 'done' && !!activity.targets.find((t) => t.roomId === r.id)?.failed
+    const actLabel = failed ? '오류로 멈춤' : act ? STATE_LABEL[act] : ''
     const u = allByRoom[r.id]
     const tok = u ? u.in + u.out : 0
     const sec = r.sectionId ? sections.find((s) => s.id === r.sectionId) : undefined
@@ -458,7 +461,7 @@ export function RoomList({
         key={r.id}
         className={`cc-room${r.id === currentId ? ' on' : ''}`}
         title={`${tipOf ? tipOf(r) : `${r.cwd}\n모델: ${modelTip(r)}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
-          act ? `\n${STATE_LABEL[act]}` : ''
+          actLabel ? `\n${actLabel}` : ''
         }${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
         draggable={canDrag}
         onDragStart={(e) => {
@@ -476,7 +479,7 @@ export function RoomList({
         }}
       >
         {(r.running || act === 'done') && (
-          <span className={`cc-dot${actClass(act)}`} aria-label={act ? STATE_LABEL[act] : '답변 중'} />
+          <span className={`cc-dot${actClass(act, failed)}`} aria-label={actLabel || '답변 중'} />
         )}
         <span className="cc-room-name">{r.name}</span>
         {r.interrupted && !r.running && (

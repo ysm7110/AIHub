@@ -19,12 +19,20 @@ export function getDb(): Database.Database {
   return db
 }
 
+export const dbFilePath = (): string => join(app.getPath('userData'), 'hub.db')
+
 export function openDb(): Database.Database {
   if (db) return db
-  db = new Database(join(app.getPath('userData'), 'hub.db'))
-  db.pragma('journal_mode = WAL')
-  db.pragma('foreign_keys = ON')
-  runMigrations(db)
+  const conn = new Database(dbFilePath())
+  try {
+    conn.pragma('journal_mode = WAL')
+    conn.pragma('foreign_keys = ON')
+    runMigrations(conn)
+  } catch (e) {
+    conn.close() // a failed open must not leave the file locked (recovery moves it)
+    throw e
+  }
+  db = conn
   return db
 }
 

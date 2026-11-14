@@ -5,6 +5,7 @@ import {
   CC_CONTEXT_DANGER_PCT,
   CC_CONTEXT_WARN_PCT,
   CC_STEER_ENGINES,
+  type CcAiExplain,
   type CcDecision,
   type CcMessage,
   type CcRoom,
@@ -25,6 +26,8 @@ import { RunChanges } from './Changes'
 import { Composer } from './Composer'
 import { QueueChips } from './QueueChips'
 import { addFiles } from './drafts'
+import { retryTarget } from './errorExplain'
+import { ErrorItem, useErrorExplain } from './ErrorRetry'
 import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
@@ -173,6 +176,9 @@ export function ChatView({
   const stickToBottom = useCallback(() => {
     stick.current = true
   }, [])
+  // 오류로 끝난 실행: 쉬운 원인 한 줄 (every error message) + [다시 시도] (the newest one, ./errorExplain.ts)
+  const errorEntries = useErrorExplain()
+  const retry = useMemo(() => retryTarget(chat.messages), [chat.messages])
   /** [바뀐 파일 보기] of the 끊긴 작업 notice: scroll to that run's changed-files block, open it and flash it */
   const showRunChanges = useCallback((runId: string): boolean => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-run-changes="${runId.replace(/[^A-Za-z0-9-]/g, '')}"]`)
@@ -218,6 +224,9 @@ export function ChatView({
       requestId,
       decision
     })
+  /** 승인 카드 "쉬운 말로 풀어 줘": main asks the small model about that card (a reading aid; it answers nothing) */
+  const explainCard = (requestId: string): Promise<CcAiExplain> =>
+    window.hub.invoke('cc:explainPermission', { roomId: room.id, requestId })
   /** 질문 카드: the chosen / typed answers go to main, which checks them against what was asked */
   const answerQuestion = (requestId: string, answers: Record<string, string>): Promise<{ ok: boolean; error?: string }> =>
     window.hub.invoke('cc:answerQuestion', { roomId: room.id, requestId, answers })
@@ -371,6 +380,15 @@ export function ChatView({
                     onSend={stickToBottom}
                   />
                 </div>
+              ) : m.role === 'error' ? (
+                <ErrorItem
+                  key={m.id}
+                  m={m}
+                  entries={errorEntries}
+                  retry={retry?.errorId === m.id ? retry : undefined}
+                  running={chat.running}
+                  onSend={stickToBottom}
+                />
               ) : (
                 <MessageItem key={m.id} m={m} />
               )
@@ -414,6 +432,7 @@ export function ChatView({
                 onAnswer={(d) => answer(p.requestId, d)}
                 replyHint={CC_STEER_ENGINES.includes(room.engine)}
                 onSaveRule={claude ? (rule) => saveRule(p.requestId, rule) : undefined}
+                onExplain={claude ? () => explainCard(p.requestId) : undefined}
               />
             )
           )}

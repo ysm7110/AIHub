@@ -2,7 +2,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
-import { isCliKind, type LayoutState, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+import { isCliKind, type BackupInfo, type LayoutState, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { AlertsSection } from './AlertsSection'
 import { Modal } from './Modal'
@@ -105,7 +105,46 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
         </label>
       </div>
       <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>
+      <BackupRow />
       <QuickSettings />
+    </>
+  )
+}
+
+function BackupRow(): React.JSX.Element {
+  const [info, setInfo] = useState<BackupInfo | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    void window.hub.invoke('shell:backupInfo').then(setInfo)
+  }, [])
+
+  const backupNow = async (): Promise<void> => {
+    setBusy(true)
+    setError('')
+    const r = await window.hub.invoke('shell:backupNow')
+    setInfo(r)
+    if (!r.ok) setError(r.error ?? '백업하지 못했어요.')
+    setBusy(false)
+  }
+
+  const when = info?.lastAt ? new Date(info.lastAt).toLocaleString('ko-KR') : '아직 없음'
+  return (
+    <>
+      <div className="cx-row">
+        <span className="grow">
+          자동 백업 · 마지막 {when} · 보관 {info?.count ?? 0}개
+        </span>
+        <button className="btn" disabled={busy} onClick={() => void backupNow()}>
+          {busy ? '백업 중…' : '지금 백업'}
+        </button>
+        <button className="btn" onClick={() => void window.hub.invoke('shell:backupOpenFolder')}>
+          폴더 열기
+        </button>
+      </div>
+      <p className="cx-hint">방 기록과 설정을 하루 한 번 복사해 최근 7개를 보관해요. 로그인 정보는 들어가지 않아요.</p>
+      {error && <p className="cx-hint">{error}</p>}
     </>
   )
 }

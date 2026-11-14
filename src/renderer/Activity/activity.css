@@ -2,6 +2,12 @@
 :root {
   --act-done: var(--ok, #2fbf71);
   --act-approval: var(--danger, #ef4b55);
+  --act-failed: var(--danger, #ef4b55);
+}
+
+.tab .dot.act-done.act-failed,
+.cc-dot.act-done.act-failed {
+  background: var(--act-failed);
 }
 
 .tab .dot.act-working,

@@ -2,6 +2,7 @@
 import { lazy, memo, Suspense, useState } from 'react'
 import {
   CC_RULE_MATCH_MAX,
+  type CcAiExplain,
   type CcAttachmentInfo,
   type CcDecision,
   type CcMessage,
@@ -21,6 +22,7 @@ import {
   Hand,
   Hourglass,
   Image as ImageIcon,
+  Languages,
   LockKeyhole,
   MessageSquare,
   Settings,
@@ -197,7 +199,13 @@ interface CardProps {
   /** "규칙으로 저장…": save a rule for this room (the caller then answers the card when the rule allows / denies).
    *  Absent = the option is not offered (AI 회의 participant rooms). Rejects with the reason when it cannot be saved. */
   onSaveRule?: (rule: Omit<CcRule, 'id'>) => Promise<void>
+  /** "쉬운 말로 풀어 줘": asks the small model once what this call does (cc:explainPermission). Offered only on a
+   *  card without a pattern note. Absent = not offered (other engines, AI 회의 participant rooms). */
+  onExplain?: () => Promise<CcAiExplain>
 }
+
+/** readings already fetched, by card (a card drawn again, e.g. after switching rooms, keeps its reading) */
+const aiReadings = new Map<string, CcAiExplain>()
 
 /** File edit on a card: the lines that go away (−, red) and the lines that come in (+, green). */
 function PermDiff({ diff }: { diff: CcPermissionDiff }): React.JSX.Element {
@@ -232,7 +240,25 @@ const RULE_ACTIONS: { value: CcRuleAction; label: string }[] = [
   { value: 'deny', label: '앞으로 거절' }
 ]
 
-export function PermissionCard({ req, onAnswer, replyHint, onSaveRule }: CardProps): React.JSX.Element {
+export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain }: CardProps): React.JSX.Element {
+  // AI 풀이: a reading aid under the title. It changes nothing else on the card (no mark, no button emphasis) and
+  // answers nothing; the user still decides with the same buttons.
+  const [reading, setReading] = useState<CcAiExplain | undefined>(() => aiReadings.get(req.requestId))
+  const [readingBusy, setReadingBusy] = useState(false)
+  const explain = async (): Promise<void> => {
+    if (!onExplain || readingBusy || reading) return
+    setReadingBusy(true)
+    let r: CcAiExplain
+    try {
+      r = await onExplain()
+    } catch {
+      r = { ok: false }
+    }
+    if (aiReadings.size >= 200) aiReadings.clear()
+    aiReadings.set(req.requestId, r)
+    setReading(r)
+    setReadingBusy(false)
+  }
   const [ruleOpen, setRuleOpen] = useState(false)
   const [match, setMatch] = useState(req.suggest?.match ?? '')
   const [action, setAction] = useState<CcRuleAction>('allow')
@@ -278,6 +304,28 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule }: CardPro
         </div>
       )}
       {req.summary && <div className="cc-perm-sum">{req.summary}</div>}
+      {notes.length === 0 && onExplain && (
+        <div className="cc-perm-ai">
+          {!reading ? (
+            <button
+              className="cc-perm-ai-btn"
+              disabled={readingBusy}
+              title="작은 AI 모델(haiku)에게 이 요청이 무엇을 하는지 한 번 물어봐요. 이 카드에 보이는 도구 이름과 요청 내용만 보내고, 대화 내용은 보내지 않아요. 토큰을 조금 써요."
+              onClick={() => void explain()}
+            >
+              <Ic icon={Languages} size="xs" />
+              {readingBusy ? '풀이하는 중…' : '쉬운 말로 풀어 줘'}
+            </button>
+          ) : reading.ok ? (
+            <div className="cc-perm-ai-text">
+              <b>AI 풀이 (틀릴 수 있어요)</b>
+              <span>{reading.text}</span>
+            </div>
+          ) : (
+            <div className="cc-perm-ai-text dim">풀이를 가져오지 못했어요.</div>
+          )}
+        </div>
+      )}
       {req.rule && <div className="cc-perm-rule">규칙: {req.rule}</div>}
       {req.reason && <div className="cc-perm-reason">{req.reason}</div>}
       {req.diff ? (

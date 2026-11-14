@@ -779,6 +779,18 @@ export interface CcPermissionDiff {
 export const CC_EXPLAIN_MAX_NOTES = 3
 export const CC_EXPLAIN_TEXT_MAX = 120
 
+/** "쉬운 말로 풀어 줘" (cc:explainPermission): the small model's reading of a tool card that got no pattern note.
+ *  A reading aid only: it never answers the card and carries no safe / unsafe verdict. ok false = no reading. */
+export type CcAiExplain = { ok: true; text: string } | { ok: false }
+
+/** One "쉬운 원인 한 줄" entry (config/error-explain.default.json + error-explain.user.json, cleaned in main).
+ *  match: lower-case pieces looked for in an error message's text; * = anything in between. First fit wins. */
+export interface CcErrorExplain {
+  id: string
+  match: string[]
+  text: string
+}
+
 export type CcDecision = 'allow' | 'deny' | 'allowAlways'
 
 export interface CcStatus {
@@ -1051,7 +1063,9 @@ export const CcChannels = {
   mcpLogin: 'cc:mcpLogin',
   mcpLogout: 'cc:mcpLogout',
   mcpCancel: 'cc:mcpCancel',
-  mcpPresets: 'cc:mcpPresets'
+  mcpPresets: 'cc:mcpPresets',
+  explainPermission: 'cc:explainPermission',
+  errorExplain: 'cc:errorExplain'
 } as const
 
 /** Summed token usage of finished runs (role 'log' messages). costUsd: Claude only (estimate), others 0. */
@@ -1257,6 +1271,12 @@ export interface CcInvoke {
     req: { roomId: string; requestId: string; decision: CcDecision }
     res: void
   }
+  /** "쉬운 말로 풀어 줘": asks the small model once what an open tool card's call does (Claude Code rooms, cards
+   *  without a pattern note only). Main sends the card's own tool name + summary / detail, nothing of the
+   *  conversation; the same card is asked only once and its result is remembered. Never answers the card. */
+  'cc:explainPermission': { req: { roomId: string; requestId: string }; res: CcAiExplain }
+  /** "쉬운 원인 한 줄" entries for error messages, in the order they are tried */
+  'cc:errorExplain': { req: void; res: CcErrorExplain[] }
   /** Answer a question card. answers: question text -> answer (the chosen label, several labels joined with ", "
    *  for a multi-select question, or what the user typed). Every question of the card must be answered. */
   'cc:answerQuestion': {

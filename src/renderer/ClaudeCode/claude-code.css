@@ -4205,3 +4205,86 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- 오류로 끝난 실행: 쉬운 원인 한 줄 + [다시 시도] (ErrorRetry.tsx) ---------- */
+.cc-err {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cc-err-cause,
+.cc-err-warn {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
+  color: var(--text);
+}
+.cc-err-cause .cc-ic,
+.cc-err-warn .cc-ic {
+  flex-shrink: 0;
+  align-self: center;
+  color: var(--text-dim);
+}
+.cc-err-warn {
+  flex-basis: 100%;
+}
+.cc-err-warn .cc-ic {
+  color: var(--warn, #e8a93a);
+}
+.cc-err-retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.cc-err-retry small {
+  font-size: var(--font-xs, 11px);
+  color: var(--text-dim);
+}
+
+/* ---------- 승인 카드: "쉬운 말로 풀어 줘" (AI 풀이는 참고 글: 카드의 다른 표시는 바꾸지 않음) ---------- */
+.cc-perm-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--font-xs, 11px);
+  height: var(--btn-h-xs, 22px);
+  padding: 0 var(--space-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cc-perm-ai-btn:hover:not(:disabled),
+.cc-perm-ai-btn:focus-visible {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+.cc-perm-ai-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.cc-perm-ai-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--font-sm, 12px);
+  line-height: 1.45;
+  padding: 6px 8px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.cc-perm-ai-text b {
+  font-size: var(--font-xs, 11px);
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.cc-perm-ai-text.dim {
+  color: var(--text-dim);
+}

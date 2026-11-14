@@ -18,7 +18,7 @@ export const allTargets = (): ActivityTarget[] => [...targets.values()]
 export function putTarget(t: ActivityTarget): boolean {
   const cur = targets.get(t.key)
   if (t.state === 'idle') return targets.delete(t.key)
-  if (cur && cur.state === t.state && cur.label === t.label && cur.approval?.requestId === t.approval?.requestId && !!cur.stalled === !!t.stalled) return false
+  if (cur && cur.state === t.state && cur.label === t.label && cur.approval?.requestId === t.approval?.requestId && !!cur.stalled === !!t.stalled && !!cur.failed === !!t.failed) return false
   targets.set(t.key, t)
   return true
 }
@@ -37,7 +37,8 @@ export function snapshot(): ActivitySnapshot {
     if (RANK[t.state] > RANK[cur]) services[t.serviceId] = t.state
   }
   const list = [...targets.values()].sort((a, b) => RANK[b.state] - RANK[a.state] || a.since - b.since)
-  return { targets: list, services }
+  const failedServices = [...new Set(list.filter((t) => t.state === 'done' && t.failed && services[t.serviceId] === 'done').map((t) => t.serviceId))]
+  return { targets: list, services, failedServices }
 }
 
 /** "나를 기다리는 곳" order: approvals (oldest first), then done (newest first). */

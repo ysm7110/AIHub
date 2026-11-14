@@ -52,8 +52,22 @@ export const ShellChannels = {
   getState: 'shell:getState',
   saveLayout: 'shell:saveLayout',
   savePreset: 'shell:savePreset',
-  deletePreset: 'shell:deletePreset'
+  deletePreset: 'shell:deletePreset',
+  backupNow: 'shell:backupNow',
+  backupInfo: 'shell:backupInfo',
+  backupOpenFolder: 'shell:backupOpenFolder'
 } as const
+
+/** Daily backup of hub.db + settings.json (no logins). lastAt = ms epoch of the newest backup, null if none. */
+export interface BackupInfo {
+  lastAt: number | null
+  count: number
+  dir: string
+}
+export interface BackupResult extends BackupInfo {
+  ok: boolean
+  error?: string
+}
 
 export interface ShellInvoke {
   'shell:getState': { req: void; res: ShellState }
@@ -63,6 +77,9 @@ export interface ShellInvoke {
   }
   'shell:savePreset': { req: { name: string; layout: LayoutState }; res: Record<string, LayoutState> }
   'shell:deletePreset': { req: { name: string }; res: Record<string, LayoutState> }
+  'shell:backupNow': { req: void; res: BackupResult }
+  'shell:backupInfo': { req: void; res: BackupInfo }
+  'shell:backupOpenFolder': { req: void; res: void }
 }
 
 export interface ShellEvents {

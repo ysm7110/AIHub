@@ -27,11 +27,15 @@ export interface ActivityTarget {
   approval?: ActivityApproval
   /** working but no new movement for a long time (state stays 'working'); cleared as soon as movement resumes */
   stalled?: boolean
+  /** state is 'done' but the run ended with an error (shown as "오류로 멈춤") */
+  failed?: boolean
 }
 
 export interface ActivitySnapshot {
   /** non-idle targets only */
   targets: ActivityTarget[]
+  /** services whose aggregate state is 'done' and at least one done target of it failed (tab badge colour) */
+  failedServices?: string[]
   /** per-service aggregate for tab badges: approval > working > done > idle (absent = idle) */
   services: Record<string, ActivityState>
 }

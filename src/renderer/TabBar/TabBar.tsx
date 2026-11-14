@@ -67,7 +67,7 @@ export function TabBar({ shell, toolbar }: Props): React.JSX.Element {
             }
             title={`${isExternalMode(s) ? '기본 브라우저에서 열기' : layout.count > 1 ? '선택된 칸(보라색 테두리)에 표시' : s.url}${activity.services[s.id] ? `\n${STATE_LABEL[activity.services[s.id]]}` : ''}`}
           >
-            <span className={`dot${actClass(activity.services[s.id])}`} />
+            <span className={`dot${actClass(activity.services[s.id], !!activity.failedServices?.includes(s.id))}`} />
             <span className="tab-name">{s.name}</span>
             {injectErrors[s.id] && (
               <span

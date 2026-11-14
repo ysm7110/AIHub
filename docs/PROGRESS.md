@@ -90,3 +90,13 @@
 - 끝나면 30초 점검(flushQuietDigest)에서 "조용한 시간 동안 알림 N건" 한 번 전송(개수만, 방 이름 없음). 설정 화면: 알림·소리 > 조용한 시간 쓰기.
 - 미검증: 설정 화면 모습, 실제 소리 꺼짐, 조용한 시간 끝난 뒤 휴대폰 모음 알림 도착.
 - 참고: "한도 가까우면 다른 방 제안"은 이미 있음(Handoff.tsx HandoffBanner, LimitAdvisor.tsx). 새로 만들지 않음.
+
+## 2026-11-15 0.2.0: 점검표·백업·오류 표시·다시 시도·AI 풀이 (타입 검사·빌드 통과, 미커밋)
+- 1(총괄): package.json 0.2.0, docs/QUICK_CHECK.md(먼저 5개 + 새 기능 4개).
+- 2(electron-shell-dev): src/main/storage/backup.ts·backupCore.ts. <userData>\backups\<YYYY-MM-DD>\hub.db + settings.json, 최근 7개, 시작 30초 뒤·3시간마다 날짜 확인.
+  시작 때 openDbWithRecovery(quick_check 실패 → 되돌리기/그대로 열기/끝내기, 손상 파일은 .broken-<시각> 으로 보존). IPC shell:backupNow/backupInfo/backupOpenFolder, 설정 > 일반.
+  확인: AIHUB_PROFILE=test 로 띄워 36초 뒤 백업 폴더 생성됨(hub.db 290KB, settings.json). 미검증: 손상 대화상자·되돌리기 흐름, 설정 화면 모습. 주의: quick_check 는 DB 가 아주 커지면 시작이 느려질 수 있음.
+- 3a(usage-tracker-dev): ActivityTarget.failed, ActivitySnapshot.failedServices. 작은 상태 창·탭 점·방 목록 점(RoomList, 총괄) 빨간색 "오류로 멈춤", 트레이 "오류 N", 토스트 제목. 한도 토스트는 조용한 시간에 silent + 클릭 시 메인 창.
+- 3b·4(claude-code-dev): ErrorRetry.tsx([다시 시도], 한도 오류·실행 중엔 숨김), config/error-explain.default.json(+ user 파일 병합), cc:errorExplain.
+  explainAi.ts + cc:explainPermission(haiku 1회, 카드 내용만 전송, 판정·권유 문장 삭제, requestId 별 1회). handoff.ts 의 askSmallModel 재사용.
+  미검증: 화면에서 버튼 동작, 실제 오류 문구가 기본 패턴에 맞는지.

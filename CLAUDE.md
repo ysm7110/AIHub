@@ -22,8 +22,8 @@
 4. [선택] 사용자가 "API 탭 켜줘"라고 할 때만 api-chat-dev 실행.
 
 ## 진행 상황 (전체 이력: docs/PROGRESS.md — 필요할 때만 읽을 것)
-- 1~3단계 완료, 설치 파일 생성됨(npm.cmd run dist → release\AI-Hub-Setup-0.1.0.exe, 서명 없음). 이후 기능은 2026-11-14 까지 추가됨(미커밋 일부).
-- 테스트: AIHUB_PROFILE=test 로 실행(%APPDATA%\ai-hub-test). 도구에서 띄운 앱은 MSIX 가상화로 사용자 실제 데이터와 다르게 보임. 점검표: docs/TEST_CHECKLIST.md
+- 1~3단계 완료, 설치 파일 생성됨(npm.cmd run dist → release\AI-Hub-Setup-<버전>.exe, 서명 없음). 버전 0.2.0(2026-11-15, 기능 묶음마다 package.json 버전을 올릴 것).
+- 테스트: AIHUB_PROFILE=test 로 실행(%APPDATA%\ai-hub-test). 도구에서 띄운 앱은 MSIX 가상화로 사용자 실제 데이터와 다르게 보임. 점검표: docs/QUICK_CHECK.md(먼저 5개), docs/TEST_CHECKLIST.md(전체)
 - 배포 시 제외: node_modules/@anthropic-ai/claude-agent-sdk-*/** (약 330MB), node_modules/@openai/codex/** 와 @openai/codex-win32-*/** (약 479MB).
   배포 시 포함/확인: resources/badge-*.png, thumb-*.png, icon.png / @lydell/node-pty* asarUnpack / src/main/claudeCode/teamFake.ts 는 개발 전용(AIHUB_TEAM_FAKE, 패키지 앱에선 비활성).
 - 주요 미검증(사용자 PC 확인 대기): 사이트 선택자(verifiedAt=null), Claude 사용량 페이지 파싱, Gemini Google 로그인, 웹사이트 포커스 중 메뉴 단축키,

@@ -9,12 +9,11 @@ import { setPrefill } from './drafts'
 import { ENGINE_NAME } from './labels'
 import { ChevronDown } from 'lucide-react'
 import { Ic } from './icons'
+import { LIMIT_ERR_RE } from './errorExplain'
 import { useAlertPct } from './LimitsSection'
 import { goToRoom } from './nav'
 import { refreshStatus, upsertRoom, useCc } from './store'
 
-const LIMIT_ERR_RE =
-  /(usage|rate|session|weekly)[ _-]?limit|limit (reached|exceeded)|hit your limit|한도|quota|too many requests|\b429\b/i
 const dismissKey = (roomId: string): string => `cc.handoff.dismiss.${roomId}`
 const FALLBACK_SNOOZE_MS = 5 * 3_600_000
 

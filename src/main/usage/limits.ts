@@ -9,6 +9,9 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
+import { readAlerts } from '../activity/alerts'
+import { isQuietAt } from '../activity/quiet'
+import { showMainWindow } from '../windows/mainWindow'
 import { registerLedgerIpc } from './ledger'
 import { exePath } from '../claudeCode/exe'
 import { codexExePath } from '../codex/exe'
@@ -20,6 +23,8 @@ const MANUAL_GAP_MS = 60_000
 const HIDDEN_INTERVAL_MIN = 15
 const CLAUDE_TIMEOUT_MS = 30_000
 const CODEX_TIMEOUT_MS = 15_000
+/** strong references so a shown limit toast keeps its click handler */
+const quietLive = new Set<Notification>()
 
 type Engine = 'claude' | 'codex'
 
@@ -364,7 +369,13 @@ function parseCodex(result: unknown): LimitSource {
 function notify(title: string, body: string): void {
   if (!usageSettings().notify || !Notification.isSupported()) return
   try {
-    new Notification({ title, body }).show()
+    // "조용한 시간": toast without the Windows sound; clicking brings the app forward
+    const n = new Notification({ title, body, silent: isQuietAt(readAlerts().quiet) })
+    quietLive.add(n)
+    n.on('close', () => quietLive.delete(n))
+    n.on('failed', () => quietLive.delete(n))
+    n.on('click', () => showMainWindow())
+    n.show()
   } catch {
     /* ignore */
   }

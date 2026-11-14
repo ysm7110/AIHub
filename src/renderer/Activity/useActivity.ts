@@ -37,4 +37,5 @@ export const STATE_LABEL: Record<ActivityState, string> = {
 }
 
 /** CSS class for a badge dot: '' when idle. */
-export const actClass = (s: ActivityState | undefined): string => (s && s !== 'idle' ? ` act-${s}` : '')
+export const actClass = (s: ActivityState | undefined, failed = false): string =>
+  s && s !== 'idle' ? ` act-${s}${s === 'done' && failed ? ' act-failed' : ''}` : ''

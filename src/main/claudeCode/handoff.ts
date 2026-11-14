@@ -69,17 +69,17 @@ function claudeLimitOk(): boolean {
   return Math.max(...src.windows.map((w) => w.usedPct)) < 95
 }
 
-/** Short AI summary with Claude Code (haiku, no tools, nothing saved). null = skipped / failed. */
-async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | null> {
-  const lines = talk(msgs).map((m) => `[${m.role === 'user' ? '사용자' : 'AI'}] ${flat(m.text)}`)
-  let transcript = lines.join('\n\n')
-  if (transcript.length < AI_MIN_CHARS) return null
+/**
+ * One question to Claude Code's cheapest model (haiku): one turn, no tools, no settings / CLAUDE.md, nothing saved,
+ * never in a work folder. Only the given prompt is sent. null = skipped (Claude's limit nearly used up, CLI not
+ * installed) or failed / timed out. Used by the handoff summary and by the approval card's "쉬운 말로 풀어 줘".
+ */
+export async function askSmallModel(prompt: string, timeoutMs: number): Promise<string | null> {
   if (!claudeLimitOk() || !(await isInstalled('claude'))) return null
   const exe = await exePath()
   if (!exe) return null
-  if (transcript.length > AI_INPUT_MAX) transcript = `…(앞부분 생략)\n${transcript.slice(-AI_INPUT_MAX)}`
   const abort = new AbortController()
-  const timer = setTimeout(() => abort.abort(), AI_TIMEOUT_MS)
+  const timer = setTimeout(() => abort.abort(), timeoutMs)
   const options: Options = {
     cwd: tmpdir(), // never the work folder: this call needs no files
     pathToClaudeCodeExecutable: exe,
@@ -91,14 +91,9 @@ async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | nu
     permissionMode: 'default',
     abortController: abort,
     env: childEnv(),
-    canUseTool: async () => ({ behavior: 'deny', message: '요약에서는 도구를 쓰지 않아요.' })
+    canUseTool: async () => ({ behavior: 'deny', message: '여기서는 도구를 쓰지 않아요.' })
   }
   assertSafeOptions(options)
-  const prompt =
-    `다음은 작업 폴더 "${source.cwd}"에서 ${ENGINE_NAME[source.engine]}와 나눈 대화예요. ` +
-    '다른 AI가 이어서 일할 수 있게 한국어로 15줄 이내로 요약해 주세요. 목표, 지금까지 한 일, 정해진 결정, 남은 할 일을 ' +
-    '항목으로 적고, 대화에 없는 내용은 지어내지 마세요. 요약만 출력하세요.\n\n' +
-    transcript
   try {
     let out = ''
     for await (const m of query({ prompt, options })) {
@@ -107,12 +102,27 @@ async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | nu
         if (r.subtype === 'success' && !r.is_error && r.result?.trim()) out = r.result.trim()
       }
     }
-    return out ? clip(out, 4000) : null
+    return out || null
   } catch {
     return null
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** Short AI summary with Claude Code (haiku, no tools, nothing saved). null = skipped / failed. */
+async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | null> {
+  const lines = talk(msgs).map((m) => `[${m.role === 'user' ? '사용자' : 'AI'}] ${flat(m.text)}`)
+  let transcript = lines.join('\n\n')
+  if (transcript.length < AI_MIN_CHARS) return null
+  if (transcript.length > AI_INPUT_MAX) transcript = `…(앞부분 생략)\n${transcript.slice(-AI_INPUT_MAX)}`
+  const prompt =
+    `다음은 작업 폴더 "${source.cwd}"에서 ${ENGINE_NAME[source.engine]}와 나눈 대화예요. ` +
+    '다른 AI가 이어서 일할 수 있게 한국어로 15줄 이내로 요약해 주세요. 목표, 지금까지 한 일, 정해진 결정, 남은 할 일을 ' +
+    '항목으로 적고, 대화에 없는 내용은 지어내지 마세요. 요약만 출력하세요.\n\n' +
+    transcript
+  const out = await askSmallModel(prompt, AI_TIMEOUT_MS)
+  return out ? clip(out, 4000) : null
 }
 
 /** sameOk: target may be the source's own engine ("요약해서 새 방으로 이어가기" when the conversation got full):
