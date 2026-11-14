@@ -80,9 +80,18 @@ export interface PhoneTestResult {
   error?: string
 }
 
+/** settings.json alerts.quiet: "조용한 시간". Inside it no sound plays, toasts are silent and phone pushes are held
+ *  back; when it ends ONE phone push tells how many were held. Times are local "HH:MM"; start > end spans midnight. */
+export interface QuietSettings {
+  enabled: boolean
+  start: string
+  end: string
+}
+
 /** settings.json "alerts" */
 export interface AlertsSettings {
   phone: PhoneAlertsSettings
+  quiet: QuietSettings
   miniWindow: boolean
   notifyDone: boolean
   notifyApproval: boolean
@@ -102,8 +111,9 @@ export interface ActivitySeen {
   ccRooms: string[]
 }
 
-export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos' | 'phone' | 'stall'>> & {
+export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos' | 'phone' | 'stall' | 'quiet'>> & {
   stall?: Partial<AlertsSettings['stall']>
+  quiet?: Partial<QuietSettings>
   phone?: PhoneAlertsPatch
   sound?: Partial<Pick<AlertsSettings['sound'], 'enabled' | 'volume'>> & {
     done?: { builtin?: BuiltinSound }

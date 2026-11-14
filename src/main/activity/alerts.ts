@@ -9,6 +9,7 @@ import {
   type SoundEvent
 } from '../../shared/ipc'
 import { DEFAULT_ALERTS, settings } from '../storage/settings'
+import { QUIET_TIME_RE } from './quiet'
 
 /** Allowed custom sound file names (inside the sounds folder only). */
 export const SOUND_FILE_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}\.(wav|mp3|ogg)$/i
@@ -72,12 +73,15 @@ export function readAlerts(): AlertsSettings {
   const d = DEFAULT_ALERTS
   const snd = isObj(o.sound) ? o.sound : {}
   const stall = isObj(o.stall) ? o.stall : {}
+  const quiet = isObj(o.quiet) ? o.quiet : {}
+  const time = (v: unknown, dflt: string): string => (typeof v === 'string' && QUIET_TIME_RE.test(v) ? v : dflt)
   const vol = typeof snd.volume === 'number' && Number.isFinite(snd.volume) ? Math.min(1, Math.max(0, snd.volume)) : d.sound.volume
   const pos = isObj(o.miniPos) && Number.isFinite(o.miniPos.x) && Number.isFinite(o.miniPos.y)
     ? { x: Math.round(o.miniPos.x as number), y: Math.round(o.miniPos.y as number) }
     : null
   return {
     phone: readPhone(o.phone),
+    quiet: { enabled: bool(quiet.enabled, d.quiet.enabled), start: time(quiet.start, d.quiet.start), end: time(quiet.end, d.quiet.end) },
     miniWindow: bool(o.miniWindow, d.miniWindow),
     notifyDone: bool(o.notifyDone, d.notifyDone),
     notifyApproval: bool(o.notifyApproval, d.notifyApproval),
@@ -126,6 +130,13 @@ export function patchAlerts(p: AlertsPatch): AlertsSettings {
   if (isObj(p.stall)) {
     if (typeof p.stall.enabled === 'boolean') a.stall.enabled = p.stall.enabled
     if (p.stall.minutes !== undefined) a.stall.minutes = num(p.stall.minutes, a.stall.minutes, STALL_MIN, STALL_MAX)
+  }
+  if (isObj(p.quiet)) {
+    if (typeof p.quiet.enabled === 'boolean') a.quiet.enabled = p.quiet.enabled
+    for (const k of ['start', 'end'] as const) {
+      const v = p.quiet[k]
+      if (typeof v === 'string' && QUIET_TIME_RE.test(v)) a.quiet[k] = v
+    }
   }
   if (isObj(p.sound)) {
     const s = p.sound

@@ -67,6 +67,7 @@ export const DEFAULT_ALERTS: AlertsSettings = {
     dailyLimit: 50,
     sentToday: { date: '', count: 0 }
   },
+  quiet: { enabled: false, start: '23:00', end: '07:00' },
   miniWindow: true,
   notifyDone: true,
   notifyApproval: true,

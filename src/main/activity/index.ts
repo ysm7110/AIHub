@@ -20,7 +20,8 @@ import { setTrayTooltip } from '../windows/tray'
 import { patchAlerts, readAlerts } from './alerts'
 import { destroyMini, resizeMini, sendToMini, setMiniVisible } from './miniWindow'
 import { closeAllToasts, closeApproval, initToastActivation, notifyApproval, notifyAttention, notifyDone, notifyStall } from './notify'
-import { newTopic, phoneNotify, sendTest } from './phone'
+import { flushQuietDigest, newTopic, phoneNotify, sendTest } from './phone'
+import { isQuietAt } from './quiet'
 import { pickSound, resetSound, soundDataUrl } from './sounds'
 import * as st from './state'
 import { StallTracker } from './stall'
@@ -80,7 +81,8 @@ function isViewed(t: ActivityTarget): boolean {
 }
 
 function playSound(event: SoundEvent): void {
-  if (!readAlerts().sound.enabled) return
+  const a = readAlerts()
+  if (!a.sound.enabled || isQuietAt(a.quiet)) return
   const now = Date.now()
   if (now - lastSoundAt < SOUND_GAP_MS) return // e.g. broadcast answers finishing together
   lastSoundAt = now
@@ -259,14 +261,16 @@ function wireSources(): void {
       }
       if (!mainFocused()) {
         const a = readAlerts()
+        const silent = isQuietAt(a.quiet)
         if (a.notifyApproval && ask) {
-          notifyAttention({ requestId, roomName: label, kind: ask, onClick: () => focusTarget(st.ccKey(roomId)) })
+          notifyAttention({ requestId, roomName: label, kind: ask, silent, onClick: () => focusTarget(st.ccKey(roomId)) })
         } else if (a.notifyApproval) {
           notifyApproval({
             requestId,
             roomName: label,
             toolName,
             summary,
+            silent,
             onDecision: (d) => approve(roomId, requestId, d),
             onClick: () => focusTarget(st.ccKey(roomId))
           })
@@ -441,6 +445,7 @@ export function initActivity(win: BrowserWindow): void {
     }
     if (any) changed()
     sweepStalls()
+    flushQuietDigest()
   }, SWEEP_MS)
   changed()
 }

@@ -11,6 +11,7 @@ const BUILTIN_LABEL: Record<BuiltinSound, string> = {
   double: '딩딩 (두 번)',
   none: '소리 없음'
 }
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 const EVENTS: { ev: SoundEvent; label: string }[] = [
   { ev: 'done', label: '답변 완료' },
   { ev: 'approval', label: '승인 필요' }
@@ -20,11 +21,18 @@ export function AlertsSection(): React.JSX.Element {
   const [a, setA] = useState<AlertsSettings | null>(null)
   const [msg, setMsg] = useState('')
   const [minutes, setMinutes] = useState('20')
+  const [quietStart, setQuietStart] = useState('23:00')
+  const [quietEnd, setQuietEnd] = useState('07:00')
   const volTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     void window.hub.invoke('activity:getAlerts').then(setA)
   }, [])
+  useEffect(() => {
+    if (!a) return
+    setQuietStart(a.quiet.start)
+    setQuietEnd(a.quiet.end)
+  }, [a?.quiet.start, a?.quiet.end]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (a) setMinutes(String(a.stall.minutes))
   }, [a?.stall.minutes]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -93,6 +101,40 @@ export function AlertsSection(): React.JSX.Element {
       <p className="cx-hint">
         Claude Code·Codex 방이 "일하는 중"인데 이 시간(2~720분) 동안 새 단계나 답변 글이 없으면 "오래 멈춘 듯해요"를 한 번 알려 줘요. 윈도우 알림을 누르면 그 방으로 가요.
         움직임이 다시 생기면 풀리고, 그 뒤 또 멈추면 다시 알려 줘요. 승인을 기다리는 방은 제외돼요. 오래 걸리는 명령 하나를 돌리는 중에도 알림이 올 수 있어요.
+      </p>
+
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input type="checkbox" checked={a.quiet.enabled} onChange={(e) => void patch({ quiet: { enabled: e.target.checked } })} />
+          조용한 시간 쓰기
+        </label>
+        <input
+          className="cx-input"
+          type="time"
+          style={{ width: 120 }}
+          value={quietStart}
+          disabled={!a.quiet.enabled}
+          aria-label="조용한 시간 시작"
+          onChange={(e) => setQuietStart(e.target.value)}
+          onBlur={() => (TIME_RE.test(quietStart) ? void patch({ quiet: { start: quietStart } }) : setQuietStart(a.quiet.start))}
+        />
+        <span>부터</span>
+        <input
+          className="cx-input"
+          type="time"
+          style={{ width: 120 }}
+          value={quietEnd}
+          disabled={!a.quiet.enabled}
+          aria-label="조용한 시간 끝"
+          onChange={(e) => setQuietEnd(e.target.value)}
+          onBlur={() => (TIME_RE.test(quietEnd) ? void patch({ quiet: { end: quietEnd } }) : setQuietEnd(a.quiet.end))}
+        />
+        <span>까지</span>
+      </div>
+      <p className="cx-hint">
+        이 시간에는 소리를 내지 않고, 휴대폰 알림도 보내지 않아요. 윈도우 알림과 작은 상태 창은 소리 없이 그대로 떠요.
+        조용한 시간이 끝나면 휴대폰으로 "조용한 시간 동안 알림 N건" 한 줄만 보내요 (방 이름·내용 없이 개수만).
+        밤을 넘겨도 돼요 (예: 23:00부터 07:00까지). 시작과 끝이 같으면 적용되지 않아요.
       </p>
 
       <PhoneAlerts a={a} patch={patch} setA={setA} />

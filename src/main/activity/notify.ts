@@ -107,6 +107,8 @@ export interface ApprovalToast {
   roomName: string
   toolName: string
   summary: string
+  /** "조용한 시간": show the toast without the Windows sound */
+  silent?: boolean
   onDecision: (d: 'allow' | 'deny') => void
   onClick: () => void
 }
@@ -119,6 +121,7 @@ export function notifyApproval(a: ApprovalToast): void {
     body: `${a.toolName}: ${a.summary}`.slice(0, 250),
     icon: iconPath,
     timeoutType: 'never',
+    silent: !!a.silent,
     actions: [
       { type: 'button', text: '허용' },
       { type: 'button', text: '거절' }
@@ -148,6 +151,8 @@ export interface AttentionToast {
   requestId: string
   roomName: string
   kind: 'question' | 'plan'
+  /** "조용한 시간": show the toast without the Windows sound */
+  silent?: boolean
   onClick: () => void
 }
 
@@ -163,7 +168,8 @@ export function notifyAttention(a: AttentionToast): void {
     title: `${a.kind === 'question' ? 'Claude 가 질문했어요' : 'Claude 가 계획을 보여 줬어요'} · ${a.roomName}`.slice(0, 120),
     body: a.kind === 'question' ? '질문에 답해 주세요. 눌러서 방으로 가기' : '계획을 확인해 주세요. 눌러서 방으로 가기',
     icon: iconPath,
-    timeoutType: 'never'
+    timeoutType: 'never',
+    silent: !!a.silent
   })
   approvals.set(a.requestId, n)
   keep(n)

@@ -4,11 +4,18 @@ import { randomInt } from 'node:crypto'
 import { powerMonitor } from 'electron'
 import type { AlertsSettings, PhoneEvent, PhoneTestResult } from '../../shared/ipc'
 import { readAlerts, write } from './alerts'
+import { isQuietAt } from './quiet'
 
 const TIMEOUT_MS = 8000
 const TEST_GAP_MS = 5000
 
-const STATUS: Record<PhoneEvent, { text: string; tag: string; priority: number }> = {
+interface Status {
+  text: string
+  tag: string
+  priority: number
+}
+
+const STATUS: Record<PhoneEvent, Status> = {
   done: { text: '작업 끝남', tag: 'white_check_mark', priority: 3 },
   approval: { text: '승인 대기 중', tag: 'raised_hand', priority: 4 },
   error: { text: '오류로 멈춤', tag: 'warning', priority: 4 },
@@ -18,7 +25,11 @@ const STATUS: Record<PhoneEvent, { text: string; tag: string; priority: number }
   plan: { text: '계획 확인을 기다리는 중', tag: 'clipboard', priority: 4 }
 }
 
+const TEST_STATUS: Status = { text: '시험 알림', tag: 'bell', priority: 3 }
+
 const lastSent = new Map<string, number>()
+/** pushes held back during "조용한 시간" (a count only; lost when the app quits) */
+let held = 0
 let lastTestAt = 0
 let inFlight = false
 
@@ -49,8 +60,7 @@ function away(idleSeconds: number, focused: boolean): boolean {
   }
 }
 
-async function post(server: string, topic: string, event: PhoneEvent | 'test', roomName: string): Promise<PhoneTestResult> {
-  const st = event === 'test' ? { text: '시험 알림', tag: 'bell', priority: 3 } : STATUS[event]
+async function post(server: string, topic: string, st: Status, roomName: string): Promise<PhoneTestResult> {
   // JSON publish keeps Korean text intact (HTTP headers cannot carry it)
   const body = {
     topic,
@@ -86,7 +96,7 @@ export async function sendTest(): Promise<PhoneTestResult> {
   lastTestAt = now
   inFlight = true
   try {
-    return await post(ph.server, ph.topic, 'test', '')
+    return await post(ph.server, ph.topic, TEST_STATUS, '')
   } finally {
     inFlight = false
   }
@@ -107,6 +117,12 @@ export function phoneNotify(event: PhoneEvent, key: string, roomName: string, wi
     const now = Date.now()
     const dk = `${key}:${event}`
     if (now - (lastSent.get(dk) ?? 0) < ph.dedupeSeconds * 1000) return
+    if (isQuietAt(a.quiet)) {
+      // held back: counted once (same dedupe as a real push), told as one number when the quiet time ends
+      lastSent.set(dk, now)
+      held++
+      return
+    }
     const day = today()
     const count = ph.sentToday.date === day ? ph.sentToday.count : 0
     if (count >= ph.dailyLimit) return
@@ -114,8 +130,32 @@ export function phoneNotify(event: PhoneEvent, key: string, roomName: string, wi
     if (lastSent.size > 200) lastSent.clear()
     write({ ...a, phone: { ...ph, sentToday: { date: day, count: count + 1 } } })
     const name = ph.includeRoomName ? roomName.replace(/\s+/g, ' ').trim().slice(0, 40) : ''
-    void post(ph.server, ph.topic, event, name).then((r) => {
+    void post(ph.server, ph.topic, STATUS[event], name).then((r) => {
       if (!r.ok) console.warn('[phone] send failed:', r.error)
+    })
+  } catch (e) {
+    console.warn('[phone] error', (e as Error)?.message)
+  }
+}
+
+/**
+ * Called on a timer. Once the quiet time is over (or was switched off), tell in ONE push how many were held back.
+ * Only the number is sent: no room names, no event kinds. Never throws, never retries.
+ */
+export function flushQuietDigest(): void {
+  try {
+    if (!held) return
+    const a = readAlerts()
+    if (isQuietAt(a.quiet)) return
+    const n = held
+    held = 0
+    const ph = a.phone
+    if (!ph.enabled || !ph.topic) return
+    const day = today()
+    const count = ph.sentToday.date === day ? ph.sentToday.count : 0
+    write({ ...a, phone: { ...ph, sentToday: { date: day, count: count + 1 } } })
+    void post(ph.server, ph.topic, { text: `조용한 시간 동안 알림 ${n}건`, tag: 'crescent_moon', priority: 3 }, '').then((r) => {
+      if (!r.ok) console.warn('[phone] digest failed:', r.error)
     })
   } catch (e) {
     console.warn('[phone] error', (e as Error)?.message)

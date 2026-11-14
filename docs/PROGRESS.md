@@ -83,3 +83,10 @@
   cc:saverHints, cc:setModelHint, cc:handoff model/effort.
 - 6(총괄): config/mcp-presets.default.json 에 serena / serena-codex (공식 clients 문서 기준, uv + serena-agent 필요).
 - 미검증: 감싼 명령의 실제 CLI 실행·추가 승인 여부(사용자 settings 의 Bash 허용 규칙과 불일치 가능), 간결 문구 효과, 각 화면 모습, 작은 모델로 새 방 흐름, 가계부 패널 실제 표시.
+
+## 2026-11-14 조용한 시간 (총괄 직접, 타입 검사·빌드·판정 로직 시험 통과, 미커밋)
+- settings.json alerts.quiet { enabled(기본 꺼짐), start "23:00", end "07:00" }. 판정은 src/main/activity/quiet.ts (순수 함수, 자정 넘김 지원, 시작=끝이면 적용 안 함).
+- 조용한 시간 안: 소리 없음(playSound), 승인·질문·계획 윈도우 알림은 silent 로 그대로 뜸, 휴대폰 푸시는 보내지 않고 개수만 셈(phone.ts held, 앱 종료 시 사라짐).
+- 끝나면 30초 점검(flushQuietDigest)에서 "조용한 시간 동안 알림 N건" 한 번 전송(개수만, 방 이름 없음). 설정 화면: 알림·소리 > 조용한 시간 쓰기.
+- 미검증: 설정 화면 모습, 실제 소리 꺼짐, 조용한 시간 끝난 뒤 휴대폰 모음 알림 도착.
+- 참고: "한도 가까우면 다른 방 제안"은 이미 있음(Handoff.tsx HandoffBanner, LimitAdvisor.tsx). 새로 만들지 않음.
