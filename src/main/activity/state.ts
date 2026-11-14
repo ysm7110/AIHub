@@ -18,7 +18,7 @@ export const allTargets = (): ActivityTarget[] => [...targets.values()]
 export function putTarget(t: ActivityTarget): boolean {
   const cur = targets.get(t.key)
   if (t.state === 'idle') return targets.delete(t.key)
-  if (cur && cur.state === t.state && cur.label === t.label && cur.approval?.requestId === t.approval?.requestId) return false
+  if (cur && cur.state === t.state && cur.label === t.label && cur.approval?.requestId === t.approval?.requestId && !!cur.stalled === !!t.stalled) return false
   targets.set(t.key, t)
   return true
 }

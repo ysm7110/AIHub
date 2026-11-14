@@ -22,8 +22,12 @@ export interface HubEventMap {
   'cc:run-start': { roomId: string; roomName: string; engine: CcEngine }
   /** cc: run finished. ok = success result, stopped = user stopped / room deleted */
   'cc:run-end': { roomId: string; engine: CcEngine; ok: boolean; stopped: boolean }
-  /** cc: a tool permission card is waiting for the user */
-  'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string }
+  /** cc: a running room showed progress (new step or answer text). Throttled by the sender: at most once per 15 s per room */
+  'cc:run-activity': { roomId: string; at: number }
+  /** cc: a card is waiting for the user. kind absent / 'tool' = tool permission (summary = short input summary);
+   *  'question' / 'plan' = question card / plan card: summary is '' (their content is never put on this bus) and
+   *  they can only be answered on the card in the room */
+  'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string; kind?: 'tool' | 'question' | 'plan' }
   /** cc: that permission card was answered or cancelled */
   'cc:permission-resolved': { roomId: string; requestId: string }
   /** cc: an AI 회의 meeting started speaking (activity: working dot on the team tab) */

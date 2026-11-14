@@ -111,18 +111,18 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
   const [note, setNote] = useState('')
 
   if (changes.state === 'nogit')
-    return <div className="cc-chg-info">git 저장소가 아니라 변경 추적을 할 수 없어요</div>
+    return <div className="cc-chg-info" data-run-changes={runId}>git 저장소가 아니라 변경 추적을 할 수 없어요</div>
   if (changes.state === 'nogitbin')
     return (
-      <div className="cc-chg-info">
+      <div className="cc-chg-info" data-run-changes={runId}>
         git 이 설치되어 있지 않아 되돌리기 지점을 만들지 못했어요 (git-scm.com 에서 Git 을 설치하면 쓸 수 있어요)
       </div>
     )
   if (changes.state === 'toobig')
-    return <div className="cc-chg-info">폴더가 너무 커서 되돌리기 지점을 만들지 않았어요 (파일 2만 개 또는 500MB 초과)</div>
+    return <div className="cc-chg-info" data-run-changes={runId}>폴더가 너무 커서 되돌리기 지점을 만들지 않았어요 (파일 2만 개 또는 500MB 초과)</div>
   if (changes.state === 'error')
-    return <div className="cc-chg-info" title={changes.error}>변경 추적을 하지 못했어요{changes.error ? `: ${changes.error}` : ''}</div>
-  if (!changes.total) return <div className="cc-chg-info">바뀐 파일 없음</div>
+    return <div className="cc-chg-info" data-run-changes={runId} title={changes.error}>변경 추적을 하지 못했어요{changes.error ? `: ${changes.error}` : ''}</div>
+  if (!changes.total) return <div className="cc-chg-info" data-run-changes={runId}>바뀐 파일 없음</div>
 
   const reverted = new Set(changes.reverted ?? [])
   const left = changes.files.filter((f) => !reverted.has(f.path)).length + (changes.total - changes.files.length)
@@ -161,7 +161,7 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
   }
 
   return (
-    <details className="cc-chg">
+    <details className="cc-chg" data-run-changes={runId}>
       <summary className="cc-chg-head">
         <span className="cc-log-caret" aria-hidden>
           <Ic icon={ChevronRight} size="xs" />

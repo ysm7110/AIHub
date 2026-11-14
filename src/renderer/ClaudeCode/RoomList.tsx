@@ -14,7 +14,7 @@ import { startHandoff, useHandoffTargets } from './Handoff'
 import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
 import { setSectionCollapsed, useCc } from './store'
 import { exact, fmtTok, periodStart } from './usage'
-import { AlarmClock, Check, ChevronDown, ChevronRight, Ellipsis, Plus } from 'lucide-react'
+import { AlarmClock, Check, ChevronDown, ChevronRight, Ellipsis, Plus, TriangleAlert } from 'lucide-react'
 import { Ic } from './icons'
 
 type View = 'sections' | 'folder' | 'date'
@@ -479,6 +479,11 @@ export function RoomList({
           <span className={`cc-dot${actClass(act)}`} aria-label={act ? STATE_LABEL[act] : '답변 중'} />
         )}
         <span className="cc-room-name">{r.name}</span>
+        {r.interrupted && !r.running && (
+          <span className="cc-room-cut" title="지난번 작업이 앱이 꺼지면서 중간에 멈췄어요. 방을 열면 이어서 할 수 있어요.">
+            <Ic icon={TriangleAlert} size="xs" />
+          </span>
+        )}
         {sch && (
           <span
             className="cc-room-sch"

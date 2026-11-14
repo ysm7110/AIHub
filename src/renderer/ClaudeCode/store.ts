@@ -3,10 +3,12 @@
 // One cc:event subscription for the whole app; panes read via useCc().
 import { useSyncExternalStore } from 'react'
 import type {
+  CcBoard,
   CcCompareColumn,
   CcCompareTarget,
   CcEngine,
   CcEvent,
+  CcInterrupted,
   CcLogEntry,
   CcMessage,
   CcPermissionRequest,
@@ -44,6 +46,10 @@ export interface RoomChat {
   queue: CcQueuedMessage[]
   /** automatic sending paused (last run failed / stopped) */
   queueHold: CcQueueHold | null
+  /** running run's 진행판 (to-do list + sub-agents); absent / null = nothing on it */
+  board?: CcBoard | null
+  /** the room's last run was cut off by the app closing (absent / null = no open notice) */
+  interrupted?: CcInterrupted | null
 }
 
 /** progress of the CLI check while no status has arrived yet (or a re-check failed) */
@@ -184,7 +190,8 @@ function onEvent(ev: CcEvent): void {
         live: '',
         runId: ev.runId,
         runStartedAt: ev.startedAt,
-        log: []
+        log: [],
+        board: null
       }))
     case 'run-end':
       return patchChat(id, (c) => ({
@@ -193,7 +200,8 @@ function onEvent(ev: CcEvent): void {
         live: '',
         pending: [],
         runId: undefined,
-        log: []
+        log: [],
+        board: null
       }))
     case 'log':
       return patchChat(id, (c) => {
@@ -227,6 +235,11 @@ function onEvent(ev: CcEvent): void {
       }))
     case 'queue':
       return patchChat(id, (c) => ({ ...c, queue: ev.items, queueHold: ev.hold }))
+    case 'board':
+      // a board of an older run that arrives late is dropped
+      return patchChat(id, (c) => (c.runId && ev.board.runId !== c.runId ? c : { ...c, board: ev.board }))
+    case 'interrupted':
+      return patchChat(id, (c) => ({ ...c, interrupted: ev.info }))
     case 'result':
       return patchChat(id, (c) => ({
         ...c,

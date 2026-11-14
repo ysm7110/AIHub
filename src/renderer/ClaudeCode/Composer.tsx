@@ -2,27 +2,48 @@
 // While a run is in progress the input stays usable: Enter sends with the engine's default way (Claude: 바로 끼워
 // 넣기, others: 끝나면 보내기), Alt+Enter with the second one, ▾ lists every way (incl. 중지하고 보내기).
 // The popups are plain DOM inside the chat pane (no useOverlay needed).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+// The / popup also lists the user's own prompts (프롬프트 라이브러리, custom:promptList) under "내 프롬프트": picking
+// one puts its text into the box and never sends. A prompt's {{변수}} stay as written and the first one is
+// selected so the user types over it; they are NOT the slash commands' {{input}} and are never filled from it.
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CC_ATTACH_LIMITS,
   CC_STEER_ENGINES,
   ccDefaultSendMode,
+  type CcCardKind,
   type CcCommand,
   type CcEngine,
   type CcRoom,
-  type CcSendMode
+  type CcSendMode,
+  type PromptItem
 } from '../../shared/ipc'
 import { ChevronDown, FileText, Hand, Image as ImageIcon, Paperclip, Scale, X } from 'lucide-react'
 import { Ic } from './icons'
+import { useAppEvent } from '../layout/appBus'
 import { LimitAdvisor } from './LimitAdvisor'
 import { ContextHint } from './ContextMeter'
-import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, takePrefill, useDraft } from './drafts'
+import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, setPrefill, takePrefill, useDraft } from './drafts'
+import { ccModelFields } from '../../shared/ccModels'
+import { startHandoff } from './Handoff'
+import { useModelCatalogs } from './models'
+import { goToRoom } from './nav'
+import { upsertRoom } from './store'
+import { suggestModel, type ModelSuggestion } from './suggestModel'
+import { setModelHint, useSaverHints } from './TokenSaver'
+
+/** 모델 제안: rooms that already got their one suggestion in this app session */
+const modelHinted = new Set<string>()
+const MODEL_HINT_HELP =
+  '모델은 저절로 바뀌지 않아요. 지금 방의 모델을 바꾸면 이전 대화를 다시 읽는 캐시가 깨져 오히려 비쌀 수 있어서, 작은 모델의 새 방을 만들어요. ' +
+  '이 방에서는 다시 묻지 않아요.'
 
 interface Props {
   room: CcRoom
   running: boolean
   /** approval cards waiting (Claude): sending with 바로 끼워 넣기 refuses them with the message */
   pendingCount: number
+  /** kind of the first open card (question / plan cards take a sent message as the answer / as what to change) */
+  pendingKind?: CcCardKind
   lastCostUsd?: number
   /** called right before a send (e.g. scroll to bottom) */
   onSend: () => void
@@ -76,7 +97,28 @@ function filterCommands(list: CcCommand[], token: string): CcCommand[] {
   return [...starts, ...has]
 }
 
-export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onCompare }: Props): React.JSX.Element {
+/** a prompt's variable as written, e.g. "{{이름}}" (same pattern as the prompt library uses) */
+const PROMPT_VAR_RE = /\{\{\s*[^{}]+?\s*\}\}/g
+const PROMPTS_SHOWN = 30
+
+/** Prompts whose title or tags contain what was typed after "/" (everything when nothing was typed yet). */
+function filterPrompts(list: PromptItem[], token: string): PromptItem[] {
+  const q = token.toLowerCase()
+  if (!q) return list.slice(0, PROMPTS_SHOWN)
+  const has = (p: PromptItem): boolean => p.title.toLowerCase().includes(q) || p.tags.some((t) => t.toLowerCase().includes(q))
+  const starts = list.filter((p) => p.title.toLowerCase().startsWith(q))
+  return [...starts, ...list.filter((p) => !starts.includes(p) && has(p))].slice(0, PROMPTS_SHOWN)
+}
+
+const firstLine = (s: string): string => {
+  const t = s.replace(/\s+/g, ' ').trim()
+  return t.length > 90 ? `${t.slice(0, 89)}…` : t
+}
+
+/** one row of the / popup */
+type Entry = { kind: 'cmd'; cmd: CcCommand } | { kind: 'prompt'; prompt: PromptItem }
+
+export function Composer({ room, running, pendingCount, pendingKind, lastCostUsd, onSend, onCompare }: Props): React.JSX.Element {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -84,15 +126,30 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
   const moreRef = useRef<HTMLButtonElement>(null)
   const [error, setError] = useState('')
   const [commands, setCommands] = useState<CcCommand[]>([])
+  const [prompts, setPrompts] = useState<PromptItem[]>([])
+  /** {{변수}} of the prompt that was put into the box and are still there unfilled */
+  const [openVars, setOpenVars] = useState<string[]>([])
+  /** the "아직 채우지 않은 칸" warning was shown once for this text: the next send goes through */
+  const varsWarned = useRef(false)
+  /** selection to set after the next text change (a prompt's first variable) */
+  const selRef = useRef<[number, number] | null>(null)
   const [sel, setSel] = useState(0)
   const [dismissed, setDismissed] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const caretRef = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const draft = useDraft(room.id)
+  const saverHints = useSaverHints()
+  const catalogs = useModelCatalogs([room.engine])
+  /** 모델 제안 shown above the input (one per room per app session; see suggestModel.ts) */
+  const [suggest, setSuggest] = useState<ModelSuggestion | null>(null)
+  const [suggestBusy, setSuggestBusy] = useState(false)
+  const [suggestErr, setSuggestErr] = useState('')
 
   useEffect(() => {
     setError('')
+    setSuggest(null)
+    setSuggestErr('')
     inputRef.current?.focus()
   }, [room.id])
 
@@ -104,6 +161,24 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
     setText(p)
     caretRef.current = p.length
   }, [draft.prefill, room.id])
+
+  // [prompts] 프롬프트 라이브러리: insert at the caret (or the end), keep what is typed, never send.
+  // Only the Composer in the focused pane answers (no '.pane.focused' = single pane = this one).
+  useAppEvent('cc:insertText', (p) => {
+    const el = inputRef.current
+    if (!el || p.handled) return
+    const pane = el.closest('.pane')
+    if (pane && document.querySelector('.pane.focused') && !pane.classList.contains('focused')) return
+    p.handled = true
+    const cur = el.value
+    const a = Math.min(el.selectionStart ?? cur.length, cur.length)
+    const b = Math.min(el.selectionEnd ?? a, cur.length)
+    const sep = a === cur.length && a === b && cur && !cur.endsWith('\n') ? '\n' : ''
+    const ins = sep + p.text
+    caretRef.current = a + ins.length
+    setText(cur.slice(0, a) + ins + cur.slice(b))
+    setError('')
+  })
 
   // ---- slash commands ----
   const slash = parseSlash(text)
@@ -119,12 +194,24 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
       .invoke('cc:commands', { engine: room.engine })
       .then((c) => alive && setCommands([...c.filter((x) => x.name !== COMPARE_CMD.name), COMPARE_CMD]))
       .catch(() => alive && setCommands([]))
+    // 내 프롬프트 (프롬프트 라이브러리): read again each time, so a prompt saved a moment ago is there
+    void window.hub
+      .invoke('custom:promptList', {})
+      .then((list) => alive && setPrompts(Array.isArray(list) ? list : []))
+      .catch(() => alive && setPrompts([]))
     return () => {
       alive = false
     }
   }, [startsSlash, room.engine])
 
-  const matches = useMemo(() => (slash ? filterCommands(commands, slash.token) : []), [commands, slash?.token])
+  const matches = useMemo<Entry[]>(() => {
+    if (!slash) return []
+    return [
+      ...filterCommands(commands, slash.token).map((cmd): Entry => ({ kind: 'cmd', cmd })),
+      ...filterPrompts(prompts, slash.token).map((prompt): Entry => ({ kind: 'prompt', prompt }))
+    ]
+  }, [commands, prompts, slash?.token])
+  const firstPrompt = matches.findIndex((m) => m.kind === 'prompt')
   const popupOpen = !!slash && !dismissed && matches.length > 0
   useEffect(() => setSel(0), [slash?.token])
   useEffect(() => {
@@ -133,15 +220,44 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
 
   useLayoutEffect(() => {
     const el = inputRef.current
-    if (el && caretRef.current !== null) {
+    if (el && selRef.current) {
+      el.focus()
+      el.setSelectionRange(selRef.current[0], selRef.current[1])
+      selRef.current = null
+      caretRef.current = null
+    } else if (el && caretRef.current !== null) {
       el.focus()
       el.setSelectionRange(caretRef.current, caretRef.current)
       caretRef.current = null
     }
   }, [text])
 
-  const pick = (cmd: CcCommand): void => {
-    const r = expand(cmd, slash?.rest ?? '')
+  // variables of an inserted prompt that were filled in (or deleted) stop being tracked
+  useEffect(() => {
+    if (!openVars.length) return
+    const left = openVars.filter((v) => text.includes(v))
+    if (left.length !== openVars.length) setOpenVars(left)
+  }, [text, openVars])
+
+  /** 내 프롬프트: the prompt's text goes into the box as it is (never sent). What was typed after "/제목" is kept
+   *  below it. Its {{변수}} are left as written; the first one is selected so typing replaces it. */
+  const pickPrompt = (p: PromptItem): void => {
+    const rest = slash?.rest ?? ''
+    const next = rest ? `${p.body}\n\n${rest}` : p.body
+    const vars = [...new Set(p.body.match(PROMPT_VAR_RE) ?? [])]
+    const at = vars.length ? p.body.search(PROMPT_VAR_RE) : -1
+    if (at >= 0) selRef.current = [at, at + (p.body.slice(at).match(PROMPT_VAR_RE)?.[0].length ?? 0)]
+    else caretRef.current = next.length
+    varsWarned.current = false
+    setOpenVars(vars)
+    setText(next)
+    setError('')
+    setDismissed(true)
+  }
+
+  const pick = (m: Entry): void => {
+    if (m.kind === 'prompt') return pickPrompt(m.prompt)
+    const r = expand(m.cmd, slash?.rest ?? '')
     caretRef.current = r.caret
     setText(r.text)
     setDismissed(true)
@@ -162,6 +278,25 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
       return
     }
     if (!canSend) return
+    // a prompt's {{변수}} that nobody filled in: say so once, a second send goes as it is
+    const unfilled = openVars.filter((v) => text.includes(v))
+    if (unfilled.length && !varsWarned.current) {
+      varsWarned.current = true
+      setError(`아직 채우지 않은 칸이 있어요: ${unfilled.slice(0, 4).join(', ')}. 고친 뒤 보내거나, 그대로 보내려면 한 번 더 눌러 주세요.`)
+      return
+    }
+    // 모델 제안: a short question to a big-model room, once per room (a second send goes as it is). Not while running
+    // (끼워 넣기 / 끝나면 보내기), and never a model change by itself.
+    if (!running && saverHints && !modelHinted.has(room.id)) {
+      const s = suggestModel(text, draft.items.length, room, catalogs[room.engine], saverHints.modelHint)
+      if (s) {
+        modelHinted.add(room.id)
+        setSuggestErr('')
+        setSuggest(s)
+        return
+      }
+    }
+    setSuggest(null)
     const ids = draft.items.map((a) => a.id)
     const sent = text
     setError('')
@@ -187,6 +322,51 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
   }
   const stop = (): void => void window.hub.invoke('cc:stop', { roomId: room.id })
 
+  /** 모델 제안 [작은 모델로 새 방]: same folder / permission / section / 토큰 절약 settings, the suggested model, the
+   *  question in the new room's input box (nothing is sent). A room with a conversation goes through the handoff so
+   *  its summary comes along. */
+  const moveToSmall = async (): Promise<void> => {
+    const s = suggest
+    if (!s || suggestBusy) return
+    const question = text.trim()
+    setSuggestBusy(true)
+    setSuggestErr('')
+    setText('') // before the room switch: the new room's prefill must not be wiped by this
+    try {
+      if (room.sessionId) {
+        const r = await startHandoff(room, room.engine, true, { model: s.value, effort: s.effort, extra: question })
+        if (!r.ok) throw new Error(r.error ?? '새 방을 만들지 못했어요.')
+      } else {
+        const f = ccModelFields(room.engine, s.value)
+        const created = await window.hub.invoke('cc:createRoom', {
+          name: `${room.name} (${s.name})`.slice(0, 60),
+          cwd: room.cwd,
+          engine: room.engine,
+          model: f.model,
+          modelSlug: f.modelSlug,
+          effort: s.effort,
+          permission: room.permission,
+          sectionId: room.sectionId,
+          ...(room.planFirst !== undefined ? { planFirst: room.planFirst } : {}),
+          ...(room.engine === 'claude' ? { concise: !!room.concise, trimOutput: !!room.trimOutput } : {})
+        })
+        setPrefill(created.id, question)
+        upsertRoom(created)
+        goToRoom(created.id, created.engine)
+      }
+      setSuggest(null)
+    } catch (e) {
+      setText((cur) => cur || question)
+      setSuggestErr(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+    } finally {
+      setSuggestBusy(false)
+    }
+  }
+  const modelHintOff = (): void => {
+    setSuggest(null)
+    void setModelHint(false).catch((e: unknown) => setError(String((e as Error)?.message ?? e).replace(/^.*Error: /, '')))
+  }
+
   // ▾ menu: close on any click outside it / when the run ends
   useEffect(() => {
     if (!menuOpen) return
@@ -203,7 +383,13 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
 
   const denyHint = running && pendingCount > 0 && defMode === 'steer'
   const modeLabel = (m: CcSendMode): string =>
-    m === 'steer' && pendingCount > 0 ? '거절하며 보내기' : MODE_INFO[m].label
+    m === 'steer' && pendingCount > 0
+      ? pendingKind === 'question'
+        ? '답으로 보내기'
+        : pendingKind === 'plan'
+          ? '고칠 점 보내기'
+          : '거절하며 보내기'
+      : MODE_INFO[m].label
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     // Korean IME: keys while composing only finish the syllable
@@ -253,6 +439,30 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
       <div className="cc-col cc-composer">
         <LimitAdvisor room={room} text={text} hasAttach={draft.items.length > 0} onScheduled={() => setText('')} />
         <ContextHint room={room} running={running} />
+        {suggest && (
+          <div className="cc-ctxhint cc-modelhint" role="status">
+            <div className="cc-ctxhint-row">
+              <span className="cc-ctxhint-text" title={MODEL_HINT_HELP}>
+                짧은 질문이에요. 지금은 {suggest.from}
+                {suggest.effortOnly ? ' (높은 추론 강도)' : ''} 방이라,{' '}
+                {suggest.effortOnly ? `추론 강도를 낮춘 ${suggest.name}` : suggest.name} 새 방에서 물으면 사용량을 아낄 수 있어요.
+              </span>
+              <button className="cx-btn primary" disabled={suggestBusy || !canSend} onClick={() => void send()}>
+                그대로 보내기
+              </button>
+              <button className="cx-btn" disabled={suggestBusy} title={MODEL_HINT_HELP} onClick={() => void moveToSmall()}>
+                {suggestBusy ? '새 방 만드는 중…' : suggest.effortOnly ? '가벼운 설정으로 새 방' : '작은 모델로 새 방'}
+              </button>
+              <button className="cx-btn" disabled={suggestBusy} title="모든 방에서 이 제안을 꺼요 (방 설정의 토큰 절약에서 다시 켤 수 있어요)" onClick={modelHintOff}>
+                이 제안 끄기
+              </button>
+              <button className="cc-ctxhint-x" aria-label="닫기" title="닫기 (이 방에서는 다시 묻지 않아요)" onClick={() => setSuggest(null)}>
+                <Ic icon={X} size="xs" />
+              </button>
+            </div>
+            {suggestErr && <p className="cc-ctxpanel-err">{suggestErr}</p>}
+          </div>
+        )}
         {error && <div className="cc-input-error">{error}</div>}
         {draft.note && (
           <div className="cc-input-error cc-att-note" onClick={() => clearNote(room.id)} title="눌러서 닫기">
@@ -283,7 +493,17 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
         {denyHint && (
           <div className="cc-input-hint">
             <Ic icon={Hand} className="lead" />
-            승인 요청이 열려 있어요. 지금 보내면 그 요청을 거절하고, 이 메시지를 이유로 Claude 에게 전해요.
+            {pendingKind === 'question'
+              ? '질문 카드가 열려 있어요. 지금 보내면 선택지 대신 이 메시지를 답으로 Claude 에게 전해요.'
+              : pendingKind === 'plan'
+                ? '계획 카드가 열려 있어요. 지금 보내면 이 메시지를 "고칠 점"으로 전하고, Claude 가 계획을 다시 세워요.'
+                : '승인 요청이 열려 있어요. 지금 보내면 그 요청을 거절하고, 이 메시지를 이유로 Claude 에게 전해요.'}
+          </div>
+        )}
+        {openVars.length > 0 && (
+          <div className="cc-input-hint">
+            <Ic icon={FileText} className="lead" />
+            프롬프트를 넣었어요. {openVars.slice(0, 4).join(', ')} 칸을 내 내용으로 바꾼 뒤 보내세요. (아직 보내지 않았어요)
           </div>
         )}
         {menuOpen && (
@@ -311,22 +531,37 @@ export function Composer({ room, running, pendingCount, lastCostUsd, onSend, onC
           </div>
         )}
         {popupOpen && (
-          <div className="cc-slash" ref={listRef} role="listbox" aria-label="명령어">
-            {matches.map((c, i) => (
-              <div
-                key={c.name}
-                role="option"
-                aria-selected={i === sel}
-                className={`cc-slash-item${i === sel ? ' on' : ''}`}
-                onMouseEnter={() => setSel(i)}
-                onMouseDown={(e) => {
-                  e.preventDefault() // keep focus in the textarea
-                  pick(c)
-                }}
-              >
-                <b>/{c.name}</b>
-                <span>{c.description}</span>
-              </div>
+          <div className="cc-slash" ref={listRef} role="listbox" aria-label="명령어와 내 프롬프트">
+            {matches.map((m, i) => (
+              <Fragment key={m.kind === 'cmd' ? `c:${m.cmd.name}` : `p:${m.prompt.id}`}>
+                {i === firstPrompt && (
+                  <div className="cc-slash-sep" role="presentation">
+                    내 프롬프트 <small>고르면 입력창에 들어가요 (보내지는 않아요)</small>
+                  </div>
+                )}
+                <div
+                  role="option"
+                  aria-selected={i === sel}
+                  className={`cc-slash-item${i === sel ? ' on' : ''}${m.kind === 'prompt' ? ' prompt' : ''}`}
+                  onMouseEnter={() => setSel(i)}
+                  onMouseDown={(e) => {
+                    e.preventDefault() // keep focus in the textarea
+                    pick(m)
+                  }}
+                >
+                  {m.kind === 'cmd' ? (
+                    <>
+                      <b>/{m.cmd.name}</b>
+                      <span>{m.cmd.description}</span>
+                    </>
+                  ) : (
+                    <>
+                      <b>{m.prompt.title}</b>
+                      <span>{firstLine(m.prompt.body)}</span>
+                    </>
+                  )}
+                </div>
+              </Fragment>
             ))}
             <div className="cc-slash-hint">↑↓ 고르기 · Enter/Tab 넣기 · Esc 닫기</div>
           </div>

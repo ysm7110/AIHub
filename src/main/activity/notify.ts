@@ -144,6 +144,40 @@ export function notifyApproval(a: ApprovalToast): void {
   n.show()
 }
 
+export interface AttentionToast {
+  requestId: string
+  roomName: string
+  kind: 'question' | 'plan'
+  onClick: () => void
+}
+
+/**
+ * A question card / plan card is waiting. No buttons (it can only be answered on the card in the room) and no
+ * content: the toast says that Claude waits and leads to the room. It is not registered in `pending`, so no
+ * button press can ever be routed to it; closeApproval() removes it once the card is answered.
+ */
+export function notifyAttention(a: AttentionToast): void {
+  if (!Notification.isSupported()) return
+  closeApproval(a.requestId)
+  const n = new Notification({
+    title: `${a.kind === 'question' ? 'Claude 가 질문했어요' : 'Claude 가 계획을 보여 줬어요'} · ${a.roomName}`.slice(0, 120),
+    body: a.kind === 'question' ? '질문에 답해 주세요. 눌러서 방으로 가기' : '계획을 확인해 주세요. 눌러서 방으로 가기',
+    icon: iconPath,
+    timeoutType: 'never'
+  })
+  approvals.set(a.requestId, n)
+  keep(n)
+  n.on('failed', () => {
+    if (approvals.get(a.requestId) === n) approvals.delete(a.requestId)
+  })
+  n.on('click', () => {
+    lastHandled = { at: Date.now(), type: 'click' }
+    logActivation('instance type=click result=attention')
+    a.onClick()
+  })
+  n.show()
+}
+
 /** The request was answered elsewhere: remove its toast. */
 export function closeApproval(requestId: string): void {
   pending.delete(requestId)
@@ -164,6 +198,19 @@ export function notifyDone(key: string, label: string, onClick: () => void, titl
   n.on('click', () => {
     lastHandled = { at: Date.now(), type: 'click' }
     logActivation('instance type=click result=done-toast')
+    onClick()
+  })
+  n.show()
+}
+
+/** One-time "looks stuck" toast (no sound, click opens the room). */
+export function notifyStall(key: string, label: string, onClick: () => void): void {
+  if (!Notification.isSupported()) return
+  const n = new Notification({ title: `${label} 오래 멈춘 듯해요`.slice(0, 120), body: '한동안 새 움직임이 없어요. 눌러서 확인하기', icon: iconPath, silent: true })
+  keep(n)
+  n.on('click', () => {
+    lastHandled = { at: Date.now(), type: 'click' }
+    logActivation(`instance type=click result=stall-toast key=${key.split(':')[0]}`)
     onClick()
   })
   n.show()

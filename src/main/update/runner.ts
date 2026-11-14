@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type { UpdateInstallResult, UpdateStartResult, UpdateStepId, UpdateStepInfo } from '../../shared/ipc'
 import { allTargets } from '../activity/state'
+import { skipQuitConfirm } from '../windows/quitGuard'
 import { checkForRun, checkNow, explainGitFailure, upstreamRef } from './check'
 import { git, killTree, npm, type ProcResult } from './proc'
 import { checkSourceDir, effectiveSourceDir, realDir } from './source'
@@ -253,6 +254,7 @@ export function installAndQuit(force: boolean): UpdateInstallResult {
   } catch (e) {
     return { ok: false, message: `설치 파일을 실행하지 못했어요: ${(e as Error).message}` }
   }
+  skipQuitConfirm() // 위에서 이미 확인을 받았으니 종료 확인 창을 또 띄우지 않는다
   setTimeout(() => app.quit(), 400)
   return { ok: true }
 }

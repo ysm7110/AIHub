@@ -130,6 +130,41 @@ export async function endChanges(run: Run): Promise<void> {
   void prune(run.roomId)
 }
 
+/**
+ * A run that was cut off by the app closing (./interrupted.ts), handled at the next start: its start snapshot was
+ * saved, the end snapshot never was. The folder as it is now becomes the end snapshot, so the run's files can be
+ * seen and reverted like any other run's. (Whatever changed in the folder between the cut and this moment is
+ * counted in.) fallback = what to report when the run never got a start snapshot. Never throws.
+ */
+export async function recoverChanges(roomId: string, runId: string, fallback?: CcRunChanges): Promise<CcRunChanges> {
+  let r: Row | undefined
+  try {
+    r = getDb().prepare('SELECT * FROM cc_run_changes WHERE run_id = ? AND room_id = ?').get(runId, roomId) as Row | undefined
+  } catch (e) {
+    return empty('error', errText(e))
+  }
+  if (!r || !g.isSha(r.start_tree)) return fallback ?? empty('error', '되돌리기 지점을 만들기 전에 멈췄어요.')
+  const repo = repoOf(r)
+  try {
+    let end = r.end_tree
+    if (!g.isSha(end)) {
+      end = await g.snapshotTree(repo)
+      getDb().prepare('UPDATE cc_run_changes SET end_tree = ? WHERE run_id = ?').run(end, runId)
+      await g.keepRef(repo, g.refName(runId, 'end'), end)
+    }
+    const all = end === r.start_tree ? [] : await g.diffFiles(repo, r.start_tree, end)
+    return {
+      state: 'ok',
+      files: all.slice(0, CC_CHANGES_MAX_FILES),
+      total: all.length,
+      add: all.reduce((s, f) => s + f.add, 0),
+      del: all.reduce((s, f) => s + f.del, 0)
+    }
+  } catch (e) {
+    return e instanceof g.GitMissingError ? empty('nogitbin') : empty('error', errText(e))
+  }
+}
+
 /** Keep the newest KEEP_PER_ROOM snapshots of a room. */
 async function prune(roomId: string): Promise<void> {
   try {
@@ -298,6 +333,9 @@ function logMessageOf(roomId: string, runId: string): { id: number; content: str
       .get(roomId, runId) as { id: number; content: string; created_at: number } | undefined) ?? null
   )
 }
+
+/** Message id of the run's saved log, or null when the run has none. */
+export const runLogId = (roomId: string, runId: string): number | null => logMessageOf(roomId, runId)?.id ?? null
 
 /** Paths of a run already marked 되돌림. */
 function revertedOf(roomId: string, runId: string): Set<string> {

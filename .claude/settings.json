@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(//c/Users/ysm71/Desktop/ClaudeApp/release/**)",
+      "Read(//c/Users/ysm71/Desktop/ClaudeApp/out/**)",
+      "Read(//c/Users/ysm71/Desktop/ClaudeApp/*.tsbuildinfo)"
+    ]
+  }
+}

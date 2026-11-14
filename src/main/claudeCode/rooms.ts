@@ -56,6 +56,11 @@ interface RoomRow {
   rules?: string | null
   /** 0015: JSON { used, window, at, approx? }; NULL = not known */
   context?: string | null
+  /** 0017: 계획 먼저 받기 (Claude rooms) */
+  plan_first?: number | null
+  /** 0018: 간결 답변 / 긴 명령 결과 줄이기 (Claude rooms) */
+  concise?: number | null
+  trim_output?: number | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -118,7 +123,26 @@ export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
   const permission = perms.includes(o.permission as CcPermission) ? (o.permission as CcPermission) : null
   if (!permission) throw new Error('알 수 없는 권한 단계')
   const m = checkModelEffort(o, engine, model)
-  return { name, cwd, model: m.model, permission, engine, effort: m.effort, modelSlug: m.modelSlug }
+  if (o.planFirst !== undefined && typeof o.planFirst !== 'boolean') throw new Error('잘못된 값')
+  // 계획 먼저 받기: Claude Code rooms that can change files (a 읽기만 room has nothing to approve)
+  const planFirst = o.planFirst === undefined ? undefined : o.planFirst && engine === 'claude' && permission !== 'read'
+  // 토큰 절약: Claude Code rooms only (Codex options are locked down by assertSafeCodexOptions)
+  if (o.concise !== undefined && typeof o.concise !== 'boolean') throw new Error('잘못된 값')
+  if (o.trimOutput !== undefined && typeof o.trimOutput !== 'boolean') throw new Error('잘못된 값')
+  const concise = o.concise === undefined ? undefined : o.concise && engine === 'claude'
+  const trimOutput = o.trimOutput === undefined ? undefined : o.trimOutput && engine === 'claude'
+  return {
+    name,
+    cwd,
+    model: m.model,
+    permission,
+    engine,
+    effort: m.effort,
+    modelSlug: m.modelSlug,
+    ...(planFirst !== undefined ? { planFirst } : {}),
+    ...(concise !== undefined ? { concise } : {}),
+    ...(trimOutput !== undefined ? { trimOutput } : {})
+  }
 }
 
 export function checkModel(v: unknown, engine: CcEngine): CcModel {
@@ -211,6 +235,12 @@ const parseContext = (raw: unknown): CcContext | null => {
   }
 }
 
+/** Set by ./interrupted.ts: the room has an open 끊긴 작업 notice (kept in memory there, so no query per room). */
+let isInterrupted: (roomId: string) => boolean = () => false
+export function setInterruptedProbe(fn: (roomId: string) => boolean): void {
+  isInterrupted = fn
+}
+
 const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   const engine: CcEngine = CC_ENGINES.includes(r.engine as CcEngine) ? (r.engine as CcEngine) : 'claude'
   const claude = engine === 'claude'
@@ -241,7 +271,11 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   compareGroupId: typeof r.compare_group_id === 'string' ? r.compare_group_id : null,
   teamId: typeof r.team_id === 'string' ? r.team_id : null,
   context: parseContext(r.context),
-  running
+  running,
+  ...(isInterrupted(r.id) ? { interrupted: true } : {}),
+  ...(claude && r.plan_first === 1 && r.permission !== 'read' ? { planFirst: true } : {}),
+  ...(claude && r.concise === 1 ? { concise: true } : {}),
+  ...(claude && r.trim_output === 1 ? { trimOutput: true } : {})
   }
 }
 
@@ -274,8 +308,8 @@ export function createRoom(input: CcRoomInput, teamId: string | null = null): Cc
   const now = Date.now()
   getDb()
     .prepare(
-      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, section_id, team_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?)`
+      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, section_id, team_id, plan_first, concise, trim_output, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       id,
@@ -288,6 +322,10 @@ export function createRoom(input: CcRoomInput, teamId: string | null = null): Cc
       input.modelSlug ?? '',
       input.sectionId ?? null,
       teamId,
+      // never for AI 회의 participant rooms (nobody answers a plan card there)
+      input.planFirst && !teamId ? 1 : 0,
+      input.concise ? 1 : 0,
+      input.trimOutput ? 1 : 0,
       now,
       now
     )
@@ -310,6 +348,9 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
        last_model = CASE WHEN ? THEN '' ELSE last_model END,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END,
        context = CASE WHEN ? THEN NULL ELSE context END,
+       plan_first = CASE WHEN ? THEN ? ELSE plan_first END,
+       concise = CASE WHEN ? THEN ? ELSE concise END,
+       trim_output = CASE WHEN ? THEN ? ELSE trim_output END,
        section_id = CASE WHEN ? THEN ? ELSE section_id END WHERE id = ?`
     )
     .run(
@@ -323,6 +364,12 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
       cwdChanged ? 1 : 0,
       cwdChanged ? 1 : 0,
+      input.planFirst !== undefined ? 1 : 0,
+      input.planFirst ? 1 : 0,
+      input.concise !== undefined ? 1 : 0,
+      input.concise ? 1 : 0,
+      input.trimOutput !== undefined ? 1 : 0,
+      input.trimOutput ? 1 : 0,
       input.sectionId !== undefined ? 1 : 0,
       input.sectionId ?? null,
       id
@@ -339,6 +386,18 @@ export function setRoomModel(id: string, model: CcModel, modelSlug: string, effo
     .prepare("UPDATE cc_rooms SET model = ?, model_slug = ?, effort = ?, last_model = CASE WHEN ? THEN last_model ELSE '' END WHERE id = ?")
     .run(model, modelSlug, effort, keep ? 1 : 0, id)
   return getRoom(id)!
+}
+
+/** 계획 먼저 받기 on / off (the caller checked that the room may use it). */
+export function setPlanFirst(id: string, on: boolean): void {
+  getDb().prepare('UPDATE cc_rooms SET plan_first = ? WHERE id = ?').run(on ? 1 : 0, id)
+}
+
+/** 간결 답변 / 긴 명령 결과 줄이기 on / off; undefined = unchanged (the caller checked the room is a Claude room). */
+export function setSaver(id: string, concise: boolean | undefined, trimOutput: boolean | undefined): void {
+  const db = getDb()
+  if (concise !== undefined) db.prepare('UPDATE cc_rooms SET concise = ? WHERE id = ?').run(concise ? 1 : 0, id)
+  if (trimOutput !== undefined) db.prepare('UPDATE cc_rooms SET trim_output = ? WHERE id = ?').run(trimOutput ? 1 : 0, id)
 }
 
 /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */

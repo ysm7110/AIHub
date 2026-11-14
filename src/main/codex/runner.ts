@@ -13,8 +13,10 @@ import {
 } from '@openai/codex-sdk'
 import type { CcRoom } from '../../shared/ipc'
 import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
+import { codexTodos } from '../claudeCode/board'
 import * as rooms from '../claudeCode/rooms'
 import {
+  boardChanged,
   closeThink,
   emitRoom,
   endRun,
@@ -161,6 +163,8 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     }
     case 'todo_list': {
       const items = Array.isArray(item.items) ? item.items : []
+      // 진행판: the whole list with its check marks (Codex exec mode reports no sub-agents)
+      if (codexTodos(run.board, items)) boardChanged(run)
       const target = `${items.filter((i) => i.completed).length}/${items.length} 완료`
       const e = entryFor(run, item, 'todo_list', target)
       const result = items

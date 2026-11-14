@@ -1,0 +1,315 @@
+{
+  "version": 1,
+  "_help": [
+    "Claude Code 방의 승인 카드에 붙는 '쉬운 설명'과 '주의' 표시를 정하는 파일이에요. AI 가 아니라 아래 모양 맞추기로만 만들어요.",
+    "이 파일은 설명만 붙여요. 허용·거절이나 승인 규칙의 동작은 바꾸지 않아요.",
+    "tools: 도구 이름 목록 (Bash, PowerShell, Edit, Write, Read, WebFetch ...). * 와 ? 를 쓸 수 있어요 (예: mcp__*).",
+    "match: 명령어 / 파일 경로 / 주소에 대한 모양 목록. 하나라도 맞으면 돼요. * = 아무 글자나, ? = 한 글자. 대소문자는 구분하지 않아요.",
+    "       이어 붙인 명령(a && b, a | b, a ; b)은 전체와 각 조각을 모두 맞춰 봐요. match 를 빼면 그 도구의 모든 요청에 맞아요.",
+    "       <outside-cwd> = 방의 작업 폴더 밖 경로 (명령어는 안에 적힌 경로를 대강 읽어서 판단해요)",
+    "       <existing-file> = 이미 있는 파일 (Write 로 통째로 바꿔 쓸 때)",
+    "text: 카드에 보여 줄 한 줄 설명 (120자까지).",
+    "caution: true 면 '주의' 표시가 붙어요. 맞는 주의가 여러 개면 위에서부터 3개까지 보여 줘요.",
+    "         주의가 하나도 안 맞으면 caution 이 없는 설명 중 맨 위 하나만 보여 줘요. ('안전' 표시는 없어요. 안 맞으면 아무 표시도 없어요)",
+    "내 설명을 더하려면 %APPDATA%\\ai-hub\\permission-explain.user.json 에 { \"explain\": [ ... ] } 모양으로 적으세요.",
+    "같은 id 를 쓰면 기본 설명을 바꾸고, \"hidden\": true 를 넣으면 그 설명이 빠져요. 새 id 는 기본 설명보다 먼저 맞춰 봐요."
+  ],
+  "explain": [
+    {
+      "id": "download-run",
+      "tools": ["Bash", "PowerShell"],
+      "match": [
+        "curl*| sh*", "curl*|sh*", "curl*| bash*", "curl*|bash*", "curl*| sudo *", "wget*| sh*", "wget*|sh*", "wget*| bash*", "wget*|bash*",
+        "*iwr *| iex*", "*iwr *|iex*", "*irm *| iex*", "*irm *|iex*", "*Invoke-WebRequest*|*Invoke-Expression*", "*Invoke-RestMethod*|*Invoke-Expression*",
+        "*iex*(*irm *", "*iex*(*iwr *", "*Invoke-Expression*(*Invoke-WebRequest*", "*Invoke-Expression*(*Invoke-RestMethod*",
+        "*DownloadString*", "*DownloadFile*"
+      ],
+      "text": "인터넷에서 내려받아 바로 실행해요. 무엇을 받는지 주소를 꼭 확인하세요.",
+      "caution": true
+    },
+    {
+      "id": "run-package",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["npx *", "npx.cmd *", "npm exec *", "npm.cmd exec *", "pnpm dlx *", "yarn dlx *", "bunx *", "uvx *", "pipx run *"],
+      "text": "패키지를 (없으면 인터넷에서 내려받아) 바로 실행해요.",
+      "caution": true
+    },
+    {
+      "id": "delete-recursive",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["rm -rf*", "rm -fr*", "rm -r *", "rm -R *", "*Remove-Item*-Recurse*", "ri *-Recurse*", "rmdir /s*", "rd /s*", "del /s*", "git clean*"],
+      "text": "폴더 안에 든 것까지 한꺼번에 지워요.",
+      "caution": true
+    },
+    {
+      "id": "delete",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["rm *", "rmdir *", "rd *", "del *", "erase *", "unlink *", "Remove-Item*", "ri *", "git rm *", "*-delete*", "Clear-Content*"],
+      "text": "파일이나 폴더를 지우는 명령이에요.",
+      "caution": true
+    },
+    {
+      "id": "git-discard",
+      "tools": ["Bash", "PowerShell"],
+      "match": [
+        "git reset --hard*", "git checkout -- *", "git checkout .", "git restore *", "git stash drop*", "git stash clear*",
+        "git clean*", "git branch -D*"
+      ],
+      "text": "아직 저장(커밋)하지 않은 작업 내용이 사라질 수 있어요.",
+      "caution": true
+    },
+    {
+      "id": "git-force-push",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git push*--force*", "git push* -f", "git push* -f *"],
+      "text": "인터넷 저장소의 기록을 강제로 덮어써요. 되돌리기 어려워요.",
+      "caution": true
+    },
+    {
+      "id": "git-push",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git push*"],
+      "text": "코드를 인터넷 저장소(GitHub 등)에 올려요.",
+      "caution": true
+    },
+    {
+      "id": "github-cli",
+      "tools": ["Bash", "PowerShell"],
+      "match": [
+        "gh pr create*", "gh pr merge*", "gh pr close*", "gh repo create*", "gh repo delete*", "gh release *", "gh issue create*",
+        "gh issue close*", "gh workflow run*", "gh secret *", "gh api *"
+      ],
+      "text": "GitHub 에 글을 올리거나 저장소 설정을 바꿔요.",
+      "caution": true
+    },
+    {
+      "id": "publish",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["npm publish*", "npm.cmd publish*", "pnpm publish*", "yarn publish*", "twine upload*", "cargo publish*"],
+      "text": "패키지를 인터넷에 누구나 받을 수 있게 공개해요.",
+      "caution": true
+    },
+    {
+      "id": "outside-command",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["<outside-cwd>"],
+      "text": "작업 폴더 밖에 있는 파일이나 폴더를 건드릴 수 있어요.",
+      "caution": true
+    },
+    {
+      "id": "outside-write",
+      "tools": ["Write", "Edit", "MultiEdit", "NotebookEdit"],
+      "match": ["<outside-cwd>"],
+      "text": "작업 폴더 밖에 있는 파일을 바꿔요.",
+      "caution": true
+    },
+    {
+      "id": "outside-read",
+      "tools": ["Read"],
+      "match": ["<outside-cwd>"],
+      "text": "작업 폴더 밖에 있는 파일을 읽어요.",
+      "caution": true
+    },
+    {
+      "id": "secret-file",
+      "tools": ["Read", "Write", "Edit", "MultiEdit"],
+      "match": [
+        "*/.env", "*/.env.*", "*.pem", "*.pfx", "*.p12", "*/id_rsa*", "*/id_ed25519*", "*/.ssh/*", "*/.aws/*", "*/.npmrc",
+        "*/.git-credentials", "*credentials*.json", "*secret*"
+      ],
+      "text": "비밀번호나 열쇠 같은 비밀 값이 들어 있을 수 있는 파일이에요.",
+      "caution": true
+    },
+    {
+      "id": "secret-command",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["cat *.env*", "type *.env*", "Get-Content *.env*", "gc *.env*", "*.ssh/id_*", "printenv*", "Get-ChildItem env:*", "gci env:*", "dir env:*"],
+      "text": "비밀번호나 열쇠 같은 비밀 값을 읽을 수 있는 명령이에요.",
+      "caution": true
+    },
+    {
+      "id": "overwrite",
+      "tools": ["Write"],
+      "match": ["<existing-file>"],
+      "text": "이미 있는 파일을 통째로 바꿔 써요. 아래에서 빠지는 줄(−)을 확인하세요.",
+      "caution": true
+    },
+    {
+      "id": "system-power",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["shutdown*", "Stop-Computer*", "Restart-Computer*", "format *", "Format-Volume*", "diskpart*", "Clear-Disk*"],
+      "text": "컴퓨터를 끄거나 디스크를 지울 수 있는 명령이에요.",
+      "caution": true
+    },
+    {
+      "id": "kill-process",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["taskkill*", "Stop-Process*", "kill *", "pkill *", "killall *", "tskill *", "spps *"],
+      "text": "실행 중인 프로그램을 강제로 끝내요.",
+      "caution": true
+    },
+    {
+      "id": "admin",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["sudo *", "runas *", "*-Verb RunAs*", "gsudo *"],
+      "text": "관리자 권한으로 실행해요.",
+      "caution": true
+    },
+    {
+      "id": "system-settings",
+      "tools": ["Bash", "PowerShell"],
+      "match": [
+        "reg add*", "reg delete*", "reg import*", "*ItemProperty*HKLM:*", "*ItemProperty*HKCU:*", "setx *", "Set-ExecutionPolicy*",
+        "netsh *", "sc create*", "sc delete*", "sc config*", "schtasks /create*", "schtasks /delete*", "Register-ScheduledTask*",
+        "bcdedit*", "*[Environment]::SetEnvironmentVariable*"
+      ],
+      "text": "Windows 설정(레지스트리 · 환경 변수 · 서비스 · 예약 작업)을 바꿔요.",
+      "caution": true
+    },
+    {
+      "id": "install-program",
+      "tools": ["Bash", "PowerShell"],
+      "match": [
+        "npm* install* -g*", "npm* i -g*", "npm* install* --global*", "npm* i --global*", "winget install*", "choco install*",
+        "scoop install*", "pip install*", "pip3 install*", "py -m pip install*", "python -m pip install*", "msiexec*",
+        "Install-Module*", "Install-Package*"
+      ],
+      "text": "컴퓨터에 프로그램을 내려받아 설치해요.",
+      "caution": true
+    },
+    {
+      "id": "git-config-global",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git config --global*", "git config --system*"],
+      "text": "이 폴더만이 아니라 컴퓨터 전체의 git 설정을 바꿔요.",
+      "caution": true
+    },
+    {
+      "id": "git-rewrite",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git rebase*", "git commit*--amend*", "git filter-branch*", "git reset --soft*", "git reset --mixed*", "git reset HEAD~*", "git reset HEAD^*"],
+      "text": "이미 저장한 git 기록을 고쳐 써요.",
+      "caution": true
+    },
+    {
+      "id": "install-packages",
+      "tools": ["Bash", "PowerShell"],
+      "match": [
+        "npm* install*", "npm* i", "npm* i *", "npm* ci*", "pnpm install*", "pnpm add*", "pnpm i", "pnpm i *", "yarn", "yarn install*",
+        "yarn add*", "bun install*", "bun add*"
+      ],
+      "text": "이 프로젝트에 필요한 패키지를 인터넷에서 내려받아 설치해요."
+    },
+    {
+      "id": "git-commit",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git commit*"],
+      "text": "지금까지 바꾼 내용을 git 기록으로 저장(커밋)해요. 내 컴퓨터 안에만 저장돼요."
+    },
+    {
+      "id": "git-download",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git pull*", "git fetch*", "git clone*"],
+      "text": "인터넷 저장소에서 코드를 받아 와요."
+    },
+    {
+      "id": "git-branch",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git checkout*", "git switch*", "git merge*", "git stash*", "git cherry-pick*"],
+      "text": "git 으로 작업 갈래(브랜치)를 바꾸거나 합쳐요."
+    },
+    {
+      "id": "git-stage",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["git add*"],
+      "text": "다음 커밋에 넣을 파일을 골라 담아요."
+    },
+    {
+      "id": "build-check",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["npm* run build*", "npm* run typecheck*", "npm* run lint*", "tsc*", "npm* run dist*", "pnpm build*", "yarn build*"],
+      "text": "코드에 문제가 없는지 검사하거나 실행 파일로 만들어요(빌드)."
+    },
+    {
+      "id": "test",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["npm* test*", "npm* run test*", "pnpm test*", "yarn test*", "pytest*", "vitest*", "jest*"],
+      "text": "테스트를 돌려 봐요."
+    },
+    {
+      "id": "run-dev",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["npm* run dev*", "npm* start*", "npm* run start*", "pnpm dev*", "yarn dev*"],
+      "text": "개발용으로 프로그램을 실행해요. 끝날 때까지 계속 켜져 있을 수 있어요."
+    },
+    {
+      "id": "run-script",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["node *", "python *", "python3 *", "py *", "deno *", "bun *", "powershell *", "pwsh *", "cmd /c *", "bash *", "sh *", "*.ps1*", "*.bat*", "*.cmd *"],
+      "text": "스크립트(작은 프로그램)를 실행해요."
+    },
+    {
+      "id": "move",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["mv *", "move *", "Move-Item*", "mi *", "ren *", "Rename-Item*", "rni *", "git mv *"],
+      "text": "파일을 옮기거나 이름을 바꿔요."
+    },
+    {
+      "id": "copy",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["cp *", "copy *", "Copy-Item*", "xcopy *", "robocopy *"],
+      "text": "파일을 복사해요."
+    },
+    {
+      "id": "make",
+      "tools": ["Bash", "PowerShell"],
+      "match": ["mkdir *", "md *", "New-Item*", "ni *", "touch *"],
+      "text": "새 폴더나 빈 파일을 만들어요."
+    },
+    {
+      "id": "tool-command",
+      "tools": ["Bash", "PowerShell"],
+      "text": "컴퓨터에서 명령을 실행해요."
+    },
+    {
+      "id": "tool-write",
+      "tools": ["Write"],
+      "text": "새 파일을 만들어요."
+    },
+    {
+      "id": "tool-edit",
+      "tools": ["Edit", "MultiEdit"],
+      "text": "파일의 일부를 고쳐요. 빨간 줄(−)이 빠지고 초록 줄(+)이 들어가요."
+    },
+    {
+      "id": "tool-notebook",
+      "tools": ["NotebookEdit"],
+      "text": "노트북 파일의 한 칸을 고쳐요."
+    },
+    {
+      "id": "tool-read",
+      "tools": ["Read"],
+      "text": "파일 내용을 읽어요."
+    },
+    {
+      "id": "tool-webfetch",
+      "tools": ["WebFetch"],
+      "text": "인터넷 주소에 접속해서 내용을 읽어 와요."
+    },
+    {
+      "id": "tool-websearch",
+      "tools": ["WebSearch"],
+      "text": "인터넷에서 검색해요."
+    },
+    {
+      "id": "tool-agent",
+      "tools": ["Agent", "Task"],
+      "text": "하위 Agent 에게 일을 나눠 맡겨요."
+    },
+    {
+      "id": "tool-mcp",
+      "tools": ["mcp__*"],
+      "text": "연결해 둔 외부 도구(MCP)를 써요. 무슨 일을 하는지는 도구마다 달라요."
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+// [usage] 토큰 가계부: reads ~/.claude/projects/**/*.jsonl READ-ONLY (path fixed here, never from the renderer),
+// only when the UI asks. Per-file results are cached by mtime+size in userData/ledger.cache.json.
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, join, sep } from 'node:path'
+import { createInterface } from 'node:readline'
+import { app } from 'electron'
+import { handle } from '../ipc/handle'
+import { getDb } from '../storage/db'
+import type { LedgerResult } from '../../shared/ipc'
+import defaults from '../../../config/ledger.default.json'
+import { createFeeder, localDay, summarize, type FileAgg, type Weights } from './ledgerCore'
+
+const CACHE_VERSION = 2
+const MAX_FILES = 20_000
+const root = (): string => join(homedir(), '.claude', 'projects')
+const cacheFile = (): string => join(app.getPath('userData'), 'ledger.cache.json')
+
+interface CacheEntry {
+  m: number
+  s: number
+  agg: FileAgg
+}
+interface Cache {
+  v: number
+  files: Record<string, CacheEntry>
+}
+
+function loadCache(): Cache {
+  try {
+    const j = JSON.parse(readFileSync(cacheFile(), 'utf8')) as Cache
+    if (j && j.v === CACHE_VERSION && j.files && typeof j.files === 'object') return j
+  } catch {
+    /* none / broken: rebuild */
+  }
+  return { v: CACHE_VERSION, files: {} }
+}
+
+function weights(): Weights {
+  const w: Weights = { ...(defaults as { weights: Weights }).weights }
+  try {
+    const p = join(app.getPath('userData'), 'ledger.user.json')
+    if (existsSync(p)) {
+      const u = (JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { weights?: Partial<Weights> }).weights ?? {}
+      for (const k of ['input', 'cacheWrite', 'cacheRead', 'output'] as const) {
+        const v = u[k]
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000) w[k] = v
+      }
+    }
+  } catch {
+    /* broken user file: defaults */
+  }
+  return w
+}
+
+function listJsonl(dir: string, out: string[]): void {
+  let ents
+  try {
+    ents = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const e of ents) {
+    if (out.length >= MAX_FILES) return
+    const p = join(dir, e.name)
+    if (e.isDirectory()) listJsonl(p, out)
+    else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p)
+  }
+}
+
+/** <project>/<session>.jsonl, or <project>/<session>/subagents/agent-x.jsonl (counts toward the session). */
+function sessionOf(file: string): { sid: string; cwd: string } {
+  const rel = file.slice(root().length + 1).split(sep)
+  const proj = rel[0] ?? ''
+  const sid = rel.length > 2 ? rel[1] : basename(file, '.jsonl')
+  return { sid, cwd: proj }
+}
+
+async function readFileAgg(file: string): Promise<FileAgg> {
+  const { sid, cwd } = sessionOf(file)
+  const f = createFeeder(sid, cwd)
+  const rl = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity })
+  for await (const line of rl) f.feed(line)
+  return f.done()
+}
+
+let running: Promise<unknown> | null = null
+
+async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {
+  const cache = loadCache()
+  const files: string[] = []
+  listJsonl(root(), files)
+  const seen = new Set<string>()
+  const aggs: FileAgg[] = []
+  let changed = false
+  for (const f of files) {
+    let st
+    try {
+      st = statSync(f)
+    } catch {
+      continue
+    }
+    seen.add(f)
+    let e = cache.files[f]
+    if (!e || e.m !== st.mtimeMs || e.s !== st.size) {
+      try {
+        e = { m: st.mtimeMs, s: st.size, agg: await readFileAgg(f) }
+      } catch {
+        continue
+      }
+      cache.files[f] = e
+      changed = true
+    }
+    aggs.push(e.agg)
+  }
+  for (const k of Object.keys(cache.files)) {
+    if (!seen.has(k)) {
+      delete cache.files[k]
+      changed = true
+    }
+  }
+  if (changed) {
+    try {
+      writeFileSync(cacheFile(), JSON.stringify(cache))
+    } catch {
+      /* cache is optional */
+    }
+  }
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - (days - 1))
+  const rooms = new Map<string, { roomId: string; name: string }>()
+  try {
+    const rs = getDb().prepare('SELECT id, name, session_id FROM cc_rooms WHERE session_id IS NOT NULL').all() as Array<{
+      id: string
+      name: string
+      session_id: string
+    }>
+    for (const r of rs) rooms.set(r.session_id, { roomId: r.id, name: r.name })
+  } catch {
+    /* no rooms table yet */
+  }
+  return summarize(aggs, localDay(start.getTime()), days, weights(), (s) => rooms.get(s))
+}
+
+export function registerLedgerIpc(): void {
+  handle('usage:ledger', async (req) => {
+    const d = (req as { days?: unknown } | undefined)?.days
+    if (d !== 1 && d !== 7 && d !== 30) throw new Error('usage:ledger: days must be 1, 7 or 30')
+    while (running) await running.catch(() => undefined) // one scan at a time
+    const p = compute(d)
+    running = p
+    try {
+      return await p
+    } finally {
+      running = null
+    }
+  })
+}

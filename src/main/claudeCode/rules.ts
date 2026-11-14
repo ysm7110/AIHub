@@ -148,6 +148,16 @@ function matches(rule: CcRule, tool: string, input: Record<string, unknown>, cwd
   return globToRegex(rule.match).test(arg.value)
 }
 
+/** Does this one rule's tool + pattern fit the call? Never throws. Read-only helper for the approval card's
+ *  plain-language notes (./explain.ts): the same matcher as the rules, so both read patterns the same way. */
+export function ruleMatches(rule: CcRule, tool: string, input: Record<string, unknown>, cwd: string): boolean {
+  try {
+    return matches(rule, tool, input, cwd)
+  } catch {
+    return false
+  }
+}
+
 export interface RuleHit {
   action: CcRuleAction
   rule: CcRule

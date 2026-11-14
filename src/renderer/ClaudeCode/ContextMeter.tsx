@@ -13,6 +13,7 @@ import {
   type CcRoom
 } from '../../shared/ipc'
 import { startHandoff } from './Handoff'
+import { useSaverHints } from './TokenSaver'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
 
@@ -212,52 +213,96 @@ export function ContextMeter({ room, running }: { room: CcRoom; running: boolean
 }
 
 const dismissKey = (roomId: string): string => `cc.ctx.dismiss.${roomId}`
-const readDismiss = (roomId: string): boolean => {
+/** 다시 읽기 안내 "이 방에선 그만 보기" (comes back once the conversation got smaller than the line, e.g. after 정리) */
+const heavyKey = (roomId: string): string => `cc.ctx.heavyOff.${roomId}`
+const readFlag = (key: string): boolean => {
   try {
-    return localStorage.getItem(dismissKey(roomId)) === '1'
+    return localStorage.getItem(key) === '1'
   } catch {
     return false
   }
 }
+const writeFlag = (key: string, on: boolean): void => {
+  try {
+    if (on) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
+  } catch {
+    /* ignore */
+  }
+}
 
-/** One line above the input once the conversation is 90% full: 정리하기 / 새 방으로 이어가기 / 닫기 (per room; comes
- *  back after the conversation dropped below 90% and filled up again). */
+const HEAVY_HELP =
+  '메시지를 보낼 때마다 AI가 지금까지의 대화 전체를 다시 읽어요. 캐시 덕에 싸게 읽지만, 대화가 길면 쌓여서 사용량이 커져요. ' +
+  '정리하거나 요약해서 새 방으로 이어가면 줄어요.'
+/** "12만", "12.3만" */
+const fmtMan = (n: number): string => `${+(n / 10000).toFixed(1)}만`
+
+/** One line above the input:
+ *  - the conversation is 90% full: 정리하기 / 새 방으로 이어가기 / 닫기 (per room; comes back after the conversation
+ *    dropped below 90% and filled up again);
+ *  - 다시 읽기 안내: the conversation holds at least config absoluteWarnTokens (token-saver), whatever the % (a 1M
+ *    window is only 19% full at 190k tokens, yet every send re-reads all of it). Same buttons; "이 방에선 그만 보기"
+ *    keeps it away until the conversation got smaller than the line again, × only for now. */
 export function ContextHint({ room, running }: { room: CcRoom; running: boolean }): React.JSX.Element | null {
+  const cfg = useSaverHints()
   const pct = room.context?.pct ?? null
+  const used = room.context?.usedTokens ?? null
+  const limit = cfg?.absoluteWarnTokens ?? null
   const hot = pct !== null && pct >= CC_CONTEXT_DANGER_PCT
-  const [dismissed, setDismissed] = useState(() => readDismiss(room.id))
+  const heavy = used !== null && limit !== null && used >= limit
+  const [dismissed, setDismissed] = useState(() => readFlag(dismissKey(room.id)))
+  const [heavyOff, setHeavyOff] = useState(() => readFlag(heavyKey(room.id)))
+  /** × on the 다시 읽기 안내 alone: hidden until the room is opened again */
+  const [heavyClosed, setHeavyClosed] = useState(false)
   const [panel, setPanel] = useState<'' | 'compact' | 'fresh'>('')
   useEffect(() => {
-    setDismissed(readDismiss(room.id))
+    setDismissed(readFlag(dismissKey(room.id)))
+    setHeavyOff(readFlag(heavyKey(room.id)))
+    setHeavyClosed(false)
     setPanel('')
   }, [room.id])
   // below the line again (after a 정리): forget the dismissal so the next time shows
   useEffect(() => {
     if (hot || pct === null) return
-    try {
-      localStorage.removeItem(dismissKey(room.id))
-    } catch {
-      /* ignore */
-    }
+    writeFlag(dismissKey(room.id), false)
     setDismissed(false)
-    setPanel('')
-  }, [hot, pct, room.id])
-  if (!hot || dismissed) return null
+    if (!heavy) setPanel('')
+  }, [hot, heavy, pct, room.id])
+  useEffect(() => {
+    if (heavy || used === null || limit === null) return
+    writeFlag(heavyKey(room.id), false)
+    setHeavyOff(false)
+    setHeavyClosed(false)
+    if (!hot) setPanel('')
+  }, [heavy, hot, used, limit, room.id])
+  const showHot = hot && !dismissed
+  const showHeavy = heavy && !heavyOff && !heavyClosed
+  if (!showHot && !showHeavy) return null
   const canCompact = CC_COMPACT_ENGINES.includes(room.engine)
-  const dismiss = (): void => {
-    try {
-      localStorage.setItem(dismissKey(room.id), '1')
-    } catch {
-      /* ignore */
+  const reread = used !== null ? `보낼 때마다 약 ${fmtMan(used)} 토큰을 다시 읽어요` : ''
+  const close = (): void => {
+    if (showHot) {
+      writeFlag(dismissKey(room.id), true)
+      setDismissed(true)
     }
-    setDismissed(true)
+    if (showHeavy) setHeavyClosed(true)
+  }
+  const stopHeavy = (): void => {
+    writeFlag(heavyKey(room.id), true)
+    setHeavyOff(true)
   }
   return (
     <div className="cc-ctxhint" role="status">
       <div className="cc-ctxhint-row">
-        <span className="cc-ctxhint-text" title="가득 차면 AI가 앞부분을 잊거나 자동으로 정리해요.">
-          대화가 거의 찼어요 ({pct}%)
-        </span>
+        {showHot ? (
+          <span className="cc-ctxhint-text" title={`가득 차면 AI가 앞부분을 잊거나 자동으로 정리해요.${heavy ? `\n${HEAVY_HELP}` : ''}`}>
+            대화가 거의 찼어요 ({pct}%){heavy ? ` · ${reread}` : ''}
+          </span>
+        ) : (
+          <span className="cc-ctxhint-text" title={HEAVY_HELP}>
+            {reread}
+          </span>
+        )}
         {canCompact && (
           <button className={`cx-btn${panel === 'compact' ? ' on' : ''}`} disabled={running} onClick={() => setPanel(panel === 'compact' ? '' : 'compact')}>
             정리하기
@@ -266,7 +311,17 @@ export function ContextHint({ room, running }: { room: CcRoom; running: boolean 
         <button className={`cx-btn${panel === 'fresh' ? ' on' : ''}`} disabled={running} onClick={() => setPanel(panel === 'fresh' ? '' : 'fresh')}>
           새 방으로 이어가기
         </button>
-        <button className="cc-ctxhint-x" title="이 방에서는 대화를 정리할 때까지 다시 안 보여요" aria-label="닫기" onClick={dismiss}>
+        {!showHot && (
+          <button className="cx-btn" title="이 방에서는 대화가 줄어들 때까지 이 안내를 다시 안 보여요" onClick={stopHeavy}>
+            이 방에선 그만 보기
+          </button>
+        )}
+        <button
+          className="cc-ctxhint-x"
+          title={showHot ? '이 방에서는 대화를 정리할 때까지 다시 안 보여요' : '지금만 닫기 (방을 다시 열면 또 보여요)'}
+          aria-label="닫기"
+          onClick={close}
+        >
           <Ic icon={X} size="xs" />
         </button>
       </div>

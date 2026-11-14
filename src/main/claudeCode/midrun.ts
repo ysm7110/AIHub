@@ -4,6 +4,9 @@
 //  - queue            -> waits here (main memory) and starts by itself when the run ends well; after an error /
 //                        stop it waits for [지금 보내기] (cc:queueSendNow)
 //  - interrupt        -> stop the run, then start a new one with this message
+// The waiting messages are also kept in cc_queue (0016; text only, attached files are not kept), so they are still
+// there after the app was closed or died. Restored ones are shown on hold ('interrupted') and are never sent by
+// themselves, also not after a later run ends well: only [지금 보내기] sends them.
 import { randomUUID } from 'node:crypto'
 import {
   CC_STEER_ENGINES,
@@ -14,6 +17,7 @@ import {
   type CcSendMode
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
+import { getDb } from '../storage/db'
 import type { PreparedAttachments } from './attachments'
 import * as rooms from './rooms'
 import { runs, send } from './runCore'
@@ -27,6 +31,8 @@ interface Item {
   text: string
   att: PreparedAttachments | null
   createdAt: number
+  /** restored after a restart: attached files that were not kept */
+  lost?: number
 }
 
 export type SendResult = {
@@ -44,16 +50,81 @@ const pub = (i: Item): CcQueuedMessage => ({
   id: i.id,
   text: i.text,
   ...(i.att?.infos.length ? { attachments: i.att.infos } : {}),
-  createdAt: i.createdAt
+  createdAt: i.createdAt,
+  ...(i.lost ? { lostAttachments: i.lost } : {})
 })
 
 export function queueSnapshot(roomId: string): { queue: CcQueuedMessage[]; queueHold: CcQueueHold | null } {
   return { queue: (queues.get(roomId) ?? []).map(pub), queueHold: holds.get(roomId) ?? null }
 }
 
+/** Keep the room's waiting messages on disk (text only). Best effort: the queue works without it. */
+function saveQueue(roomId: string): void {
+  try {
+    const list = queues.get(roomId)
+    if (!list?.length) {
+      getDb().prepare('DELETE FROM cc_queue WHERE room_id = ?').run(roomId)
+      return
+    }
+    const items = list.map((i) => ({ id: i.id, text: i.text, createdAt: i.createdAt, att: (i.att?.infos.length ?? 0) + (i.lost ?? 0) }))
+    getDb()
+      .prepare('INSERT OR REPLACE INTO cc_queue (room_id, items, updated_at) VALUES (?, ?, ?)')
+      .run(roomId, JSON.stringify(items), Date.now())
+  } catch {
+    /* room deleted / database closing */
+  }
+}
+
+/** Every change of a queue ends here: saved, then shown. */
 function emitQueue(roomId: string): void {
+  saveQueue(roomId)
   const s = queueSnapshot(roomId)
   send({ roomId, type: 'queue', items: s.queue, hold: s.queueHold })
+}
+
+/**
+ * App start: messages that were waiting when the app closed come back on hold. Nothing is sent. A message that had
+ * only attached files (no text) cannot be restored and is dropped.
+ */
+export function restoreQueues(): void {
+  let rows: { room_id: string; items: string }[] = []
+  try {
+    rows = getDb().prepare('SELECT room_id, items FROM cc_queue').all() as { room_id: string; items: string }[]
+  } catch {
+    return
+  }
+  for (const r of rows) {
+    let raw: unknown
+    try {
+      raw = JSON.parse(r.items)
+    } catch {
+      raw = []
+    }
+    const list: Item[] = []
+    for (const v of Array.isArray(raw) ? raw.slice(0, CC_QUEUE_MAX) : []) {
+      const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+      const text = typeof o.text === 'string' ? o.text.trim().slice(0, 100_000) : ''
+      if (!text) continue
+      const lost = typeof o.att === 'number' && o.att > 0 ? Math.min(99, Math.round(o.att)) : 0
+      list.push({
+        id: typeof o.id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(o.id) ? o.id : randomUUID(),
+        text,
+        att: null,
+        createdAt: typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : Date.now(),
+        ...(lost ? { lost } : {})
+      })
+    }
+    if (!list.length || !rooms.getRoom(r.room_id)) {
+      try {
+        getDb().prepare('DELETE FROM cc_queue WHERE room_id = ?').run(r.room_id)
+      } catch {
+        /* ignore */
+      }
+      continue
+    }
+    queues.set(r.room_id, list)
+    holds.set(r.room_id, { reason: 'interrupted' })
+  }
 }
 
 const item = (text: string, att: PreparedAttachments | null): Item => ({
@@ -139,6 +210,8 @@ async function onRunEnd(roomId: string, ok: boolean, stopped: boolean): Promise<
     if (holds.delete(roomId)) emitQueue(roomId)
     return
   }
+  // restored after an app restart: they wait for [지금 보내기], whatever happened to this run
+  if (holds.get(roomId)?.reason === 'interrupted') return
   if (!ok || stopped) {
     holds.set(roomId, { reason: stopped ? 'stopped' : 'error' })
     emitQueue(roomId)

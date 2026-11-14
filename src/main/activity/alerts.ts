@@ -25,6 +25,9 @@ function choice(v: unknown, d: SoundChoice): SoundChoice {
   }
 }
 
+/** Stall threshold limits (minutes). The sender emits movement at most every 15 s, so 2 min is safe. */
+export const STALL_MIN = 2
+export const STALL_MAX = 720
 export const TOPIC_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 /** https only, no credentials; returns origin+path without trailing slash, or null */
@@ -52,6 +55,7 @@ function readPhone(raw: unknown): PhoneAlertsSettings {
     onDone: bool(o.onDone, d.onDone),
     onApproval: bool(o.onApproval, d.onApproval),
     onError: bool(o.onError, d.onError),
+    onStall: bool(o.onStall, d.onStall),
     includeRoomName: bool(o.includeRoomName, d.includeRoomName),
     onlyWhenAway: bool(o.onlyWhenAway, d.onlyWhenAway),
     idleSeconds: num(o.idleSeconds, d.idleSeconds, 10, 3600),
@@ -67,6 +71,7 @@ export function readAlerts(): AlertsSettings {
   const o = isObj(raw) ? raw : {}
   const d = DEFAULT_ALERTS
   const snd = isObj(o.sound) ? o.sound : {}
+  const stall = isObj(o.stall) ? o.stall : {}
   const vol = typeof snd.volume === 'number' && Number.isFinite(snd.volume) ? Math.min(1, Math.max(0, snd.volume)) : d.sound.volume
   const pos = isObj(o.miniPos) && Number.isFinite(o.miniPos.x) && Number.isFinite(o.miniPos.y)
     ? { x: Math.round(o.miniPos.x as number), y: Math.round(o.miniPos.y as number) }
@@ -77,6 +82,10 @@ export function readAlerts(): AlertsSettings {
     notifyDone: bool(o.notifyDone, d.notifyDone),
     notifyApproval: bool(o.notifyApproval, d.notifyApproval),
     taskbar: bool(o.taskbar, d.taskbar),
+    stall: {
+      enabled: bool(stall.enabled, d.stall.enabled),
+      minutes: num(stall.minutes, d.stall.minutes, STALL_MIN, STALL_MAX)
+    },
     sound: {
       enabled: bool(snd.enabled, d.sound.enabled),
       volume: vol,
@@ -102,7 +111,7 @@ export function patchAlerts(p: AlertsPatch): AlertsSettings {
   if (isObj(p.phone)) {
     const q = p.phone
     const ph = a.phone
-    for (const k of ['enabled', 'onDone', 'onApproval', 'onError', 'includeRoomName', 'onlyWhenAway'] as const) {
+    for (const k of ['enabled', 'onDone', 'onApproval', 'onError', 'onStall', 'includeRoomName', 'onlyWhenAway'] as const) {
       if (typeof q[k] === 'boolean') ph[k] = q[k]
     }
     if (q.server !== undefined) {
@@ -113,6 +122,10 @@ export function patchAlerts(p: AlertsPatch): AlertsSettings {
     if (q.idleSeconds !== undefined) ph.idleSeconds = num(q.idleSeconds, ph.idleSeconds, 10, 3600)
     if (q.dedupeSeconds !== undefined) ph.dedupeSeconds = num(q.dedupeSeconds, ph.dedupeSeconds, 5, 3600)
     if (q.dailyLimit !== undefined) ph.dailyLimit = num(q.dailyLimit, ph.dailyLimit, 1, 1000)
+  }
+  if (isObj(p.stall)) {
+    if (typeof p.stall.enabled === 'boolean') a.stall.enabled = p.stall.enabled
+    if (p.stall.minutes !== undefined) a.stall.minutes = num(p.stall.minutes, a.stall.minutes, STALL_MIN, STALL_MAX)
   }
   if (isObj(p.sound)) {
     const s = p.sound

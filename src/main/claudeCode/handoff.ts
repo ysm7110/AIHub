@@ -8,7 +8,7 @@
 // (summarize.ts only shortens tool inputs/results for the UI, so its helpers aren't a conversation summarizer.)
 import { tmpdir } from 'node:os'
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk'
-import { AGY_OFF_MSG, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
+import { AGY_OFF_MSG, type CcEffort, type CcEngine, type CcMessage, type CcModel, type CcRoom } from '../../shared/ipc'
 import { agyAllowed } from '../antigravity/exe'
 import { getLimits } from '../usage/limits'
 import { isInstalled } from './compare'
@@ -116,15 +116,18 @@ async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | nu
 }
 
 /** sameOk: target may be the source's own engine ("요약해서 새 방으로 이어가기" when the conversation got full):
- *  the new room then keeps the source's model, effort, permission and section. */
+ *  the new room then keeps the source's model, effort, permission and section. pick (checked by the caller, same
+ *  engine only): the new room's model / effort instead ("작은 모델로 새 방", the model suggestion). */
 export async function handoff(
   sourceId: string,
   target: CcEngine,
-  sameOk = false
+  sameOk = false,
+  pick?: { model: CcModel; modelSlug: string; effort: CcEffort }
 ): Promise<{ room: CcRoom; draft: string; summaryBy: 'ai' | 'recent' }> {
   const source = rooms.getRoom(sourceId)
   if (!source) throw new Error('방을 찾을 수 없어요.')
   const same = source.engine === target
+  if (pick && !same) throw new Error('모델은 같은 AI의 새 방에서만 고를 수 있어요.')
   if (same && !sameOk) throw new Error('같은 AI로는 넘길 수 없어요.')
   if (target === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
   if (!(await isInstalled(target))) throw new Error(`${ENGINE_NAME[target]} 가 설치되어 있지 않아요.`)
@@ -141,12 +144,14 @@ export async function handoff(
   const created = rooms.createRoom({
     name: `${source.name} (이어감)`.slice(0, 60),
     cwd: source.cwd,
-    model: same ? source.model : 'default',
+    model: pick ? pick.model : same ? source.model : 'default',
     permission: same ? source.permission : target === 'claude' ? 'ask' : 'read',
     engine: target,
-    effort: same ? source.effort : 'default',
-    modelSlug: same ? source.modelSlug : '',
-    sectionId: section?.id ?? null
+    effort: pick ? pick.effort : same ? source.effort : 'default',
+    modelSlug: pick ? pick.modelSlug : same ? source.modelSlug : '',
+    sectionId: section?.id ?? null,
+    // 토큰 절약 settings go along within the same engine (Claude rooms only have them)
+    ...(same ? { concise: !!source.concise, trimOutput: !!source.trimOutput } : {})
   })
   persist(created.id, 'system', `← ${ENGINE_NAME[source.engine]} '${source.name}' 방에서 이어왔어요.`, undefined, undefined, {
     link: { roomId: source.id, engine: source.engine, dir: 'from', name: source.name }

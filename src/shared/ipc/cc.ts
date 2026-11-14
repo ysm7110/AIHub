@@ -138,6 +138,60 @@ export interface CcRoom {
   context?: CcContext | null
   /** true while a run is in progress (not persisted) */
   running: boolean
+  /** the room's last run was cut off when the app closed and its notice is still open (CcInterrupted) */
+  interrupted?: boolean
+  /** 계획 먼저 받기 (Claude Code rooms; 0017): a request the user sends starts in the CLI's plan mode. Claude changes
+   *  nothing, shows a plan card and goes on only after [이대로 진행]; from then on the room's permission level, rules
+   *  and approval cards apply as always. Not used by scheduled runs, compare sends or AI 회의, nor in 'read' rooms. */
+  planFirst?: boolean
+  /** 간결 답변 (Claude Code rooms; 0018): config conciseHint is added to the system prompt */
+  concise?: boolean
+  /** 긴 명령 결과 줄이기 (Claude Code rooms; 0018): long build / test output is kept in a log file and Claude reads
+   *  the error lines, the last lines and the log path (src/main/claudeCode/trimOutput.ts) */
+  trimOutput?: boolean
+}
+
+/** 지침 파일 무게: one instruction / memory file Claude Code loads into every request (size only) */
+export interface CcInstructionFile {
+  path: string
+  /** project = the work folder or a folder above it; user = ~/.claude/CLAUDE.md; memory = the project's MEMORY.md */
+  kind: 'project' | 'user' | 'memory'
+  bytes: number
+  /** estimate: bytes / 3 */
+  tokens: number
+}
+
+export interface CcInstructionWeight {
+  files: CcInstructionFile[]
+  totalBytes: number
+  totalTokens: number
+  /** config token-saver warnTokens */
+  warnTokens: number
+  over: boolean
+}
+
+/** 모델 제안 (config token-saver modelHint): a short question sent to a big-model room gets one
+ *  "작은 모델로 새 방" suggestion (never changed automatically). See src/renderer/ClaudeCode/suggestModel.ts. */
+export interface CcModelHintConfig {
+  enabled: boolean
+  /** a "short question": at most this many characters and lines, none of heavyKeywords */
+  maxChars: number
+  maxLines: number
+  heavyKeywords: string[]
+  /** no suggestion once the conversation holds more than this (a model change mid-conversation loses the cache) */
+  maxContextTokens: number
+  /** catalog families / efforts that count as big, families offered instead (in this order) */
+  bigFamilies: string[]
+  bigEfforts: string[]
+  smallFamilies: string[]
+  /** regex (case-insensitive) on a model id / name that also counts as small (e.g. "-mini") */
+  smallNamePattern: string
+}
+
+export interface CcSaverHints {
+  /** 다시 읽기 안내: conversation at least this many tokens -> the hint above the input, whatever the % */
+  absoluteWarnTokens: number
+  modelHint: CcModelHintConfig
 }
 
 // ---------- 대화 용량 (context meter) + 정리하기 (cc:compact) ----------
@@ -254,6 +308,80 @@ export interface CcRunLog {
   entries: CcLogEntry[]
   /** files changed in the work folder's git repo during this run (absent = logs from before this feature) */
   changes?: CcRunChanges
+  /** 진행판 as it was when the run ended (absent = nothing was on it) */
+  board?: CcBoardSummary
+  /** the run did not end by itself: the app was closed (quit) or died (crash) while it worked. The log was written
+   *  at the next app start from what had been saved until then (outcome is 'stopped') */
+  interrupted?: 'quit' | 'crash'
+}
+
+// ---------- 진행판: 할 일 + 하위 Agent of the running run (main: src/main/claudeCode/board.ts) ----------
+
+export interface CcTodo {
+  id: string
+  text: string
+  status: 'pending' | 'active' | 'done'
+  /** "~하는 중" wording the CLI gave for the active state */
+  activeText?: string
+}
+
+/** One sub-agent started by the run (Claude Code: Agent / Task tool). Only tool names and short input summaries
+ *  are kept; thinking and answer text of a sub-agent never leave main. */
+export interface CcSubAgent {
+  /** tool_use id of the call that started it (or "task:<id>" when only the task is known) */
+  id: string
+  /** what it was asked to do (the short description the model wrote) */
+  name: string
+  /** agent type: "general-purpose", "Explore", a custom agent's name ... */
+  type?: string
+  status: 'running' | 'ok' | 'error' | 'stopped'
+  /** ms since the run started */
+  startedAt: number
+  endedAt?: number
+  /** its latest tool call: tool name + short input summary */
+  tool?: string
+  target?: string
+  /** that tool call has finished (the agent is thinking / writing) */
+  idle?: boolean
+  /** tool calls so far */
+  steps: number
+  /** keeps working while the main agent goes on */
+  background?: boolean
+  /** started by another sub-agent (that agent's id) */
+  parentId?: string
+}
+
+export interface CcBoardSummary {
+  todos: CcTodo[]
+  agents: CcSubAgent[]
+  /** sub-agents beyond CC_BOARD_MAX_AGENTS (counted only) */
+  moreAgents?: number
+}
+export interface CcBoard extends CcBoardSummary {
+  runId: string
+}
+export const CC_BOARD_MAX_TODOS = 60
+export const CC_BOARD_MAX_AGENTS = 40
+
+// ---------- 끊긴 작업 (src/main/claudeCode/interrupted.ts, 0016_cc_interrupted.sql) ----------
+
+/** A run that was still working when the app closed / died. Shown above the room's chat at the next start until the
+ *  user continues it, closes the notice or sends a new message. Nothing is ever continued automatically. */
+export interface CcInterrupted {
+  runId: string
+  /** epoch ms */
+  startedAt: number
+  /** quit: when the app was closed; crash: about when the app died (saved every few seconds while it lived) */
+  at: number
+  reason: 'quit' | 'crash'
+  /** its log and changed files are in the chat now (false while the end snapshot is being taken after app start) */
+  ready: boolean
+  /** the step it was on (worded by the renderer) */
+  last?: Pick<CcLogEntry, 'kind' | 'tool' | 'target'>
+  /** its changed files, once ready */
+  changes?: Pick<CcRunChanges, 'state' | 'total' | 'add' | 'del'>
+  /** the CLI never confirmed the conversation: 이어서 하기 sends the original request again instead of "continue" */
+  fresh?: boolean
 }
 
 /** git status of one file between the run's start and end snapshot (renames are split into D + A) */
@@ -450,18 +578,21 @@ export const CC_STEER_ENGINES: CcEngine[] = ['claude']
 export const ccDefaultSendMode = (engine: CcEngine): CcSendMode =>
   CC_STEER_ENGINES.includes(engine) ? 'steer' : 'queue'
 
-/** A message waiting for the current run to end (kept in main memory only; lost when the app quits). */
+/** A message waiting for the current run to end (main memory + cc_queue, so the text survives an app restart). */
 export interface CcQueuedMessage {
   id: string
   text: string
   attachments?: CcAttachmentInfo[]
   createdAt: number
+  /** restored after an app restart: this many attached files were not kept (only the text is sent) */
+  lostAttachments?: number
 }
 
-/** Why the queue is not sent automatically: the last run failed / was stopped (or the next one could not start).
- *  null = sends by itself when the run ends. */
+/** Why the queue is not sent automatically: the last run failed / was stopped (or the next one could not start);
+ *  interrupted = the messages were waiting when the app closed and were restored at the next start (they stay
+ *  until [지금 보내기], also across later runs). null = sends by itself when the run ends. */
 export interface CcQueueHold {
-  reason: 'error' | 'stopped'
+  reason: 'error' | 'stopped' | 'interrupted'
   note?: string
 }
 
@@ -588,9 +719,32 @@ export interface CcRulePreset {
   rules: Omit<CcRule, 'id'>[]
 }
 
+/** What a card in the chat asks of the user: tool = may this tool run (허용 / 거절); question = Claude asks the user
+ *  something (AskUserQuestion: choices + free text); plan = Claude shows its plan and waits (ExitPlanMode:
+ *  이대로 진행 / 고칠 점 말하기). Question and plan cards are only made in runs a person started in a room's chat. */
+export type CcCardKind = 'tool' | 'question' | 'plan'
+
+/** One question of a question card (SDK AskUserQuestionInput: 1-4 questions, 2-4 options each). */
+export interface CcQuestion {
+  question: string
+  /** very short label, e.g. "Library" */
+  header: string
+  multiSelect: boolean
+  options: { label: string; description: string }[]
+}
+export const CC_QUESTION_ANSWER_MAX = 2000
+/** plan text shown on a plan card (longer plans are cut; the CLI keeps the whole plan in its own plan file) */
+export const CC_PLAN_TEXT_MAX = 20_000
+
 export interface CcPermissionRequest {
   requestId: string
   toolName: string
+  /** absent = 'tool' */
+  kind?: CcCardKind
+  /** kind 'question' */
+  questions?: CcQuestion[]
+  /** kind 'plan': the plan as Markdown */
+  plan?: string
   /** short human summary of what the tool wants to do */
   summary: string
   /** optional longer detail (e.g. full command, truncated) */
@@ -600,7 +754,30 @@ export interface CcPermissionRequest {
   rule?: string
   /** "규칙으로 저장…" starting values: the tool and a pattern for this call's main argument ('' = whole tool) */
   suggest?: { tool: string; match: string }
+  /** plain-Korean notes about this call, made in main from config/permission-explain.default.json (pattern
+   *  matching only, no AI). caution = shown with the 주의 mark. There is no "safe" mark: absent = nothing known. */
+  explain?: CcPermissionNote[]
+  /** file edits (Edit / MultiEdit / Write / NotebookEdit): the changed lines for a − / + view */
+  diff?: CcPermissionDiff
 }
+
+export interface CcPermissionNote {
+  text: string
+  caution?: boolean
+}
+
+export interface CcPermissionDiff {
+  /** the file, as the tool named it */
+  path: string
+  /** Write to a path that does not exist yet */
+  created?: boolean
+  /** one entry per edit; lines start with ' ' (unchanged), '-' (removed) or '+' (added), like a unified diff */
+  hunks: string[][]
+  /** long edits: lines were left out */
+  truncated?: boolean
+}
+export const CC_EXPLAIN_MAX_NOTES = 3
+export const CC_EXPLAIN_TEXT_MAX = 120
 
 export type CcDecision = 'allow' | 'deny' | 'allowAlways'
 
@@ -632,6 +809,11 @@ export interface CcRoomInput {
   modelSlug?: string
   /** section of the same engine; null = none; absent = none on create, unchanged on update */
   sectionId?: string | null
+  /** 계획 먼저 받기 (Claude rooms only; absent = off on create, unchanged on update) */
+  planFirst?: boolean
+  /** 간결 답변 / 긴 명령 결과 줄이기 (Claude rooms only; absent = off on create, unchanged on update) */
+  concise?: boolean
+  trimOutput?: boolean
 }
 
 export interface CcRoomSnapshot {
@@ -647,6 +829,10 @@ export interface CcRoomSnapshot {
   /** messages waiting for the run to end, oldest first */
   queue: CcQueuedMessage[]
   queueHold: CcQueueHold | null
+  /** running run: its 진행판 (absent / null = nothing on it) */
+  board?: CcBoard | null
+  /** the room's last run was cut off by the app closing (null / absent = no open notice) */
+  interrupted?: CcInterrupted | null
 }
 
 export type CcEvent =
@@ -681,6 +867,10 @@ export type CcEvent =
   | { roomId: string; type: 'models'; catalog: CcModelCatalog }
   /** the room's waiting messages changed (whole list) */
   | { roomId: string; type: 'queue'; items: CcQueuedMessage[]; hold: CcQueueHold | null }
+  /** the running run's 진행판 changed (whole board; sent at most a few times per second) */
+  | { roomId: string; type: 'board'; board: CcBoard }
+  /** the room's 끊긴 작업 notice changed (null = closed / continued / replaced by a new run) */
+  | { roomId: string; type: 'interrupted'; info: CcInterrupted | null }
 
 // ---------- MCP 연결 (cc:mcp*) ----------
 // The app keeps no MCP configuration of its own: every action runs the official `claude mcp ...` /
@@ -843,6 +1033,14 @@ export const CcChannels = {
   queueEdit: 'cc:queueEdit',
   queueRemove: 'cc:queueRemove',
   queueSendNow: 'cc:queueSendNow',
+  answerQuestion: 'cc:answerQuestion',
+  setPlanFirst: 'cc:setPlanFirst',
+  setSaver: 'cc:setSaver',
+  instructionWeight: 'cc:instructionWeight',
+  saverHints: 'cc:saverHints',
+  setModelHint: 'cc:setModelHint',
+  resumeInterrupted: 'cc:resumeInterrupted',
+  dismissInterrupted: 'cc:dismissInterrupted',
   agyEnabled: 'cc:agyEnabled',
   setAgyEnabled: 'cc:setAgyEnabled',
   mcpList: 'cc:mcpList',
@@ -907,6 +1105,11 @@ export interface CcInvoke {
   'cc:queueRemove': { req: { roomId: string; id: string }; res: void }
   /** [지금 보내기]: start the first waiting message now (room idle) and resume automatic sending */
   'cc:queueSendNow': { req: { roomId: string }; res: { ok: boolean; error?: string } }
+  /** [이어서 하기] of the 끊긴 작업 notice: starts a run in the same conversation (only ever from this click). The
+   *  notice closes when the run starts. Refused while the room is running. */
+  'cc:resumeInterrupted': { req: { roomId: string }; res: { ok: boolean; error?: string } }
+  /** [닫기] of the notice (its log and changed files stay in the chat) */
+  'cc:dismissInterrupted': { req: { roomId: string }; res: void }
   /** main file dialog (renderer never touches fs). Empty added = cancelled.
    *  keep (all attach channels) = staging ids of the chips still shown for this room; main forgets the rest */
   'cc:pickFiles': { req: { roomId: string; keep: string[] }; res: CcAttachResult }
@@ -1005,7 +1208,15 @@ export interface CcInvoke {
   'cc:handoff': {
     /** same = true: target may be the room's own engine ("요약해서 새 방으로 이어가기": the new room keeps the
      *  model / permission / section) */
-    req: { roomId: string; target: CcEngine; same?: boolean }
+    req: {
+      roomId: string
+      target: CcEngine
+      same?: boolean
+      /** same = true only: model of the new room (catalog value, as in the model picker) and its effort
+       *  ("작은 모델로 새 방", the model suggestion). Absent = the source's model / effort. */
+      model?: string
+      effort?: CcEffort
+    }
     res: { room: CcRoom; draft: string; summaryBy: 'ai' | 'recent' }
   }
   /** roomId absent = every schedule */
@@ -1039,10 +1250,29 @@ export interface CcInvoke {
   'cc:mcpCancel': { req: { engine: CcMcpEngine }; res: void }
   'cc:mcpPresets': { req: void; res: CcMcpPreset[] }
   'cc:stop': { req: { roomId: string }; res: void }
+  /** Tool cards: allow / deny / allowAlways. Plan cards: allow = 이대로 진행 (the run leaves plan mode and continues
+   *  under the room's own permission level), deny = do not go on. Question cards: only deny (건너뛰기); an answer
+   *  goes through cc:answerQuestion. */
   'cc:answerPermission': {
     req: { roomId: string; requestId: string; decision: CcDecision }
     res: void
   }
+  /** Answer a question card. answers: question text -> answer (the chosen label, several labels joined with ", "
+   *  for a multi-select question, or what the user typed). Every question of the card must be answered. */
+  'cc:answerQuestion': {
+    req: { roomId: string; requestId: string; answers: Record<string, string> }
+    res: { ok: boolean; error?: string }
+  }
+  /** 계획 먼저 받기 on / off (Claude Code rooms that are not 읽기만; applies from the next message) */
+  'cc:setPlanFirst': { req: { roomId: string; on: boolean }; res: CcRoom }
+  /** 간결 답변 / 긴 명령 결과 줄이기 on / off (Claude Code rooms; an absent key is unchanged; from the next run) */
+  'cc:setSaver': { req: { roomId: string; concise?: boolean; trimOutput?: boolean }; res: CcRoom }
+  /** 지침 파일 무게 of a room's work folder (paths decided in main from the saved room; sizes only) */
+  'cc:instructionWeight': { req: { roomId: string }; res: CcInstructionWeight }
+  /** 토큰 절약 hints of the input box (config/token-saver.default.json + user file): 다시 읽기 안내 / 모델 제안 */
+  'cc:saverHints': { req: void; res: CcSaverHints }
+  /** 모델 제안 on / off (saved in token-saver.user.json, modelHint.enabled) */
+  'cc:setModelHint': { req: { enabled: boolean }; res: CcSaverHints }
 }
 
 export interface CcEvents {

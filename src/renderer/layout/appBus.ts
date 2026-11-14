@@ -17,6 +17,8 @@ export interface AppEventMap {
   'tab:selectService': { serviceId: string }
   /** [activity] Open this room in the Claude Code / Codex pane showing serviceId (absent = any CLI pane) */
   'cc:openRoom': { roomId: string; serviceId?: string }
+  /** [prompts] Put text into the message box of the Claude Code / Codex room that is currently shown (does not send) */
+  'cc:insertText': { text: string; /** the receiving Composer sets this to true (synchronously) so the sender knows a room took it */ handled?: boolean }
   /** [terminal] Show the terminal tab and open a new session there. cwd absent = user home; shell absent = default (PowerShell) */
   'terminal:open': { cwd?: string; shell?: 'powershell' | 'cmd' | 'gitbash' }
 }

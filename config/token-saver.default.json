@@ -1,0 +1,32 @@
+{
+  "_comment": "토큰 절약 설정 (Claude Code 방). 고치려면 이 파일 대신 %APPDATA%\\ai-hub\\token-saver.user.json 에 바꿀 키만 적으세요. 예: { \"warnTokens\": 12000 }",
+  "conciseHint": "답변은 간결하게 쓴다. 인사, 질문을 되풀이하는 말, 이미 한 말의 반복 요약, 불필요한 서론과 맺음말은 생략한다. 단, 코드·명령·오류 메시지·파일 경로·수치는 절대 줄이거나 생략하지 않고 정확하게 그대로 적으며, 사용자가 판단하는 데 필요한 설명과 주의 사항은 빠뜨리지 않는다.",
+  "trimPatterns": [
+    "\\b(npm|pnpm|yarn|bun)(\\.cmd)?\\s+(run\\s+)?(build|test|lint|typecheck|dist|install|ci|i)\\b",
+    "\\bnpx(\\.cmd)?\\s+(tsc|vitest|jest|eslint|electron-builder|vite\\s+build)\\b",
+    "^\\s*tsc\\b",
+    "\\b(cargo|go)\\s+(build|test)\\b",
+    "\\b(dotnet|mvn|gradle|gradlew)\\b.*\\b(build|test|package)\\b",
+    "\\bpytest\\b",
+    "\\bpip3?\\s+install\\b"
+  ],
+  "errorPatterns": ["error", "warn", "fail", "ERR!", "exception", "cannot find", "not found", "TS[0-9]{4}"],
+  "maxErrorLines": 40,
+  "tailLines": 60,
+  "passLines": 100,
+  "warnTokens": 8000,
+  "_comment_absolute": "대화가 이 토큰 수 이상이면 % 와 상관없이 입력창 위에 '보낼 때마다 약 N만 토큰을 다시 읽어요' 안내를 보여요.",
+  "absoluteWarnTokens": 120000,
+  "modelHint": {
+    "_comment": "짧은 질문을 큰 모델 방에 보낼 때 한 번 '작은 모델로 새 방'을 제안해요 (자동으로 바꾸지 않아요). enabled=false 면 꺼요. 대화가 maxContextTokens 넘게 쌓인 방에는 제안하지 않아요 (중간에 모델을 바꾸면 캐시가 깨져 오히려 비싸요). heavyKeywords 가 들어간 요청은 짧아도 제안하지 않아요.",
+    "enabled": true,
+    "maxChars": 200,
+    "maxLines": 3,
+    "maxContextTokens": 20000,
+    "heavyKeywords": ["구현", "리팩터", "리팩토링", "설계", "디버그", "디버깅", "버그", "고쳐", "수정해", "만들어", "작성해", "분석", "검토", "리뷰", "최적화", "implement", "refactor", "debug", "fix", "design", "review", "analy"],
+    "bigFamilies": ["opus", "fable"],
+    "bigEfforts": ["xhigh", "max", "ultra"],
+    "smallFamilies": ["sonnet", "haiku"],
+    "smallNamePattern": "(^|[-_ .])(mini|nano|lite|flash)($|[-_ .])"
+  }
+}

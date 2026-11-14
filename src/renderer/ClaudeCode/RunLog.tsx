@@ -3,6 +3,7 @@ import { memo, useEffect, useState } from 'react'
 import type { CcLogEntry, CcPermissionRequest, CcRunLog } from '../../shared/ipc'
 import { fmtAt, fmtClock, fmtDuration, toolDoing, toolVerb } from './labels'
 import { Check, ChevronRight, Square, X } from 'lucide-react'
+import { BoardSummary } from './Board'
 import { Ic } from './icons'
 
 /** Live view shows only the newest steps; the full list is in the folded log after the run. */
@@ -22,6 +23,8 @@ function entryLabel(e: CcLogEntry): { label: string; target?: string } {
     case 'tool':
       return { label: toolVerb(e.tool), target: e.target }
     case 'permission':
+      if (e.tool === 'AskUserQuestion') return { label: '질문 카드', target: e.target }
+      if (e.tool === 'ExitPlanMode') return { label: '계획 카드' }
       return { label: `승인 요청: ${toolVerb(e.tool)}`, target: e.target }
     case 'compact':
       return { label: '대화 정리(압축)' }
@@ -91,16 +94,31 @@ export const RunLogBlock = memo(function RunLogBlock({ log }: { log: CcRunLog })
         <span>
           진행 로그 ({stepCount(log.entries)}단계 · {fmtDuration(log.durationMs)})
         </span>
+        {log.interrupted && (
+          <span
+            className="cc-log-cut"
+            title={
+              log.interrupted === 'quit'
+                ? '앱을 끄면서 이 실행이 중간에 멈췄어요. 그때까지 저장된 기록이에요.'
+                : '앱이 갑자기 꺼지면서 이 실행이 중간에 멈췄어요. 마지막으로 저장된 기록까지만 보여요.'
+            }
+          >
+            · 중간에 끊김
+          </span>
+        )}
         <span className="cc-log-outcome">
           <Ic icon={icon} size="xs" />
         </span>
       </summary>
       <LogList entries={log.entries} />
+      {log.board && <BoardSummary board={log.board} />}
     </details>
   )
 })
 
 function currentStep(entries: CcLogEntry[], pending: CcPermissionRequest[], live: string): string {
+  if (pending[0]?.kind === 'question') return '내 답을 기다리는 중 (위 질문 카드)'
+  if (pending[0]?.kind === 'plan') return '계획 확인을 기다리는 중 (위 계획 카드)'
   if (pending.length) return `승인 기다리는 중: ${pending[0].toolName}`
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]

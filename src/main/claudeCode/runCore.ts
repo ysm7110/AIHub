@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PermissionResult, Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type {
+  CcCardKind,
   CcDecision,
   CcEngine,
   CcEvent,
@@ -16,18 +17,28 @@ import type {
   CcRunLog
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
+import { boardEmpty, boardSummary, finishBoard, newBoard, publicBoard, type BoardState } from './board'
 import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
 import { idLabel, modelErrorHint } from './models'
 import * as rooms from './rooms'
+import { beatMark, endMark } from './runMarks'
 
 const DELTA_FLUSH_MS = 50
+/** 진행판 changes are sent together at most this often */
+const BOARD_FLUSH_MS = 250
+/** 'cc:run-activity' (움직임 신호) is emitted at most this often per room */
+const ACTIVITY_MIN_MS = 15_000
 /** progress log cap per run (a runaway loop must not flood the UI/DB) */
 const MAX_LOG = 300
 
 export interface Pending {
   request: CcPermissionRequest
   resolve: (r: PermissionResult) => void
+  /** question / plan cards (absent = a tool card) */
+  kind?: CcCardKind
+  /** question / plan cards: the whole allow answer for the CLI (a question's answers; a plan's mode to go on in) */
+  onAllow?: (answers?: Record<string, string>) => PermissionResult
 }
 
 export interface Run {
@@ -37,6 +48,11 @@ export interface Run {
   permission: CcPermission
   /** started by a schedule: nobody can answer approval cards, so they are denied automatically */
   scheduled: boolean
+  /** a person started this run in the room's own chat and can answer its cards there (not a schedule, not a compare
+   *  send, not an AI 회의 participant): only then may Claude ask questions (질문 카드) or wait with a plan (계획 카드) */
+  human: boolean
+  /** Claude: the run is in the CLI's plan mode until its plan card is answered with 이대로 진행 */
+  planMode?: boolean
   /** scheduled runs: approval requests denied automatically */
   autoDenied: number
   abort: AbortController
@@ -106,10 +122,26 @@ export interface Run {
   compactNote?: { trigger: 'manual' | 'auto'; pre: number; post?: number }
   /** started by 정리하기 (cc:compact): no user message, the prompt is the CLI's /compact command */
   compacting?: boolean
+  // ---- 진행판 (./board.ts) ----
+  board: BoardState
+  boardTimer?: NodeJS.Timeout
+  // ---- 움직임 신호 + 끊긴 작업 표시 (./runMarks.ts) ----
+  /** when 'cc:run-activity' was last emitted for this run */
+  activityAt?: number
+  /** cc_run_marks row of this run (see MarkedRun) */
+  marked?: boolean
+  markAt?: number
+  markInit?: boolean
+  markPrompt?: string
+  markAtt?: boolean
+  markDirty?: boolean
 }
 
 export const runs = new Map<string, Run>()
 rooms.setRunningProbe((id) => runs.has(id))
+
+/** to-do texts by id that a room's earlier runs saw (the CLI's task list outlives one run; memory only) */
+const knownTodos = new Map<string, Map<string, string>>()
 
 export function newRun(roomId: string, engine: CcEngine, permission: CcPermission = 'ask', scheduled = false): Run {
   return {
@@ -117,6 +149,7 @@ export function newRun(roomId: string, engine: CcEngine, permission: CcPermissio
     engine,
     permission,
     scheduled,
+    human: false,
     autoDenied: 0,
     abort: new AbortController(),
     q: null,
@@ -138,8 +171,40 @@ export function newRun(roomId: string, engine: CcEngine, permission: CcPermissio
     toolEntries: new Map(),
     permEntries: new Map(),
     thinkOpen: null,
-    compactOpen: null
+    compactOpen: null,
+    board: newBoard(knownTodos.get(roomId))
   }
+}
+
+// ---------- 움직임 신호 (D) + 진행판 (B) ----------
+
+/**
+ * The run showed a sign of life (a new / updated step, answer text, a sub-agent step). Tells the other areas with
+ * 'cc:run-activity' at most once per ACTIVITY_MIN_MS per room (every engine's runner ends up here through logAdd /
+ * logEnd / pushDelta), and refreshes the run's 끊긴 작업 mark. Never throws.
+ */
+export function touch(run: Run): void {
+  if (runs.get(run.roomId) !== run) return
+  const now = Date.now()
+  if (now - (run.activityAt ?? 0) >= ACTIVITY_MIN_MS) {
+    run.activityAt = now
+    try {
+      hubEvents.emit('cc:run-activity', { roomId: run.roomId, at: now })
+    } catch {
+      /* a listener's problem must not break the run */
+    }
+  }
+  beatMark(run, now)
+}
+
+/** The run's 진행판 changed: a sign of life, and the whole board goes to the renderer shortly. */
+export function boardChanged(run: Run): void {
+  touch(run)
+  if (run.boardTimer) return
+  run.boardTimer = setTimeout(() => {
+    run.boardTimer = undefined
+    if (runs.get(run.roomId) === run) send({ roomId: run.roomId, type: 'board', board: publicBoard(run.board, run.runId) })
+  }, BOARD_FLUSH_MS)
 }
 
 /** Model id the room asks the CLI for (undefined = CLI default). */
@@ -204,6 +269,7 @@ export function persist(
 
 export function sendLog(run: Run, e: CcLogEntry): void {
   send({ roomId: run.roomId, type: 'log', entry: { ...e } })
+  touch(run)
 }
 
 export function logAdd(run: Run, kind: CcLogKind, fields: Partial<CcLogEntry> = {}): CcLogEntry | null {
@@ -333,7 +399,8 @@ export function finishLog(run: Run): void {
       tokensOut: run.tokensOut,
       costUsd: run.costUsd,
       entries: run.log,
-      ...(run.changes ? { changes: run.changes } : {})
+      ...(run.changes ? { changes: run.changes } : {}),
+      ...(boardEmpty(run.board) ? {} : { board: boardSummary(run.board) })
     })
     send({ roomId: run.roomId, type: 'message', message: m })
   } catch {
@@ -351,6 +418,7 @@ export function flushDelta(run: Run): void {
   run.deltaBuf = ''
   run.live += text
   send({ roomId: run.roomId, type: 'delta', text })
+  touch(run)
 }
 
 export function pushDelta(run: Run, text: string): void {
@@ -360,35 +428,50 @@ export function pushDelta(run: Run, text: string): void {
 
 // ---------- permissions (Claude rooms only; Codex runs never add pending cards) ----------
 
-/** message = what the user sent instead of answering (refusal reason given to the model) */
+const QUESTION_SKIPPED =
+  '사용자가 이 질문에 답하지 않고 넘겼어요. 가장 무난한 쪽으로 정해서 진행하고, 무엇을 가정했는지 답변에 적어 주세요.'
+const PLAN_REFUSED =
+  '사용자가 이 계획대로 진행하지 않기로 했어요. 파일을 바꾸지 말고, 무엇을 바꾸면 좋을지 사용자에게 물어봐 주세요.'
+
+/** message = what the user sent instead of answering (refusal reason given to the model);
+ *  answers = a question card's answers (question text -> answer) */
 export function resolvePending(
   run: Run,
   requestId: string,
   decision: CcDecision | 'cancelled',
-  message?: string
+  message?: string,
+  answers?: Record<string, string>
 ): void {
   const p = run.pending.get(requestId)
   if (!p) return
   run.pending.delete(requestId)
+  const kind = p.kind ?? 'tool'
   const allowed = decision === 'allow' || decision === 'allowAlways'
-  const label = {
-    allow: '허용',
-    allowAlways: '이 방에서 계속 허용',
-    deny: '거절',
-    cancelled: '취소'
-  }[decision]
+  const label =
+    kind === 'question'
+      ? { allow: '답함', allowAlways: '답함', deny: '답하지 않고 넘김', cancelled: '취소' }[decision]
+      : kind === 'plan'
+        ? { allow: '이대로 진행', allowAlways: '이대로 진행', deny: '진행하지 않음', cancelled: '취소' }[decision]
+        : { allow: '허용', allowAlways: '이 방에서 계속 허용', deny: '거절', cancelled: '취소' }[decision]
+  const withMessage = kind === 'question' ? '메시지로 답함' : kind === 'plan' ? '고칠 점 전달' : '거절 (메시지 전달)'
   logEnd(run, run.permEntries.get(requestId), allowed ? 'ok' : 'error', {
-    result: message ? '거절 (메시지 전달)' : label
+    result: message ? withMessage : label
   })
   run.permEntries.delete(requestId)
   if (allowed) {
-    p.resolve({ behavior: 'allow', updatedInput: undefined })
+    p.resolve(p.onAllow ? p.onAllow(answers) : { behavior: 'allow', updatedInput: undefined })
   } else {
     p.resolve({
       behavior: 'deny',
       message:
         message ??
-        (decision === 'cancelled' ? '사용자가 작업을 중지했어요.' : '사용자가 이 도구 사용을 거절했어요.')
+        (decision === 'cancelled'
+          ? '사용자가 작업을 중지했어요.'
+          : kind === 'question'
+            ? QUESTION_SKIPPED
+            : kind === 'plan'
+              ? PLAN_REFUSED
+              : '사용자가 이 도구 사용을 거절했어요.')
     })
   }
   send({
@@ -435,7 +518,16 @@ export async function endRun(run: Run): Promise<void> {
   } catch {
     /* never blocks the end of a run */
   }
+  clearTimeout(run.boardTimer)
+  run.boardTimer = undefined
+  finishBoard(run.board, Date.now() - run.startedAt)
+  if (run.board.known.size) {
+    if (knownTodos.size > 200) knownTodos.clear()
+    knownTodos.set(run.roomId, run.board.known)
+  }
   finishLog(run)
+  // ended by itself: not a 끊긴 작업 (the row stays only when the app closes or dies before this point)
+  endMark(run)
   runs.delete(run.roomId)
   send({ roomId: run.roomId, type: 'run-end' })
   hubEvents.emit('cc:run-end', {

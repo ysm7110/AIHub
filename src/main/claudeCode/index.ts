@@ -11,6 +11,8 @@ import {
   CC_SEND_MODES,
   CcChannels,
   type CcDecision,
+  type CcEffort,
+  type CcModel,
   type CcSection,
   type CcSectionScope,
   type CcSendMode
@@ -27,8 +29,12 @@ import * as attachments from './attachments'
 import * as changes from './changes'
 import { listCommands } from './commands'
 import { catalogFor, onCatalogChange } from './models'
+import { ccModelFields } from '../../shared/ccModels'
+import { saverHints, setModelHintEnabled } from './tokenSaver'
 import { checkCompare, compareSend } from './compare'
 import { handoff } from './handoff'
+import { instructionWeight } from './instructionWeight'
+import { clearInterrupted, initInterrupted, interruptedOf, quitInterrupted, resumeText } from './interrupted'
 import * as schedules from './schedules'
 import { exportRoom } from './exportRoom'
 import { dailyDays, dailySave, dailySummary } from './daily'
@@ -39,9 +45,10 @@ import { cleanRules } from './rules'
 import { listRulePresets } from './rulePresets'
 import { listQuickActions } from './quickActions'
 import { runs, send } from './runCore'
-import { answerPermission, compactRoom, killAllRuns, killRun, snapshot, stopRun } from './runner'
+import { answerPermission, answerQuestion, compactRoom, killAllRuns, killRun, snapshot, startRun, stopRun } from './runner'
 import { disposeTeams, emitAllTeams, registerTeamIpc } from './team'
 import { searchTeams } from './teamStore'
+import { cleanOldLogs } from './trimOutput'
 import { installTeamFake } from './teamFake'
 
 const MAX_TEXT = 100_000
@@ -155,7 +162,7 @@ export function registerClaudeCodeIpc(): void {
 
   handle(CcChannels.messages, (req) => {
     const id = rooms.checkId(req?.roomId)
-    return { ...snapshot(id), ...midrun.queueSnapshot(id) }
+    return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id) }
   })
   handle(CcChannels.send, async (req) => {
     const id = rooms.checkId(req?.roomId)
@@ -189,6 +196,17 @@ export function registerClaudeCodeIpc(): void {
     midrun.removeQueued(id, req.id)
   })
   handle(CcChannels.queueSendNow, (req) => midrun.sendQueuedNow(notTeamRoom(roomOf(req?.roomId))))
+  // ---- 끊긴 작업 (./interrupted.ts): continued only from this click, never by itself ----
+  handle(CcChannels.resumeInterrupted, async (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const text = resumeText(id)
+    if (text === null) return { ok: false, error: '이어갈 작업이 없어요. (이미 닫았거나 새로 시작했어요)' }
+    if (runs.has(id)) return { ok: false, error: '아직 실행 중이에요. 끝나거나 중지한 뒤 눌러 주세요.' }
+    // a normal run in the same conversation (the room's session is resumed); starting it closes the notice
+    const r = await startRun(id, text)
+    return r.ok ? { ok: true } : { ok: false, error: r.error }
+  })
+  handle(CcChannels.dismissInterrupted, (req) => clearInterrupted(roomOf(req?.roomId)))
 
   // ---- attachments: main opens/reads files; the renderer only gets names, sizes and thumbnails ----
   const roomOf = (v: unknown): string => {
@@ -381,9 +399,20 @@ export function registerClaudeCodeIpc(): void {
   })
 
   // ---- 기능 B: hand over to another engine ----
-  handle(CcChannels.handoff, async (req) =>
-    handoff(notTeamRoom(roomOf(req?.roomId)), rooms.checkEngine(req?.target), req.same === true)
-  )
+  handle(CcChannels.handoff, async (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const target = rooms.checkEngine(req?.target)
+    const same = req.same === true
+    // 모델 제안 "작은 모델로 새 방": a model for the new room, only within the same engine
+    let pick: { model: CcModel; modelSlug: string; effort: CcEffort } | undefined
+    if (req.model !== undefined || req.effort !== undefined) {
+      if (!same || rooms.getRoom(id)!.engine !== target) throw new Error('모델은 같은 AI의 새 방에서만 고를 수 있어요.')
+      if (typeof req.model !== 'string' || req.model.length > 100) throw new Error('알 수 없는 모델')
+      const f = ccModelFields(target, req.model)
+      pick = rooms.checkModelEffort({ modelSlug: f.modelSlug, effort: req.effort }, target, rooms.checkModel(f.model, target))
+    }
+    return handoff(id, target, same, pick)
+  })
 
   // ---- 기능 C: scheduled runs ----
   handle(CcChannels.listSchedules, (req) => {
@@ -428,7 +457,45 @@ export function registerClaudeCodeIpc(): void {
     const id = rooms.checkId(req?.roomId)
     const requestId = typeof req?.requestId === 'string' ? req.requestId.slice(0, 64) : ''
     if (!requestId || !DECISIONS.includes(req.decision)) throw new Error('bad permission answer')
-    answerPermission(id, requestId, req.decision)
+    answerPermission(id, requestId, req.decision, true) // true = from the card in the room's chat
+  })
+  // ---- 질문 카드 / 계획 먼저 받기 ----
+  handle(CcChannels.answerQuestion, (req) => {
+    const id = rooms.checkId(req?.roomId)
+    const requestId = typeof req?.requestId === 'string' ? req.requestId.slice(0, 64) : ''
+    if (!requestId) throw new Error('잘못된 요청')
+    return answerQuestion(id, requestId, req.answers)
+  })
+  handle(CcChannels.setPlanFirst, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    if (typeof req.on !== 'boolean') throw new Error('잘못된 값')
+    const room = rooms.getRoom(id)!
+    if (room.engine !== 'claude') throw new Error('계획 먼저 받기는 Claude Code 방에서만 쓸 수 있어요.')
+    if (req.on && room.permission === 'read') throw new Error('읽기만 하는 방에서는 계획을 따로 받을 필요가 없어요.')
+    rooms.setPlanFirst(id, req.on)
+    sendRoom(id)
+    return rooms.getRoom(id)!
+  })
+  // ---- 토큰 절약: 간결 답변 / 긴 명령 결과 줄이기 / 지침 파일 무게 ----
+  handle(CcChannels.setSaver, (req) => {
+    const id = notTeamRoom(roomOf(req?.roomId))
+    const { concise, trimOutput } = req
+    if (concise !== undefined && typeof concise !== 'boolean') throw new Error('잘못된 값')
+    if (trimOutput !== undefined && typeof trimOutput !== 'boolean') throw new Error('잘못된 값')
+    if (rooms.getRoom(id)!.engine !== 'claude') throw new Error('토큰 절약 설정은 Claude Code 방에서만 쓸 수 있어요.')
+    rooms.setSaver(id, concise, trimOutput)
+    sendRoom(id)
+    return rooms.getRoom(id)!
+  })
+  handle(CcChannels.instructionWeight, (req) => {
+    // the path comes from the saved room only
+    const room = rooms.getRoom(roomOf(req?.roomId))!
+    return instructionWeight(room.cwd)
+  })
+  handle(CcChannels.saverHints, () => saverHints())
+  handle(CcChannels.setModelHint, (req) => {
+    if (typeof req?.enabled !== 'boolean') throw new Error('잘못된 값')
+    return setModelHintEnabled(req.enabled)
   })
 }
 
@@ -436,6 +503,12 @@ export function registerClaudeCodeIpc(): void {
 export function initClaudeCode(): void {
   // runs are created on cc:send; only leftover pasted images from a previous session are removed
   attachments.clearPasteDir()
+  // 긴 명령 결과 줄이기: logs from earlier days (%TEMP%\aihub-logs)
+  cleanOldLogs()
+  // 끊긴 작업: runs and waiting messages the last session left behind become notices / held messages. Must come
+  // before anything can start a run (the scheduler below); nothing is started from them.
+  initInterrupted()
+  midrun.restoreQueues()
   schedules.initScheduler()
   // a model list re-read in the background reaches every open picker / chip
   onCatalogChange((catalog) => send({ roomId: '', type: 'models', catalog }))
@@ -445,6 +518,8 @@ export function initClaudeCode(): void {
 
 /** App quit: deny pending permission cards and kill every running CLI. */
 export function disposeClaudeCode(): void {
+  // first, while the runs are untouched and the database is open: what is still working is marked as cut off
+  quitInterrupted()
   schedules.disposeScheduler()
   disposeTeams()
   disposeMcp()

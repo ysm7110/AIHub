@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
 import { Daily, localDay } from './Daily'
 import { LimitsSection } from './LimitsSection'
-import { CalendarDays, X } from 'lucide-react'
+import { BookOpen, CalendarDays, X } from 'lucide-react'
+import { Ledger } from './Ledger'
 import { Ic } from './icons'
 import {
   exact,
@@ -37,6 +38,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   const mine = room ? (data.period.byRoom[room.id] ?? ZERO) : null
   const [daily, setDaily] = useState<string | null>(null) // open 오늘 한 일 (date to show)
   const [hint, setHint] = useState(false)
+  const [ledger, setLedger] = useState(false)
   // once per new day: a one-line hint when yesterday had activity (no popup, no notification)
   useEffect(() => {
     const today = localDay(new Date())
@@ -151,7 +153,14 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
           <Ic icon={CalendarDays} />
           오늘 한 일
         </button>
+        {showCost && (
+          <button className="cx-btn cc-daily-open" title="토큰이 어디에 쓰였는지 보기 (Claude 만)" onClick={() => setLedger(true)}>
+            <Ic icon={BookOpen} />
+            가계부
+          </button>
+        )}
       </div>
+      {ledger && <Ledger onClose={() => setLedger(false)} />}
       {daily && <Daily initialDate={daily} onClose={() => setDaily(null)} />}
     </section>
   )

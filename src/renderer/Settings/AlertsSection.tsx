@@ -19,11 +19,15 @@ const EVENTS: { ev: SoundEvent; label: string }[] = [
 export function AlertsSection(): React.JSX.Element {
   const [a, setA] = useState<AlertsSettings | null>(null)
   const [msg, setMsg] = useState('')
+  const [minutes, setMinutes] = useState('20')
   const volTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     void window.hub.invoke('activity:getAlerts').then(setA)
   }, [])
+  useEffect(() => {
+    if (a) setMinutes(String(a.stall.minutes))
+  }, [a?.stall.minutes]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const patch = async (p: AlertsPatch): Promise<void> => setA(await window.hub.invoke('activity:setAlerts', p))
 
@@ -61,6 +65,35 @@ export function AlertsSection(): React.JSX.Element {
       {toggle('notifyDone', '답변이 끝나면 윈도우 알림 받기')}
       {toggle('notifyApproval', 'Claude Code 가 승인을 기다리면 알림 받기', '알림의 [허용]/[거절] 버튼으로 바로 답할 수 있어요. (개발 실행 중에는 버튼이 안 보일 수 있어요)')}
       {toggle('taskbar', '작업 표시줄에 표시 (진행 막대, 배지, 깜빡임)')}
+
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input type="checkbox" checked={a.stall.enabled} onChange={(e) => void patch({ stall: { enabled: e.target.checked } })} />
+          오래 멈춘 작업 알려 주기
+        </label>
+        <span>새 움직임이 없은 지</span>
+        <input
+          className="cx-input"
+          type="number"
+          min={2}
+          max={720}
+          style={{ width: 70 }}
+          value={minutes}
+          disabled={!a.stall.enabled}
+          aria-label="멈춤 기준 시간 (분)"
+          onChange={(e) => setMinutes(e.target.value)}
+          onBlur={() => {
+            const n = Math.round(Number(minutes))
+            if (Number.isFinite(n) && n > 0) void patch({ stall: { minutes: n } })
+            else setMinutes(String(a.stall.minutes))
+          }}
+        />
+        <span>분</span>
+      </div>
+      <p className="cx-hint">
+        Claude Code·Codex 방이 "일하는 중"인데 이 시간(2~720분) 동안 새 단계나 답변 글이 없으면 "오래 멈춘 듯해요"를 한 번 알려 줘요. 윈도우 알림을 누르면 그 방으로 가요.
+        움직임이 다시 생기면 풀리고, 그 뒤 또 멈추면 다시 알려 줘요. 승인을 기다리는 방은 제외돼요. 오래 걸리는 명령 하나를 돌리는 중에도 알림이 올 수 있어요.
+      </p>
 
       <PhoneAlerts a={a} patch={patch} setA={setA} />
 
@@ -174,7 +207,7 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
   useEffect(() => setShowQr(false), [ph.topic, ph.server])
   const link = ntfyLink(ph.server, ph.topic)
 
-  const check = (key: 'enabled' | 'onDone' | 'onApproval' | 'onError' | 'includeRoomName' | 'onlyWhenAway', label: string, hint?: string) => (
+  const check = (key: 'enabled' | 'onDone' | 'onApproval' | 'onError' | 'onStall' | 'includeRoomName' | 'onlyWhenAway', label: string, hint?: string) => (
     <div className="cx-row">
       <label className="cx-check grow">
         <input type="checkbox" checked={ph[key]} onChange={(e) => void patch({ phone: { [key]: e.target.checked } })} />
@@ -205,7 +238,7 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
         <li>아래 "시험 알림 보내기"를 눌러 휴대폰에 알림이 오는지 확인해요.</li>
       </ol>
       <p className="cx-hint">
-        <ShieldAlert size={14} strokeWidth={1.75} aria-hidden /> 서버로 전송되는 것: "작업 끝남 / 승인 대기 중 / 오류로 멈춤" 문구와 (켠 경우) 방 이름뿐이에요. 대화·답변·코드·명령·파일 경로는 보내지 않아요.
+        <ShieldAlert size={14} strokeWidth={1.75} aria-hidden /> 서버로 전송되는 것: "작업 끝남 / 승인 대기 중 / 오류로 멈춤 / 오래 멈춘 듯해요" 문구와 (켠 경우) 방 이름뿐이에요. 대화·답변·코드·명령·파일 경로는 보내지 않아요.
       </p>
 
       {check('enabled', '휴대폰으로 알림 보내기')}
@@ -273,6 +306,7 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
       {check('onDone', '작업이 끝났을 때')}
       {check('onApproval', '승인을 기다리며 멈췄을 때')}
       {check('onError', '오류로 멈췄을 때')}
+      {check('onStall', '오래 멈춘 듯할 때', '"오래 멈춘 작업 알려 주기"를 켠 경우에만 가요. 문구는 "오래 멈춘 듯해요"뿐이에요.')}
       {check('includeRoomName', '방 이름 함께 보내기', '끄면 방 이름 없이 상태 문구만 가요.')}
       {check('onlyWhenAway', '자리에 없을 때만 보내기', `앱 창이 뒤에 있거나, 키보드·마우스를 ${ph.idleSeconds}초 이상 안 썼을 때만 보내요.`)}
       <p className="cx-hint">

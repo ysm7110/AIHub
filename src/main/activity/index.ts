@@ -19,10 +19,11 @@ import { getMainWindow, showMainWindow } from '../windows/mainWindow'
 import { setTrayTooltip } from '../windows/tray'
 import { patchAlerts, readAlerts } from './alerts'
 import { destroyMini, resizeMini, sendToMini, setMiniVisible } from './miniWindow'
-import { closeAllToasts, closeApproval, initToastActivation, notifyApproval, notifyDone } from './notify'
+import { closeAllToasts, closeApproval, initToastActivation, notifyApproval, notifyAttention, notifyDone, notifyStall } from './notify'
 import { newTopic, phoneNotify, sendTest } from './phone'
 import { pickSound, resetSound, soundDataUrl } from './sounds'
 import * as st from './state'
+import { StallTracker } from './stall'
 import { flash, resetTaskbar, updateTaskbar } from './taskbar'
 
 const WEB_TIMEOUT_MS = 10 * 60_000
@@ -41,6 +42,10 @@ let jumpCursor = ''
 let dismissed: Set<string> | null = null
 /** Claude Code permission requests per room, oldest first */
 const approvalQueue = new Map<string, ActivityApproval[]>()
+/** "오래 멈춘" detection: last movement per working target (see stall.ts for when a target is judged) */
+const stall = new StallTracker()
+/** engine of the run currently active in each room (cc:run-activity carries only the room id) */
+const roomEngine = new Map<string, CcEngine>()
 
 // ---------- helpers ----------
 
@@ -168,11 +173,59 @@ function setRoomApproval(roomId: string, label: string): void {
   }
 }
 
+/** Target key whose movement a room's events count for (AI 회의 participants count for their meeting). */
+function stallKeyOf(roomId: string): string | null {
+  const tid = teamIdOf(roomId)
+  if (tid) return teamKey(tid)
+  const engine = roomEngine.get(roomId)
+  return engine ? st.ccKey(roomId, engine) : null
+}
+
+/** Any sign of life on this target; a stall notice that was showing is released. */
+function moved(key: string | null, real = false, engine?: CcEngine): void {
+  if (!key) return
+  if (!stall.touch(key, Date.now(), real, engine)) return
+  const cur = st.getTarget(key)
+  if (cur?.stalled) {
+    st.putTarget({ ...cur, stalled: false })
+    changed()
+  }
+}
+
+/** Only plainly 'working' targets are judged. Waiting for approval (room, or any participant of a meeting) is not a stall. */
+function stallEligible(key: string): boolean {
+  const t = st.getTarget(key)
+  if (!t || t.state !== 'working') return false
+  if (key.startsWith('team:')) {
+    for (const roomId of approvalQueue.keys()) if (teamKey(teamIdOf(roomId) ?? '') === key) return false
+  }
+  return true
+}
+
+function sweepStalls(): void {
+  const cfg = readAlerts()
+  for (const k of stall.keys()) if (!st.getTarget(k)) stall.remove(k)
+  if (!cfg.stall.enabled) {
+    for (const t of st.allTargets()) if (t.stalled) st.putTarget({ ...t, stalled: false })
+    return changed()
+  }
+  for (const key of stall.check(Date.now(), cfg.stall.minutes * 60_000, stallEligible)) {
+    const cur = st.getTarget(key)
+    if (!cur || cur.state !== 'working') continue
+    st.putTarget({ ...cur, stalled: true })
+    changed()
+    // status phrase + room name only (see phone.ts); the toast shows only when the user is not looking at the app
+    phoneNotify('stall', key, cur.label, mainFocused())
+    if (!mainFocused()) notifyStall(key, cur.label, () => focusTarget(key))
+  }
+}
+
 function wireSources(): void {
   offs.push(
     hubEvents.on('cc:run-start', ({ roomId, roomName, engine }) => {
       approvalQueue.delete(roomId)
-      if (teamIdOf(roomId)) return // AI 회의 participant: the meeting has its own target (cc:team-start)
+      roomEngine.set(roomId, engine)
+      if (teamIdOf(roomId)) return moved(stallKeyOf(roomId)) // AI 회의 participant: the meeting has its own target (cc:team-start)
       st.putTarget({
         key: st.ccKey(roomId, engine),
         serviceId: ccServiceId(engine),
@@ -181,24 +234,34 @@ function wireSources(): void {
         state: 'working',
         since: Date.now()
       })
+      stall.start(st.ccKey(roomId, engine), engine, Date.now())
       changed()
     }),
-    hubEvents.on('cc:permission', ({ roomId, requestId, toolName, summary }) => {
+    hubEvents.on('cc:run-activity', ({ roomId }) => {
+      const engine = roomEngine.get(roomId)
+      if (engine) moved(stallKeyOf(roomId), true, engine)
+    }),
+    hubEvents.on('cc:permission', ({ roomId, requestId, toolName, summary, kind }) => {
+      // question / plan card: only "something waits" is known here (summary is ''); no buttons anywhere
+      const ask = kind === 'question' || kind === 'plan' ? kind : null
       const tid = teamIdOf(roomId)
       const label = (tid && getTeam(tid)?.name) || getRoom(roomId)?.name || st.getTarget(st.ccKey(roomId))?.label || 'Claude Code'
       const queue = approvalQueue.get(roomId) ?? []
-      queue.push({ requestId, toolName, summary })
+      queue.push(ask ? { requestId, toolName, summary: '', kind: ask } : { requestId, toolName, summary })
       approvalQueue.set(roomId, queue)
+      moved(stallKeyOf(roomId))
       setRoomApproval(roomId, label)
       changed()
       const t = st.getTarget(st.ccKey(roomId))
       if (t && !isViewed(t)) {
         playSound('approval')
-        phoneNotify('approval', st.ccKey(roomId), label, mainFocused())
+        phoneNotify(ask ?? 'approval', st.ccKey(roomId), label, mainFocused())
       }
       if (!mainFocused()) {
         const a = readAlerts()
-        if (a.notifyApproval) {
+        if (a.notifyApproval && ask) {
+          notifyAttention({ requestId, roomName: label, kind: ask, onClick: () => focusTarget(st.ccKey(roomId)) })
+        } else if (a.notifyApproval) {
           notifyApproval({
             requestId,
             roomName: label,
@@ -216,6 +279,7 @@ function wireSources(): void {
       const queue = (approvalQueue.get(roomId) ?? []).filter((q) => q.requestId !== requestId)
       if (queue.length) approvalQueue.set(roomId, queue)
       else approvalQueue.delete(roomId)
+      moved(stallKeyOf(roomId)) // the wait for the user does not count as silence
       const cur = st.getTarget(st.ccKey(roomId))
       if (cur) setRoomApproval(roomId, cur.label)
       changed()
@@ -225,6 +289,9 @@ function wireSources(): void {
       approvalQueue.delete(roomId)
       const key = st.ccKey(roomId, engine)
       const cur = st.getTarget(key)
+      if (teamIdOf(roomId)) moved(stallKeyOf(roomId))
+      else stall.remove(key)
+      roomEngine.delete(roomId)
       const room = getRoom(roomId)
       if (stopped || !room || !cur || room.teamId) {
         st.removeTarget(key)
@@ -235,10 +302,12 @@ function wireSources(): void {
     }),
     hubEvents.on('cc:team-start', ({ teamId, name }) => {
       st.putTarget({ key: teamKey(teamId), serviceId: teamServiceId(), roomId: teamId, label: name, state: 'working', since: Date.now() })
+      stall.start(teamKey(teamId), 'team', Date.now())
       changed()
     }),
     hubEvents.on('cc:team-end', ({ teamId, name, reason }) => {
       const key = teamKey(teamId)
+      stall.remove(key)
       const cur = st.getTarget(key)
       if (reason === 'stopped' || !cur) {
         st.removeTarget(key)
@@ -287,6 +356,13 @@ export function jumpNext(): void {
 function approve(roomId: string, requestId: string, decision: 'allow' | 'deny'): void {
   if (!ID_RE.test(roomId) || !ID_RE.test(requestId)) return
   if (decision !== 'allow' && decision !== 'deny') return
+  // a question / plan card is never answered from outside its room (mini window, toast, taskbar): show the room
+  // instead. The runner refuses such an answer as well (answerPermission without viaCard).
+  const known = (approvalQueue.get(roomId) ?? []).find((q) => q.requestId === requestId)
+  if (known && (known.kind ?? 'tool') !== 'tool') {
+    focusTarget(st.ccKey(roomId))
+    return
+  }
   answerPermission(roomId, requestId, decision)
 }
 
@@ -364,6 +440,7 @@ export function initActivity(win: BrowserWindow): void {
       if (!t.roomId && t.state === 'working' && now - t.since > WEB_TIMEOUT_MS) any = st.removeTarget(t.key) || any
     }
     if (any) changed()
+    sweepStalls()
   }, SWEEP_MS)
   changed()
 }

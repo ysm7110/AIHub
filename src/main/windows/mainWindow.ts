@@ -72,10 +72,11 @@ export function createMainWindow(): BrowserWindow {
 
   // Close button hides to tray unless the user really quits (tray menu / app.quit)
   win.on('close', (e) => {
-    if (!quitting && closesToTray()) {
-      e.preventDefault()
-      win.hide()
-    }
+    if (quitting) return
+    e.preventDefault()
+    // 트레이 설정이면 숨기기만. 아니면 일반 종료 경로(app.quit → before-quit 의 작업 중 확인)로 보낸다.
+    if (closesToTray()) win.hide()
+    else app.quit()
   })
   win.on('closed', () => {
     mainWindow = null

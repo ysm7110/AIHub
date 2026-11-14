@@ -5,7 +5,11 @@ export type ActivityState = 'idle' | 'working' | 'done' | 'approval'
 export interface ActivityApproval {
   requestId: string
   toolName: string
+  /** tool cards only; '' for question / plan cards (their content never leaves the room's chat) */
   summary: string
+  /** absent / 'tool' = a tool approval (허용 / 거절 buttons). 'question' / 'plan' = Claude waits for an answer that can
+   *  only be given on the card in the room: no buttons anywhere else, the notice only leads to the room. */
+  kind?: 'tool' | 'question' | 'plan'
 }
 
 /**
@@ -21,6 +25,8 @@ export interface ActivityTarget {
   /** ms timestamp when this state started */
   since: number
   approval?: ActivityApproval
+  /** working but no new movement for a long time (state stays 'working'); cleared as soon as movement resumes */
+  stalled?: boolean
 }
 
 export interface ActivitySnapshot {
@@ -52,6 +58,8 @@ export interface PhoneAlertsSettings {
   onDone: boolean
   onApproval: boolean
   onError: boolean
+  /** "오래 멈춘 듯해요" push */
+  onStall: boolean
   includeRoomName: boolean
   onlyWhenAway: boolean
   /** "away" = no keyboard/mouse input for this many seconds (or app window not focused) */
@@ -64,7 +72,8 @@ export interface PhoneAlertsSettings {
 }
 
 export type PhoneAlertsPatch = Partial<Omit<PhoneAlertsSettings, 'sentToday'>>
-export type PhoneEvent = 'done' | 'approval' | 'error'
+/** question / plan = a question card / plan card is waiting (sent under the same switch as 'approval') */
+export type PhoneEvent = 'done' | 'approval' | 'error' | 'stall' | 'question' | 'plan'
 export interface PhoneTestResult {
   ok: boolean
   /** easy Korean reason when !ok */
@@ -78,6 +87,8 @@ export interface AlertsSettings {
   notifyDone: boolean
   notifyApproval: boolean
   taskbar: boolean
+  /** long-silence notice for working rooms */
+  stall: { enabled: boolean; minutes: number }
   sound: { enabled: boolean; volume: number; done: SoundChoice; approval: SoundChoice }
   /** mini window top-left; null = bottom-right of the primary screen */
   miniPos: { x: number; y: number } | null
@@ -91,7 +102,8 @@ export interface ActivitySeen {
   ccRooms: string[]
 }
 
-export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos' | 'phone'>> & {
+export type AlertsPatch = Partial<Omit<AlertsSettings, 'sound' | 'miniPos' | 'phone' | 'stall'>> & {
+  stall?: Partial<AlertsSettings['stall']>
   phone?: PhoneAlertsPatch
   sound?: Partial<Pick<AlertsSettings['sound'], 'enabled' | 'volume'>> & {
     done?: { builtin?: BuiltinSound }

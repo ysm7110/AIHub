@@ -38,7 +38,9 @@ export function updateTaskbar(win: BrowserWindow, snap: ActivitySnapshot, o: Tas
   }
 
   const approvals = snap.targets.filter((t) => t.state === 'approval' && t.roomId && t.approval)
-  const one = o.enabled && approvals.length === 1 ? approvals[0] : null
+  // question / plan cards are answered on the card in the room only: no thumbnail buttons for them
+  const tool = approvals.length === 1 && (approvals[0].approval?.kind ?? 'tool') === 'tool'
+  const one = o.enabled && tool ? approvals[0] : null
   const thumbKey = one ? `${one.key}/${one.approval?.requestId}` : ''
   if (thumbKey !== lastThumb) {
     lastThumb = thumbKey

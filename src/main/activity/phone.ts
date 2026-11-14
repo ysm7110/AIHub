@@ -11,7 +11,11 @@ const TEST_GAP_MS = 5000
 const STATUS: Record<PhoneEvent, { text: string; tag: string; priority: number }> = {
   done: { text: '작업 끝남', tag: 'white_check_mark', priority: 3 },
   approval: { text: '승인 대기 중', tag: 'raised_hand', priority: 4 },
-  error: { text: '오류로 멈춤', tag: 'warning', priority: 4 }
+  error: { text: '오류로 멈춤', tag: 'warning', priority: 4 },
+  stall: { text: '오래 멈춘 듯해요', tag: 'hourglass', priority: 3 },
+  // a question card / plan card is waiting: the phrase only, never the question, its choices or the plan
+  question: { text: '질문에 답을 기다리는 중', tag: 'question', priority: 4 },
+  plan: { text: '계획 확인을 기다리는 중', tag: 'clipboard', priority: 4 }
 }
 
 const lastSent = new Map<string, number>()
@@ -95,8 +99,10 @@ export function phoneNotify(event: PhoneEvent, key: string, roomName: string, wi
     const ph = a.phone
     if (!ph.enabled || !ph.topic) return
     if (event === 'done' && !ph.onDone) return
-    if (event === 'approval' && !ph.onApproval) return
+    // question / plan cards follow the same switch as approvals ("승인을 기다리며 멈췄을 때")
+    if ((event === 'approval' || event === 'question' || event === 'plan') && !ph.onApproval) return
     if (event === 'error' && !ph.onError) return
+    if (event === 'stall' && !ph.onStall) return
     if (ph.onlyWhenAway && !away(ph.idleSeconds, windowFocused)) return
     const now = Date.now()
     const dk = `${key}:${event}`

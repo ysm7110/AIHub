@@ -1,0 +1,85 @@
+# AI Hub 진행 이력 (CLAUDE.md 에서 옮김, 2026-11-14)
+
+내용은 그대로 옮겼다. 새 이력은 여기에 추가하고 CLAUDE.md 에는 요약만 갱신한다.
+
+- 1단계 완료, 2단계 완료(2026-11-12): 웹뷰·사용량·커스텀 구현, 빌드 통과, 앱 실행 확인.
+- 미검증(로그인 후 확인 필요): 사이트 선택자(verifiedAt=null), Claude 사용량 페이지 파싱, Gemini의 Google 로그인,
+  웹사이트에 포커스가 있을 때 메뉴 단축키 동작.
+- Claude Code 탭 추가(2026-11-12, claude-code-dev 영역): Agent SDK 로 로컬 claude.exe 실행, 방·실시간 답변·승인 카드 동작 확인.
+  배포 시 node_modules/@anthropic-ai/claude-agent-sdk-*/** (번들 CLI 약 330MB)는 설치 파일에서 제외할 것.
+- Codex 탭 추가(2026-11-12, claude-code-dev 영역 확장, 방에 engine 'claude'|'codex', 마이그레이션 0006):
+  @openai/codex-sdk 로 사용자 codex.exe 실행, 승인 카드 없음(read-only / workspace-write). 앱에서 채팅·로그·활동 표시 확인.
+  미검증: Windows에서 Codex 샌드박스 명령 실행(시험 환경에선 읽기 명령도 차단됨, 사용자 PC 확인 대기).
+  배포 시 node_modules/@openai/codex/** 와 @openai/codex-win32-*/** (약 479MB) 제외할 것.
+- 테스트는 AIHUB_PROFILE=test 로 실행(%APPDATA%\ai-hub-test). 도구에서 띄운 앱은 MSIX 가상화로 사용자 실제 데이터와 다르게 보임.
+- 작업 상태 알림 추가(2026-11-12, activity 영역 src/main/activity, src/renderer/Activity): 탭 점, 미니 상태창(#mini),
+  알림 허용/거절, 작업 표시줄, Ctrl+Shift+J, 소리(settings.alerts). 미니창 승인·완료·소리 이벤트 확인됨.
+  미검증: 개발 모드의 Windows 알림 버튼·썸네일 버튼, 실제 소리 출력. 배포 시 resources/badge-*.png, thumb-*.png 포함.
+- 2026-11-12 추가(claude-code-dev 영역 위주): 첨부·슬래시 명령어(config/commands.default.json), Antigravity(agy CLI) 탭,
+  사이드바 하단 사용량 한도+토큰 카드(하단 상태바 제거, 상세 패널은 카드 "상세"), 바뀐 파일 보기·되돌리기(git 스냅샷 refs/aihub/*),
+  대화 검색(FTS5)·Markdown 내보내기, 방 섹션, 모델·추론 강도, 비교 보내기, 다른 AI로 넘기기, 예약 실행(하루 상한),
+  작업 중 메시지(steer/queue/interrupt), AI 회의 탭(kind 'team', 마이그레이션 0012). 터미널 탭(electron-shell-dev, kind 'terminal', @lydell/node-pty).
+  미검증: Antigravity 실제 실행(agy 미설치), 한도 95% 건너뛰기, 큰 모델의 steer 반영.
+  배포 시: @lydell/node-pty* 는 asarUnpack(package.json build 에 있음), src/main/claudeCode/teamFake.ts 는 개발 전용(AIHUB_TEAM_FAKE, 패키지 앱에선 비활성) 확인.
+- 2026-11-13 추가: 빠른 질문 창(Ctrl+Alt+Q, src/main/quickAsk, #quick) · 화면 캡처 질문(Ctrl+Alt+S, #capture) ·
+  되돌리기 보완(Git 없는 폴더는 %APPDATA%\ai-hub\snapshots 비공개 저장소, 여기까지 되돌리기, 되돌리기 취소) ·
+  승인 규칙(cc_rooms.rules, PreToolUse hook, config/permission-presets.default.json) · 한도 도우미(예상 소진, 배너, 예약 미루기) ·
+  모델 카탈로그(cc:modelCatalog, config/models.default.json) · Antigravity 기본 꺼짐 · claude.ai 사용량 페이지 폴러 제거.
+  확인됨: 규칙 카드(묻기 규칙), Git 없는 폴더 변경 추적, 단축키 등록, 빠른 질문 창 렌더링.
+  미검증(사용자 확인 필요): 단축키로 창 뜨기, 캡처 드래그, 되돌리기 실행(확인 창), 한도 배너(사용량 낮아 안 뜸).
+- 3단계 완료(2026-11-13): 정적 점검(필수 수정 없음) + electron-builder.yml 로 NSIS 설치 파일 생성
+  (npm.cmd run dist → release\AI-Hub-Setup-0.1.0.exe, 약 127MB, 서명 없음). 포장된 앱에서 DB·터미널(node-pty)·CLI 탐지·
+  단축키 등록·모델 목록·한도 확인됨. 설치 프로그램 실행 자체와 알림 버튼은 사용자 확인 필요. 점검표: docs/TEST_CHECKLIST.md
+- 2026-11-13 추가(2): 답변 빠른 버튼(config/quick-actions.default.json) · 대화 용량 표시와 정리(cc_rooms.context, /compact) ·
+  오늘 한 일 요약(cc:dailySummary) · 채팅 표시 Streamdown · 링크 클릭(views:openLink) · MCP 연결 관리(claude mcp / codex mcp 래핑).
+- 2026-11-14 추가: 앱 안 업데이트(electron-shell-dev, src/main/update, src/renderer/Update, 탭바 배지 "개발 모드 · 해시" / "v버전 · 해시",
+  git fetch 비교 → git pull --ff-only → 필요 시 npm install → npm run dist → 설치 파일 실행, settings.update.sourceDir, 토큰 저장 없음) ·
+  휴대폰 알림(usage-tracker-dev, src/main/activity/phone.ts, ntfy, settings.alerts.phone, 상태 문구+방 이름만 전송,
+  방(Claude Code·Codex·AI 회의)만 보내고 웹사이트 탭 완료는 제외).
+  확인됨: 빌드·설치 파일 생성, 개발 모드 배지·확인·pull(임시 clone), ntfy 실제 전송(같은 본문).
+  미검증(사용자 확인 필요): 설치된 앱에서 업데이트 끝까지(dist·설치 파일 실행·종료), 설정 화면의 휴대폰 알림 묶음, 자리 비움 판정·하루 상한.
+- 2026-11-14 수리(개발 모드에서 확인됨: 화면에 뜬 알림의 "허용" → 승인 처리, 로그 instance handled. 설치된 앱·알림 센터 경로는 미검증): 알림 승인 버튼. 개발 모드 AppUserModelId 를 com.personal.aihub.dev(.프로필)로 분리,
+  AUMID 별 고정 Toast Activator CLSID(src/main/index.ts), Notification.handleActivation 중앙 수신(notify.ts).
+  요청 id 를 못 찾은 버튼은 추측으로 승인하지 않고 앱의 승인 카드로 이동. 진단 로그: %APPDATA%\ai-hub\notify-activation.log.
+  휴대폰 알림: 사용자 휴대폰 도착 확인됨(2026-11-14, 실제 작업 알림 1건 전송 기록도 있음), 구독용 QR(ntfy://, 안드로이드용) 추가.
+- 2026-11-14 추가(2), 빌드 통과·미커밋: 끄기 전 작업 중 확인(electron-shell-dev, src/main/windows/quitGuard.ts, before-quit) ·
+  오래 멈춘 작업 알림(usage-tracker-dev, src/main/activity/stall.ts, settings.alerts.stall 기본 20분, hubEvents 'cc:run-activity' 구독,
+  신호를 보낸 적 있는 엔진만 판정) · 방에서 프롬프트 넣기(customization-dev, appBus 'cc:insertText', Composer 수신부) ·
+  끊긴 작업 안내·이어가기(claude-code-dev, 마이그레이션 0016 cc_run_marks/cc_queue, interrupted.ts, 자동 재개 없음) ·
+  진행판(board.ts, Board.tsx, 할 일+하위 Agent. Claude 자식 env CLAUDE_CODE_ENABLE_TODO_TOOLS=1 추가됨) ·
+  승인 카드 쉬운 설명(config/permission-explain.default.json, 사용자 파일 %APPDATA%\ai-hub\permission-explain.user.json, "안전" 표시는 없음).
+  확인됨(시험 프로필 앱): 승인 카드 설명·색 줄, Claude 방 진행판, 강제/정상 종료 뒤 안내·바뀐 파일·이어서 하기, 종료 확인 창.
+  미검증: Codex 방 진행판, Antigravity, 오래 멈춘 알림의 실제 표시·휴대폰 전송, 프롬프트 넣기의 분할 화면 동작, 설치된 앱·PC 재시작 경로.
+- 2026-11-14 추가(3), 빌드 통과·미커밋(claude-code-dev): 질문 카드(AskUserQuestion, ask.ts, AskCards.tsx, cc:answerQuestion. 예약·비교·AI 회의 참가자 방에서는 꺼짐) ·
+  계획 먼저 받기(마이그레이션 0017 cc_rooms.plan_first, permissionMode 'plan', assertSafeOptions 는 plan 만 추가, [이대로 진행] 뒤엔 방의 원래 단계+승인 카드 적용, Claude Code 방 전용) ·
+  / 메뉴의 내 프롬프트(custom:promptList). hubEvents 'cc:permission' 에 kind('tool'|'question'|'plan') 추가: 질문·계획은 방의 카드에서만 답할 수 있고
+  알림·미니 상태창·작업 표시줄에는 버튼 없이 안내만(notifyAttention), 휴대폰에는 고정 문구+방 이름만.
+  확인됨(시험 프로필 앱): 질문→답→이어가기, 계획 카드→진행→승인 카드 재등장, 고칠 점 말하기, 밖에서의 허용 시도 무시, / 메뉴 프롬프트 넣기.
+  미검증: 질문·계획 때 Windows 알림·미니 상태창 실제 모습, 휴대폰 전송, 질문 여러 개·여러 개 고르기 화면, 방 설정 체크 눌러 보기, 설치된 앱.
+- 영역 간 연결: main 은 src/main/events.ts(hubEvents), 렌더러는 src/renderer/layout/appBus.ts,
+  앱 위에 그리는 패널은 src/renderer/layout/overlay.ts 의 useOverlay(true) 필수.
+
+## 1단계 결과 원문 (CLAUDE.md 에서 옮김, 2026-11-14. 스텁은 2단계에서 모두 채워짐)
+- webview-integrator
+  - src/main/views/index.ts: applyLayout(payload) 가 렌더러 칸 좌표를 받음 → WebContentsView 생성·배치·숨김 구현.
+    payload.visible=false 면 모든 뷰 숨김 (분할선 드래그·앱 팝업이 열렸을 때. 네이티브 뷰가 항상 위에 그려지기 때문)
+  - src/main/services/index.ts: listServices() 는 id/name/url 만 반환하는 스텁 → 전체 스키마·services.user.json 병합
+  - config/services.default.json: id/name/url 만 있음 → selectors·permissions·usage 채우기
+  - src/preload/site.ts: hubSite.report 만 노출 (main 쪽 ipcMain.on('site:report') 수신·발신자 검증은 미구현)
+- usage-tracker-dev: src/renderer/layout/StatusBarSlot.tsx 의 자리 표시를 ../StatusBar 컴포넌트로 교체
+- customization-dev: styles.css 의 :root CSS 변수가 테마 대상. 앱 위 팝업/대화상자를 열 때는
+  AppLayout 의 overlayOpen 처럼 views 를 숨겨야 가려지지 않음
+- 공통: IPC 채널은 src/shared/ipc/<영역>.ts 의 *Invoke/*Events 에 추가 → main 은 src/main/ipc/handle.ts 의
+  handle() 로 등록하고 src/main/ipc/index.ts 에 register 한 줄 추가. 렌더러는 window.hub.invoke(채널, 값)
+- DB 마이그레이션: src/main/storage/migrations/NNNN_<영역>.sql 파일만 추가하면 자동 적용
+- 배포 시(qa-packager): resources/icon.png 를 패키지에 포함해야 함(트레이·창 아이콘), better-sqlite3 는 asarUnpack
+
+## 2026-11-14 토큰 절약 기능 (계획: 1~7번, 빌드 통과·앱 시작·마이그레이션 0018 적용 확인, 미커밋)
+- 1 가계부(usage-tracker-dev): src/main/usage/ledger.ts·ledgerCore.ts, config/ledger.default.json, usage:ledger, UsageCard "가계부" → Ledger.tsx.
+  ~/.claude/projects/**/*.jsonl 읽기 전용, message.id 전역 중복 제거, 증분 캐시 userData/ledger.cache.json(CACHE_VERSION 2). Claude 만.
+- 2·3·5(claude-code-dev): 0018_cc_saver(concise, trim_output, 기본 0), cc:setSaver, cc:instructionWeight, tokenSaver.ts, trimOutput.ts(wrapCommand, %TEMP%\aihub-logs),
+  instructionWeight.ts(크기만), TokenSaver.tsx, RoomDialog 체크박스·ChatView 칩. 명령 줄이기는 PreToolUse updatedInput(allow 안 씀), 카드·규칙은 원래 명령 기준.
+- 4·7(claude-code-dev): ContextHint 절대량 기준(absoluteWarnTokens 120000, 방별 그만 보기), suggestModel.ts + Composer 1회 제안(대화 2만 토큰 이하·첨부 없음·큰 모델만),
+  cc:saverHints, cc:setModelHint, cc:handoff model/effort.
+- 6(총괄): config/mcp-presets.default.json 에 serena / serena-codex (공식 clients 문서 기준, uv + serena-agent 필요).
+- 미검증: 감싼 명령의 실제 CLI 실행·추가 승인 여부(사용자 settings 의 Bash 허용 규칙과 불일치 가능), 간결 문구 효과, 각 화면 모습, 작은 모델로 새 방 흐름, 가계부 패널 실제 표시.

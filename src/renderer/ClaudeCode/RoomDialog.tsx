@@ -13,6 +13,7 @@ import { useOverlay } from '../layout/overlay'
 import { ENGINE_NAME, ENGINE_SPEAKER, permHelp, permOption } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
+import { InstructionWeightView, SaverOptions } from './TokenSaver'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
 import { useCc } from './store'
@@ -43,6 +44,10 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     effort: room?.effort ?? 'default'
   })
   const [permission, setPermission] = useState<CcPermission>(room?.permission ?? (engine === 'claude' ? 'ask' : 'read'))
+  const [planFirst, setPlanFirst] = useState<boolean>(!!room?.planFirst)
+  // 토큰 절약: off for a new room until the user turns it on
+  const [concise, setConcise] = useState<boolean>(!!room?.concise)
+  const [trimOutput, setTrimOutput] = useState<boolean>(!!room?.trimOutput)
   const sections = useCc().sections.filter((s) => s.engine === engine)
   const [sectionId, setSectionId] = useState<string>(room?.sectionId ?? '')
   // the chosen section was deleted meanwhile
@@ -71,7 +76,14 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     setBusy(true)
     setError('')
     try {
-      const input = { name: name.trim(), cwd, permission, engine, ...modelInput(engine, mv) }
+      const input = {
+        name: name.trim(),
+        cwd,
+        permission,
+        engine,
+        ...modelInput(engine, mv),
+        ...(engine === 'claude' ? { planFirst: planFirst && permission !== 'read', concise, trimOutput } : {})
+      }
       const withSection = { ...input, sectionId: sectionOk && sectionId ? sectionId : null }
       const saved = room
         ? await window.hub.invoke('cc:updateRoom', { id: room.id, ...withSection })
@@ -183,7 +195,38 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
                 </span>
               </label>
             ))}
+            {engine === 'claude' ? (
+              <label className={`cc-perm-opt cc-plan-opt${planFirst && permission !== 'read' ? ' on' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={planFirst && permission !== 'read'}
+                  disabled={permission === 'read'}
+                  onChange={(e) => setPlanFirst(e.target.checked)}
+                />
+                <span>
+                  <b>계획 먼저 받기</b>
+                  <small>
+                    보낸 요청마다 Claude 가 파일을 바꾸기 전에 계획부터 보여 줘요. [이대로 진행]을 눌러야 시작하고, 그
+                    뒤에도 위에서 고른 권한 단계대로 물어봐요. (예약 실행 · 비교 보내기 · AI 회의에는 적용되지 않아요)
+                  </small>
+                  {permission === 'read' && <small className="cc-perm-note">읽기만 하는 방은 바꾸는 것이 없어서 쓸 수 없어요.</small>}
+                </span>
+              </label>
+            ) : (
+              <small className="cc-perm-note cc-plan-na">
+                "계획 먼저 받기"는 Claude Code 방에서만 쓸 수 있어요. (이 AI 는 실행 중에 계획 확인을 기다릴 수 없어요)
+              </small>
+            )}
           </div>
+
+          <SaverOptions
+            engine={engine}
+            concise={concise}
+            trimOutput={trimOutput}
+            onConcise={setConcise}
+            onTrimOutput={setTrimOutput}
+          />
+          {room && engine === 'claude' && <InstructionWeightView room={room} cwdChanged={cwd !== room.cwd} />}
 
           {/* 승인 규칙: saved at once (not with the 저장 button); only Claude rooms have approval cards */}
           {room && engine === 'claude' && <RulesEditor room={room} />}

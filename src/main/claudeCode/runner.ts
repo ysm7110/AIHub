@@ -12,20 +12,34 @@ import {
   type SDKMessage,
   type SDKUserMessage
 } from '@anthropic-ai/claude-agent-sdk'
-import { AGY_OFF_MSG, CC_COMPACT_ENGINES, type CcDecision, type CcPermissionRequest, type CcRoom, type CcRoomSnapshot } from '../../shared/ipc'
+import {
+  AGY_OFF_MSG,
+  CC_COMPACT_ENGINES,
+  type CcCardKind,
+  type CcDecision,
+  type CcPermissionRequest,
+  type CcRoom,
+  type CcRoomSnapshot
+} from '../../shared/ipc'
 import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
 import { driveCodex } from '../codex/runner'
 import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
+import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
 import { promptText, type PreparedAttachments } from './attachments'
+import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
 import { beginChanges, isReverting } from './changes'
 import { exePath } from './exe'
+import { diffFor, explainFor } from './explainRules'
+import { clearInterrupted, settleInterrupted } from './interrupted'
 import { settingLabel, supportedEffort } from './models'
 import { richHint } from './richHint'
 import * as rooms from './rooms'
+import { beginMark } from './runMarks'
 import { evaluateRules, ruleLabel, suggestRule, type RuleHit } from './rules'
 import {
+  boardChanged,
   closeThink,
   denyAllPending,
   emitRoom,
@@ -46,16 +60,24 @@ import {
   setRunContext,
   gotModel,
   startTarget,
+  touch,
   type Run
 } from './runCore'
 import { summarizeToolInput, summarizeToolResult } from './summarize'
+import { tokenSaverConfig } from './tokenSaver'
+import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
 /** 'read' rooms: only these run (auto-allowed); everything else is denied. */
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch', 'TodoWrite'])
 /** 'read' rooms: also hide write-capable tools from the model entirely (covers user allow-rules). */
 const WRITE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'KillShell', 'KillBash']
-/** Never offered: needs an interactive UI we don't have in v1 (Claude asks in plain text instead). */
-const ALWAYS_DISALLOWED = ['AskUserQuestion']
+/** Runs nobody watches in the room's chat (schedule, compare send, AI 회의 participant): Claude may not ask the
+ *  user (질문 카드) and may not go into plan mode by itself (a 계획 카드 nobody would answer). */
+const NO_PERSON_DISALLOWED = ['AskUserQuestion', 'EnterPlanMode']
+const NO_PERSON_DENY =
+  '이 실행은 화면에서 답해 줄 사람이 없어요. 질문하거나 계획 확인을 기다리지 말고, 가장 무난한 쪽으로 정해서 진행한 뒤 무엇을 가정했는지 답변에 적어 주세요.'
+const BAD_QUESTION =
+  '질문 형식이 맞지 않아 카드로 보여 주지 못했어요. 질문 1~4개, 선택지 2~4개(서로 다른 이름)로 다시 묻거나, 답변 글로 물어봐 주세요.'
 const READ_ONLY_DENY = '읽기 전용 방입니다'
 const SCHEDULED_DENY =
   '예약 실행이라 승인해 줄 사람이 없어 이 도구 사용을 자동으로 거절했어요. 승인 없이 할 수 있는 작업만 하고, 필요한 승인은 답변에 적어 주세요.'
@@ -63,8 +85,12 @@ const STOP_GRACE_MS = 3000
 /** after a result without an 'idle' state message, the input is closed this long after (no more mid-run input) */
 const INPUT_CLOSE_FALLBACK_MS = 5000
 /** reason given to Claude when the user refuses a card by sending a message */
-const denyWithMessage = (text: string): string =>
-  `사용자가 이 도구 사용을 거절했어요. 같은 내용이 사용자 메시지로도 함께 전달돼요. 이 메시지에 따라 진행해 주세요:\n\n${text}`
+const denyWithMessage = (text: string, kind: CcCardKind = 'tool'): string =>
+  kind === 'question'
+    ? `사용자가 선택지를 고르는 대신 직접 답을 적었어요. 같은 내용이 사용자 메시지로도 함께 전달돼요. 이 답에 따라 진행해 주세요:\n\n${text}`
+    : kind === 'plan'
+      ? `사용자가 이 계획을 고쳐 달라고 했어요. 같은 내용이 사용자 메시지로도 함께 전달돼요. 파일은 아직 바꾸지 말고, 이 말에 맞게 계획을 고쳐서 다시 보여 주세요:\n\n${text}`
+      : `사용자가 이 도구 사용을 거절했어요. 같은 내용이 사용자 메시지로도 함께 전달돼요. 이 메시지에 따라 진행해 주세요:\n\n${text}`
 const DENY_WITH_ATTACHMENTS =
   '사용자가 이 도구 사용을 거절하고 새 메시지(첨부)를 보냈어요. 이어서 오는 사용자 메시지에 따라 진행해 주세요.'
 
@@ -129,7 +155,8 @@ function closeInput(run: Run): void {
 /** Throws if options would ever skip permission checks. */
 export function assertSafeOptions(o: Options): void {
   const mode = o.permissionMode as string | undefined
-  if (mode !== undefined && mode !== 'default' && mode !== 'acceptEdits') {
+  // plan = 계획 먼저 받기: the CLI's read-only planning mode (stricter than 'default', never looser)
+  if (mode !== undefined && mode !== 'default' && mode !== 'acceptEdits' && mode !== 'plan') {
     throw new Error(`blocked permissionMode ${mode}`)
   }
   for (const k of Object.keys(o)) if (/danger|bypass/i.test(k)) throw new Error(`blocked option ${k}`)
@@ -142,6 +169,10 @@ function childEnv(): Record<string, string | undefined> {
   delete env.CLAUDECODE
   delete env.CLAUDE_CODE_ENTRYPOINT
   delete env.CLAUDE_CODE_SSE_PORT
+  // 진행판: in an Agent SDK session the CLI offers no to-do tool unless asked (checked with Claude Code 2.1.319:
+  // this switch adds TaskCreate / TaskUpdate / TaskList / TaskGet, which only keep the CLI's own task list and
+  // need no approval). A value the user set themselves is kept, so "0" in their environment turns it off.
+  if (env.CLAUDE_CODE_ENABLE_TODO_TOOLS === undefined) env.CLAUDE_CODE_ENABLE_TODO_TOOLS = '1'
   return env
 }
 
@@ -166,25 +197,79 @@ function logRuleDeny(run: Run, toolName: string, input: Record<string, unknown>,
   logEnd(run, le, 'error', { result: `규칙으로 거절 (${ruleLabel(hit.rule)})` })
 }
 
+// ---------- 긴 명령 결과 줄이기 (room trim_output) ----------
+
+/** a room with 긴 명령 결과 줄이기 on: what to wrap and how (read once per run from config/token-saver) */
+interface TrimSetup {
+  patterns: RegExp[]
+  opts: TrimOptions
+  /** log files made in this run (<run>-<n>.log) */
+  n: number
+}
+
+/** per run: tool_use id -> the Bash call as Claude asked for it, and the wrapped command that replaced it */
+const trimmedCalls = new WeakMap<Run, Map<string, { original: Record<string, unknown>; command: string }>>()
+
+/** The Bash input with its command wrapped (./trimOutput.ts), or null = left as it is. */
+function trimInput(
+  run: Run,
+  trim: TrimSetup | null,
+  toolName: string,
+  toolUseId: string,
+  input: Record<string, unknown>
+): Record<string, unknown> | null {
+  if (!trim || toolName !== 'Bash' || !toolUseId) return null
+  const cmd = input.command
+  if (typeof cmd !== 'string' || input.run_in_background === true || !matchesTrim(cmd, trim.patterns)) return null
+  const logPath = logPathFor(run.runId, trim.n + 1)
+  const command = logPath ? wrapCommand(cmd, logPath, trim.opts) : null
+  if (!command) return null
+  trim.n++
+  let calls = trimmedCalls.get(run)
+  if (!calls) trimmedCalls.set(run, (calls = new Map()))
+  calls.set(toolUseId, { original: input, command })
+  return { ...input, command }
+}
+
+/** What Claude asked for: a wrapped Bash call is shown, checked against rules and explained as its original command. */
+function originalInput(run: Run, toolUseId: string | undefined, input: Record<string, unknown>): Record<string, unknown> {
+  const t = toolUseId ? trimmedCalls.get(run)?.get(toolUseId) : undefined
+  return t && input.command === t.command ? t.original : input
+}
+
 /**
  * PreToolUse hook: runs for every tool call, also the ones the CLI would not ask about (수정 자동 허용, the user's
  * own Claude settings). deny rule = blocked here; ask rule = 'ask', which makes the CLI request permission through
  * canUseTool (the card) whatever the permission mode says. allow rules are left to canUseTool, so they never widen
  * what the CLI itself would refuse. Never throws (a broken rule must not break the run).
+ * 긴 명령 결과 줄이기: after the rules (a denied call is never rewritten), a matching Bash command is replaced through
+ * updatedInput without an 'allow' decision, so the CLI's own permission check and canUseTool still decide.
  */
-function makeRuleHook(run: Run): HookCallback {
+function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
   return async (h) => {
     try {
       if (h.hook_event_name !== 'PreToolUse') return {}
       const input = (h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}) as Record<string, unknown>
       const hit = ruleHit(run, h.tool_name, input)
-      if (!hit || hit.action === 'allow') return {}
-      if (hit.action === 'deny') logRuleDeny(run, h.tool_name, input, hit)
+      if (hit?.action === 'deny') {
+        logRuleDeny(run, h.tool_name, input, hit)
+        return {
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ruleDeny(hit) }
+        }
+      }
+      let updatedInput: Record<string, unknown> | null = null
+      try {
+        updatedInput = trimInput(run, trim, h.tool_name, h.tool_use_id, input)
+      } catch {
+        updatedInput = null // the call goes on unchanged
+      }
+      const ask = hit?.action === 'ask'
+      if (!ask && !updatedInput) return {}
       return {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
-          permissionDecision: hit.action,
-          permissionDecisionReason: hit.action === 'deny' ? ruleDeny(hit) : `규칙: ${ruleLabel(hit.rule)}`
+          ...(ask && hit ? { permissionDecision: 'ask' as const, permissionDecisionReason: `규칙: ${ruleLabel(hit.rule)}` } : {}),
+          ...(updatedInput ? { updatedInput } : {})
         }
       }
     } catch {
@@ -193,16 +278,94 @@ function makeRuleHook(run: Run): HookCallback {
   }
 }
 
+/**
+ * 질문 카드 (AskUserQuestion) / 계획 카드 (ExitPlanMode): Claude waits for a person, so these never go through the
+ * allow / "계속 허용" paths. Only a run a person started in the room's chat gets a card; every other run is told
+ * to go on without asking. The card is answered in the room only (cc:answerQuestion / cc:answerPermission).
+ *  - question: the answers go back as updatedInput.answers (what the SDK defines)
+ *  - plan, 이대로 진행: the session leaves plan mode for the room's own level (modeAfterPlan: 'default' or
+ *    'acceptEdits', nothing else), so every later tool call meets the usual rules and approval cards
+ */
+function askPerson(
+  run: Run,
+  kind: 'question' | 'plan',
+  toolName: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<PermissionResult> | PermissionResult {
+  if (run.stopping || signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+  const summary = summarizeToolInput(toolName, input).summary
+  if (!run.human) {
+    if (run.scheduled) run.autoDenied++
+    const le = logAdd(run, 'permission', { tool: toolName, target: summary, status: 'running' })
+    logEnd(run, le, 'error', { result: run.scheduled ? '자동 거절 (예약 실행)' : '자동 거절 (답할 사람 없음)' })
+    return { behavior: 'deny', message: run.scheduled ? SCHEDULED_DENY : NO_PERSON_DENY }
+  }
+  let card: AskCard | null = null
+  if (kind === 'question') {
+    card = cleanQuestions(input.questions)
+    if (!card) return { behavior: 'deny', message: BAD_QUESTION }
+  }
+  const request: CcPermissionRequest = {
+    requestId: randomUUID(),
+    toolName,
+    kind,
+    summary,
+    ...(card ? { questions: card.questions } : { plan: planText(input) })
+  }
+  return new Promise<PermissionResult>((resolve) => {
+    run.pending.set(request.requestId, {
+      request,
+      kind,
+      resolve: (r) => {
+        askCards.delete(request.requestId)
+        resolve(r)
+      },
+      onAllow: (answers) => {
+        if (card) return { behavior: 'allow', updatedInput: { ...input, answers: answers ?? {} } }
+        run.planMode = false
+        return {
+          behavior: 'allow',
+          updatedInput: input,
+          updatedPermissions: [{ type: 'setMode', mode: modeAfterPlan(run.permission), destination: 'session' }]
+        }
+      }
+    })
+    askCards.set(request.requestId, card)
+    signal.addEventListener('abort', () => resolvePending(run, request.requestId, 'cancelled'), { once: true })
+    const le = logAdd(run, 'permission', { tool: toolName, target: summary, status: 'running' })
+    if (le) run.permEntries.set(request.requestId, le)
+    send({ roomId: run.roomId, type: 'permission', request })
+    // other areas only learn that a question / a plan is waiting: its text stays in the room
+    hubEvents.emit('cc:permission', { roomId: run.roomId, requestId: request.requestId, toolName, summary: '', kind })
+  })
+}
+
+/** open question cards: what was asked, to check the answers against (request id -> card; null = a plan card) */
+const askCards = new Map<string, AskCard | null>()
+
 function makeCanUseTool(run: Run): CanUseTool {
-  return async (toolName, input, opts) => {
+  return async (toolName, callInput, opts) => {
+    // allow runs what reached here (a wrapped Bash command stays wrapped)
     const allow = (): PermissionResult => ({
       behavior: 'allow',
-      updatedInput: input
+      updatedInput: callInput
     })
+    // rules, the card, its notes and its "계속 허용" suggestion all use the call as Claude asked for it
+    const input = originalInput(run, opts.toolUseID, callInput)
     const room = rooms.getRoom(run.roomId)
     if (!room) return { behavior: 'deny', message: '방이 삭제됐어요.' }
     // 승인 규칙: deny, then ask, then allow ("계속 허용" tools are allow rules); no match = the level below decides
     const hit = ruleHit(run, toolName, input)
+    // Claude asks the user / shows its plan: a card of its own (a deny rule still wins; allow rules never answer it)
+    const ask = toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : null
+    if (ask) {
+      if (hit?.action === 'deny') {
+        logRuleDeny(run, toolName, input, hit)
+        return { behavior: 'deny', message: ruleDeny(hit) }
+      }
+      return askPerson(run, ask, toolName, callInput, opts.signal)
+    }
     if (run.permission === 'read' && !READ_TOOLS.has(toolName)) return { behavior: 'deny', message: READ_ONLY_DENY }
     if (hit?.action === 'deny') {
       logRuleDeny(run, toolName, input, hit)
@@ -220,6 +383,11 @@ function makeCanUseTool(run: Run): CanUseTool {
       logEnd(run, le, 'error', { result: '자동 거절 (예약 실행)' })
       return { behavior: 'deny', message: SCHEDULED_DENY }
     }
+    // the card's plain-Korean notes and - / + view (config/permission-explain.default.json; best effort, no AI).
+    // They only describe the call: what is allowed or refused was decided above and by the user's answer below.
+    const explain = explainFor(toolName, input, room.cwd)
+    const diff = await diffFor(toolName, input, room.cwd)
+    if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
     const request: CcPermissionRequest = {
       requestId: randomUUID(),
       toolName,
@@ -228,7 +396,9 @@ function makeCanUseTool(run: Run): CanUseTool {
       // the reason of an ask rule is shown as the rule line instead
       reason: !mustAsk && typeof opts.decisionReason === 'string' ? opts.decisionReason.slice(0, 300) : undefined,
       ...(mustAsk && hit ? { rule: ruleLabel(hit.rule) } : {}),
-      suggest: suggestRule(toolName, input)
+      suggest: suggestRule(toolName, input),
+      ...(explain.length ? { explain } : {}),
+      ...(diff ? { diff } : {})
     }
     return new Promise<PermissionResult>((resolve) => {
       run.pending.set(request.requestId, {
@@ -255,6 +425,19 @@ function makeCanUseTool(run: Run): CanUseTool {
 }
 
 // ---------- SDK message handling ----------
+
+/** system messages about tasks (sub-agents): only the 진행판 reads them (./board.ts) */
+const TASK_SUBTYPES = new Set(['task_started', 'task_progress', 'task_updated', 'task_notification', 'background_tasks_changed'])
+
+/** tool_result content (string or content blocks) as plain text, start only */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content.slice(0, 2000)
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((b) => (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : ''))
+    .join(' ')
+    .slice(0, 2000)
+}
 
 type Block = {
   type: string
@@ -334,6 +517,12 @@ function handleMessage(run: Run, m: SDKMessage): void {
   }
   switch (m.type) {
     case 'system': {
+      // 진행판: sub-agent tasks (started / progress / ended), also the ones working in the background
+      if (TASK_SUBTYPES.has(m.subtype as string)) {
+        if (taskEvent(run.board, Date.now() - run.startedAt, m as unknown as Record<string, unknown>)) boardChanged(run)
+        else if ((m.subtype as string) === 'task_progress') touch(run) // a sub-agent is working: a sign of life
+        return
+      }
       if (m.subtype === 'init') {
         if (typeof m.model === 'string' && m.model) gotModel(run, m.model)
         else logEnd(run, run.log[0]?.kind === 'start' ? run.log[0] : null, 'ok')
@@ -422,7 +611,18 @@ function handleMessage(run: Run, m: SDKMessage): void {
       return
     }
     case 'assistant': {
-      if (m.parent_tool_use_id) return // subagent internals stay hidden in v1
+      if (m.parent_tool_use_id) {
+        // inside a sub-agent: only its tool calls reach the 진행판 (tool name + short summary). Its text and
+        // thinking are not read, and its steps never enter the run's progress log (they would use up its cap).
+        let changed = false
+        for (const b of (m.message.content ?? []) as Block[]) {
+          if (b.type !== 'tool_use' || !b.id || !b.name) continue
+          const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
+          changed = toolUse(run.board, Date.now() - run.startedAt, m.parent_tool_use_id, b.id, b.name, input) || changed
+        }
+        if (changed) boardChanged(run)
+        return
+      }
       {
         // 대화 용량: what this API call was given = the conversation's size right now
         const u = m.message.usage as unknown as Record<string, unknown> | undefined
@@ -468,6 +668,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
             status: 'running'
           })
           if (msg) run.tools.set(b.id, msg)
+          // 진행판: to-do tools and sub-agent starts
+          if (toolUse(run.board, Date.now() - run.startedAt, null, b.id, b.name, input)) boardChanged(run)
         }
       }
       return
@@ -475,6 +677,19 @@ function handleMessage(run: Run, m: SDKMessage): void {
     case 'user': {
       const content = m.message.content
       if (!Array.isArray(content)) return
+      const parent = m.parent_tool_use_id ?? null
+      const results = (content as Block[]).filter((b) => b.type === 'tool_result' && b.tool_use_id)
+      // the tool's own output object belongs to the message: only trusted when the message holds one result
+      const structured = results.length === 1 ? (m as { tool_use_result?: unknown }).tool_use_result : undefined
+      let boardHit = false
+      for (const b of results) {
+        if (!b.tool_use_id) continue
+        boardHit =
+          toolResult(run.board, Date.now() - run.startedAt, parent, b.tool_use_id, !!b.is_error, structured, resultText(b.content)) ||
+          boardHit
+      }
+      if (boardHit) boardChanged(run)
+      if (parent) return // a sub-agent's tool result: 진행판 only
       for (const b of content as Block[]) {
         if (b.type !== 'tool_result' || !b.tool_use_id) continue
         const result = summarizeToolResult(b.content, !!b.is_error)
@@ -573,19 +788,32 @@ function userMessage(text: string, att: PreparedAttachments | null, steer = fals
   }
 }
 
+/** 긴 명령 결과 줄이기 of a Claude room (null = off / no usable pattern) */
+function trimSetup(room: CcRoom): TrimSetup | null {
+  if (room.engine !== 'claude' || !room.trimOutput) return null
+  try {
+    const c = tokenSaverConfig()
+    const patterns = compilePatterns(c.trimPatterns)
+    return patterns.length ? { patterns, opts: c, n: 0 } : null
+  } catch {
+    return null
+  }
+}
+
 async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   const options: Options = {
     cwd: room.cwd,
     pathToClaudeCodeExecutable: exe,
     includePartialMessages: true,
-    permissionMode: run.permission === 'edit' ? 'acceptEdits' : 'default',
+    // 계획 먼저 받기: plan mode until the plan card is answered; then the room's own level (askPerson)
+    permissionMode: run.planMode ? 'plan' : run.permission === 'edit' ? 'acceptEdits' : 'default',
     settingSources: ['user', 'project', 'local'],
     abortController: run.abort,
     env: childEnv(),
     canUseTool: makeCanUseTool(run),
     // 승인 규칙 (deny / ask) for every tool call, before the CLI's own permission check
-    hooks: { PreToolUse: [{ hooks: [makeRuleHook(run)] }] },
-    disallowedTools: run.permission === 'read' ? [...ALWAYS_DISALLOWED, ...WRITE_TOOLS] : [...ALWAYS_DISALLOWED],
+    hooks: { PreToolUse: [{ hooks: [makeRuleHook(run, trimSetup(room))] }] },
+    disallowedTools: [...(run.human ? [] : NO_PERSON_DISALLOWED), ...(run.permission === 'read' ? WRITE_TOOLS : [])],
     stderr: (d: string) => {
       run.stderr = (run.stderr + d).slice(-2000)
     }
@@ -597,7 +825,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   if (room.sessionId) options.resume = room.sessionId
   // 그림 안내: this runner never set systemPrompt, which the SDK sends as an empty custom prompt, so the hint
   // alone keeps that behavior (it does not switch to the 'claude_code' preset)
-  const hint = richHint()
+  // 간결 답변 (room concise): config conciseHint after it
+  const hint = [richHint(), room.concise ? tokenSaverConfig().conciseHint : ''].filter(Boolean).join('\n\n')
   if (hint) options.systemPrompt = hint
   assertSafeOptions(options)
 
@@ -683,6 +912,10 @@ export async function startRun(
     }
   }
   const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
+  // a person sent this in the room's own chat (cc:send, 이어서 하기): cards can be answered there. A schedule, a
+  // compare send (its result window shows no cards) and an AI 회의 participant (opts.override) have nobody.
+  run.human = !opts.scheduled && !opts.override && !saved.teamId
+  run.planMode = run.human && !opts.compact && room.engine === 'claude' && !!saved.planFirst && run.permission !== 'read'
   runs.set(roomId, run) // reserve synchronously so a double send is rejected
   if (!codex && !agy) {
     // Claude: streaming input from the start, so messages sent during the run can be pushed (steer)
@@ -693,6 +926,9 @@ export async function startRun(
 
   const agyExe = agy ? await agySpawn() : null
   const exe = agy ? agyExe?.command ?? null : codex ? await codexExePath() : await exePath()
+  // a run of this room that was cut off by the app closing: its end snapshot and log are written first, so this
+  // run's messages and file changes come after them (right after app start only; no-op otherwise)
+  await settleInterrupted(roomId)
   let folderOk = false
   try {
     folderOk = statSync(room.cwd).isDirectory()
@@ -728,6 +964,10 @@ export async function startRun(
   run.model = requestedModel(room)
   run.trackModel = ownModel
   logAdd(run, 'start', { status: 'running', target: startTarget(run, run.model, settingLabel(room, ownModel ? room.lastModel : '')) })
+  // 끊긴 작업: marked from here until the run ends by itself (cc_run_marks). A run the user started closes the room's
+  // older notice; a scheduled run leaves it for the user to see.
+  if (!opts.compact) beginMark(run, prompt, !!att)
+  if (!opts.scheduled) clearInterrupted(roomId)
   if (eff.dropped) persist(roomId, 'system', `이 모델은 추론 강도 '${eff.dropped}' 을(를) 지원하지 않아서, 이번에는 모델의 기본 강도로 실행해요.`)
   hubEvents.emit('cc:run-start', { roomId, roomName: room.name, engine: room.engine })
   emitRoom(roomId)
@@ -825,23 +1065,49 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   run.resultSinceInput = false
   clearTimeout(run.inputCloseTimer)
   if (deny) {
-    const reason = text ? denyWithMessage(text) : DENY_WITH_ATTACHMENTS
-    for (const id of [...run.pending.keys()]) resolvePending(run, id, 'deny', reason)
+    for (const [id, p] of [...run.pending.entries()]) {
+      resolvePending(run, id, 'deny', text ? denyWithMessage(text, p.kind) : DENY_WITH_ATTACHMENTS)
+    }
   }
   const le = logAdd(run, 'input', { target: text.replace(/\s+/g, ' ').slice(0, 80), status: 'running' })
   logEnd(run, le, 'ok', { result: deny ? '승인 요청 거절 + 메시지 전달' : '작업 중 전달' })
   return { ok: true, how: deny ? 'denied' : 'steered' }
 }
 
-export function answerPermission(roomId: string, requestId: string, decision: CcDecision): void {
+/**
+ * viaCard = the answer comes from the card in the room's chat (cc:answerPermission). Everything else (Windows
+ * notification, mini window, taskbar buttons: src/main/activity) may only answer tool cards: a question or a plan
+ * is never answered from outside the room.
+ */
+export function answerPermission(roomId: string, requestId: string, decision: CcDecision, viaCard = false): void {
   const run = runs.get(roomId)
   const p = run?.pending.get(requestId)
   if (!run || !p) return
+  const kind = p.kind ?? 'tool'
+  if (kind !== 'tool') {
+    if (!viaCard || decision === 'allowAlways') return
+    // a question needs its answers (answerQuestion); 'deny' = 답하지 않고 넘기기
+    if (kind === 'question' && decision === 'allow') return
+    resolvePending(run, requestId, decision)
+    return
+  }
   if (decision === 'allowAlways') {
     rooms.addAllowedTool(roomId, p.request.toolName)
     emitRoom(roomId)
   }
   resolvePending(run, requestId, decision)
+}
+
+/** cc:answerQuestion: the user's answers of a question card (checked against what was asked). */
+export function answerQuestion(roomId: string, requestId: string, answers: unknown): { ok: boolean; error?: string } {
+  const run = runs.get(roomId)
+  const p = run?.pending.get(requestId)
+  const card = askCards.get(requestId)
+  if (!run || !p || p.kind !== 'question' || !card) return { ok: false, error: '이미 답했거나 끝난 질문이에요.' }
+  const checked = checkAnswers(card, answers)
+  if (typeof checked === 'string') return { ok: false, error: checked }
+  resolvePending(run, requestId, 'allow', undefined, checked)
+  return { ok: true }
 }
 
 export function snapshot(roomId: string): Omit<CcRoomSnapshot, 'queue' | 'queueHold'> {
@@ -853,6 +1119,7 @@ export function snapshot(roomId: string): Omit<CcRoomSnapshot, 'queue' | 'queueH
     live: run ? run.live + run.deltaBuf : '',
     runId: run?.runId,
     runStartedAt: run?.startedAt,
-    log: run ? run.log.map((e) => ({ ...e })) : []
+    log: run ? run.log.map((e) => ({ ...e })) : [],
+    board: run && !boardEmpty(run.board) ? publicBoard(run.board, run.runId) : null
   }
 }

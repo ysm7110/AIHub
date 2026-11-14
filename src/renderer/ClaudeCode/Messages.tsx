@@ -5,6 +5,7 @@ import {
   type CcAttachmentInfo,
   type CcDecision,
   type CcMessage,
+  type CcPermissionDiff,
   type CcPermissionRequest,
   type CcRule,
   type CcRuleAction
@@ -23,6 +24,7 @@ import {
   LockKeyhole,
   MessageSquare,
   Settings,
+  TriangleAlert,
   Wrench,
   X
 } from 'lucide-react'
@@ -197,6 +199,33 @@ interface CardProps {
   onSaveRule?: (rule: Omit<CcRule, 'id'>) => Promise<void>
 }
 
+/** File edit on a card: the lines that go away (−, red) and the lines that come in (+, green). */
+function PermDiff({ diff }: { diff: CcPermissionDiff }): React.JSX.Element {
+  return (
+    <>
+      <div className="cc-perm-file">
+        {diff.path}
+        {diff.created && <b>새 파일</b>}
+      </div>
+      <pre className="cc-diff cc-perm-diff" aria-label="바뀌는 줄">
+        {diff.hunks.map((h, k) =>
+          h.map((l, i) => {
+            const sign = l[0] === '+' ? '+' : l[0] === '-' ? '−' : ' '
+            const cls = `${sign === '+' ? 'add' : sign === '−' ? 'del' : ''}${k > 0 && i === 0 ? ' gap' : ''}`.trim()
+            return (
+              <span key={`${k}-${i}`} className={cls || undefined}>
+                {sign} {l.slice(1)}
+                {'\n'}
+              </span>
+            )
+          })
+        )}
+        {diff.truncated && <span className="meta">… 길어서 앞부분만 보여 줘요</span>}
+      </pre>
+    </>
+  )
+}
+
 const RULE_ACTIONS: { value: CcRuleAction; label: string }[] = [
   { value: 'allow', label: '앞으로 허용' },
   { value: 'ask', label: '앞으로 항상 묻기' },
@@ -223,16 +252,39 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule }: CardPro
       setSaving(false)
     }
   }
+  // plain-Korean notes made in main by pattern matching (config/permission-explain.default.json). Only a 주의 mark
+  // exists: a card without one is not thereby "safe".
+  const notes = req.explain ?? []
+  const caution = notes.some((n) => n.caution)
   return (
-    <div className="cc-perm-card" role="group" aria-label="도구 사용 허락 요청">
+    <div className={`cc-perm-card${caution ? ' caution' : ''}`} role="group" aria-label="도구 사용 허락 요청">
       <div className="cc-perm-title">
         <Ic icon={LockKeyhole} className="lead" />
         Claude 가 <b>{req.toolName}</b> 도구를 쓰려고 해요
       </div>
+      {notes.length > 0 && (
+        <div className="cc-perm-notes">
+          {notes.map((n, i) => (
+            <div key={i} className={`cc-perm-note${n.caution ? ' caution' : ''}`}>
+              {n.caution && (
+                <span className="cc-perm-badge">
+                  <Ic icon={TriangleAlert} size="xs" />
+                  주의
+                </span>
+              )}
+              <span>{n.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {req.summary && <div className="cc-perm-sum">{req.summary}</div>}
       {req.rule && <div className="cc-perm-rule">규칙: {req.rule}</div>}
       {req.reason && <div className="cc-perm-reason">{req.reason}</div>}
-      {req.detail && req.detail !== req.summary && <pre className="cc-perm-detail">{req.detail}</pre>}
+      {req.diff ? (
+        <PermDiff diff={req.diff} />
+      ) : (
+        req.detail && req.detail !== req.summary && <pre className="cc-perm-detail">{req.detail}</pre>
+      )}
       <div className="cc-perm-actions">
         <button className="cx-btn primary" onClick={() => onAnswer('allow')}>
           허용

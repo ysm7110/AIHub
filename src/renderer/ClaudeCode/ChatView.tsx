@@ -18,6 +18,9 @@ import { HeadTools } from './HeadTools'
 import { AnswerActions, useQuickActions } from './QuickActions'
 import { CompareSetup } from './Compare'
 import { HandoffBanner } from './Handoff'
+import { InterruptedBanner } from './Interrupted'
+import { PlanCard, QuestionCard } from './AskCards'
+import { RunBoard } from './Board'
 import { RunChanges } from './Changes'
 import { Composer } from './Composer'
 import { QueueChips } from './QueueChips'
@@ -25,7 +28,8 @@ import { addFiles } from './drafts'
 import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
-import { Folder, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
+import { SaverChips } from './TokenSaver'
+import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
 import { Ic } from './icons'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
 
@@ -169,6 +173,19 @@ export function ChatView({
   const stickToBottom = useCallback(() => {
     stick.current = true
   }, [])
+  /** [바뀐 파일 보기] of the 끊긴 작업 notice: scroll to that run's changed-files block, open it and flash it */
+  const showRunChanges = useCallback((runId: string): boolean => {
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-run-changes="${runId.replace(/[^A-Za-z0-9-]/g, '')}"]`)
+    if (!el) return false
+    stick.current = false
+    if (el instanceof HTMLDetailsElement) el.open = true
+    el.scrollIntoView({ block: 'center' })
+    el.classList.remove('cc-flash')
+    void el.offsetWidth // restart the animation
+    el.classList.add('cc-flash')
+    setTimeout(() => el.classList.remove('cc-flash'), 2200)
+    return true
+  }, [])
   // Name tag only when the speaker changes (render-time walk over `shown`)
   let lastSpeaker: Speaker | null = null
 
@@ -201,6 +218,22 @@ export function ChatView({
       requestId,
       decision
     })
+  /** 질문 카드: the chosen / typed answers go to main, which checks them against what was asked */
+  const answerQuestion = (requestId: string, answers: Record<string, string>): Promise<{ ok: boolean; error?: string }> =>
+    window.hub.invoke('cc:answerQuestion', { roomId: room.id, requestId, answers })
+  /** 계획 카드 [고칠 점 말하기]: sent as a message into the running run; the open plan card is refused with it */
+  const revisePlan = (text: string): Promise<{ ok: boolean; error?: string }> => {
+    stick.current = true
+    return window.hub.invoke('cc:send', { roomId: room.id, text, mode: 'steer' })
+  }
+  const [planBusy, setPlanBusy] = useState(false)
+  const togglePlan = (): void => {
+    setPlanBusy(true)
+    void window.hub
+      .invoke('cc:setPlanFirst', { roomId: room.id, on: !room.planFirst })
+      .catch(() => undefined)
+      .finally(() => setPlanBusy(false))
+  }
   /** "규칙으로 저장…" on a card: add the rule to this room, then answer the card when the rule decides it */
   const saveRule = async (requestId: string, rule: Omit<CcRule, 'id'>): Promise<void> => {
     await window.hub.invoke('cc:setRules', { roomId: room.id, rules: [...(room.rules ?? []), { ...rule, id: '' }] })
@@ -256,6 +289,23 @@ export function ChatView({
               {permLabel(room.engine, room.permission)}
             </span>
           )}
+          {claude && room.permission !== 'read' && !room.teamId && (
+            <button
+              className={`cc-chip cc-chip-btn cc-chip-plan${room.planFirst ? ' on' : ''}`}
+              aria-pressed={!!room.planFirst}
+              disabled={planBusy}
+              title={
+                room.planFirst
+                  ? '계획 먼저 받기: 켜짐. 보낸 요청마다 Claude 가 파일을 바꾸기 전에 계획부터 보여 주고, [이대로 진행]을 눌러야 시작해요. 눌러서 끄기'
+                  : '계획 먼저 받기: 꺼짐. 켜면 보낸 요청마다 계획부터 보여 주고 기다려요 (다음 메시지부터). 눌러서 켜기'
+              }
+              onClick={togglePlan}
+            >
+              <Ic icon={ListChecks} size="xs" />
+              계획 먼저{room.planFirst ? ' 켬' : ''}
+            </button>
+          )}
+          <SaverChips room={room} onOpenSettings={onEdit} />
         </HeadTools>
         <button
           className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
@@ -272,7 +322,17 @@ export function ChatView({
       </div>
 
       {jumpNote && <div className="cc-jump-note">{jumpNote}</div>}
+      {chat.interrupted && (
+        <InterruptedBanner
+          roomId={room.id}
+          info={chat.interrupted}
+          running={chat.running}
+          held={chat.queueHold?.reason === 'interrupted' ? (chat.queue?.length ?? 0) : 0}
+          onShowChanges={showRunChanges}
+        />
+      )}
       <HandoffBanner room={room} messages={chat.messages} running={chat.running} />
+      {chat.running && chat.board && <RunBoard board={chat.board} startedAt={chat.runStartedAt} />}
       <div className="cc-list" ref={listRef} onScroll={onScroll}>
         <div className="cc-col cc-col-list">
           {!chat.loaded && <div className="cc-empty">불러오는 중…</div>}
@@ -330,15 +390,33 @@ export function ChatView({
               <MarkdownText text={chat.live} />
             </div>
           )}
-          {chat.pending.map((p) => (
-            <PermissionCard
-              key={p.requestId}
-              req={p}
-              onAnswer={(d) => answer(p.requestId, d)}
-              replyHint={CC_STEER_ENGINES.includes(room.engine)}
-              onSaveRule={claude ? (rule) => saveRule(p.requestId, rule) : undefined}
-            />
-          ))}
+          {chat.pending.map((p) =>
+            p.kind === 'question' ? (
+              <QuestionCard
+                key={p.requestId}
+                req={p}
+                onAnswer={(answers) => answerQuestion(p.requestId, answers)}
+                onSkip={() => answer(p.requestId, 'deny')}
+              />
+            ) : p.kind === 'plan' ? (
+              <PlanCard
+                key={p.requestId}
+                req={p}
+                levelLabel={permLabel(room.engine, room.permission)}
+                onProceed={() => answer(p.requestId, 'allow')}
+                onRevise={revisePlan}
+                onRefuse={() => answer(p.requestId, 'deny')}
+              />
+            ) : (
+              <PermissionCard
+                key={p.requestId}
+                req={p}
+                onAnswer={(d) => answer(p.requestId, d)}
+                replyHint={CC_STEER_ENGINES.includes(room.engine)}
+                onSaveRule={claude ? (rule) => saveRule(p.requestId, rule) : undefined}
+              />
+            )
+          )}
           {chat.running && (
             <LiveRunLog entries={chat.log} startedAt={chat.runStartedAt} pending={chat.pending} live={chat.live} />
           )}
@@ -350,6 +428,7 @@ export function ChatView({
         room={room}
         running={chat.running}
         pendingCount={chat.pending.length}
+        pendingKind={chat.pending[0]?.kind}
         lastCostUsd={chat.lastCostUsd}
         onSend={() => (stick.current = true)}
         onCompare={(text, onSent) => setCompareDlg({ text, onSent })}

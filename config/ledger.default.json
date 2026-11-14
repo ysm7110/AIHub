@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "_help": [
+    "토큰 가계부의 '상대 비용 가중치'예요. 실제 요금이 아니라 입력 토큰 1개를 1로 봤을 때의 비율이에요.",
+    "%APPDATA%\\ai-hub\\ledger.user.json 에 같은 모양으로 바꿀 값만 적으면 덮어써요. 예: { \"weights\": { \"output\": 4 } }"
+  ],
+  "weights": { "input": 1, "cacheWrite": 1.25, "cacheRead": 0.1, "output": 5 }
+}

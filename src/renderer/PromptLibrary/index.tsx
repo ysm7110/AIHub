@@ -1,7 +1,7 @@
 // [custom] Prompt library: save/edit/delete, tags, search, {{variable}} fill-in, insert into tab or broadcast bar.
 import { useCallback, useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
-import type { PromptItem } from '../../shared/ipc'
+import type { PromptItem, ServiceInfo } from '../../shared/ipc'
 import { emitApp, getActiveServiceId } from '../layout/appBus'
 import { Modal } from '../Settings/Modal'
 
@@ -65,8 +65,24 @@ export function PromptLibrary({ onClose }: { onClose: () => void }): React.JSX.E
   const vars = selected ? findVars(selected.body) : []
   const text = selected ? fill(selected.body, values) : ''
   const activeId = getActiveServiceId()
+  const [active, setActive] = useState<ServiceInfo | undefined>()
+  useEffect(() => {
+    void window.hub.invoke('shell:getState').then((s) => setActive(s.services.find((x) => x.id === activeId)))
+  }, [activeId])
+  // where "현재 ... 넣기" goes: a Claude Code / Codex / Antigravity room, a website tab, or nowhere (terminal, AI 회의)
+  const kind = active?.kind
+  const isRoom = kind === 'claude-code' || kind === 'codex' || kind === 'antigravity'
+  const noTarget = kind === 'terminal' || kind === 'team'
+  const targetLabel = isRoom ? `${active?.name} 방 입력창` : active ? `${active.name} 탭` : '현재 탭'
 
   const toTab = async (): Promise<void> => {
+    if (isRoom) {
+      const ev = { text, handled: false }
+      emitApp('cc:insertText', ev)
+      if (ev.handled) onClose()
+      else setMsg(`${active?.name}에 열린 방이 없어요. 먼저 방을 만들거나 골라 주세요.`)
+      return
+    }
     const res = await window.hub.invoke('views:insertText', { serviceId: activeId, text })
     if (res.ok) onClose()
     else setMsg(res.reason ?? '입력창을 찾지 못했어요. 사이트 화면에서 새 대화를 열어 보세요.')
@@ -167,8 +183,13 @@ export function PromptLibrary({ onClose }: { onClose: () => void }): React.JSX.E
               <textarea className="cx-textarea" readOnly value={text} aria-label="미리보기" />
               {msg && <p className="cx-warn">{msg}</p>}
               <div className="cx-actions">
-                <button className="cx-btn primary" disabled={!activeId} onClick={() => void toTab()} title={activeId ? '' : '선택된 탭이 없어요'}>
-                  현재 탭에 넣기
+                <button
+                  className="cx-btn primary"
+                  disabled={!activeId || noTarget}
+                  onClick={() => void toTab()}
+                  title={!activeId ? '선택된 탭이 없어요' : noTarget ? '이 탭에는 글을 넣을 수 없어요' : `${targetLabel}에 넣어요`}
+                >
+                  {isRoom ? '현재 방에 넣기' : '현재 탭에 넣기'}
                 </button>
                 <button className="cx-btn primary" onClick={toBroadcast}>
                   한 번에 보내기에 넣기
@@ -183,7 +204,12 @@ export function PromptLibrary({ onClose }: { onClose: () => void }): React.JSX.E
                   삭제
                 </button>
               </div>
-              <p className="cx-hint">넣기만 하고 보내지는 않아요. 내용을 확인한 뒤 직접 전송하세요.</p>
+              <p className="cx-hint">
+                {noTarget
+                  ? `지금 보는 ${active?.name} 에는 넣을 수 없어요. 한 번에 보내기에는 넣을 수 있어요.`
+                  : `넣을 곳: ${targetLabel}. 쓰던 글은 지우지 않고 이어 넣어요.`}{' '}
+                넣기만 하고 보내지는 않아요. 내용을 확인한 뒤 직접 전송하세요.
+              </p>
             </>
           ) : (
             <div className="cx-empty">왼쪽에서 프롬프트를 고르거나 &quot;새 프롬프트&quot;를 눌러 만드세요.</div>

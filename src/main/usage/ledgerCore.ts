@@ -1,0 +1,218 @@
+// [usage] 토큰 가계부 - pure parsing/aggregation (no electron, testable with node). Claude Code jsonl only.
+export interface Weights {
+  input: number
+  cacheWrite: number
+  cacheRead: number
+  output: number
+}
+
+/** [input, cacheWrite, cacheRead, output, calls] */
+export type TokRow = [number, number, number, number, number]
+/** [resultChars, count] */
+export type ToolRow = [number, number]
+
+/** [day, session, cwd, model, input, cacheWrite, cacheRead, output] - one record per message.id */
+export type MsgRec = [string, string, string, string, number, number, number, number]
+
+/** One jsonl file reduced to small records (this is what the cache stores). Duplicates across files are removed in summarize(). */
+export interface FileAgg {
+  msgs: Record<string, MsgRec>
+  /** key: day TAB tool */
+  tools: Record<string, ToolRow>
+}
+
+export interface Feeder {
+  feed: (line: string) => void
+  done: () => FileAgg
+}
+
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+const pad = (n: number): string => String(n).padStart(2, '0')
+export const localDay = (ms: number): string => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function resultChars(c: unknown): number {
+  if (typeof c === 'string') return c.length
+  if (!Array.isArray(c)) return 0
+  let n = 0
+  for (const b of c as Array<{ type?: string; text?: unknown }>) {
+    if (b && b.type === 'text' && typeof b.text === 'string') n += b.text.length
+    else if (b && typeof b === 'object') n += JSON.stringify(b).length // image / document blocks
+  }
+  return n
+}
+
+/** Reads one file line by line. Same message.id (streamed copies) counts once: the largest value of each field wins. */
+export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
+  const msgs = new Map<string, { day: string; cwd: string; model: string; t: [number, number, number, number] }>()
+  const toolNames = new Map<string, string>()
+  const tools: Record<string, ToolRow> = {}
+  let cwd = fallbackCwd
+  return {
+    feed(line) {
+      const isAsst = line.includes('"type":"assistant"')
+      const isRes = line.includes('"tool_result"')
+      if (!isAsst && !isRes) return
+      let o: any
+      try {
+        o = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (!o || typeof o !== 'object') return
+      if (typeof o.cwd === 'string' && o.cwd) cwd = o.cwd
+      const ts = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
+      if (!Number.isFinite(ts)) return
+      const content = o.message?.content
+      if (o.type === 'assistant') {
+        if (Array.isArray(content)) {
+          for (const b of content) {
+            if (b?.type === 'tool_use' && typeof b.id === 'string') toolNames.set(b.id, String(b.name ?? '?').slice(0, 60))
+          }
+        }
+        const u = o.message?.usage
+        const id = o.message?.id
+        if (!u || typeof id !== 'string') return
+        const t: [number, number, number, number] = [
+          num(u.input_tokens),
+          num(u.cache_creation_input_tokens),
+          num(u.cache_read_input_tokens),
+          num(u.output_tokens)
+        ]
+        const prev = msgs.get(id)
+        if (prev) for (let i = 0; i < 4; i++) prev.t[i] = Math.max(prev.t[i], t[i])
+        else msgs.set(id, { day: localDay(ts), cwd, model: String(o.message?.model ?? '?').slice(0, 80), t })
+      } else if (o.type === 'user' && Array.isArray(content)) {
+        for (const b of content) {
+          if (b?.type !== 'tool_result') continue
+          const name = toolNames.get(String(b.tool_use_id)) ?? '기타'
+          const k = `${localDay(ts)}\t${name}`
+          const r = (tools[k] ??= [0, 0])
+          r[0] += resultChars(b.content)
+          r[1] += 1
+        }
+      }
+    },
+    done() {
+      const out: Record<string, MsgRec> = {}
+      for (const [id, m] of msgs) out[id] = [m.day, sessionId, m.cwd, m.model, m.t[0], m.t[1], m.t[2], m.t[3]]
+      return { msgs: out, tools }
+    }
+  }
+}
+
+export interface RoomRef {
+  roomId: string
+  name: string
+}
+
+export interface LedgerOut {
+  days: 1 | 7 | 30
+  from: string
+  totals: { input: number; cacheWrite: number; cacheRead: number; output: number; calls: number }
+  share: { input: number; cacheWrite: number; cacheRead: number; output: number }
+  weights: Weights
+  rooms: Array<{
+    sessionId: string
+    roomId: string | null
+    name: string
+    project: string
+    calls: number
+    avgCacheRead: number
+    cost: number
+    costShare: number
+  }>
+  tools: Array<{ tool: string; chars: number; count: number; share: number }>
+  files: number
+  computedAt: number
+}
+
+const baseName = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
+
+export function summarize(
+  files: FileAgg[],
+  from: string,
+  days: 1 | 7 | 30,
+  weights: Weights,
+  roomOf: (sessionId: string) => RoomRef | undefined
+): LedgerOut {
+  const tot = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, calls: 0 }
+  const bySess = new Map<string, { cwd: string; t: TokRow; cost: number }>()
+  const toolSum = new Map<string, ToolRow>()
+  const cost = (t: TokRow): number =>
+    t[0] * weights.input + t[1] * weights.cacheWrite + t[2] * weights.cacheRead + t[3] * weights.output
+  // same message.id in several files (resumed / copied conversations) counts once: first file wins for day/session, largest value per field
+  const all = new Map<string, MsgRec>()
+  for (const f of files) {
+    for (const [id, m] of Object.entries(f.msgs)) {
+      const p = all.get(id)
+      if (!p) all.set(id, [...m] as MsgRec)
+      else for (let i = 4; i < 8; i++) p[i] = Math.max(p[i] as number, m[i] as number) as never
+    }
+  }
+  for (const m of all.values()) {
+    const [day, sid, cwd] = m
+    if (day < from) continue
+    const r: TokRow = [m[4], m[5], m[6], m[7], 1]
+    tot.input += r[0]
+    tot.cacheWrite += r[1]
+    tot.cacheRead += r[2]
+    tot.output += r[3]
+    tot.calls += 1
+    const s = bySess.get(sid) ?? { cwd, t: [0, 0, 0, 0, 0] as TokRow, cost: 0 }
+    for (let i = 0; i < 5; i++) s.t[i] += r[i]
+    s.cost += cost(r)
+    bySess.set(sid, s)
+  }
+  for (const f of files) {
+    for (const [k, r] of Object.entries(f.tools)) {
+      const [day, tool] = k.split('\t')
+      if (day < from) continue
+      const s = toolSum.get(tool) ?? [0, 0]
+      s[0] += r[0]
+      s[1] += r[1]
+      toolSum.set(tool, s)
+    }
+  }
+  const c = cost([tot.input, tot.cacheWrite, tot.cacheRead, tot.output, 0])
+  const sh = (v: number, w: number): number => (c > 0 ? (v * w) / c : 0)
+  const rooms = [...bySess.entries()]
+    .map(([sessionId, s]) => {
+      const ref = roomOf(sessionId)
+      return {
+        sessionId,
+        roomId: ref?.roomId ?? null,
+        name: ref?.name ?? '(앱 밖 대화)',
+        project: baseName(s.cwd),
+        calls: s.t[4],
+        avgCacheRead: s.t[4] > 0 ? Math.round(s.t[2] / s.t[4]) : 0,
+        cost: s.cost,
+        costShare: c > 0 ? s.cost / c : 0
+      }
+    })
+    .sort((a, b) => b.cost - a.cost)
+    .slice(0, 5)
+  const chars = [...toolSum.values()].reduce((a, r) => a + r[0], 0)
+  const tools = [...toolSum.entries()]
+    .map(([tool, r]) => ({ tool, chars: r[0], count: r[1], share: chars > 0 ? r[0] / chars : 0 }))
+    .sort((a, b) => b.chars - a.chars)
+    .slice(0, 8)
+  return {
+    days,
+    from,
+    totals: tot,
+    share: {
+      input: sh(tot.input, weights.input),
+      cacheWrite: sh(tot.cacheWrite, weights.cacheWrite),
+      cacheRead: sh(tot.cacheRead, weights.cacheRead),
+      output: sh(tot.output, weights.output)
+    },
+    weights,
+    rooms,
+    tools,
+    files: files.length,
+    computedAt: Date.now()
+  }
+}

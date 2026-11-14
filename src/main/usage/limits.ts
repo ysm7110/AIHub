@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
+import { registerLedgerIpc } from './ledger'
 import { exePath } from '../claudeCode/exe'
 import { codexExePath } from '../codex/exe'
 import type { LimitAdvisorPrefs, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
@@ -477,6 +478,7 @@ export function initLimits(win: BrowserWindow): void {
 }
 
 export function registerLimitsIpc(): void {
+  registerLedgerIpc()
   loadHistory()
   handle('usage:limits', () => getLimits())
   handle('usage:advisorPrefs', (req) => setAdvisorPrefs(req))

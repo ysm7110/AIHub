@@ -3737,3 +3737,471 @@
 .cc-dialog code {
   font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
 }
+
+/* ---------- 끊긴 작업 안내 (Interrupted.tsx): 방 위쪽, 앱이 꺼지면서 멈춘 실행 ---------- */
+.cc-cut {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--space-2, 8px);
+  padding: 6px var(--space-2, 8px) 6px var(--space-3, 12px);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn, #e8a93a) 14%, transparent);
+  font-size: var(--font-sm, 12px);
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+.cc-cut-icon {
+  color: var(--warn, #e8a93a);
+  flex-shrink: 0;
+  display: inline-flex;
+}
+.cc-cut-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.cc-cut-text small {
+  display: block;
+  color: var(--text-dim);
+  font-size: var(--font-xs, 11px);
+  overflow-wrap: anywhere;
+}
+.cc-cut-err {
+  color: var(--danger);
+  font-style: normal;
+}
+.cc-cut-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.cc-cut .cx-btn {
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-2, 8px);
+  font-size: var(--font-sm, 12px);
+}
+/* 방 목록의 끊긴 작업 표시 */
+.cc-room-cut {
+  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--warn, #e8a93a);
+}
+/* 진행 로그 머리줄의 "중간에 끊김" */
+.cc-log-cut {
+  color: var(--warn, #e8a93a);
+}
+/* 다시 켠 뒤 보류된 대기 메시지의 "첨부는 빠졌어요" */
+.cc-queue-lost {
+  flex-shrink: 0;
+  font-size: var(--font-xs, 11px);
+  color: var(--warn, #e8a93a);
+}
+
+/* ---------- 진행판 (Board.tsx): 실행 중인 방 위쪽에 고정되는 할 일 + 하위 Agent ---------- */
+.cc-board {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(40%, 260px);
+  overflow-y: auto;
+  padding: var(--space-1, 4px) var(--space-2, 8px) var(--space-1, 4px) var(--space-3, 12px);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: var(--font-sm, 12px);
+}
+.cc-board-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cc-board-head:disabled {
+  cursor: default;
+}
+.cc-board-head:hover:not(:disabled) .cc-board-now {
+  color: var(--text);
+}
+.cc-board-count {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.cc-board-now {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+.cc-board-caret {
+  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--text-dim);
+  transition: transform 0.12s;
+}
+.cc-board-head[aria-expanded='true'] .cc-board-caret {
+  transform: rotate(90deg);
+}
+.cc-board-bar {
+  flex: 0 0 56px;
+  height: 4px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--border);
+  overflow: hidden;
+}
+.cc-board-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--ok, #4cc38a);
+}
+.cc-board-todos {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 0 2px;
+  padding: 0 0 0 2px;
+  list-style: none;
+}
+.cc-board-todo {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-dim);
+}
+.cc-board-todo > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cc-board-mark {
+  flex: 0 0 14px;
+  display: inline-flex;
+  justify-content: center;
+  align-self: center;
+}
+.cc-board-todo.done {
+  opacity: 0.7;
+}
+.cc-board-todo.done > span:last-child {
+  text-decoration: line-through;
+}
+.cc-board-todo.done .cc-board-mark {
+  color: var(--ok, #4cc38a);
+}
+.cc-board-todo.active {
+  color: var(--text);
+  font-weight: 600;
+}
+.cc-board-agent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+  color: var(--text-dim);
+}
+.cc-board-agent.sub {
+  padding-left: 14px;
+}
+.cc-board-agent .cc-board-mark.ok {
+  color: var(--ok, #4cc38a);
+}
+.cc-board-agent .cc-board-mark.error {
+  color: var(--danger);
+}
+.cc-board-name {
+  flex: 0 1 auto;
+  min-width: 48px;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.cc-board-name small {
+  color: var(--text-dim);
+  font-size: var(--font-xs, 11px);
+}
+.cc-board-doing {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-board-time {
+  flex-shrink: 0;
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-xs, 11px);
+  font-variant-numeric: tabular-nums;
+}
+.cc-board-more {
+  color: var(--text-dim);
+  font-size: var(--font-xs, 11px);
+}
+/* 끝난 실행의 진행 로그 안에 접혀 들어간 진행판 요약 */
+.cc-log-board {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 4px 0 2px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.cc-log-board > b {
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+/* ---------- 승인 카드: 쉬운 설명 · 주의 표시 · 빼기/더하기 보기 ---------- */
+.cc-perm-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cc-perm-note {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--font-md, 13px);
+  line-height: 1.4;
+}
+.cc-perm-note.caution {
+  font-weight: 600;
+}
+.cc-perm-badge {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: color-mix(in srgb, var(--warn, #e8a93a) 22%, transparent);
+  border: 1px solid var(--warn, #e8a93a);
+  color: var(--text);
+  font-size: var(--font-xs, 11px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cc-perm-badge svg {
+  color: var(--warn, #e8a93a);
+}
+.cc-perm-card.caution {
+  border-color: var(--warn, #e8a93a);
+}
+.cc-perm-file {
+  font-family: var(--font-mono, 'Cascadia Mono', Consolas, 'D2Coding', monospace);
+  font-size: var(--font-xs, 11px);
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.cc-perm-file b {
+  font-family: var(--font, inherit);
+  font-weight: 600;
+  margin-left: 6px;
+}
+.cc-perm-diff {
+  --cc-add: var(--ok, #4cc38a);
+  --cc-del: var(--danger);
+  margin: 0;
+  max-height: 260px;
+}
+.cc-perm-diff .gap {
+  color: var(--text-dim);
+  border-top: 1px dashed var(--border);
+  margin-top: 3px;
+  padding-top: 3px;
+}
+
+/* ---------- 질문 카드 · 계획 카드 (AskCards.tsx) ---------- */
+.cc-ask-card,
+.cc-plan-card {
+  gap: var(--space-2, 8px);
+}
+.cc-ask-q {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.cc-ask-text {
+  font-size: var(--font-md, 13px);
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.cc-ask-text small {
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.cc-ask-head {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--border);
+  font-size: var(--font-xs, 11px);
+  font-weight: 600;
+  color: var(--text-dim);
+  vertical-align: 1px;
+}
+.cc-ask-opts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 6px;
+}
+.cc-ask-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px var(--space-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-md, 13px);
+  text-align: left;
+  cursor: pointer;
+}
+.cc-ask-opt:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.cc-ask-opt.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.cc-ask-opt b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cc-ask-opt small {
+  color: var(--text-dim);
+  font-size: var(--font-xs, 11px);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.cc-ask-own {
+  width: 100%;
+}
+.cc-plan-body {
+  max-height: min(46vh, 420px);
+  overflow-y: auto;
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--font-md, 13px);
+}
+.cc-plan-revise {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.cc-plan-revise textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  font-size: var(--font-md, 13px);
+}
+/* 방 머리줄의 "계획 먼저" 스위치 */
+.cc-chip.cc-chip-plan {
+  gap: 4px;
+}
+.cc-chip.cc-chip-plan.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+}
+/* 방 설정의 "계획 먼저 받기" (권한 단계 아래) */
+.cc-plan-opt {
+  margin-top: 6px;
+}
+.cc-plan-na {
+  display: block;
+  margin-top: 6px;
+}
+/* 토큰 절약: 방 머리줄 칩 (켜졌을 때만), 지침 파일 무게 (기준 넘을 때 노란 표시), 방 설정 목록 */
+.cc-chip.cc-chip-saver {
+  gap: 4px;
+}
+.cc-chip.cc-chip-saver.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+}
+.cc-chip.cc-chip-weight {
+  gap: 4px;
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.cc-saver-opt + .cc-saver-opt {
+  margin-top: 6px;
+}
+.cc-weight-over {
+  color: var(--warn);
+}
+.cc-weight-list {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  font-size: var(--font-sm, 12px);
+}
+.cc-weight-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+  min-width: 0;
+}
+.cc-weight-kind {
+  flex: none;
+  color: var(--text-dim);
+}
+.cc-weight-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-weight-num {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* / 메뉴의 "내 프롬프트" 구분 줄 */
+.cc-slash-sep {
+  padding: 6px var(--space-2, 8px) 2px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+  font-size: var(--font-xs, 11px);
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.cc-slash-sep small {
+  font-weight: 400;
+  margin-left: 4px;
+}
+.cc-slash-item.prompt b {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

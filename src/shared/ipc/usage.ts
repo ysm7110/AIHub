@@ -77,7 +77,30 @@ export interface LimitAdvisorPrefs {
   deferOff: string[]
 }
 
+/** 토큰 가계부 result (Claude Code only, read from ~/.claude/projects). Relative cost = tokens x weights, not money. */
+export interface LedgerResult {
+  days: 1 | 7 | 30
+  from: string
+  totals: { input: number; cacheWrite: number; cacheRead: number; output: number; calls: number }
+  share: { input: number; cacheWrite: number; cacheRead: number; output: number }
+  weights: { input: number; cacheWrite: number; cacheRead: number; output: number }
+  rooms: Array<{
+    sessionId: string
+    roomId: string | null
+    name: string
+    project: string
+    calls: number
+    avgCacheRead: number
+    cost: number
+    costShare: number
+  }>
+  tools: Array<{ tool: string; chars: number; count: number; share: number }>
+  files: number
+  computedAt: number
+}
+
 export interface UsageInvoke {
+  'usage:ledger': { req: { days: 1 | 7 | 30 }; res: LedgerResult }
   /** read, or change (enabled / one schedule's deferral) the 한도 도우미 preferences */
   'usage:advisorPrefs': { req: { enabled?: boolean; schedule?: { id: string; defer: boolean } } | void; res: LimitAdvisorPrefs }
   'usage:limits': { req: void; res: UsageLimits }

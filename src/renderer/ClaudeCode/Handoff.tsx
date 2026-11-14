@@ -2,7 +2,7 @@
 // (also used by the room menu "다른 AI로 이어가기 ▸"). Limits come from the usage area (useLimits, read only).
 // Closing the strip keeps it closed for this room until the limit window resets.
 import { useEffect, useMemo, useState } from 'react'
-import { ccEnginesOn, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
+import { ccEnginesOn, type CcEffort, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
 import { useLimits } from '../StatusBar'
 import { limitTop } from '../StatusBar/format'
 import { setPrefill } from './drafts'
@@ -25,11 +25,18 @@ export async function startHandoff(
   room: CcRoom,
   target: CcEngine,
   /** target may be the room's own engine ("요약해서 새 방으로 이어가기", ContextMeter.tsx) */
-  same = false
+  same = false,
+  /** same only: the new room's model / effort (모델 제안), and text added under "이어서 할 일" */
+  opts: { model?: string; effort?: CcEffort; extra?: string } = {}
 ): Promise<{ ok: boolean; error?: string; by?: string }> {
   try {
-    const r = await window.hub.invoke('cc:handoff', { roomId: room.id, target, ...(same ? { same: true } : {}) })
-    setPrefill(r.room.id, r.draft)
+    const r = await window.hub.invoke('cc:handoff', {
+      roomId: room.id,
+      target,
+      ...(same ? { same: true } : {}),
+      ...(opts.model !== undefined ? { model: opts.model, effort: opts.effort } : {})
+    })
+    setPrefill(r.room.id, opts.extra ? `${r.draft.replace(/\s+$/, '')}\n${opts.extra}` : r.draft)
     upsertRoom(r.room) // the target pane must find the room when it mounts
     goToRoom(r.room.id, target)
     return { ok: true, by: r.summaryBy }

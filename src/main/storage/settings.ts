@@ -59,6 +59,7 @@ export const DEFAULT_ALERTS: AlertsSettings = {
     onDone: true,
     onApproval: true,
     onError: true,
+    onStall: true,
     includeRoomName: true,
     onlyWhenAway: true,
     idleSeconds: 180,
@@ -70,6 +71,7 @@ export const DEFAULT_ALERTS: AlertsSettings = {
   notifyDone: true,
   notifyApproval: true,
   taskbar: true,
+  stall: { enabled: true, minutes: 20 },
   sound: {
     enabled: true,
     volume: 0.6,

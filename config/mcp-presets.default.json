@@ -21,6 +21,26 @@
       "target": "https://mcp.sentry.dev/mcp",
       "args": [],
       "docs": ""
+    },
+    {
+      "id": "serena",
+      "name": "serena",
+      "label": "Serena (토큰 절약 · Claude Code용)",
+      "description": "토큰 절약: 파일 전체 대신 필요한 함수·클래스만 찾아 읽어요. 먼저 uv 설치 후 PowerShell 에서 'uv tool install -p 3.13 serena-agent' 와 'serena init' 을 한 번 실행해 주세요. Codex 에는 아래 'Codex용' 을 쓰세요.",
+      "transport": "stdio",
+      "target": "serena",
+      "args": ["start-mcp-server", "--context", "claude-code", "--project-from-cwd"],
+      "docs": "https://oraios.github.io/serena/02-usage/030_clients.html"
+    },
+    {
+      "id": "serena-codex",
+      "name": "serena",
+      "label": "Serena (토큰 절약 · Codex용)",
+      "description": "Serena 의 Codex 설정이에요. 준비는 Claude Code용과 같아요(uv → serena-agent 설치 → serena init).",
+      "transport": "stdio",
+      "target": "serena",
+      "args": ["start-mcp-server", "--project-from-cwd", "--context=codex"],
+      "docs": "https://oraios.github.io/serena/02-usage/030_clients.html"
     }
   ]
 }

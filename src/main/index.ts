@@ -15,6 +15,7 @@ import { disposeUpdate, initUpdate } from './update'
 import { disposeUsage, initUsage } from './usage'
 import { initViews, destroyAllViews } from './views'
 import { closesToTray, createMainWindow, markQuitting, showMainWindow } from './windows/mainWindow'
+import { allowQuit, watchSessionEnd } from './windows/quitGuard'
 import { createTray, destroyTray } from './windows/tray'
 
 // User data in %APPDATA%\ai-hub (settings.json, hub.db, logins per service partition)
@@ -58,6 +59,7 @@ if (!app.requestSingleInstanceLock()) {
     const win = createMainWindow()
     trustSender(win.webContents)
     initViews(win)
+    watchSessionEnd(win)
     createTray()
 
     const visibility = (visible: boolean) => () => hubEvents.emit('window:visibility', { visible })
@@ -78,7 +80,10 @@ if (!app.requestSingleInstanceLock()) {
     })
   })
 
-  app.on('before-quit', () => markQuitting())
+  // 모든 종료 경로(창 닫기, 트레이 종료, 메뉴·단축키)가 여기를 지난다. 작업 중인 방이 있으면 물어보고 막는다.
+  app.on('before-quit', (e) => {
+    if (allowQuit(e)) markQuitting()
+  })
 
   app.on('will-quit', () => {
     disposeUpdate()

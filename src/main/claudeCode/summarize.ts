@@ -41,6 +41,30 @@ export function summarizeToolInput(name: string, input: Record<string, unknown>)
       return { summary: oneLine(str(input.description) || str(input.prompt), 100) }
     case 'TodoWrite':
       return { summary: `할 일 ${Array.isArray(input.todos) ? input.todos.length : 0}개` }
+    // the CLI's newer to-do tools (one task per call; the whole list is on the 진행판)
+    case 'TaskCreate':
+      return { summary: oneLine(str(input.subject) || str(input.description), 100) }
+    case 'TaskUpdate': {
+      const state = { pending: '대기', in_progress: '하는 중', completed: '완료', deleted: '삭제' }[str(input.status)]
+      const id = typeof input.taskId === 'string' || typeof input.taskId === 'number' ? `#${input.taskId}` : ''
+      return { summary: oneLine([id, state && `→ ${state}`, str(input.subject)].filter(Boolean).join(' '), 100) }
+    }
+    case 'TaskList':
+      return { summary: '' }
+    case 'TaskGet':
+      return { summary: typeof input.taskId === 'string' || typeof input.taskId === 'number' ? `#${input.taskId}` : '' }
+    case 'ToolSearch':
+      return { summary: oneLine(str(input.query), 100) }
+    // 질문 카드 / 계획 카드 (shown as cards; this is only the one-line form for the progress log)
+    case 'AskUserQuestion': {
+      const qs = Array.isArray(input.questions) ? input.questions : []
+      const first = qs[0] && typeof qs[0] === 'object' ? str((qs[0] as Record<string, unknown>).question) : ''
+      return { summary: oneLine(first + (qs.length > 1 ? ` 외 ${qs.length - 1}개` : ''), 100) }
+    }
+    case 'ExitPlanMode':
+      return { summary: '계획 보여 주기' }
+    case 'EnterPlanMode':
+      return { summary: '계획 세우기 시작' }
     default: {
       const first = file || str(input.url) || str(input.query) || str(input.description) || str(input.command)
       let json = ''
