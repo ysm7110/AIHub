@@ -26,3 +26,6 @@ Desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Serena (MCP) 의 PC별 프로젝트 설정: PC마다 따로 만들어지므로 올리지 않음
+.serena/
