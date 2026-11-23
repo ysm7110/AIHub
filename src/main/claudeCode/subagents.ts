@@ -1,0 +1,166 @@
+// [cc/subagents] 서로 도우미로 쓰기: register AI Hub's own MCP server (resources/aihub-agents-mcp.cjs) in the user's
+// Claude Code / Codex config with one click, through the existing `claude mcp ...` / `codex mcp ...` wrapper.
+//  - the renderer only sends an engine: the exe / script / data paths are decided here
+//  - the script finds claude.exe / codex.exe only through <userData>/subagents.runtime.json, written here from
+//    the app's own lookups. Antigravity is not offered as a helper (Google terms: another program driving agy).
+//  - Codex: tool_timeout_sec is set on our own table in config.toml (its default 60 s is too short for a helper run)
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { app } from 'electron'
+import { CcChannels, type CcMcpEngine, type CcMcpResult, type CcSubagentStatus, type CcSubagentTarget } from '../../shared/ipc'
+import subagentDefaults from '../../../config/subagents.default.json'
+import { handle } from '../ipc/handle'
+import { codexExePath } from '../codex/exe'
+import { exePath } from './exe'
+import { add, list, remove } from './mcp'
+import { checkMcpEngine } from './mcpCore'
+import {
+  SUBAGENT_HELPERS,
+  SUBAGENT_NAME,
+  cleanRole,
+  mergeSubagentOptions,
+  subagentAddSpec,
+  subagentState,
+  withToolTimeout,
+  type SubagentPaths
+} from './subagentsCore'
+
+const SCRIPT = 'aihub-agents-mcp.cjs'
+const RUNTIME_FILE = 'subagents.runtime.json'
+const USER_FILE = 'subagents.json'
+
+/** resources/ is asarUnpack-ed: a real file next to app.asar in the installed app, the project folder in dev. */
+function paths(): SubagentPaths {
+  const script = join(app.getAppPath(), 'resources', SCRIPT).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
+  return { exe: process.execPath, script, data: app.getPath('userData') }
+}
+
+function readJson(p: string): unknown {
+  try {
+    if (!existsSync(p) || statSync(p).size > 1024 * 1024) return null
+    return JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as unknown
+  } catch {
+    return null // broken user file: defaults (the user fixes the file)
+  }
+}
+
+const userFile = (): string => join(app.getPath('userData'), USER_FILE)
+
+function writeAtomic(p: string, text: string): void {
+  const tmp = `${p}.${process.pid}.tmp`
+  writeFileSync(tmp, text, 'utf8')
+  renameSync(tmp, p)
+}
+
+/** Paths the script may run. Only what the app's own lookups found. Antigravity is never a helper (agy: null). */
+async function writeRuntime(): Promise<void> {
+  const [claudeExe, codexExe] = await Promise.all([exePath().catch(() => null), codexExePath().catch(() => null)])
+  const data = { version: 1, claudeExe, codexExe, agy: null, defaults: subagentDefaults }
+  writeAtomic(join(app.getPath('userData'), RUNTIME_FILE), `${JSON.stringify(data, null, 2)}\n`)
+}
+
+const runtimeQuiet = (): Promise<void> => writeRuntime().catch(() => undefined)
+
+function codexConfigFile(): string {
+  const h = process.env.CODEX_HOME
+  return join(h && isAbsolute(h) ? h : join(homedir(), '.codex'), 'config.toml')
+}
+
+/** Codex's own default wait for one MCP tool is 60 s: give our table the helper timeout + 1 minute. */
+function setCodexToolTimeout(): string | null {
+  const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
+  const file = codexConfigFile()
+  try {
+    const next = withToolTimeout(readFileSync(file, 'utf8'), opts.timeoutMin * 60 + 60)
+    if (next === null) return 'Codex 설정에서 연결을 찾지 못해 기다리는 시간을 늘리지 못했어요.'
+    writeAtomic(file, next)
+    return null
+  } catch {
+    return 'Codex 설정 파일을 고치지 못해 기다리는 시간이 60초로 남았어요. 긴 질문은 중간에 끊길 수 있어요.'
+  }
+}
+
+async function target(engine: CcMcpEngine, refresh: boolean): Promise<CcSubagentTarget> {
+  const base = { engine, helpers: SUBAGENT_HELPERS[engine] }
+  const l = await list(engine, undefined, refresh)
+  if (l.error) {
+    const notFound = /찾지 못했어요/.test(l.error)
+    return { ...base, state: 'unknown', cliFound: !notFound, error: l.error }
+  }
+  const s = subagentState(l.servers, paths())
+  const error = s.server?.status === 'failed' ? '연결은 되어 있지만 시작 확인에 실패했어요. 다시 연결해 보세요.' : undefined
+  return { ...base, state: s.state, cliFound: true, ...(error ? { error } : {}) }
+}
+
+export async function status(refresh = false): Promise<CcSubagentStatus> {
+  await runtimeQuiet() // the screen opened: pick up a newly installed CLI
+  const targets = await Promise.all((['claude', 'codex'] as CcMcpEngine[]).map((e) => target(e, refresh)))
+  const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
+  return {
+    targets,
+    antigravityOn: false,
+    allowEdits: opts.allowEdits,
+    timeoutMin: opts.timeoutMin,
+    roles: { claude: opts.claudeRole, codex: opts.codexRole },
+    optionsFile: userFile()
+  }
+}
+
+/** Save one helper's role into the user's subagents.json, keeping every other key the user wrote there. */
+export async function setRole(helper: CcMcpEngine, role: unknown): Promise<CcSubagentStatus> {
+  const text = cleanRole(role)
+  if (text === null) throw new Error('용도는 글자로 적어 주세요.')
+  const cur = readJson(userFile())
+  const obj: Record<string, unknown> = cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {}
+  obj[helper === 'claude' ? 'claudeRole' : 'codexRole'] = text
+  writeAtomic(userFile(), `${JSON.stringify(obj, null, 2)}\n`)
+  return status(false)
+}
+
+export async function connect(engine: CcMcpEngine): Promise<CcMcpResult> {
+  const p = paths()
+  if (!existsSync(p.script)) return { ok: false, output: '', error: `도우미 파일이 없어요: ${p.script}` }
+  await writeRuntime()
+  // an old registration (other app folder / dev build) is replaced
+  const l = await list(engine, undefined, true)
+  if (l.error) return { ok: false, output: '', error: l.error }
+  const old = l.servers.find((s) => s.name === SUBAGENT_NAME)
+  if (old) {
+    const r = await remove(engine, SUBAGENT_NAME, old.scope)
+    if (!r.ok) return r
+  }
+  const r = await add(subagentAddSpec(engine, p))
+  if (r.ok && engine === 'codex') {
+    const warn = setCodexToolTimeout()
+    if (warn) return { ...r, output: `${r.output}\n${warn}`.trim() }
+  }
+  return r
+}
+
+export async function disconnect(engine: CcMcpEngine): Promise<CcMcpResult> {
+  const l = await list(engine, undefined, true)
+  if (l.error) return { ok: false, output: '', error: l.error }
+  const old = l.servers.find((s) => s.name === SUBAGENT_NAME)
+  if (!old) return { ok: true, output: '이미 해제되어 있어요.' }
+  return remove(engine, SUBAGENT_NAME, old.scope)
+}
+
+const safe = async (run: () => Promise<CcMcpResult>): Promise<CcMcpResult> => {
+  try {
+    return await run()
+  } catch (e) {
+    return { ok: false, output: '', error: String((e as Error)?.message ?? e).slice(0, 400) }
+  }
+}
+
+export function registerSubagentIpc(): void {
+  handle(CcChannels.subagentStatus, (req) => status((req as { refresh?: unknown } | undefined)?.refresh === true))
+  handle(CcChannels.subagentConnect, (req) => safe(() => connect(checkMcpEngine(req?.engine))))
+  handle(CcChannels.subagentDisconnect, (req) => safe(() => disconnect(checkMcpEngine(req?.engine))))
+  handle(CcChannels.subagentSetRole, (req) => setRole(checkMcpEngine(req?.helper), req?.role))
+  // keep the script's paths fresh after start (only if the user ever connected)
+  setTimeout(() => {
+    if (existsSync(join(app.getPath('userData'), RUNTIME_FILE))) void runtimeQuiet()
+  }, 8000).unref()
+}

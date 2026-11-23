@@ -2983,6 +2983,48 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+/* 서로 도우미로 쓰기 card (Mcp.tsx SubagentCard) */
+.cc-mcp-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+}
+.cc-mcp-sub > p {
+  margin: 0;
+}
+/* 서로 도우미로 쓰기: 도우미 용도 */
+.cc-sub-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+}
+.cc-sub-roles > p {
+  margin: 0;
+}
+.cc-sub-role {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cc-sub-role-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.cc-sub-role-text {
+  width: 100%;
+  resize: vertical;
+  min-height: 44px;
+  font: inherit;
+  box-sizing: border-box;
+}
 .cc-mcp-list {
   display: flex;
   flex-direction: column;
@@ -4287,4 +4329,199 @@
 }
 .cc-perm-ai-text.dim {
   color: var(--text-dim);
+}
+
+/* ---------- pictures the AI drew (Codex image_gen) ---------- */
+.cc-genimg {
+  margin: 8px 0 0;
+}
+.cc-genimg img {
+  display: block;
+  max-width: min(100%, 480px);
+  max-height: 480px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  cursor: zoom-in;
+}
+.cc-genimg-wait {
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 6px);
+  color: var(--text-dim, var(--text));
+  font-size: var(--font-sm, 12px);
+}
+.cc-genimg figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.cc-genimg-note {
+  font-size: var(--font-sm, 12px);
+  color: var(--text-dim, var(--text));
+  word-break: break-all;
+}
+
+/* sent pictures (user message): small copy kept with the message */
+.cc-att-pics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  width: 100%;
+}
+.cc-att-pic {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+  cursor: zoom-in;
+  object-fit: contain;
+}
+.cc-att-pic.big {
+  max-width: min(100%, 360px);
+  max-height: 360px;
+  cursor: zoom-out;
+}
+
+/* ---------- Unity 연결 (Unity.tsx) ---------- */
+.cc-chip.cc-chip-unity {
+  gap: 4px;
+}
+.cc-chip.cc-chip-unity.on {
+  border-color: var(--ok);
+  color: var(--text);
+}
+.cx-modal.cc-dialog.cc-unity {
+  position: relative;
+  width: min(620px, calc(100vw - 48px));
+}
+.cc-unity-proj code,
+.cc-unity-confirm pre {
+  word-break: break-all;
+}
+.cc-unity-step {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-elev);
+}
+.cc-unity-step.ok {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+.cc-unity-step-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cc-unity-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  font-size: var(--font-sm);
+  font-weight: 700;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+.cc-unity-mark.ok {
+  background: var(--ok);
+  color: #fff;
+}
+.cc-unity-mark.bad {
+  background: var(--danger);
+  color: #fff;
+}
+.cc-unity-mark.wait {
+  background: var(--warn);
+  color: #fff;
+}
+.cc-unity-step-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-1) 28px;
+  font-size: var(--font-md);
+}
+.cc-unity-step-body p {
+  margin: 0;
+}
+.cc-unity-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  width: 100%;
+}
+.cc-unity-errors {
+  margin: 0;
+  padding-left: 18px;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  max-height: 160px;
+  overflow-y: auto;
+  word-break: break-all;
+}
+.cc-unity-result {
+  width: 100%;
+}
+.cc-unity-result.bad > p {
+  color: var(--danger);
+}
+.cc-unity-result pre,
+.cc-unity-confirm pre {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2);
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.cc-unity-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.cc-unity-more summary {
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.cc-unity-more[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.cc-unity-confirm {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: var(--radius-lg);
+}
+.cc-unity-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(520px, calc(100% - 32px));
+  padding: var(--space-4);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+}
+.cc-unity-confirm-box p {
+  margin: 0;
 }

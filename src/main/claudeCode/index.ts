@@ -42,6 +42,9 @@ import * as schedules from './schedules'
 import { exportRoom } from './exportRoom'
 import { dailyDays, dailySave, dailySummary } from './daily'
 import { disposeMcp, registerMcpIpc } from './mcp'
+import { registerSubagentIpc } from './subagents'
+import { registerUnityIpc } from './unity'
+import { postCodexImages, registerGenImageIpc } from '../codex/genImages'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
 import { cleanRules } from './rules'
@@ -90,6 +93,9 @@ function setAgyEnabled(enabled: boolean): void {
 export function registerClaudeCodeIpc(): void {
   registerTeamIpc()
   registerMcpIpc() // cc:mcp* (MCP 연결 관리, ./mcp.ts)
+  registerSubagentIpc() // cc:subagent* (서로 도우미로 쓰기, ./subagents.ts)
+  registerUnityIpc() // cc:unity* (Unity 연결, ./unity.ts)
+  registerGenImageIpc() // cc:genImage* (Codex 가 그린 그림, ../codex/genImages.ts)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
@@ -168,8 +174,10 @@ export function registerClaudeCodeIpc(): void {
     }
   })
 
-  handle(CcChannels.messages, (req) => {
+  handle(CcChannels.messages, async (req) => {
     const id = rooms.checkId(req?.roomId)
+    // a Codex room that is not running: pictures drawn earlier (before this feature, or in a lost run) show up too
+    if (rooms.getRoom(id)?.engine === 'codex' && !runs.has(id)) await postCodexImages(id)
     return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id) }
   })
   handle(CcChannels.send, async (req) => {

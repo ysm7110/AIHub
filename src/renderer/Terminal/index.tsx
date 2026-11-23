@@ -1,6 +1,6 @@
 // [terminal] Terminal pane: session tabs ([+] new, ▾ shell, × close, double-click rename) + xterm screen.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronDown, Plus, TriangleAlert, X } from 'lucide-react'
+import { ChevronDown, Plus, RotateCw, TriangleAlert, X } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 import { useOverlay } from '../layout/overlay'
@@ -14,6 +14,7 @@ import {
   getSnapshot,
   openSession,
   renameSession,
+  restartSession,
   selectSession,
   subscribe
 } from './store'
@@ -96,6 +97,17 @@ export function TerminalPane(): React.JSX.Element {
           </div>
         ))}
         <div className="term-add">
+          <button
+            className="term-btn"
+            title="지금 터미널 다시 시작 (같은 셸·같은 폴더, 실행 중인 명령은 끝나요)"
+            aria-label="터미널 다시 시작"
+            disabled={!snap.activeKey}
+            onClick={() => {
+              void restartSession(snap.activeKey)
+            }}
+          >
+            <RotateCw size={14} strokeWidth={1.75} aria-hidden />
+          </button>
           <button className="term-btn" title={full ? `터미널은 최대 ${MAX_SESSIONS}개까지예요` : '새 터미널'} aria-label="새 터미널" disabled={full} onClick={() => openSession()}>
             <Plus size={14} strokeWidth={1.75} aria-hidden />
           </button>

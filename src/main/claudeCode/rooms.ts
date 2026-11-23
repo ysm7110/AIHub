@@ -61,6 +61,8 @@ interface RoomRow {
   /** 0018: 간결 답변 / 긴 명령 결과 줄이기 (Claude rooms) */
   concise?: number | null
   trim_output?: number | null
+  /** 0019: Unity 연결 AI 안내 (Claude + Codex rooms) */
+  unity_hint?: number | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -275,7 +277,8 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   ...(isInterrupted(r.id) ? { interrupted: true } : {}),
   ...(claude && r.plan_first === 1 && r.permission !== 'read' ? { planFirst: true } : {}),
   ...(claude && r.concise === 1 ? { concise: true } : {}),
-  ...(claude && r.trim_output === 1 ? { trimOutput: true } : {})
+  ...(claude && r.trim_output === 1 ? { trimOutput: true } : {}),
+  ...((engine === 'claude' || engine === 'codex') && r.unity_hint === 1 ? { unityHint: true } : {})
   }
 }
 
@@ -398,6 +401,11 @@ export function setSaver(id: string, concise: boolean | undefined, trimOutput: b
   const db = getDb()
   if (concise !== undefined) db.prepare('UPDATE cc_rooms SET concise = ? WHERE id = ?').run(concise ? 1 : 0, id)
   if (trimOutput !== undefined) db.prepare('UPDATE cc_rooms SET trim_output = ? WHERE id = ?').run(trimOutput ? 1 : 0, id)
+}
+
+/** Unity 연결 AI 안내 on / off (the caller checked the engine). */
+export function setUnityHint(id: string, on: boolean): void {
+  getDb().prepare('UPDATE cc_rooms SET unity_hint = ? WHERE id = ?').run(on ? 1 : 0, id)
 }
 
 /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */
@@ -577,6 +585,8 @@ export function setRules(id: string, rules: CcRule[]): void {
 
 // ---------- messages ----------
 
+const THUMB_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/
+
 /** Attachment chips of a user message (content JSON key "attachments"; no schema change needed). */
 const parseAttachments = (v: unknown): CcAttachmentInfo[] | undefined => {
   if (!Array.isArray(v)) return undefined
@@ -586,9 +596,61 @@ const parseAttachments = (v: unknown): CcAttachmentInfo[] | undefined => {
     .map((a) => ({
       name: String(a.name).slice(0, 200),
       kind: a.kind === 'image' ? ('image' as const) : ('text' as const),
-      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0
+      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
+      ...(a.kind === 'image' && typeof a.preview === 'string' && THUMB_RE.test(a.preview) && a.preview.length <= 800_000
+        ? { preview: a.preview as string }
+        : {})
     }))
   return out.length ? out : undefined
+}
+
+/** Stored form of a drawn picture (content JSON key "images", assistant rows): the path never leaves main. */
+export interface StoredGenImage {
+  path: string
+  name: string
+  size: number
+}
+
+const parseGenImages = (v: unknown): StoredGenImage[] => {
+  if (!Array.isArray(v)) return []
+  return v
+    .filter((a) => a && typeof a === 'object' && typeof a.path === 'string' && typeof a.name === 'string')
+    .slice(0, 20)
+    .map((a) => ({
+      path: String(a.path),
+      name: String(a.name).slice(0, 200),
+      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0
+    }))
+}
+
+/** Picture `index` of an assistant message in this room (null = none). */
+export function genImageOf(roomId: string, messageId: number, index: number): StoredGenImage | null {
+  if (!Number.isInteger(messageId) || !Number.isInteger(index) || index < 0) return null
+  const r = getDb()
+    .prepare("SELECT content FROM cc_messages WHERE id = ? AND room_id = ? AND role = 'assistant'")
+    .get(messageId, roomId) as { content: string } | undefined
+  if (!r) return null
+  try {
+    return parseGenImages(JSON.parse(r.content).images)[index] ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Every picture path already shown in this room (so a picture is never posted twice). */
+export function postedGenImagePaths(roomId: string): Set<string> {
+  const rows = getDb()
+    .prepare("SELECT content FROM cc_messages WHERE room_id = ? AND role = 'assistant' AND content LIKE '%\"images\"%'")
+    .all(roomId) as { content: string }[]
+  const out = new Set<string>()
+  for (const r of rows) {
+    try {
+      for (const g of parseGenImages(JSON.parse(r.content).images)) out.add(g.path.toLowerCase())
+    } catch {
+      /* corrupt row */
+    }
+  }
+  return out
 }
 
 const toMessage = (r: MessageRow): CcMessage => {
@@ -597,6 +659,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     tool?: CcToolInfo
     log?: CcRunLog
     attachments?: unknown
+    images?: unknown
     scheduled?: unknown
     link?: unknown
     midRun?: unknown
@@ -615,6 +678,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     tool: c.tool,
     log: r.role === 'log' && c.log && Array.isArray(c.log.entries) ? c.log : undefined,
     attachments: r.role === 'user' ? parseAttachments(c.attachments) : undefined,
+    ...(r.role === 'assistant' && c.images ? imagesInfo(parseGenImages(c.images)) : {}),
     ...(r.role === 'user' && c.scheduled === true ? { scheduled: true } : {}),
     ...(r.role === 'user' && (c.midRun === 'steer' || c.midRun === 'deny') ? { midRun: c.midRun } : {}),
     ...(r.role === 'system' ? linkOf(c.link) : {}),
@@ -637,7 +701,12 @@ const linkOf = (v: unknown): { link?: CcRoomLink } => {
   }
 }
 
+const imagesInfo = (list: StoredGenImage[]): { images?: CcMessage['images'] } =>
+  list.length ? { images: list.map((g) => ({ name: g.name, size: g.size })) } : {}
+
 export interface MessageExtra {
+  /** assistant: pictures the AI drew */
+  images?: StoredGenImage[]
   scheduled?: boolean
   link?: CcRoomLink
   /** user message sent while a run was in progress */
@@ -664,6 +733,7 @@ export function addMessage(
   const now = Date.now()
   const att = attachments?.length ? attachments : undefined
   const ex: MessageExtra = {
+    ...(extra.images?.length && role === 'assistant' ? { images: extra.images } : {}),
     ...(extra.scheduled && role === 'user' ? { scheduled: true } : {}),
     ...(extra.link && role === 'system' ? { link: extra.link } : {}),
     ...(extra.midRun && role === 'user' ? { midRun: extra.midRun } : {}),
@@ -681,6 +751,7 @@ export function addMessage(
     tool,
     attachments: att,
     ...ex,
+    ...(ex.images ? imagesInfo(ex.images) : {}),
     createdAt: now
   }
 }

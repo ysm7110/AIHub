@@ -203,7 +203,6 @@ async function createSession(opts: OpenOpts): Promise<void> {
   if (!host) return
   if (sessions.length >= MAX_SESSIONS) {
     return // the [+] buttons are disabled at the limit
-    return
   }
   const term = new Terminal({
     scrollback: 5000,
@@ -274,16 +273,29 @@ async function createSession(opts: OpenOpts): Promise<void> {
     if (term.hasSelection()) copySelection(term)
     else pasteInto(term)
   })
-  term.onData((d) => write(s, d))
+  term.onData((d) => {
+    // After the shell ended, Enter starts it again in the same tab
+    if (s.exited && !s.id) {
+      if (d === '\r') void restartSession(s.key)
+      return
+    }
+    write(s, d)
+  })
   term.onResize(({ cols, rows }) => {
     if (s.id) void hub().invoke('terminal:resize', { id: s.id, cols, rows })
   })
 
   emit()
   showActive()
+  await startPty(s, opts.shell, opts.cwd)
+}
+
+/** Ask main for a pty and connect it to the session's xterm (used by new tabs and by restart). */
+async function startPty(s: Session, shell: TerminalShellId | undefined, cwd: string | undefined): Promise<void> {
+  const { term } = s
   const { cols, rows } = term
   try {
-    const r = await hub().invoke('terminal:create', { shell: opts.shell, cwd: opts.cwd, cols, rows })
+    const r = await hub().invoke('terminal:create', { shell, cwd, cols, rows })
     if (!sessions.includes(s)) {
       // closed while starting
       void hub().invoke('terminal:kill', { id: r.id })
@@ -293,9 +305,7 @@ async function createSession(opts: OpenOpts): Promise<void> {
     s.shell = r.shell
     s.cwd = r.cwd
     byId.set(r.id, s)
-    if (opts.cwd && opts.cwd !== r.cwd) {
-      s.note = `폴더를 찾지 못해 홈 폴더에서 열었어요: ${opts.cwd}`
-    }
+    s.note = cwd && cwd !== r.cwd ? `폴더를 찾지 못해 홈 폴더에서 열었어요: ${cwd}` : ''
     for (const chunk of s.early) term.write(chunk)
     s.early = []
     if (term.cols !== cols || term.rows !== rows) {
@@ -304,9 +314,28 @@ async function createSession(opts: OpenOpts): Promise<void> {
   } catch (e) {
     s.exited = true
     term.write(`\x1b[31m[터미널을 시작하지 못했어요] ${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n`)
+    term.write(`\x1b[90m[Enter 또는 탭의 ↻ 로 다시 시도할 수 있어요]\x1b[0m\r\n`)
   }
   persist()
   emit()
+}
+
+/** Restart: end the tab's shell (if still running), clear the screen, start the same shell in the same folder. */
+export async function restartSession(key: string): Promise<void> {
+  const s = sessions.find((x) => x.key === key)
+  if (!s) return
+  if (!s.id && !s.exited) return // already starting
+  if (s.id) {
+    byId.delete(s.id)
+    void hub().invoke('terminal:kill', { id: s.id })
+  }
+  s.id = null
+  s.exited = false
+  s.early = []
+  s.term.reset()
+  emit()
+  if (key === activeKey) showActive()
+  await startPty(s, s.shell, s.cwd || undefined)
 }
 
 async function drain(): Promise<void> {
@@ -409,7 +438,7 @@ window.hub.on('terminal:exit', ({ id, code }) => {
   s.exited = true
   byId.delete(id)
   s.id = null
-  s.term.write(`\r\n\x1b[90m[프로세스가 끝났어요 (코드 ${code}). 탭의 × 로 닫을 수 있어요]\x1b[0m\r\n`)
+  s.term.write(`\r\n\x1b[90m[프로세스가 끝났어요 (코드 ${code}). Enter 또는 ↻ 로 다시 시작, × 로 닫기]\x1b[0m\r\n`)
   emit()
 })
 

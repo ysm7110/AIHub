@@ -65,6 +65,7 @@ import {
 } from './runCore'
 import { summarizeToolInput, summarizeToolResult } from './summarize'
 import { tokenSaverConfig } from './tokenSaver'
+import { unityHintFor } from './unity'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
 /** 'read' rooms: only these run (auto-allowed); everything else is denied. */
@@ -826,7 +827,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   // 그림 안내: this runner never set systemPrompt, which the SDK sends as an empty custom prompt, so the hint
   // alone keeps that behavior (it does not switch to the 'claude_code' preset)
   // 간결 답변 (room concise): config conciseHint after it
-  const hint = [richHint(), room.concise ? tokenSaverConfig().conciseHint : ''].filter(Boolean).join('\n\n')
+  // Unity 연결 AI 안내 (room unityHint): config/unity.default.json hint last
+  const hint = [richHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room)].filter(Boolean).join('\n\n')
   if (hint) options.systemPrompt = hint
   assertSafeOptions(options)
 

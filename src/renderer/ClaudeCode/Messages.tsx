@@ -1,5 +1,5 @@
 // [cc] Message rendering: markdown (rich/RichMarkdown: Streamdown, no raw HTML), compact tool lines, permission cards, sent attachment chips.
-import { lazy, memo, Suspense, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useState } from 'react'
 import {
   CC_RULE_MATCH_MAX,
   type CcAiExplain,
@@ -18,7 +18,10 @@ import {
   ArrowRight,
   Check,
   CornerDownRight,
+  Download,
+  ExternalLink,
   FileText,
+  FolderOpen,
   Hand,
   Hourglass,
   Image as ImageIcon,
@@ -85,11 +88,27 @@ function ToolLine({ m }: { m: CcMessage }): React.JSX.Element | null {
   )
 }
 
-/** File-name chips of a sent message (names only; the files themselves are not kept). */
+/** Sent pictures (small copy kept with the message; click = bigger / smaller) + file-name chips of other files. */
 function SentAttachments({ list }: { list: CcAttachmentInfo[] }): React.JSX.Element {
+  const [big, setBig] = useState<number | null>(null)
+  const pics = list.map((a, i) => ({ a, i })).filter(({ a }) => a.kind === 'image' && a.preview)
   return (
     <div className="cc-att-list cc-att-sent">
-      {list.map((a, i) => (
+      {pics.length > 0 && (
+        <div className="cc-att-pics">
+          {pics.map(({ a, i }) => (
+            <img
+              key={i}
+              className={`cc-att-pic${big === i ? ' big' : ''}`}
+              src={a.preview}
+              alt={a.name}
+              title={`${a.name} · ${fmtSize(a.size)} (누르면 ${big === i ? '작게' : '크게'})`}
+              onClick={() => setBig(big === i ? null : i)}
+            />
+          ))}
+        </div>
+      )}
+      {list.filter((a) => !(a.kind === 'image' && a.preview)).map((a, i) => (
         <span key={i} className={`cc-att-chip ${a.kind}`} title={`${a.name} · ${fmtSize(a.size)}`}>
           <span className="cc-att-icon">
             <Ic icon={a.kind === 'image' ? ImageIcon : FileText} />
@@ -98,6 +117,68 @@ function SentAttachments({ list }: { list: CcAttachmentInfo[] }): React.JSX.Elem
         </span>
       ))}
     </div>
+  )
+}
+
+/** Data URLs of drawn pictures, kept while the app runs (key: message id + index; '' = file gone). */
+const genImageCache = new Map<string, string>()
+
+/** A picture the AI drew (Codex): shown in the chat with 저장 / 크게 보기 / 폴더. Main reads the file by message id. */
+function GenImage({ m, index, name }: { m: CcMessage; index: number; name: string }): React.JSX.Element {
+  const key = `${m.id}:${index}`
+  const [src, setSrc] = useState<string | undefined>(genImageCache.get(key))
+  const [note, setNote] = useState('')
+  useEffect(() => {
+    if (src !== undefined) return
+    let alive = true
+    window.hub
+      .invoke('cc:genImage', { roomId: m.roomId, messageId: m.id, index })
+      .then((r) => {
+        genImageCache.set(key, r.dataUrl)
+        if (alive) setSrc(r.dataUrl)
+      })
+      .catch(() => alive && setSrc(''))
+    return () => {
+      alive = false
+    }
+  }, [key, src, m.roomId, m.id, index])
+  const req = { roomId: m.roomId, messageId: m.id, index }
+  const save = async (): Promise<void> => {
+    setNote('')
+    const r = await window.hub.invoke('cc:genImageSave', req).catch(() => null)
+    if (r?.ok && r.path) setNote(`저장했어요: ${r.path}`)
+    else if (r && !r.cancelled) setNote(r.error ?? '저장하지 못했어요.')
+  }
+  const open = (folder: boolean): void => {
+    void window.hub.invoke('cc:genImageOpen', { ...req, folder }).then((r) => {
+      if (!r.ok) setNote('그림 파일을 찾지 못했어요 (지워졌을 수 있어요).')
+    })
+  }
+  return (
+    <figure className="cc-genimg">
+      {src === undefined ? (
+        <div className="cc-genimg-wait">그림 불러오는 중…</div>
+      ) : src ? (
+        <img src={src} alt={name} title="누르면 크게 보기" onClick={() => open(false)} />
+      ) : (
+        <div className="cc-genimg-wait">그림 파일을 찾지 못했어요 (지워졌을 수 있어요).</div>
+      )}
+      <figcaption>
+        <button className="cx-btn" disabled={!src} onClick={() => void save()} title="원하는 위치에 그림 파일로 저장">
+          <Ic icon={Download} size="xs" />
+          저장
+        </button>
+        <button className="cx-btn" disabled={!src} onClick={() => open(false)} title="Windows 사진 앱으로 크게 보기">
+          <Ic icon={ExternalLink} size="xs" />
+          크게 보기
+        </button>
+        <button className="cx-btn" disabled={!src} onClick={() => open(true)} title="그림이 저장된 폴더 열기">
+          <Ic icon={FolderOpen} size="xs" />
+          폴더
+        </button>
+        {note && <span className="cc-genimg-note">{note}</span>}
+      </figcaption>
+    </figure>
   )
 }
 
@@ -166,6 +247,7 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
       return (
         <div className="cc-msg cc-assistant" data-mid={m.id}>
           <MarkdownText text={m.text} streaming={false} />
+          {m.images?.map((g, i) => <GenImage key={i} m={m} index={i} name={g.name} />)}
         </div>
       )
     case 'tool':

@@ -149,6 +149,9 @@ export interface CcRoom {
   /** 긴 명령 결과 줄이기 (Claude Code rooms; 0018): long build / test output is kept in a log file and Claude reads
    *  the error lines, the last lines and the log path (src/main/claudeCode/trimOutput.ts) */
   trimOutput?: boolean
+  /** Unity 연결 'AI 안내' (Claude Code + Codex rooms; 0019): config/unity.default.json hint is added to the
+   *  system prompt (Claude) / to the first message of a thread (Codex) */
+  unityHint?: boolean
 }
 
 /** 지침 파일 무게: one instruction / memory file Claude Code loads into every request (size only) */
@@ -524,11 +527,19 @@ export interface CcAttachment {
   preview?: string
 }
 
+/** A picture the AI drew (file name + size only; the path lives in main). */
+export interface CcGenImageInfo {
+  name: string
+  size: number
+}
+
 /** What a sent user message remembers about its attachments (no paths, no contents). */
 export interface CcAttachmentInfo {
   name: string
   kind: CcAttachmentKind
   size: number
+  /** images: small data: URL picture kept with the message (absent on messages sent before 0.3.2) */
+  preview?: string
 }
 
 export const CC_ATTACH_LIMITS = {
@@ -550,6 +561,8 @@ export interface CcMessage {
   log?: CcRunLog
   /** role 'user' only: files sent with this message */
   attachments?: CcAttachmentInfo[]
+  /** role 'assistant': pictures the AI drew (Codex image_gen). Paths stay in main: load with cc:genImage */
+  images?: CcGenImageInfo[]
   /** role 'user': sent by a schedule (⏰), not typed */
   scheduled?: boolean
   /** role 'system': link to the room this conversation was handed to / taken over from */
@@ -1001,6 +1014,104 @@ export interface CcMcpPreset {
   install?: string
 }
 
+// ---------- 서로 도우미로 쓰기 (cc:subagent*) ----------
+// AI Hub registers its own small stdio MCP server (resources/aihub-agents-mcp.cjs, name "aihub-agents") in the
+// user's Claude Code / Codex config. Claude gets ask_codex, Codex gets ask_claude
+// (Antigravity is not offered: Google terms). The renderer only says connect / disconnect: every path is decided in main.
+
+/** missing = not registered, ok = registered with this app's current paths, stale = registered with old paths
+ *  (app moved / updated: connect again), unknown = the CLI list could not be read */
+export type CcSubagentState = 'missing' | 'ok' | 'stale' | 'unknown'
+
+export interface CcSubagentTarget {
+  engine: CcMcpEngine
+  state: CcSubagentState
+  /** the CLI itself is installed / found */
+  cliFound: boolean
+  /** helpers this side gets (e.g. Claude: ['Codex', 'Antigravity']) */
+  helpers: string[]
+  error?: string
+}
+
+export interface CcSubagentStatus {
+  targets: CcSubagentTarget[]
+  /** Antigravity is on in Settings (otherwise ask_antigravity only answers how to turn it on) */
+  antigravityOn: boolean
+  /** options from config/subagents.default.json + %APPDATA%\ai-hub\subagents.json */
+  allowEdits: boolean
+  timeoutMin: number
+  /** what each helper is for (subagents.json claudeRole / codexRole, '' = general). Keyed by the HELPER engine. */
+  roles: Record<CcMcpEngine, string>
+  /** where the user can change the options */
+  optionsFile: string
+}
+
+/** Role text limit (same as the MCP script) and quick picks for the 용도 field. */
+export const SUBAGENT_ROLE_MAX = 1000
+export const SUBAGENT_ROLE_PRESETS: { label: string; text: string }[] = [
+  { label: '코드 리뷰', text: '코드 리뷰어: 바뀐 코드의 버그, 빠진 예외 처리, 보안 문제를 찾아 근거와 함께 짧게 알려준다. 직접 고치지 않는다.' },
+  { label: '두 번째 의견', text: '두 번째 의견: 설계나 해결 방법을 독립적으로 검토하고, 더 나은 대안이 있으면 장단점과 함께 제안한다.' },
+  { label: '버그 원인 찾기', text: '디버거: 오류 메시지와 코드를 읽고 가장 가능성 높은 원인과 확인 방법을 순서대로 제시한다.' },
+  { label: '테스트 작성', text: '테스트 담당: 주어진 코드의 테스트 케이스(정상·경계·실패)를 설계하고 테스트 코드를 제안한다.' },
+  { label: '조사·요약', text: '조사 담당: 프로젝트 파일을 읽고 질문에 대한 답을 파일 경로와 함께 간결하게 요약한다.' }
+]
+
+// ---------- Unity 연결 (cc:unity*) ----------
+
+/** What the room's work folder is (cc:unityDetect; Claude Code + Codex rooms) */
+export interface CcUnityDetect {
+  isUnity: boolean
+  /** Unity project root (the work folder or 1~2 levels up); '' = not a Unity project */
+  projectPath: string
+  /** ProjectSettings/ProjectVersion.txt m_EditorVersion ('' = unknown) */
+  editorVersion: string
+}
+
+export type CcUnityEditorState =
+  | 'ready'
+  | 'closed'
+  | 'busy'
+  | 'dialog'
+  | 'safeMode'
+  | 'pipelinePending'
+  | 'error'
+  /** not checked (no CLI yet) */
+  | 'unknown'
+
+export interface CcUnityEditor {
+  state: CcUnityEditorState
+  /** first error code of the CLI's JSON envelope ('' = none) */
+  code: string
+  message: string
+  exitCode: number | null
+  compileErrors: string[]
+  compileErrorCount: number
+}
+
+export interface CcUnityStatus extends CcUnityDetect {
+  cli: { installed: boolean; version: string }
+  pipeline: { installed: boolean; version: string }
+  editor: CcUnityEditor
+  /** the room's AI 안내 switch */
+  hintOn: boolean
+  /** exactly what each button runs (shown in the confirm box) */
+  commands: Record<CcUnityAction, string>
+  /** safe mode: text for the input box (config fixPrompt; '' when not in safe mode) */
+  fixPrompt: string
+  /** where the user can change the wording (unity.user.json) */
+  optionsFile: string
+}
+
+export type CcUnityAction = 'installCli' | 'installPipeline' | 'openEditor' | 'setupSkill'
+export const CC_UNITY_ACTIONS: CcUnityAction[] = ['installCli', 'installPipeline', 'openEditor', 'setupSkill']
+
+export interface CcUnityActionResult {
+  ok: boolean
+  /** last part of the command's output (for the panel) */
+  output: string
+  error?: string
+}
+
 export const CcChannels = {
   status: 'cc:status',
   setExePath: 'cc:setExePath',
@@ -1030,6 +1141,9 @@ export const CcChannels = {
   compact: 'cc:compact',
   search: 'cc:search',
   exportRoom: 'cc:exportRoom',
+  genImage: 'cc:genImage',
+  genImageSave: 'cc:genImageSave',
+  genImageOpen: 'cc:genImageOpen',
   dailySummary: 'cc:dailySummary',
   dailyDays: 'cc:dailyDays',
   dailySave: 'cc:dailySave',
@@ -1069,6 +1183,14 @@ export const CcChannels = {
   mcpLogout: 'cc:mcpLogout',
   mcpCancel: 'cc:mcpCancel',
   mcpPresets: 'cc:mcpPresets',
+  unityDetect: 'cc:unityDetect',
+  unityStatus: 'cc:unityStatus',
+  unityAction: 'cc:unityAction',
+  unitySetHint: 'cc:unitySetHint',
+  subagentStatus: 'cc:subagentStatus',
+  subagentConnect: 'cc:subagentConnect',
+  subagentDisconnect: 'cc:subagentDisconnect',
+  subagentSetRole: 'cc:subagentSetRole',
   explainPermission: 'cc:explainPermission',
   errorExplain: 'cc:errorExplain'
 } as const
@@ -1190,6 +1312,15 @@ export interface CcInvoke {
   'cc:search': { req: { engine: CcSectionScope; query: string }; res: CcSearchHit[] }
   /** Markdown export through a main save dialog. path = saved file; cancelled = dialog closed */
   'cc:exportRoom': { req: { roomId: string }; res: { ok: boolean; cancelled?: boolean; path?: string; error?: string } }
+  /** A drawn picture of a message (CcMessage.images[index]) as a data: URL ('' = file gone) */
+  'cc:genImage': { req: { roomId: string; messageId: number; index: number }; res: { dataUrl: string } }
+  /** "저장": copy the picture where the user picks (main save dialog) */
+  'cc:genImageSave': {
+    req: { roomId: string; messageId: number; index: number }
+    res: { ok: boolean; cancelled?: boolean; path?: string; error?: string }
+  }
+  /** "크게 보기" = open in the Windows photo viewer; folder = show it in Explorer */
+  'cc:genImageOpen': { req: { roomId: string; messageId: number; index: number; folder?: boolean }; res: { ok: boolean } }
   /** 오늘 한 일: one local day (YYYY-MM-DD, default today) from stored rooms / run logs. engine absent = all tabs */
   'cc:dailySummary': { req: { date?: string; engine?: CcDailyEngine } | void; res: CcDailySummary }
   /** dates with activity in the last 60 days, newest first */
@@ -1268,6 +1399,21 @@ export interface CcInvoke {
   /** stop this engine's running add / remove / login / logout */
   'cc:mcpCancel': { req: { engine: CcMcpEngine }; res: void }
   'cc:mcpPresets': { req: void; res: CcMcpPreset[] }
+  /** Unity 연결: is the room's work folder a Unity project (files only, no command runs) */
+  'cc:unityDetect': { req: { roomId: string }; res: CcUnityDetect }
+  /** Unity 연결 checklist. editor = also run `unity status` (when the CLI is installed) */
+  'cc:unityStatus': { req: { roomId: string; editor?: boolean }; res: CcUnityStatus }
+  /** Run one fixed step (only after the user confirmed in the panel). One at a time. */
+  'cc:unityAction': { req: { roomId: string; action: CcUnityAction }; res: CcUnityActionResult }
+  /** AI 안내 on / off (from the next run) */
+  'cc:unitySetHint': { req: { roomId: string; on: boolean }; res: CcRoom }
+  /** 서로 도우미로 쓰기: registration state per CLI (refresh = ask the CLIs again instead of the 30 s cache) */
+  'cc:subagentStatus': { req: { refresh?: boolean } | void; res: CcSubagentStatus }
+  /** register (or re-register with the current paths) "aihub-agents" in that CLI's user config */
+  'cc:subagentConnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
+  'cc:subagentDisconnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
+  /** Save what a helper is for (helper = the engine that gets CALLED, e.g. 'codex' = ask_codex). '' = general. */
+  'cc:subagentSetRole': { req: { helper: CcMcpEngine; role: string }; res: CcSubagentStatus }
   'cc:stop': { req: { roomId: string }; res: void }
   /** Tool cards: allow / deny / allowAlways. Plan cards: allow = 이대로 진행 (the run leaves plan mode and continues
    *  under the room's own permission level), deny = do not go on. Question cards: only deny (건너뛰기); an answer

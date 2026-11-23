@@ -9,6 +9,7 @@ import { spawn, type IPty } from '@lydell/node-pty'
 import { TerminalChannels, type EventChannel, type EventMap } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
+import { latestEnv, mergeEnv } from './env'
 import { listShells, resolveShell } from './shells'
 
 const MAX_SESSIONS = 10
@@ -52,13 +53,15 @@ function safeCwd(cwd: unknown): string {
   return homedir()
 }
 
-function ptyEnv(): Record<string, string> {
-  const env: Record<string, string> = {}
+async function ptyEnv(): Promise<Record<string, string>> {
+  const base: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) {
     // Do not leak Electron / profile internals into the user's shell
     if (v === undefined || k.startsWith('ELECTRON_') || k.startsWith('AIHUB_')) continue
-    env[k] = v
+    base[k] = v
   }
+  // Programs installed after AI Hub started (new PATH entries) show up in a new / restarted terminal
+  const env = mergeEnv(base, await latestEnv())
   env.TERM = 'xterm-256color'
   env.COLORTERM = 'truecolor'
   env.TERM_PROGRAM = 'AIHub'
@@ -85,14 +88,16 @@ export function killAllTerminals(): void {
 export function registerTerminalIpc(): void {
   handle(TerminalChannels.shells, () => listShells().map(({ id, label }) => ({ id, label })))
 
-  handle(TerminalChannels.create, (req) => {
+  handle(TerminalChannels.create, async (req) => {
     if (sessions.size >= MAX_SESSIONS) throw new Error(`터미널은 최대 ${MAX_SESSIONS}개까지 열 수 있어요.`)
     const sh = resolveShell(req?.shell)
     const cwd = safeCwd(req?.cwd)
     const cols = clampInt(req?.cols, 2, 1000, 80)
     const rows = clampInt(req?.rows, 1, 500, 24)
+    const env = await ptyEnv()
+    if (sessions.size >= MAX_SESSIONS) throw new Error(`터미널은 최대 ${MAX_SESSIONS}개까지 열 수 있어요.`)
     const id = randomUUID()
-    const pty = spawn(sh.file, sh.args, { name: 'xterm-256color', cols, rows, cwd, env: ptyEnv() })
+    const pty = spawn(sh.file, sh.args, { name: 'xterm-256color', cols, rows, cwd, env })
     const session: Session = { pty, buf: '', timer: null, closed: false }
     sessions.set(id, session)
 

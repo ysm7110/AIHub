@@ -13,8 +13,11 @@ import type {
   CcMcpScope,
   CcMcpServer,
   CcMcpStatus,
-  CcRoom
+  CcRoom,
+  CcSubagentState,
+  CcSubagentStatus
 } from '../../shared/ipc'
+import { SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { Plus, X } from 'lucide-react'
 import { Ic } from './icons'
@@ -180,6 +183,8 @@ export function McpDialog({
             MCP는 AI가 쓸 수 있는 바깥 도구(예: GitHub, 브라우저, 데이터베이스)를 연결하는 방법이에요. 여기서 추가한 연결은
             터미널의 Claude Code/Codex와도 함께 쓰여요.
           </p>
+
+          <SubagentCard disabled={isBusy} onChanged={() => void load(true)} />
 
           <div className="cc-mcp-bar">
             <div className="cx-seg" role="tablist" aria-label="어느 프로그램의 연결인지">
@@ -394,6 +399,202 @@ const wantsLogin = (s: CcMcpServer): boolean => !s.loggedIn && LOGIN_WHEN.includ
 const wantsLogout = (s: CcMcpServer): boolean => !s.builtin && (s.loggedIn === true || (s.engine === 'claude' && s.status === 'connected'))
 
 // ---------- 연결 추가 ----------
+
+// ---------- 서로 도우미로 쓰기 (cc:subagent*, src/main/claudeCode/subagents.ts) ----------
+
+const SUB_STATE: Record<CcSubagentState, { text: string; dot: CcMcpStatus }> = {
+  ok: { text: '연결됨', dot: 'connected' },
+  missing: { text: '연결 안 됨', dot: 'disabled' },
+  stale: { text: '다시 연결 필요 (앱 위치가 바뀌었어요)', dot: 'needs-login' },
+  unknown: { text: '확인 못 함', dot: 'unknown' }
+}
+
+/** One helper's 용도: quick picks + free text, saved with the button (not on every key). */
+function RoleField({
+  label,
+  value,
+  disabled,
+  onSave
+}: {
+  label: string
+  value: string
+  disabled: boolean
+  onSave: (role: string) => Promise<void>
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(value)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => setDraft(value), [value])
+  const save = async (text: string): Promise<void> => {
+    setSaving(true)
+    try {
+      await onSave(text.trim())
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="cc-sub-role">
+      <div className="cc-sub-role-head">
+        <span>{label}</span>
+        <span style={{ flex: 1 }} />
+        {SUBAGENT_ROLE_PRESETS.map((p) => (
+          <button key={p.label} className="cx-btn" disabled={disabled || saving} title={p.text} onClick={() => setDraft(p.text)}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <textarea
+        className="cx-input cc-sub-role-text"
+        rows={2}
+        value={draft}
+        maxLength={SUBAGENT_ROLE_MAX}
+        disabled={disabled || saving}
+        placeholder="예: 코드 리뷰어. 바뀐 코드의 버그와 보안 문제를 찾아 짧게 알려준다. (비우면 일반 도우미)"
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.stopPropagation()}
+      />
+      <div className="cc-sub-role-head">
+        <span style={{ flex: 1 }} />
+        {value && (
+          <button className="cx-btn" disabled={disabled || saving} onClick={() => void save('')}>
+            비우기
+          </button>
+        )}
+        <button className="cx-btn primary" disabled={disabled || saving || draft.trim() === value} onClick={() => void save(draft)}>
+          {saving ? '저장 중…' : '저장'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: () => void }): React.JSX.Element {
+  const [st, setSt] = useState<CcSubagentStatus | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState<CcMcpEngine | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const load = useCallback(async (refresh: boolean): Promise<void> => {
+    setLoading(true)
+    try {
+      setSt(await window.hub.invoke('cc:subagentStatus', { refresh }))
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load(false)
+  }, [load])
+
+  const run = async (engine: CcMcpEngine, connect: boolean): Promise<void> => {
+    if (busy) return
+    setBusy(engine)
+    setMsg(null)
+    try {
+      const r = await window.hub.invoke(connect ? 'cc:subagentConnect' : 'cc:subagentDisconnect', { engine })
+      if (r.ok) {
+        const extra = r.output && /설정|60초/.test(r.output) ? ` ${r.output.split('\n').pop() ?? ''}` : ''
+        setMsg({
+          ok: true,
+          text: connect
+            ? `${CLI[engine]} 에 연결했어요. 새로 시작하는 대화부터 쓸 수 있어요.${extra}`
+            : `${CLI[engine]} 에서 해제했어요.`
+        })
+      } else setMsg({ ok: false, text: r.error || (connect ? '연결하지 못했어요.' : '해제하지 못했어요.') })
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setBusy(null)
+    }
+    await load(true)
+    onChanged()
+  }
+
+  return (
+    <div className="cc-mcp-sub">
+      <div className="cc-mcp-name">
+        <b>서로 도우미로 쓰기</b>
+        <span style={{ flex: 1 }} />
+        <button className="cx-btn" disabled={loading || !!busy} onClick={() => void load(true)}>
+          {loading ? '확인 중…' : '상태 확인'}
+        </button>
+      </div>
+      <p className="cx-hint">
+        한 AI가 일하다가 다른 AI에게 물어볼 수 있게 해요. 예) Claude 에게 &quot;Codex 한테 이 코드 검토 받아줘&quot;라고 말하면 Claude 가
+        Codex 를 불러 답을 받아 와요.
+      </p>
+      {(['claude', 'codex'] as CcMcpEngine[]).map((e) => {
+        const t = st?.targets.find((x) => x.engine === e)
+        const state = t ? SUB_STATE[t.state] : null
+        const on = t?.state === 'ok' || t?.state === 'stale'
+        return (
+          <div key={e} className="cc-mcp-row">
+            <span className={`cc-mcp-dot ${state?.dot ?? 'unknown'}`} title={state?.text} />
+            <div className="cc-mcp-main">
+              <div className="cc-mcp-name">
+                <b>{CLI[e]}</b>
+                <span className="cc-mcp-tag">도우미: {(t?.helpers ?? (e === 'claude' ? ['Codex'] : ['Claude Code'])).join(', ')}</span>
+                {state && <span className={`cc-mcp-status ${state.dot}`}>{state.text}</span>}
+              </div>
+              {t?.error && <div className="cc-mcp-target">{t.error}</div>}
+            </div>
+            <div className="cc-mcp-actions">
+              <button
+                className="cx-btn primary"
+                disabled={disabled || !!busy || !st || t?.cliFound === false || t?.state === 'ok'}
+                onClick={() => void run(e, true)}
+              >
+                {busy === e ? '처리 중…' : t?.state === 'stale' ? '다시 연결' : t?.state === 'ok' ? '연결됨' : '연결'}
+              </button>
+              {on && (
+                <button className="cx-btn" disabled={disabled || !!busy} onClick={() => void run(e, false)}>
+                  해제
+                </button>
+              )}
+            </div>
+          </div>
+        )
+      })}
+      {msg && <p className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
+      {st && (
+        <div className="cc-sub-roles">
+          <b>도우미 용도</b>
+          <p className="cx-hint">
+            각 도우미를 무엇에 쓸지 적어 두면, 부르는 AI 가 그런 일에 도우미를 쓰고 도우미도 그 역할로 답해요. 비워 두면 일반
+            도우미예요. 역할은 다음 질문부터, &quot;언제 부를지&quot; 판단은 새로 시작하는 대화부터 바뀌어요.
+          </p>
+          {(['codex', 'claude'] as CcMcpEngine[]).map((h) => (
+            <RoleField
+              key={h}
+              label={`${CLI[h]} 의 용도 (${CLI[h === 'codex' ? 'claude' : 'codex']} 가 부를 때)`}
+              value={st.roles[h]}
+              disabled={disabled}
+              onSave={async (role) => {
+                try {
+                  setSt(await window.hub.invoke('cc:subagentSetRole', { helper: h, role }))
+                  setMsg({ ok: true, text: `${CLI[h]} 의 용도를 ${role ? '저장' : '비우기'}했어요.` })
+                } catch (e) {
+                  setMsg({ ok: false, text: errMsg(e) })
+                }
+              }}
+            />
+          ))}
+        </div>
+      )}
+      {st && (
+        <p className="cx-hint">
+          {st.allowEdits ? '도우미가 파일을 고칠 수 있어요.' : '도우미는 읽기만 해요(파일을 고치지 않아요).'} 한 번에 최대 {st.timeoutMin}분까지
+          기다려요.{' '}
+          도우미를 부를 때마다 승인 카드가 떠요(Codex 는 Codex 의 승인 방식을 따라요). 바꾸려면 <code>{st.optionsFile}</code> 에{' '}
+          <code>{'{"allowEdits": true, "timeoutMin": 15}'}</code> 처럼 적으세요.
+        </p>
+      )}
+    </div>
+  )
+}
 
 function PairRows({
   rows,

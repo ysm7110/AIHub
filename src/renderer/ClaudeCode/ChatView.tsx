@@ -32,6 +32,7 @@ import { MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
 import { SaverChips } from './TokenSaver'
+import { UnityChip, UnityDialog } from './Unity'
 import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
 import { Ic } from './icons'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
@@ -163,6 +164,7 @@ export function ChatView({
     return -1
   }, [chat.messages])
   const [rulesOpen, setRulesOpen] = useState(false)
+  const [unityOpen, setUnityOpen] = useState(false)
   const claude = room.engine === 'claude'
   // narrow pane: the header chips fold behind "⋯"; keep a 대화 용량 warning visible there as a dot
   const ctxPct = room.context?.pct ?? null
@@ -315,6 +317,7 @@ export function ChatView({
             </button>
           )}
           <SaverChips room={room} onOpenSettings={onEdit} />
+          {!room.teamId && <UnityChip room={room} onOpen={() => setUnityOpen(true)} />}
         </HeadTools>
         <button
           className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
@@ -461,6 +464,9 @@ export function ChatView({
         />
       )}
       {rulesOpen && <RulesDialog room={room} onClose={() => setRulesOpen(false)} />}
+      {unityOpen && (
+        <UnityDialog room={room} onClose={() => setUnityOpen(false)} onOpenRules={claude ? () => setRulesOpen(true) : undefined} />
+      )}
       {dragging && (
         <div className="cc-drop" aria-hidden>
           <Ic icon={Paperclip} size="md" />

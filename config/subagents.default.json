@@ -1,0 +1,12 @@
+{
+  "_help": "서로 도우미로 쓰기(aihub-agents) 기본값. 바꾸려면 %APPDATA%\\ai-hub\\subagents.json 에 같은 이름으로 적으세요(이 파일은 앱 업데이트 때 덮어써짐).",
+  "allowEdits": false,
+  "timeoutMin": 10,
+  "maxAnswerChars": 20000,
+  "maxPromptChars": 20000,
+  "claudeModel": "",
+  "codexModel": "",
+  "claudeRole": "",
+  "codexRole": "",
+  "antigravityModel": ""
+}

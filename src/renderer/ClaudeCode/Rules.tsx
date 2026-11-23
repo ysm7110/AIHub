@@ -190,7 +190,7 @@ export function RulesEditor({ room }: { room: CcRoom }): React.JSX.Element {
 
       {presets.length > 0 && (
         <details className="cc-rule-presets">
-          <summary>추천 '항상 묻기' 규칙 (눌러서 추가)</summary>
+          <summary>추천 규칙 묶음 (눌러서 추가)</summary>
           {presets.map((p) => {
             const have = p.rules.every((n) => rules.some((r) => same(r, n)))
             return (

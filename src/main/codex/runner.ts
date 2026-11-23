@@ -32,7 +32,9 @@ import {
 } from '../claudeCode/runCore'
 import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
+import { postCodexImages } from './genImages'
 import { hideConsoleFor } from './hideConsole'
+import { codexUnityLead } from '../claudeCode/unity'
 
 const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
 const UNSAFE_RE = /danger|bypass|yolo|full[-_]?access/i
@@ -321,7 +323,10 @@ export async function driveCodex(
     hideConsoleFor(exe)
     const codex = new Codex(codexOpts)
     const thread = room.sessionId ? codex.resumeThread(room.sessionId, threadOpts) : codex.startThread(threadOpts)
-    const { events } = await thread.runStreamed(codexInput(text, att), { signal: run.abort.signal })
+    // Unity 연결 AI 안내: before the first message of a thread (or the first after it was switched on)
+    const lead = codexUnityLead(room)
+    const input = codexInput(lead ? `${lead}\n\n---\n\n${text}` : text, att)
+    const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
     for await (const ev of events) handleEvent(run, ev)
     if (!run.sawResult && !run.stopping) fail(run, '답변 없이 끝났어요.')
   } catch (e) {
@@ -345,6 +350,10 @@ export async function driveCodex(
       }
     }
   } finally {
+    flushDelta(run)
+    if (run.live.trim()) persist(run.roomId, 'assistant', run.live)
+    run.live = ''
+    await postCodexImages(run.roomId) // pictures come after the reply text, before the run summary
     await measureContext(run)
     await endRun(run)
   }

@@ -55,6 +55,8 @@ const MAX_PATH = 1024
 const PREVIEW_PX = 96
 /** raw data: URL preview fallback (formats nativeImage can't decode, e.g. webp) */
 const RAW_PREVIEW_BYTES = 300 * 1024
+/** picture kept with a sent message so the chat shows what was sent (the file itself may be a deleted paste) */
+const SENT_THUMB_PX = 360
 
 const staged = new Map<string, Staged>()
 
@@ -85,6 +87,26 @@ function readHead(path: string, n: number): Buffer {
 
 /** Binary check: any NUL byte means "not a text file". */
 const looksText = (b: Buffer): boolean => !b.includes(0)
+
+/** Small JPEG data: URL of a sent image, stored with the message ('' = cannot decode and too big to keep raw). */
+function sentThumb(data: Buffer, mime: ImageMime): string {
+  try {
+    let img = nativeImage.createFromBuffer(data)
+    if (!img.isEmpty()) {
+      const { width, height } = img.getSize()
+      if (width > SENT_THUMB_PX || height > SENT_THUMB_PX) {
+        img = width >= height ? img.resize({ width: SENT_THUMB_PX }) : img.resize({ height: SENT_THUMB_PX })
+      }
+      // PNG keeps transparency for small images; larger ones become JPEG to stay light in the DB
+      const png = img.toPNG()
+      if (png.length <= 150 * 1024) return `data:image/png;base64,${png.toString('base64')}`
+      return `data:image/jpeg;base64,${img.toJPEG(82).toString('base64')}`
+    }
+  } catch {
+    /* fall through */
+  }
+  return data.length <= RAW_PREVIEW_BYTES ? `data:${mime};base64,${data.toString('base64')}` : ''
+}
 
 function preview(path: string, data?: Buffer, mime?: ImageMime): string {
   try {
@@ -283,11 +305,14 @@ export function prepare(roomId: string, ids: unknown): { ids: string[]; prepared
     } catch {
       throw new Error(`${s.name}: 파일을 읽을 수 없거나 너무 커졌어요. 첨부를 지우고 다시 넣어 주세요.`)
     }
-    p.infos.push({ name: s.name, kind: s.kind, size: data.length })
+    const info: CcAttachmentInfo = { name: s.name, kind: s.kind, size: data.length }
+    p.infos.push(info)
     p.files.push({ name: s.name, path: s.path, kind: s.kind })
     if (s.kind === 'image') {
       const mime = sniffImage(data)
       if (!mime) throw new Error(`${s.name}: 이미지 파일이 아니에요.`)
+      const thumb = sentThumb(data, mime)
+      if (thumb) info.preview = thumb
       p.images.push({ name: s.name, path: s.path, mime, data })
       continue
     }
