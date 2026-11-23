@@ -346,7 +346,12 @@ export async function editorStatus(exe: string, root: string): Promise<CcUnityEd
  * go into safe mode for new errors (that only happens when it starts), so `unity status` alone cannot see them.
  */
 export async function editorRecompile(exe: string, root: string, timeoutMs: number): Promise<RecompileResult> {
-  const r = await runUnity(exe, ['recompile', '--project-path', root, '--format', 'json', ...config().extraFlags], { timeoutMs, cwd: root })
+  // the CLI's own wait (--timeout, seconds) ends first, so its answer (with the errors) still arrives
+  const sec = String(Math.max(10, Math.round(timeoutMs / 1000)))
+  const r = await runUnity(exe, ['recompile', '--project-path', root, '--timeout', sec, '--format', 'json', ...config().extraFlags], {
+    timeoutMs: timeoutMs + 15_000,
+    cwd: root
+  })
   if (r.startError) return { outcome: 'unknown', errors: [], count: 0, message: `unity 를 실행하지 못했어요: ${r.startError}` }
   return parseRecompile(r.stdout, r.code, r.timedOut)
 }

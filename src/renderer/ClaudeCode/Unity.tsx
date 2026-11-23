@@ -37,13 +37,55 @@ export function useUnityDetect(room: CcRoom): CcUnityDetect | null {
 }
 
 /** Header chip: shown only for a Unity project folder. */
+/** chip light: the editor's real connection (checked on open, every minute and when the app window gets focus) */
+type ChipState = CcUnityStatus['editor']['state'] | 'noCli'
+const CHIP_STATE: Record<ChipState, { cls: string; text: string }> = {
+  ready: { cls: ' on', text: '에디터 연결됨' },
+  busy: { cls: ' warn', text: '에디터가 불러오는 중·컴파일 중' },
+  pipelinePending: { cls: ' warn', text: '에디터가 연결 패키지를 불러오는 중' },
+  dialog: { cls: ' warn', text: '에디터에 대화상자가 떠 있음' },
+  safeMode: { cls: ' bad', text: '안전 모드 (컴파일 오류)' },
+  closed: { cls: '', text: '에디터 꺼짐' },
+  error: { cls: '', text: '상태 확인 실패' },
+  unknown: { cls: '', text: '에디터 상태를 알 수 없음' },
+  noCli: { cls: '', text: 'Unity CLI 없음 (눌러서 ① 에서 설치)' }
+}
+
 export function UnityChip({ room, onOpen }: { room: CcRoom; onOpen: () => void }): React.JSX.Element | null {
   const d = useUnityDetect(room)
+  const [editor, setEditor] = useState<ChipState | null>(null)
+  const isUnity = !!d?.isUnity
+  useEffect(() => {
+    setEditor(null) // another room: never show the previous room's light while this one is checked
+    if (!isUnity) return
+    let alive = true
+    let busy = false
+    const check = (): void => {
+      if (busy || document.hidden) return
+      busy = true
+      window.hub
+        .invoke('cc:unityStatus', { roomId: room.id, editor: true })
+        .then((s) => alive && setEditor(s.cli.installed ? s.editor.state : 'noCli'))
+        .catch(() => alive && setEditor('error'))
+        .finally(() => {
+          busy = false
+        })
+    }
+    check()
+    const t = setInterval(check, 60_000)
+    window.addEventListener('focus', check)
+    return () => {
+      alive = false
+      clearInterval(t)
+      window.removeEventListener('focus', check)
+    }
+  }, [isUnity, room.id])
   if (!d?.isUnity) return null
+  const st = editor ? CHIP_STATE[editor] : null
   return (
     <button
-      className={`cc-chip cc-chip-btn cc-chip-unity${room.unityHint ? ' on' : ''}`}
-      title={`Unity 연결: AI 가 Unity 에디터를 조종할 수 있게 준비해요.${room.unityHint ? '\nAI 안내: 켜짐' : ''}\n프로젝트: ${d.projectPath}${d.editorVersion ? ` (Unity ${d.editorVersion})` : ''}`}
+      className={`cc-chip cc-chip-btn cc-chip-unity${st?.cls ?? ''}`}
+      title={`Unity: ${st?.text ?? '확인 중…'}${room.unityHint ? '\nAI 안내: 켜짐' : '\nAI 안내: 꺼짐 (눌러서 ④ 에서 켤 수 있어요)'}\n프로젝트: ${d.projectPath}${d.editorVersion ? ` (Unity ${d.editorVersion})` : ''}`}
       onClick={onOpen}
     >
       <Ic icon={Boxes} size="xs" />
