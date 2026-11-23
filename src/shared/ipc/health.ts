@@ -1,0 +1,135 @@
+// [cc/health] 도구 건강검진판 + MCP 양쪽 맞추기 (Claude <-> Codex). Owner: claude-code-dev.
+// Channels use the cc: prefix (already allowed by the preload bridge). Main: src/main/claudeCode/health.ts,
+// mcpSync.ts. The renderer only sends ids / names / indexes: every path, program and argument is decided in main.
+import type { CcMcpEngine, CcMcpPreview, CcMcpResult, CcMcpStatus, CcMcpTransport } from './cc'
+
+export type HealthToolId = 'claude' | 'codex' | 'node' | 'uv' | 'serena' | 'unity' | 'antigravity'
+
+export interface HealthTool {
+  id: HealthToolId
+  label: string
+  /** found on this PC */
+  found: boolean
+  /** turned off in the app's settings (Antigravity): not looked up */
+  disabled?: boolean
+  path: string | null
+  /** '' = unknown (found, but the version could not be read) */
+  version: string
+  /** Korean: why it matters / how to install (config/health.default.json) */
+  hint: string
+  /** Korean note (e.g. an error) */
+  note?: string
+}
+
+export interface HealthTools {
+  tools: HealthTool[]
+  checkedAt: number
+}
+
+/** language_servers state of one Serena project */
+export type HealthSerenaState = 'ok' | 'empty' | 'noKey' | 'noFile' | 'noFolder' | 'unreadable'
+
+export interface HealthSerenaProject {
+  /** position in ~/.serena/serena_config.yml projects (what the renderer sends back) */
+  index: number
+  path: string
+  name: string
+  state: HealthSerenaState
+  /** languages written now */
+  languages: string[]
+  /** suggested languages from the folder's files ([] = could not guess) */
+  suggested: string[]
+  /** Korean reasons for the suggestion, e.g. "tsconfig.json 이 있어요" */
+  reasons: string[]
+}
+
+export interface HealthSerena {
+  /** the Serena config file that was read */
+  configFile: string
+  found: boolean
+  projects: HealthSerenaProject[]
+  error?: string
+  checkedAt: number
+}
+
+export interface HealthSerenaFixPreview {
+  index: number
+  file: string
+  /** 1-based line number ('' line = the line is added at the end) */
+  lineNo: number
+  before: string
+  after: string
+  languages: string[]
+  reasons: string[]
+}
+
+export interface HealthSerenaRun {
+  ok: boolean
+  timedOut?: boolean
+  /** short Korean summary */
+  summary: string
+  /** important lines (errors / warnings / the final line) */
+  lines: string[]
+}
+
+// ---------- MCP 양쪽 맞추기 ----------
+
+export interface McpSyncSide {
+  status: CcMcpStatus
+  statusText: string
+  transport: CcMcpTransport
+  target: string
+}
+
+export type McpSyncKind = 'both' | 'claudeOnly' | 'codexOnly' | 'app' | 'builtin'
+
+export interface McpSyncRow {
+  name: string
+  kind: McpSyncKind
+  claude?: McpSyncSide
+  codex?: McpSyncSide
+  /** where [반대쪽에도 추가] would add it (null = not offered) */
+  copyTo: CcMcpEngine | null
+  /** Korean: why it cannot be copied / what is special */
+  note?: string
+}
+
+export interface McpSyncCompare {
+  rows: McpSyncRow[]
+  claudeError?: string
+  codexError?: string
+  checkedAt: number
+}
+
+export interface McpSyncPreview {
+  to: CcMcpEngine
+  name: string
+  preview: CcMcpPreview
+  /** preset used instead of a plain copy (label), '' = copied from the other side */
+  preset: string
+  /** env names whose values were NOT copied (the user adds them by hand) */
+  secretsLeft: string[]
+  /** Korean notes */
+  notes: string[]
+}
+
+export interface HealthInvoke {
+  /** installed programs + versions (several short `--version` runs) */
+  'cc:healthTools': { req: void; res: HealthTools }
+  /** Serena projects and their language_servers (files only, nothing runs) */
+  'cc:healthSerena': { req: void; res: HealthSerena }
+  /** the one line [고치기] would change (nothing is written) */
+  'cc:healthSerenaFixPreview': { req: { index: number }; res: HealthSerenaFixPreview }
+  /** write that line (after the user confirmed); `after` must still be what the preview showed */
+  'cc:healthSerenaFix': { req: { index: number; after: string }; res: { ok: boolean; message: string } }
+  /** `serena project health-check <path>` (up to a few minutes) */
+  'cc:healthSerenaRun': { req: { index: number }; res: HealthSerenaRun }
+  /** Claude / Codex MCP servers side by side (user-wide lists) */
+  'cc:mcpSyncCompare': { req: { refresh?: boolean } | void; res: McpSyncCompare }
+  /** exact command that [반대쪽에도 추가] would run (nothing runs) */
+  'cc:mcpSyncPreview': { req: { to: CcMcpEngine; name: string }; res: McpSyncPreview }
+  /** run it (after the user confirmed). Output lines: cc:mcpEvent */
+  'cc:mcpSyncApply': { req: { to: CcMcpEngine; name: string }; res: CcMcpResult }
+}
+
+export type HealthEvents = Record<never, never>

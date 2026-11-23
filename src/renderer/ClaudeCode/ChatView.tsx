@@ -25,6 +25,7 @@ import { RunBoard } from './Board'
 import { RunChanges } from './Changes'
 import { Composer } from './Composer'
 import { QueueChips } from './QueueChips'
+import { PlanReviewBox, ReviewLiveLine } from './Review'
 import { addFiles } from './drafts'
 import { retryTarget } from './errorExplain'
 import { ErrorItem, useErrorExplain } from './ErrorRetry'
@@ -33,6 +34,8 @@ import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
 import { SaverChips } from './TokenSaver'
 import { UnityChip, UnityDialog } from './Unity'
+import { GalleryPanel } from './Gallery'
+import { Images } from 'lucide-react'
 import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
 import { Ic } from './icons'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
@@ -113,16 +116,38 @@ export function ChatView({
   const listRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 
+  // another room in the same view: start at its newest message before anything is painted (the old room's
+  // "scrolled up" state must not carry over, also when this room's messages were loaded before)
+  useLayoutEffect(() => {
+    stick.current = true
+    const el = listRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [room.id])
+
   useEffect(() => {
     void openRoom(room.id)
-    stick.current = true
   }, [room.id])
 
   // Follow new output only while the user is already at the bottom
   useLayoutEffect(() => {
     const el = listRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [chat.messages, chat.live, chat.pending, chat.running, chat.log, chat.queue])
+  }, [chat.messages, chat.live, chat.pending, chat.running, chat.log, chat.queue, chat.review])
+
+  // Answers (Markdown loads lazily), pictures and cards grow AFTER the scroll above, and a hidden pane has no height
+  // until it is shown: whenever the content or the list box changes size, stay at the bottom if we were there.
+  const colRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = listRef.current
+    const col = colRef.current
+    if (!el || !col || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(col)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [room.id])
 
   // Search result clicked: scroll to the message once this room's messages are loaded, then flash it
   const { jump, compare: lastCompare } = useCc()
@@ -154,7 +179,26 @@ export function ChatView({
     return () => clearTimeout(t)
   }, [jumpNote])
 
-  const shown = useMemo(() => visibleMessages(chat.messages, chat.running), [chat.messages, chat.running])
+  // 계획 검토: while its plan card is open, the live line and the result are shown inside that card
+  const openPlans = useMemo(
+    () => new Set(chat.pending.filter((p) => p.kind === 'plan').map((p) => p.requestId)),
+    [chat.pending]
+  )
+  const planReviewOf = (requestId: string): CcMessage | undefined => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      const r = chat.messages[i].review
+      if (r?.kind === 'plan' && r.requestId === requestId) return chat.messages[i]
+    }
+    return undefined
+  }
+  const planLiveIn = chat.review?.kind === 'plan' && !!chat.review.requestId && openPlans.has(chat.review.requestId)
+  const shown = useMemo(
+    () =>
+      visibleMessages(chat.messages, chat.running).filter(
+        (m) => !(m.review?.kind === 'plan' && m.review.requestId && openPlans.has(m.review.requestId))
+      ),
+    [chat.messages, chat.running, openPlans]
+  )
   /** id of the newest run log that changed files: older runs offer "여기까지 되돌리기" */
   const lastChangedLog = useMemo(() => {
     for (let i = chat.messages.length - 1; i >= 0; i--) {
@@ -165,6 +209,7 @@ export function ChatView({
   }, [chat.messages])
   const [rulesOpen, setRulesOpen] = useState(false)
   const [unityOpen, setUnityOpen] = useState(false)
+  const [galleryOpen, setGalleryOpen] = useState(false)
   const claude = room.engine === 'claude'
   // narrow pane: the header chips fold behind "⋯"; keep a 대화 용량 warning visible there as a dot
   const ctxPct = room.context?.pct ?? null
@@ -318,6 +363,10 @@ export function ChatView({
           )}
           <SaverChips room={room} onOpenSettings={onEdit} />
           {!room.teamId && <UnityChip room={room} onOpen={() => setUnityOpen(true)} />}
+          <button className="cc-chip cc-chip-btn" title="이 방의 그림과 AI 가 바꾼 파일을 모아 봐요" onClick={() => setGalleryOpen(true)}>
+            <Ic icon={Images} size="xs" />
+            결과물
+          </button>
         </HeadTools>
         <button
           className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
@@ -346,7 +395,7 @@ export function ChatView({
       <HandoffBanner room={room} messages={chat.messages} running={chat.running} />
       {chat.running && chat.board && <RunBoard board={chat.board} startedAt={chat.runStartedAt} />}
       <div className="cc-list" ref={listRef} onScroll={onScroll}>
-        <div className="cc-col cc-col-list">
+        <div className="cc-col cc-col-list" ref={colRef}>
           {!chat.loaded && <div className="cc-empty">불러오는 중…</div>}
           {chat.loaded && chat.messages.length === 0 && !chat.running && (
             <div className="cc-empty">
@@ -427,6 +476,14 @@ export function ChatView({
                 onProceed={() => answer(p.requestId, 'allow')}
                 onRevise={revisePlan}
                 onRefuse={() => answer(p.requestId, 'deny')}
+                review={(fill) => {
+                  const done = planReviewOf(p.requestId)
+                  if (done) return <PlanReviewBox m={done} onUse={fill} />
+                  if (planLiveIn && chat.review?.requestId === p.requestId) {
+                    return <ReviewLiveLine roomId={room.id} live={chat.review} />
+                  }
+                  return null
+                }}
               />
             ) : (
               <PermissionCard
@@ -442,6 +499,7 @@ export function ChatView({
           {chat.running && (
             <LiveRunLog entries={chat.log} startedAt={chat.runStartedAt} pending={chat.pending} live={chat.live} />
           )}
+          {chat.review && !planLiveIn && <ReviewLiveLine roomId={room.id} live={chat.review} />}
           <QueueChips roomId={room.id} items={chat.queue ?? []} hold={chat.queueHold ?? null} running={chat.running} />
         </div>
       </div>
@@ -464,6 +522,9 @@ export function ChatView({
         />
       )}
       {rulesOpen && <RulesDialog room={room} onClose={() => setRulesOpen(false)} />}
+      {galleryOpen && (
+        <GalleryPanel room={room} messages={chat.messages} onClose={() => setGalleryOpen(false)} onShowChanges={showRunChanges} />
+      )}
       {unityOpen && (
         <UnityDialog room={room} onClose={() => setUnityOpen(false)} onOpenRules={claude ? () => setRulesOpen(true) : undefined} />
       )}

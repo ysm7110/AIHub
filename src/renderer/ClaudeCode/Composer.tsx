@@ -158,8 +158,12 @@ export function Composer({ room, running, pendingCount, pendingKind, lastCostUsd
     if (draft.prefill === undefined) return
     const p = takePrefill(room.id)
     if (p === undefined) return
-    setText(p)
-    caretRef.current = p.length
+    // keep what is already typed: the prefilled text goes on a new line after it
+    setText((cur) => {
+      const next = cur.trim() ? `${cur.replace(/\s+$/, '')}\n${p}` : p
+      caretRef.current = next.length
+      return next
+    })
   }, [draft.prefill, room.id])
 
   // [prompts] 프롬프트 라이브러리: insert at the caret (or the end), keep what is typed, never send.

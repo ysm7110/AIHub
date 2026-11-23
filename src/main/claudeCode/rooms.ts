@@ -29,16 +29,21 @@ import {
   type CcRoomLink,
   type CcContext,
   type CcRule,
+  type CcReviewInfo,
+  type CcReviewMode,
   type CcRunLog,
   type CcSearchHit,
   type CcSection,
   type CcSectionScope,
   type CcToolInfo,
   type CcUsageSummary,
-  type CcUsageTotals
+  type CcUsageTotals,
+  type CcUnityCheckInfo
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
 import { supportedEffort } from './models'
+import { cleanReviewInfo } from './reviewCore'
+import { cleanUnityCheck } from './unityCheckCore'
 import { cleanRules, rulesFromTools, toolsFromRules } from './rules'
 
 interface RoomRow {
@@ -63,6 +68,8 @@ interface RoomRow {
   trim_output?: number | null
   /** 0019: Unity 연결 AI 안내 (Claude + Codex rooms) */
   unity_hint?: number | null
+  /** 0020: 자동 교차 검토 'auto' | 'on' | 'off' */
+  review_mode?: string | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -278,7 +285,10 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   ...(claude && r.plan_first === 1 && r.permission !== 'read' ? { planFirst: true } : {}),
   ...(claude && r.concise === 1 ? { concise: true } : {}),
   ...(claude && r.trim_output === 1 ? { trimOutput: true } : {}),
-  ...((engine === 'claude' || engine === 'codex') && r.unity_hint === 1 ? { unityHint: true } : {})
+  ...((engine === 'claude' || engine === 'codex') && r.unity_hint === 1 ? { unityHint: true } : {}),
+  ...((engine === 'claude' || engine === 'codex') && (r.review_mode === 'on' || r.review_mode === 'off')
+    ? { reviewMode: r.review_mode }
+    : {})
   }
 }
 
@@ -406,6 +416,11 @@ export function setSaver(id: string, concise: boolean | undefined, trimOutput: b
 /** Unity 연결 AI 안내 on / off (the caller checked the engine). */
 export function setUnityHint(id: string, on: boolean): void {
   getDb().prepare('UPDATE cc_rooms SET unity_hint = ? WHERE id = ?').run(on ? 1 : 0, id)
+}
+
+/** 자동 교차 검토 room override (the caller checked the engine and the value). */
+export function setReviewMode(id: string, mode: CcReviewMode): void {
+  getDb().prepare('UPDATE cc_rooms SET review_mode = ? WHERE id = ?').run(mode, id)
 }
 
 /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */
@@ -664,6 +679,9 @@ const toMessage = (r: MessageRow): CcMessage => {
     link?: unknown
     midRun?: unknown
     undoId?: unknown
+    review?: unknown
+    reviewFix?: unknown
+    unityCheck?: unknown
   } = {}
   try {
     c = JSON.parse(r.content)
@@ -683,6 +701,9 @@ const toMessage = (r: MessageRow): CcMessage => {
     ...(r.role === 'user' && (c.midRun === 'steer' || c.midRun === 'deny') ? { midRun: c.midRun } : {}),
     ...(r.role === 'system' ? linkOf(c.link) : {}),
     ...(r.role === 'system' && typeof c.undoId === 'string' && ID_RE.test(c.undoId) ? { undoId: c.undoId } : {}),
+    ...(r.role === 'system' && c.review ? reviewOf(c.review) : {}),
+    ...(r.role === 'user' && c.reviewFix === true ? { reviewFix: true } : {}),
+    ...(r.role === 'system' && c.unityCheck ? unityCheckOf(c.unityCheck) : {}),
     createdAt: r.created_at
   }
 }
@@ -701,6 +722,16 @@ const linkOf = (v: unknown): { link?: CcRoomLink } => {
   }
 }
 
+const reviewOf = (v: unknown): { review?: CcReviewInfo } => {
+  const review = cleanReviewInfo(v)
+  return review ? { review } : {}
+}
+
+const unityCheckOf = (v: unknown): { unityCheck?: CcUnityCheckInfo } => {
+  const unityCheck = cleanUnityCheck(v)
+  return unityCheck ? { unityCheck } : {}
+}
+
 const imagesInfo = (list: StoredGenImage[]): { images?: CcMessage['images'] } =>
   list.length ? { images: list.map((g) => ({ name: g.name, size: g.size })) } : {}
 
@@ -713,6 +744,12 @@ export interface MessageExtra {
   midRun?: 'steer' | 'deny'
   /** system line of a revert that can still be undone (cc:revertUndo) */
   undoId?: string
+  /** system: 자동 교차 검토 card */
+  review?: CcReviewInfo
+  /** user: sent by [반영해 줘] of a review card */
+  reviewFix?: boolean
+  /** system: Unity 컴파일 오류 card (./unityCheck.ts) */
+  unityCheck?: CcUnityCheckInfo
 }
 
 export function listMessages(roomId: string): CcMessage[] {
@@ -737,7 +774,10 @@ export function addMessage(
     ...(extra.scheduled && role === 'user' ? { scheduled: true } : {}),
     ...(extra.link && role === 'system' ? { link: extra.link } : {}),
     ...(extra.midRun && role === 'user' ? { midRun: extra.midRun } : {}),
-    ...(extra.undoId && role === 'system' ? { undoId: extra.undoId } : {})
+    ...(extra.undoId && role === 'system' ? { undoId: extra.undoId } : {}),
+    ...(extra.review && role === 'system' ? { review: extra.review } : {}),
+    ...(extra.reviewFix && role === 'user' ? { reviewFix: true } : {}),
+    ...(extra.unityCheck && role === 'system' ? { unityCheck: extra.unityCheck } : {})
   }
   const content = JSON.stringify({ text, ...(tool ? { tool } : {}), ...(att ? { attachments: att } : {}), ...ex })
   const info = getDb()
@@ -766,6 +806,31 @@ export function clearUndo(messageId: number): CcMessage | null {
     delete c.undoId
     getDb().prepare('UPDATE cc_messages SET content = ? WHERE id = ?').run(JSON.stringify(c), messageId)
     return toMessage({ ...r, content: JSON.stringify(c) })
+  } catch {
+    return null
+  }
+}
+
+/** One message of a room (null = none / other room). */
+export function getMessage(roomId: string, messageId: number): CcMessage | null {
+  if (!Number.isInteger(messageId) || messageId <= 0) return null
+  const r = getDb().prepare('SELECT * FROM cc_messages WHERE id = ? AND room_id = ?').get(messageId, roomId) as MessageRow | undefined
+  return r ? toMessage(r) : null
+}
+
+/** 자동 교차 검토 card: remember what the user did with it. Returns the updated message (null = not a review card). */
+export function setReviewState(roomId: string, messageId: number, state: 'applied' | 'dismissed'): CcMessage | null {
+  const r = getDb()
+    .prepare("SELECT * FROM cc_messages WHERE id = ? AND room_id = ? AND role = 'system'")
+    .get(messageId, roomId) as MessageRow | undefined
+  if (!r) return null
+  try {
+    const c = JSON.parse(r.content) as Record<string, unknown>
+    if (!c.review || typeof c.review !== 'object') return null
+    c.review = { ...(c.review as Record<string, unknown>), state }
+    const content = JSON.stringify(c)
+    getDb().prepare('UPDATE cc_messages SET content = ? WHERE id = ?').run(content, messageId)
+    return toMessage({ ...r, content })
   } catch {
     return null
   }

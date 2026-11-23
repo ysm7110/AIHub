@@ -4,11 +4,13 @@
 // The renderer never gets paths: it asks for a picture by message id + index (cc:genImage / Save / Open).
 import { copyFile, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { extname, join, relative, isAbsolute } from 'node:path'
+import { basename, extname, join, relative, isAbsolute } from 'node:path'
+import { statSync } from 'node:fs'
 import { dialog, shell } from 'electron'
 import { CcChannels } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
+import * as attachments from '../claudeCode/attachments'
 import * as rooms from '../claudeCode/rooms'
 import { persist } from '../claudeCode/runCore'
 
@@ -26,45 +28,73 @@ const ID_RE = /^[A-Za-z0-9-]{8,80}$/
 const codexHome = (): string => process.env.CODEX_HOME || join(homedir(), '.codex')
 const imagesRoot = (): string => join(codexHome(), 'generated_images')
 
-/** true when p is a picture file inside ~/.codex/generated_images (symlinks resolved). */
-async function insideRoot(p: string): Promise<boolean> {
+/** The real (links resolved) path of p when it is inside ~/.codex/generated_images, else null. Callers use the
+ *  returned real path, so a link changed after the check cannot point a read/copy elsewhere. */
+export async function realInRoot(p: string, picture = true): Promise<string | null> {
   try {
     const [root, real] = await Promise.all([realpath(imagesRoot()), realpath(p)])
     const rel = relative(root.toLowerCase(), real.toLowerCase())
-    return !!rel && !rel.startsWith('..') && !isAbsolute(rel) && IMAGE_EXT.has(extname(real).toLowerCase())
+    const inside = !!rel && !rel.startsWith('..') && !isAbsolute(rel)
+    return inside && (!picture || IMAGE_EXT.has(extname(real).toLowerCase())) ? real : null
   } catch {
-    return false
+    return null
   }
+}
+
+/** one posting at a time per room (run end + room open could otherwise post the same picture twice) */
+const posting = new Map<string, Promise<void>>()
+function serial(roomId: string, fn: () => Promise<void>): Promise<void> {
+  const next = (posting.get(roomId) ?? Promise.resolve()).then(fn, fn)
+  posting.set(roomId, next)
+  void next.finally(() => {
+    if (posting.get(roomId) === next) posting.delete(roomId)
+  })
+  return next
+}
+
+/** Pictures among `paths` that are real, not shown in this room yet and not too big (deduped by real path). */
+async function newPictures(roomId: string, paths: string[]): Promise<(rooms.StoredGenImage & { t: number })[]> {
+  const posted = rooms.postedGenImagePaths(roomId)
+  const out: (rooms.StoredGenImage & { t: number })[] = []
+  for (const p of paths) {
+    const real = await realInRoot(p)
+    if (!real || posted.has(real.toLowerCase()) || posted.has(p.toLowerCase())) continue
+    posted.add(real.toLowerCase())
+    try {
+      const s = await stat(real)
+      if (s.isFile() && s.size > 0 && s.size <= MAX_BYTES) out.push({ path: real, name: basename(real), size: s.size, t: s.mtimeMs })
+    } catch {
+      /* removed meanwhile */
+    }
+  }
+  return out
 }
 
 /**
  * After a Codex turn: post the thread's pictures that this room has not shown yet (also ones drawn before this
  * feature existed). Never throws.
  */
-export async function postCodexImages(roomId: string): Promise<void> {
+export function postCodexImages(roomId: string): Promise<void> {
+  return serial(roomId, () => postCodexImagesNow(roomId))
+}
+
+async function postCodexImagesNow(roomId: string): Promise<void> {
   try {
     const thread = rooms.getRoom(roomId)?.sessionId
     if (!thread || !ID_RE.test(thread)) return
-    const dir = join(imagesRoot(), thread)
+    // the thread folder itself must really be inside generated_images (not a link to elsewhere)
+    const dir = await realInRoot(join(imagesRoot(), thread), false)
+    if (!dir) return
     let names: string[]
     try {
       names = await readdir(dir)
     } catch {
       return // no pictures in this thread
     }
-    const posted = rooms.postedGenImagePaths(roomId)
-    const found: (rooms.StoredGenImage & { t: number })[] = []
-    for (const name of names) {
-      if (!IMAGE_EXT.has(extname(name).toLowerCase())) continue
-      const path = join(dir, name)
-      if (posted.has(path.toLowerCase())) continue
-      try {
-        const s = await stat(path)
-        if (s.isFile() && s.size > 0 && s.size <= MAX_BYTES) found.push({ path, name, size: s.size, t: s.mtimeMs })
-      } catch {
-        /* removed meanwhile */
-      }
-    }
+    const found = await newPictures(
+      roomId,
+      names.filter((n) => IMAGE_EXT.has(extname(n).toLowerCase())).map((n) => join(dir, n))
+    )
     if (!found.length) return
     found.sort((a, b) => a.t - b.t)
     const images = found.slice(0, 20).map(({ path, name, size }) => ({ path, name, size }))
@@ -75,19 +105,71 @@ export async function postCodexImages(roomId: string): Promise<void> {
   }
 }
 
+/** picture paths inside ~/.codex/generated_images mentioned in a helper's answer (\ or / separators) */
+// spaces allowed (C:\Users\John Doe\...), not line breaks; "x.png.bak" is not taken as "x.png"
+// (no ':' inside, so a match never runs on into the next "C:\..." path)
+const HELPER_PATH_RE = /[A-Za-z]:[\\/][^\r\n"'`<>|*?:]*?generated_images[\\/][^\r\n"'`<>|*?:]+?\.(?:png|jpe?g|webp|gif)(?!\.?\w)/gi
+
+/** tool_result content (string or blocks) as one string */
+function contentText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((b) => (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : ''))
+    .join('\n')
+}
+
+/**
+ * 서로 도우미 (Claude room asked Codex): Codex answers with the path of a picture it drew. Show those pictures in
+ * the Claude room as a card. Only real picture files inside ~/.codex/generated_images count, and only ones written
+ * since `sinceMs` (the run's start), so an old path from another conversation quoted in the answer is ignored.
+ * Never throws.
+ */
+export function postHelperImages(roomId: string, content: unknown, sinceMs: number): void {
+  void serial(roomId, async () => {
+    try {
+      const text = contentText(content).slice(0, 50_000)
+      const paths = [...new Set((text.match(HELPER_PATH_RE) ?? []).map((p) => p.trim().replace(/\//g, '\\')))].slice(0, 20)
+      if (!paths.length) return
+      const images = (await newPictures(roomId, paths))
+        .filter((g) => g.t >= sinceMs - 5_000) // a few seconds of clock slack
+        .map(({ path, name, size }) => ({ path, name, size }))
+      if (!images.length) return
+      const text2 = images.length === 1 ? 'Codex 도우미가 그린 그림이에요.' : `Codex 도우미가 그린 그림 ${images.length}장이에요.`
+      persist(roomId, 'assistant', text2, undefined, undefined, { images })
+    } catch {
+      /* never disturbs the run */
+    }
+  })
+}
+
+/** Where [프로젝트에 넣기] suggests saving: <cwd>/Assets (Unity) or the room folder. */
+function projectDir(cwd: string): string {
+  for (const d of [join(cwd, 'Assets'), cwd]) {
+    try {
+      if (statSync(d).isDirectory()) return d
+    } catch {
+      /* try next */
+    }
+  }
+  return cwd
+}
+
 async function pictureOf(req: { roomId?: unknown; messageId?: unknown; index?: unknown } | undefined): Promise<string> {
   if (typeof req?.roomId !== 'string' || typeof req.messageId !== 'number' || typeof req.index !== 'number') {
     throw new Error('잘못된 값')
   }
   const g = rooms.genImageOf(req.roomId, req.messageId, req.index)
-  if (!g || !(await insideRoot(g.path))) throw new Error('그림 파일을 찾지 못했어요 (지워졌을 수 있어요).')
-  return g.path
+  const real = g ? await realInRoot(g.path) : null
+  if (!real) throw new Error('그림 파일을 찾지 못했어요 (지워졌을 수 있어요).')
+  return real
 }
 
 export function registerGenImageIpc(): void {
   handle(CcChannels.genImage, async (req) => {
     try {
       const path = await pictureOf(req)
+      if ((await stat(path)).size > MAX_BYTES) return { dataUrl: '' } // never load a huge file into memory
       const buf = await readFile(path)
       if (buf.length > MAX_BYTES) return { dataUrl: '' }
       return { dataUrl: `data:${MIME[extname(path).toLowerCase()] ?? 'image/png'};base64,${buf.toString('base64')}` }
@@ -123,6 +205,46 @@ export function registerGenImageIpc(): void {
     } catch (e) {
       return { ok: false, error: `저장하지 못했어요: ${String((e as Error).message).slice(0, 200)}` }
     }
+  })
+
+  handle(CcChannels.genImageToProject, async (req) => {
+    let src: string
+    try {
+      src = await pictureOf(req)
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+    const cwd = rooms.getRoom(String(req?.roomId))?.cwd
+    if (!cwd) return { ok: false, error: '방의 작업 폴더를 찾지 못했어요.' }
+    const ext = extname(src).toLowerCase()
+    const win = getMainWindow()
+    const opts: Electron.SaveDialogOptions = {
+      title: '프로젝트에 넣기 — 저장할 위치와 이름을 정해 주세요',
+      defaultPath: join(projectDir(cwd), `codex-image-${Date.now().toString(36)}${ext}`),
+      filters: [{ name: '그림', extensions: [ext.slice(1)] }],
+      properties: ['showOverwriteConfirmation']
+    }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return { ok: false, cancelled: true }
+    const dest = extname(r.filePath) ? r.filePath : `${r.filePath}${ext}`
+    try {
+      await copyFile(src, dest)
+      const rel = relative(cwd, dest)
+      const inside = !!rel && !rel.startsWith('..') && !isAbsolute(rel)
+      return { ok: true, path: inside ? rel : dest }
+    } catch (e) {
+      return { ok: false, error: `넣지 못했어요: ${String((e as Error).message).slice(0, 200)}` }
+    }
+  })
+
+  handle(CcChannels.genImageAttach, async (req) => {
+    let path: string
+    try {
+      path = await pictureOf(req)
+    } catch (e) {
+      return { added: [], errors: [(e as Error).message] }
+    }
+    return attachments.attachPaths(String(req?.roomId), req?.keep, [path])
   })
 
   handle(CcChannels.genImageOpen, async (req) => {

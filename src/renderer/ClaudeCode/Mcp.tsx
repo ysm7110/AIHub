@@ -19,8 +19,10 @@ import type {
 } from '../../shared/ipc'
 import { SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { Plus, X } from 'lucide-react'
+import { ArrowLeftRight, Plus, Stethoscope, X } from 'lucide-react'
 import { Ic } from './icons'
+import { HealthDialog } from './Health'
+import { McpSyncDialog } from './McpSync'
 import '../Settings/settings.css'
 
 const CLI: Record<CcMcpEngine, string> = { claude: 'Claude Code', codex: 'Codex' }
@@ -81,6 +83,7 @@ export function McpDialog({
   const [log, setLog] = useState<string[]>([])
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [extra, setExtra] = useState<'health' | 'sync' | null>(null)
   const roomId = room?.id
   const engRef = useRef(eng)
   engRef.current = eng
@@ -195,6 +198,14 @@ export function McpDialog({
               ))}
             </div>
             <span style={{ flex: 1 }} />
+            <button className="cx-btn" disabled={isBusy} title="Claude Code 와 Codex 의 연결을 나란히 비교하고, 한쪽에만 있는 연결을 반대쪽에도 추가해요" onClick={() => setExtra('sync')}>
+              <Ic icon={ArrowLeftRight} />
+              양쪽 비교
+            </button>
+            <button className="cx-btn" disabled={isBusy} title="프로그램 설치·버전, MCP 연결, Serena 설정을 한 번에 점검해요" onClick={() => setExtra('health')}>
+              <Ic icon={Stethoscope} />
+              도구 점검
+            </button>
             <button className="cx-btn" disabled={loading || isBusy} title="연결 상태를 다시 확인해요" onClick={() => void load(true)}>
               {loading ? '확인 중…' : '새로 고침'}
             </button>
@@ -342,6 +353,9 @@ export function McpDialog({
           </div>
         </div>
       )}
+
+      {extra === 'health' && <HealthDialog onClose={() => setExtra(null)} onChanged={() => void load(true)} />}
+      {extra === 'sync' && <McpSyncDialog onClose={() => setExtra(null)} onChanged={() => void load(true)} />}
 
       {removing && (
         <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && setRemoving(null)}>

@@ -33,6 +33,8 @@ interface Item {
   createdAt: number
   /** restored after a restart: attached files that were not kept */
   lost?: number
+  /** [반영해 줘] of a 자동 교차 검토 card (its run is not reviewed again) */
+  reviewFix?: boolean
 }
 
 export type SendResult = {
@@ -66,7 +68,13 @@ function saveQueue(roomId: string): void {
       getDb().prepare('DELETE FROM cc_queue WHERE room_id = ?').run(roomId)
       return
     }
-    const items = list.map((i) => ({ id: i.id, text: i.text, createdAt: i.createdAt, att: (i.att?.infos.length ?? 0) + (i.lost ?? 0) }))
+    const items = list.map((i) => ({
+      id: i.id,
+      text: i.text,
+      createdAt: i.createdAt,
+      att: (i.att?.infos.length ?? 0) + (i.lost ?? 0),
+      ...(i.reviewFix ? { reviewFix: true } : {})
+    }))
     getDb()
       .prepare('INSERT OR REPLACE INTO cc_queue (room_id, items, updated_at) VALUES (?, ?, ?)')
       .run(roomId, JSON.stringify(items), Date.now())
@@ -111,7 +119,8 @@ export function restoreQueues(): void {
         text,
         att: null,
         createdAt: typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : Date.now(),
-        ...(lost ? { lost } : {})
+        ...(lost ? { lost } : {}),
+        ...(o.reviewFix === true ? { reviewFix: true } : {})
       })
     }
     if (!list.length || !rooms.getRoom(r.room_id)) {
@@ -127,16 +136,17 @@ export function restoreQueues(): void {
   }
 }
 
-const item = (text: string, att: PreparedAttachments | null): Item => ({
+const item = (text: string, att: PreparedAttachments | null, reviewFix = false): Item => ({
   id: randomUUID(),
   text,
   att,
-  createdAt: Date.now()
+  createdAt: Date.now(),
+  ...(reviewFix ? { reviewFix: true } : {})
 })
 
 /** Start one message now; if it can't start, it goes back to the front of the queue and the queue waits. */
 async function startItem(roomId: string, it: Item): Promise<SendResult> {
-  const r = await startRun(roomId, it.text, it.att)
+  const r = await startRun(roomId, it.text, it.att, it.reviewFix ? { reviewFix: true } : {})
   if (r.ok) return { ok: true, how: 'started' }
   if (!rooms.getRoom(roomId)) return { ok: false, error: r.error }
   queues.set(roomId, [it, ...(queues.get(roomId) ?? []).filter((x) => x.id !== it.id)])
@@ -160,15 +170,17 @@ export async function sendMessage(
   roomId: string,
   text: string,
   att: PreparedAttachments | null,
-  mode: CcSendMode | undefined
+  mode: CcSendMode | undefined,
+  reviewFix = false
 ): Promise<SendResult> {
   const room = rooms.getRoom(roomId)
   if (!room) return { ok: false, error: '방을 찾을 수 없어요.' }
   if (!runs.has(roomId) && !restartWith.has(roomId)) {
-    const r = await startRun(roomId, text, att)
+    const r = await startRun(roomId, text, att, reviewFix ? { reviewFix: true } : {})
     return r.ok ? { ok: true, how: 'started' } : { ok: false, error: r.error }
   }
-  let m = mode ?? ccDefaultSendMode(room.engine)
+  // [반영해 줘] always waits for the running work (its own run, never folded into another one)
+  let m: CcSendMode = reviewFix ? 'queue' :(mode ?? ccDefaultSendMode(room.engine))
   if (m === 'steer' && !CC_STEER_ENGINES.includes(room.engine)) m = 'queue'
   if (m === 'steer' && !restartWith.has(roomId)) {
     const r = steerRun(roomId, text, att)
@@ -186,7 +198,7 @@ export async function sendMessage(
   }
   const list = queues.get(roomId) ?? []
   if (list.length >= CC_QUEUE_MAX) return { ok: false, error: `기다리는 메시지는 ${CC_QUEUE_MAX}개까지예요.` }
-  list.push(item(text, att))
+  list.push(item(text, att, reviewFix))
   queues.set(roomId, list)
   emitQueue(roomId)
   return { ok: true, how: 'queued' }

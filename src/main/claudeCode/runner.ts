@@ -66,6 +66,7 @@ import {
 import { summarizeToolInput, summarizeToolResult } from './summarize'
 import { tokenSaverConfig } from './tokenSaver'
 import { unityHintFor } from './unity'
+import { postHelperImages } from '../codex/genImages'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
 /** 'read' rooms: only these run (auto-allowed); everything else is denied. */
@@ -708,6 +709,9 @@ function handleMessage(run: Run, m: SDKMessage): void {
         } catch {
           /* room deleted */
         }
+        // 서로 도우미: a picture Codex drew for Claude is shown here as a card (path read from the answer)
+        // only Codex can draw; only pictures made during this run count (not paths of older / other conversations)
+        if (!b.is_error && msg.tool.name === 'mcp__aihub-agents__ask_codex') postHelperImages(roomId, b.content, run.startedAt)
       }
       return
     }
@@ -876,6 +880,8 @@ export interface StartOptions {
   prompt?: string
   /** 정리하기: prompt is the CLI's /compact command; no user message is saved (the result is a system line) */
   compact?: boolean
+  /** sent by [반영해 줘] of a 자동 교차 검토 card: this run is never reviewed again */
+  reviewFix?: boolean
 }
 
 /** text = what the user typed (persisted as is); att = files read by attachments.prepare() */
@@ -953,7 +959,13 @@ export async function startRun(
   }
 
   if (opts.compact) run.compacting = true
-  else persist(roomId, 'user', text, undefined, att?.infos, opts.scheduled ? { scheduled: true } : undefined)
+  else {
+    const um = persist(roomId, 'user', text, undefined, att?.infos, {
+      ...(opts.scheduled ? { scheduled: true } : {}),
+      ...(opts.reviewFix ? { reviewFix: true } : {})
+    })
+    if (um) run.userMsgId = um.id
+  }
   rooms.touchRoom(roomId)
   run.startedAt = Date.now()
   send({

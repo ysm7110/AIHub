@@ -9,6 +9,7 @@ import type {
   CcEngine,
   CcEvent,
   CcInterrupted,
+  CcReviewLive,
   CcLogEntry,
   CcMessage,
   CcPermissionRequest,
@@ -50,6 +51,8 @@ export interface RoomChat {
   board?: CcBoard | null
   /** the room's last run was cut off by the app closing (absent / null = no open notice) */
   interrupted?: CcInterrupted | null
+  /** 자동 교차 검토 in progress (absent / null = none) */
+  review?: CcReviewLive | null
 }
 
 /** progress of the CLI check while no status has arrived yet (or a re-check failed) */
@@ -240,6 +243,8 @@ function onEvent(ev: CcEvent): void {
       return patchChat(id, (c) => (c.runId && ev.board.runId !== c.runId ? c : { ...c, board: ev.board }))
     case 'interrupted':
       return patchChat(id, (c) => ({ ...c, interrupted: ev.info }))
+    case 'review':
+      return patchChat(id, (c) => ({ ...c, review: ev.review }))
     case 'result':
       return patchChat(id, (c) => ({
         ...c,

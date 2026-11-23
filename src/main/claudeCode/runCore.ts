@@ -135,9 +135,19 @@ export interface Run {
   markPrompt?: string
   markAtt?: boolean
   markDirty?: boolean
+  // ---- 자동 교차 검토 (./review.ts) ----
+  /** id of the user message that started this run (absent = 정리하기 / none saved) */
+  userMsgId?: number
 }
 
 export const runs = new Map<string, Run>()
+
+/** Called once a run has fully ended (log saved, room idle), in the order added. Added by ./review.ts (자동 교차
+ *  검토) and ./unityCheck.ts (Unity 작업 후 자동 확인). */
+const afterRuns: ((run: Run) => void)[] = []
+export function setAfterRun(fn: (run: Run) => void): void {
+  if (!afterRuns.includes(fn)) afterRuns.push(fn)
+}
 rooms.setRunningProbe((id) => runs.has(id))
 
 /** to-do texts by id that a room's earlier runs saw (the CLI's task list outlives one run; memory only) */
@@ -537,4 +547,11 @@ export async function endRun(run: Run): Promise<void> {
     stopped: run.stopping
   })
   emitRoom(run.roomId)
+  for (const fn of afterRuns) {
+    try {
+      fn(run)
+    } catch {
+      /* a review / check problem never touches the run (nor the other listeners) */
+    }
+  }
 }

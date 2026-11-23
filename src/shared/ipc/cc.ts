@@ -1,6 +1,7 @@
 // [cc] Claude Code / Codex / Antigravity tabs: drive the local Claude Code CLI (Agent SDK), the OpenAI Codex
 // CLI (codex-sdk) or the Google Antigravity CLI (agy, headless NDJSON) as an in-app chat. Rooms, messages and
 // logs are shared; each room has an engine.
+import type { CcUnityCheckInfo } from './ccExtras'
 
 /** Which CLI a room drives. 'claude' = Claude Code (claude.exe), 'codex' = OpenAI Codex CLI (codex.exe),
  *  'antigravity' = Google Antigravity CLI (agy.exe) */
@@ -152,6 +153,79 @@ export interface CcRoom {
   /** Unity 연결 'AI 안내' (Claude Code + Codex rooms; 0019): config/unity.default.json hint is added to the
    *  system prompt (Claude) / to the first message of a thread (Codex) */
   unityHint?: boolean
+  /** 자동 교차 검토 (Claude Code + Codex rooms; 0020): on = always, off = never, absent = follow the global switch
+   *  (settings claudeCode.autoReview, default on) */
+  reviewMode?: 'on' | 'off'
+}
+
+// ---------- 자동 교차 검토 (src/main/claudeCode/review.ts) ----------
+
+/** room setting: auto = follow the global switch */
+export type CcReviewMode = 'auto' | 'on' | 'off'
+export const CC_REVIEW_MODES: CcReviewMode[] = ['auto', 'on', 'off']
+/** who reviews: a Claude room is reviewed by Codex, a Codex room by Claude */
+export type CcReviewer = 'claude' | 'codex'
+
+/** A finished review, stored on a role 'system' message (content JSON key "review"). */
+export interface CcReviewInfo {
+  reviewer: CcReviewer
+  /** ok = 문제 없음, issues = 확인 필요, raw = the answer was not in the asked format (raw is shown as is) */
+  verdict: 'ok' | 'issues' | 'raw'
+  items: string[]
+  raw: string
+  durationMs: number
+  /** the reviewed run */
+  runId: string
+  /** changed files of that run */
+  files: number
+  /** start of the user's request (to tell which work this review belongs to) */
+  request: string
+  /** what the user did with the card */
+  state?: 'applied' | 'dismissed'
+  /** 'plan' = 계획 검토 (Codex read a Claude plan card; files = 0). Absent = 결과 검토 of a finished run */
+  kind?: 'plan'
+  /** 계획 검토: the plan card it belongs to (shown inside that card while it is open) */
+  requestId?: string
+}
+
+/** A review in progress (memory only). */
+export interface CcReviewLive {
+  reviewer: CcReviewer
+  runId: string
+  startedAt: number
+  files: number
+  /** 'plan' = 계획 검토 of the open plan card requestId */
+  kind?: 'plan'
+  requestId?: string
+}
+
+export interface CcReviewSettings {
+  /** global switch (settings claudeCode.autoReview; absent = true) */
+  enabled: boolean
+  timeoutMin: number
+  /** %APPDATA%\ai-hub\review.user.json (검토 지침 문구를 고치는 곳) */
+  userFile: string
+  /** reviewer model when Claude reviews (Codex rooms) / Codex reviews (Claude rooms); '' = CLI default */
+  claudeModel: string
+  codexModel: string
+  /** Codex reasoning effort for reviews ('' = model default) */
+  codexEffort: string
+  /** the user's extra point for every review ('' = none, max CC_REVIEW_FOCUS_MAX chars) */
+  focus: string
+  /** 계획 검토: Codex also reads a Claude plan card (settings claudeCode.planReview; absent = true) */
+  planReview: boolean
+}
+
+export const CC_REVIEW_FOCUS_MAX = 500
+
+/** cc:reviewSettings save: only the given fields change ('' = back to the default) */
+export interface CcReviewSettingsPatch {
+  enabled?: boolean
+  planReview?: boolean
+  claudeModel?: string
+  codexModel?: string
+  codexEffort?: string
+  focus?: string
 }
 
 /** 지침 파일 무게: one instruction / memory file Claude Code loads into every request (size only) */
@@ -573,6 +647,12 @@ export interface CcMessage {
   /** role 'system': this line reports a revert that can still be undone once (cc:revertUndo). Removed when used,
    *  replaced by a newer revert, or when the next run starts. */
   undoId?: string
+  /** role 'system': 자동 교차 검토 card */
+  review?: CcReviewInfo
+  /** role 'user': sent by [반영해 줘] of a review card (its run is never reviewed again) */
+  reviewFix?: boolean
+  /** role 'system': Unity 컴파일 오류 card (src/main/claudeCode/unityCheck.ts) */
+  unityCheck?: CcUnityCheckInfo
   createdAt: number
 }
 
@@ -858,6 +938,8 @@ export interface CcRoomSnapshot {
   board?: CcBoard | null
   /** the room's last run was cut off by the app closing (null / absent = no open notice) */
   interrupted?: CcInterrupted | null
+  /** 자동 교차 검토 in progress (null / absent = none) */
+  review?: CcReviewLive | null
 }
 
 export type CcEvent =
@@ -896,6 +978,8 @@ export type CcEvent =
   | { roomId: string; type: 'board'; board: CcBoard }
   /** the room's 끊긴 작업 notice changed (null = closed / continued / replaced by a new run) */
   | { roomId: string; type: 'interrupted'; info: CcInterrupted | null }
+  /** 자동 교차 검토 started (review) / ended (null; its card or failure line arrives as a 'message') */
+  | { roomId: string; type: 'review'; review: CcReviewLive | null }
 
 // ---------- MCP 연결 (cc:mcp*) ----------
 // The app keeps no MCP configuration of its own: every action runs the official `claude mcp ...` /
@@ -1144,6 +1228,8 @@ export const CcChannels = {
   genImage: 'cc:genImage',
   genImageSave: 'cc:genImageSave',
   genImageOpen: 'cc:genImageOpen',
+  genImageAttach: 'cc:genImageAttach',
+  genImageToProject: 'cc:genImageToProject',
   dailySummary: 'cc:dailySummary',
   dailyDays: 'cc:dailyDays',
   dailySave: 'cc:dailySave',
@@ -1192,7 +1278,13 @@ export const CcChannels = {
   subagentDisconnect: 'cc:subagentDisconnect',
   subagentSetRole: 'cc:subagentSetRole',
   explainPermission: 'cc:explainPermission',
-  errorExplain: 'cc:errorExplain'
+  errorExplain: 'cc:errorExplain',
+  reviewStop: 'cc:reviewStop',
+  reviewApply: 'cc:reviewApply',
+  reviewDismiss: 'cc:reviewDismiss',
+  setReviewMode: 'cc:setReviewMode',
+  reviewSettings: 'cc:reviewSettings',
+  planReviewText: 'cc:planReviewText'
 } as const
 
 /** Summed token usage of finished runs (role 'log' messages). costUsd: Claude only (estimate), others 0. */
@@ -1320,6 +1412,17 @@ export interface CcInvoke {
     res: { ok: boolean; cancelled?: boolean; path?: string; error?: string }
   }
   /** "크게 보기" = open in the Windows photo viewer; folder = show it in Explorer */
+  /** "수정": stage the drawn picture as an attachment of the room's draft (keep = chips already shown) */
+  'cc:genImageAttach': {
+    req: { roomId: string; keep: string[]; messageId: number; index: number }
+    res: CcAttachResult
+  }
+  /** "프로젝트에 넣기": copy the picture into the room's folder (save dialog starts at <cwd>/Assets or <cwd>).
+   *  path = where it went (relative to the room folder when inside it) */
+  'cc:genImageToProject': {
+    req: { roomId: string; messageId: number; index: number }
+    res: { ok: boolean; cancelled?: boolean; path?: string; error?: string }
+  }
   'cc:genImageOpen': { req: { roomId: string; messageId: number; index: number; folder?: boolean }; res: { ok: boolean } }
   /** 오늘 한 일: one local day (YYYY-MM-DD, default today) from stored rooms / run logs. engine absent = all tabs */
   'cc:dailySummary': { req: { date?: string; engine?: CcDailyEngine } | void; res: CcDailySummary }
@@ -1444,6 +1547,22 @@ export interface CcInvoke {
   'cc:saverHints': { req: void; res: CcSaverHints }
   /** 모델 제안 on / off (saved in token-saver.user.json, modelHint.enabled) */
   'cc:setModelHint': { req: { enabled: boolean }; res: CcSaverHints }
+  /** 자동 교차 검토: stop the room's running review */
+  'cc:reviewStop': { req: { roomId: string }; res: void }
+  /** [반영해 줘]: main builds the message from the stored card and sends it to the room (queued while running) */
+  'cc:reviewApply': {
+    req: { roomId: string; messageId: number }
+    res: { ok: boolean; error?: string; how?: 'started' | 'steered' | 'denied' | 'queued' | 'restarting' }
+  }
+  /** [무시] */
+  'cc:reviewDismiss': { req: { roomId: string; messageId: number }; res: void }
+  /** room override (Claude Code + Codex rooms) */
+  'cc:setReviewMode': { req: { roomId: string; mode: CcReviewMode }; res: CcRoom }
+  /** read the review settings; fields given = save them first (models / effort / focus go to review.user.json) */
+  'cc:reviewSettings': { req: CcReviewSettingsPatch | void; res: CcReviewSettings }
+  /** 계획 검토 [이 의견으로 고칠 점 보내기]: main builds the 고칠 점 text from the stored plan review (the card's
+   *  input box is filled with it; the person edits and sends it through the plan card's own [고칠 점] path) */
+  'cc:planReviewText': { req: { roomId: string; messageId: number }; res: { ok: boolean; text?: string; error?: string } }
 }
 
 export interface CcEvents {

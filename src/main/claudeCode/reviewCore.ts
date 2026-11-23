@@ -1,0 +1,489 @@
+// [cc/review] Pure helpers of 자동 교차 검토 (no electron / fs / child_process: checkable with a plain script,
+// e.g. `node scripts/...` with Node's type stripping). The runner side is ./review.ts.
+import type { CcEngine, CcReviewInfo, CcReviewMode, CcReviewer } from '../../shared/ipc'
+
+// ---------- settings (config/review.default.json <- %APPDATA%\ai-hub\review.user.json) ----------
+
+export interface ReviewConfig {
+  /** also review runs started by a schedule */
+  includeScheduled: boolean
+  timeoutMin: number
+  /** whole diff part of the prompt */
+  maxDiffChars: number
+  /** one file's diff */
+  maxFileDiffChars: number
+  /** diffs read at most (the rest: names only) */
+  maxDiffFiles: number
+  maxRequestChars: number
+  maxAnswerChars: number
+  /** '' = the reviewer CLI's own default model (then subagents.json claudeModel / codexModel is used if set) */
+  claudeModel: string
+  codexModel: string
+  /** Codex reasoning effort for the review ('' = CLI default) */
+  codexEffort: string
+  /** what the reviewer is asked to look at */
+  instructions: string
+  /** the user's own extra point (settings screen, one short text; '' = none) */
+  focus: string
+  /** the answer format (the card reads it: "결과: 문제 없음" / "결과: 확인 필요" + "- " items) */
+  format: string
+  /** text sent by [반영해 줘]; {reviewer} and {items} are filled in */
+  applyTemplate: string
+  /** 계획 검토: what the reviewer is asked to look at in a plan (format / focus are shared with 결과 검토) */
+  planInstructions: string
+  /** 계획 검토: the plan part of the prompt */
+  maxPlanChars: number
+  /** 계획 검토 [이 의견으로 고칠 점 보내기]: text put into the plan card's 고칠 점 box; {reviewer} / {items} */
+  planApplyTemplate: string
+}
+
+export const REVIEW_DEFAULTS: ReviewConfig = {
+  includeScheduled: true,
+  timeoutMin: 10,
+  maxDiffChars: 30000,
+  maxFileDiffChars: 8000,
+  maxDiffFiles: 40,
+  maxRequestChars: 4000,
+  maxAnswerChars: 4000,
+  claudeModel: '',
+  codexModel: '',
+  codexEffort: '',
+  instructions: '',
+  focus: '',
+  format: '',
+  applyTemplate: '다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요.\n\n{items}',
+  planInstructions:
+    '너는 다른 AI 가 세운 코딩 계획을 실행 전에 검토하는 검토자야. 파일을 고치거나 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해.\n확인할 것: 사용자의 요청을 빠짐없이 해내는 계획인지, 빠뜨린 단계·잘못 짚은 파일·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지우려는지, 더 간단하고 안전한 방법이 있는지.\n사소한 글자 모양·말투 지적은 하지 마.',
+  maxPlanChars: 12000,
+  planApplyTemplate:
+    '다른 AI({reviewer})가 이 계획을 검토하고 아래 의견을 줬어요. 맞는 의견은 계획에 반영하고, 맞지 않는 것은 왜 괜찮은지 짧게 적은 뒤 고친 계획을 다시 보여 주세요.\n\n{items}'
+}
+
+/** same pattern as the aihub-agents script: never starts with '-', no spaces */
+export const REVIEW_FOCUS_MAX = 500
+export const REVIEW_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
+export const REVIEW_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const EFFORTS = REVIEW_EFFORTS
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const int = (v: unknown, lo: number, hi: number, d: number): number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi ? v : d
+const text = (v: unknown, max: number, d: string): string => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : d)
+
+/** Every layer checked key by key; a bad value keeps the one below. */
+export function mergeReviewConfig(...layers: unknown[]): ReviewConfig {
+  const o: ReviewConfig = { ...REVIEW_DEFAULTS }
+  for (const l of layers) {
+    if (!isObj(l)) continue
+    if (typeof l.includeScheduled === 'boolean') o.includeScheduled = l.includeScheduled
+    o.timeoutMin = int(l.timeoutMin, 1, 60, o.timeoutMin)
+    o.maxDiffChars = int(l.maxDiffChars, 1000, 200000, o.maxDiffChars)
+    o.maxFileDiffChars = int(l.maxFileDiffChars, 500, 100000, o.maxFileDiffChars)
+    o.maxDiffFiles = int(l.maxDiffFiles, 1, 200, o.maxDiffFiles)
+    o.maxRequestChars = int(l.maxRequestChars, 200, 50000, o.maxRequestChars)
+    o.maxAnswerChars = int(l.maxAnswerChars, 200, 50000, o.maxAnswerChars)
+    for (const k of ['claudeModel', 'codexModel'] as const) {
+      if (l[k] === '') o[k] = ''
+      else if (typeof l[k] === 'string' && REVIEW_MODEL_RE.test(l[k] as string)) o[k] = l[k] as string
+    }
+    if (l.codexEffort === '' || EFFORTS.includes(l.codexEffort as string)) o.codexEffort = l.codexEffort as string
+    o.instructions = text(l.instructions, 4000, o.instructions)
+    if (l.focus === '') o.focus = ''
+    else o.focus = text(l.focus, REVIEW_FOCUS_MAX, o.focus)
+    o.format = text(l.format, 2000, o.format)
+    o.applyTemplate = text(l.applyTemplate, 2000, o.applyTemplate)
+    o.planInstructions = text(l.planInstructions, 4000, o.planInstructions)
+    o.maxPlanChars = int(l.maxPlanChars, 1000, 50000, o.maxPlanChars)
+    o.planApplyTemplate = text(l.planApplyTemplate, 2000, o.planApplyTemplate)
+  }
+  return o
+}
+
+// ---------- when to review ----------
+
+export interface ReviewTrigger {
+  engine: CcEngine
+  /** the room's override (undefined = follow the global switch) */
+  roomMode: CcReviewMode | undefined
+  globalOn: boolean
+  /** the run ended well by itself (not stopped, no error) */
+  ok: boolean
+  stopped: boolean
+  /** 정리하기 run */
+  compact: boolean
+  /** a person started it in the room's chat (not a compare send / AI 회의 / schedule) */
+  human: boolean
+  scheduled: boolean
+  includeScheduled: boolean
+  /** AI 회의 participant room / compare-group room */
+  teamRoom: boolean
+  compareRoom: boolean
+  /** the run's first user message came from [반영해 줘] */
+  reviewFix: boolean
+  /** change tracking of the run: state + number of changed files */
+  changesState: string | undefined
+  changedFiles: number
+}
+
+/** null = review; otherwise the reason it is skipped (for tests / logs, never shown) */
+export function skipReason(t: ReviewTrigger): string | null {
+  if (t.engine !== 'claude' && t.engine !== 'codex') return 'engine'
+  const mode = t.roomMode ?? 'auto'
+  if (mode === 'off') return 'room-off'
+  if (mode === 'auto' && !t.globalOn) return 'global-off'
+  if (!t.ok || t.stopped) return 'not-ok'
+  if (t.compact) return 'compact'
+  if (t.teamRoom) return 'team'
+  if (t.reviewFix) return 'review-fix'
+  if (t.scheduled ? !t.includeScheduled : !t.human) return 'no-person'
+  // compare-group rooms: only when the room itself says 'on'
+  if (t.compareRoom && mode !== 'on') return 'compare'
+  if (t.changesState !== 'ok' || t.changedFiles <= 0) return 'no-changes'
+  return null
+}
+
+export interface PlanTrigger {
+  engine: CcEngine
+  roomMode: CcReviewMode | undefined
+  /** 자동 교차 검토 global switch (settings claudeCode.autoReview) */
+  globalOn: boolean
+  /** 계획 검토 global switch (settings claudeCode.planReview) */
+  planOn: boolean
+  /** the run's person can answer the card in the room (run.human: not a schedule / compare send / AI 회의) */
+  human: boolean
+  scheduled: boolean
+  teamRoom: boolean
+  compareRoom: boolean
+  /** a 결과 검토 is still running in this room (it is never replaced by a plan review) */
+  resultReviewRunning: boolean
+}
+
+/**
+ * 계획 검토 (a plan card just opened). null = Codex reviews the plan. Room 'off' = never, room 'on' = always,
+ * 'auto' = both global switches (자동 교차 검토 + 계획 검토) on. Only Claude rooms have plan cards.
+ */
+export function planSkipReason(t: PlanTrigger): string | null {
+  if (t.engine !== 'claude') return 'engine'
+  const mode = t.roomMode ?? 'auto'
+  if (mode === 'off') return 'room-off'
+  if (mode === 'auto' && !(t.globalOn && t.planOn)) return 'global-off'
+  if (t.teamRoom) return 'team'
+  if (t.scheduled || !t.human) return 'no-person'
+  if (t.compareRoom && mode !== 'on') return 'compare'
+  if (t.resultReviewRunning) return 'busy'
+  return null
+}
+
+export const reviewerOf = (engine: CcEngine): CcReviewer => (engine === 'codex' ? 'claude' : 'codex')
+export const REVIEWER_NAME: Record<CcReviewer, string> = { claude: 'Claude', codex: 'Codex' }
+
+// ---------- the reviewer's prompt ----------
+
+export interface DiffFile {
+  path: string
+  status: string
+  add: number
+  del: number
+  binary?: boolean
+}
+
+/** Keep the start and the end of a long text (the middle is cut). */
+export function clip(s: string, max: number): string {
+  const t = String(s ?? '').trim()
+  if (t.length <= max) return t
+  const head = Math.floor(max * 0.6)
+  const tail = max - head
+  return `${t.slice(0, head)}\n[… ${t.length - max}자 생략 …]\n${t.slice(-tail)}`
+}
+
+const STATUS_WORD: Record<string, string> = { A: '새 파일', M: '수정', D: '삭제', T: '종류 바뀜' }
+const fileLine = (f: DiffFile): string =>
+  `- ${f.path} (${STATUS_WORD[f.status] ?? f.status}${f.binary ? ', 바이너리' : `, +${f.add} −${f.del}`})`
+
+/**
+ * Diff part of the prompt. diffs = path -> diff text (null = not read / failed). Files are added in order until
+ * maxDiffChars is used up; a file longer than maxFileDiffChars is cut; what does not fit is listed by name only.
+ */
+export function assembleDiff(
+  files: DiffFile[],
+  diffs: Map<string, string | null>,
+  total: number,
+  limits: Pick<ReviewConfig, 'maxDiffChars' | 'maxFileDiffChars'>
+): { text: string; shown: number; namesOnly: number } {
+  let left = limits.maxDiffChars
+  const parts: string[] = []
+  const rest: DiffFile[] = []
+  for (const f of files) {
+    const d = diffs.get(f.path)
+    if (f.binary || !d || !d.trim() || left < 200) {
+      rest.push(f)
+      continue
+    }
+    let body = d.trim()
+    const cap = Math.min(limits.maxFileDiffChars, left)
+    if (body.length > cap) body = `${body.slice(0, cap)}\n[… 이 파일의 나머지 ${body.length - cap}자 생략 …]`
+    parts.push(body)
+    left -= body.length
+  }
+  const more = Math.max(0, total - files.length)
+  const names = rest.map(fileLine)
+  if (more) names.push(`- (그 밖에 ${more}개 파일 더 바뀜: 목록이 길어 생략)`)
+  const text = [
+    parts.length ? `\`\`\`diff\n${parts.join('\n')}\n\`\`\`` : '',
+    names.length ? `내용을 싣지 못한 파일 (필요하면 작업 폴더에서 직접 읽어 보세요):\n${names.join('\n')}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  return { text, shown: parts.length, namesOnly: rest.length + more }
+}
+
+export interface PromptInput {
+  request: string
+  answer: string
+  files: DiffFile[]
+  total: number
+  add: number
+  del: number
+  diff: string
+  workerName: string
+}
+
+export function buildReviewPrompt(cfg: ReviewConfig, p: PromptInput): string {
+  const list = p.files.slice(0, 200).map(fileLine).join('\n')
+  return [
+    cfg.instructions,
+    cfg.focus ? `특히 이것도 확인해: ${cfg.focus}` : '',
+    cfg.format,
+    `## 사용자의 요청 (${p.workerName} 에게 보낸 것)\n${clip(p.request, cfg.maxRequestChars) || '(글 없음)'}`,
+    `## ${p.workerName} 의 최종 답변\n${clip(p.answer, cfg.maxAnswerChars) || '(답변 글 없음)'}`,
+    `## 바뀐 파일 (${p.total}개, +${p.add} −${p.del})\n${list}${p.total > p.files.length ? `\n- … 외 ${p.total - p.files.length}개` : ''}`,
+    `## 변경 내용\n${p.diff || '(내용을 읽지 못했어요. 작업 폴더에서 위 파일들을 직접 읽어 보세요.)'}`,
+    '다시 한 번: 파일을 고치거나 명령을 실행하지 말고, 위 형식으로만 짧게 답하세요.'
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** 계획 검토 prompt: the user's request + the plan (Markdown, cut to maxPlanChars). Format / focus = 결과 검토's. */
+export function buildPlanReviewPrompt(cfg: ReviewConfig, p: { request: string; plan: string; workerName: string }): string {
+  return [
+    cfg.planInstructions,
+    cfg.focus ? `특히 이것도 확인해: ${cfg.focus}` : '',
+    cfg.format,
+    `## 사용자의 요청 (${p.workerName} 에게 보낸 것)\n${clip(p.request, cfg.maxRequestChars) || '(글 없음)'}`,
+    `## ${p.workerName} 가 세운 계획 (아직 아무것도 바꾸지 않았어요)\n${clip(p.plan, cfg.maxPlanChars) || '(계획 글 없음)'}`,
+    '다시 한 번: 파일을 고치거나 명령을 실행하지 말고, 위 형식으로만 짧게 답하세요. 항목에는 계획의 어느 단계가 왜 문제인지 적어.'
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/**
+ * A plan longer than maxPlanChars was only partly reviewed: say so on the card. A "문제 없음" then becomes
+ * "확인 필요" with one item (the rest was never read), so a cut plan is never shown as fully checked.
+ */
+export function planCoverage(
+  parsed: Pick<CcReviewInfo, 'verdict' | 'items' | 'raw'>,
+  planLength: number,
+  maxPlanChars: number
+): Pick<CcReviewInfo, 'verdict' | 'items' | 'raw'> {
+  if (planLength <= maxPlanChars) return parsed
+  const rest = planLength - maxPlanChars
+  const note = `계획이 길어 앞 ${maxPlanChars.toLocaleString('ko-KR')}자만 검토했어요. 뒷부분 약 ${rest.toLocaleString('ko-KR')}자는 검토하지 못했으니 직접 확인해 주세요.`
+  if (parsed.verdict === 'ok') return { ...parsed, verdict: 'issues', items: [`앞부분은 문제 없음. ${note}`] }
+  if (parsed.verdict === 'issues') return { ...parsed, items: [...parsed.items, note].slice(0, MAX_ITEMS) }
+  return { ...parsed, raw: `${parsed.raw}\n\n(${note})` }
+}
+
+/** Fill a template's {reviewer} / {items}. Functions as replacements, so "$&", "{items}" etc. in the reviewer's
+ *  own text are kept as written. */
+const fillTemplate = (tpl: string, reviewer: string, items: string): string =>
+  tpl.replace(/\{reviewer\}|\{items\}/g, (m) => (m === '{reviewer}' ? reviewer : items))
+
+/** 계획 검토 [이 의견으로 고칠 점 보내기]: text put into the plan card's 고칠 점 box (the person may edit it). */
+export function planFixText(cfg: ReviewConfig, info: CcReviewInfo): string {
+  const items = info.items.length ? info.items.map((x) => `- ${x}`).join('\n') : clip(info.raw, 3000)
+  return fillTemplate(cfg.planApplyTemplate, REVIEWER_NAME[info.reviewer], items).slice(0, 6000)
+}
+
+// ---------- the reviewer's answer ----------
+
+const MAX_RAW = 20000
+const MAX_ITEMS = 10
+const MAX_ITEM = 600
+const RESULT_RE =
+  /^[\s>#*_`]*(?:결과|판정|검토\s*결과|result|verdict)[\s*_`]*[:：][\s*_`]*(문제\s*없음|이상\s*없음|문제\s*없어요|확인\s*필요|ok|no\s+issues?|lgtm|issues?|needs?\s+(?:review|attention|changes))/i
+const BARE_RE = /^[\s>#*_`]*(문제\s*없음|이상\s*없음|확인\s*필요)[\s*_`.!]*$/
+const ITEM_RE = /^\s*(?:[-*•·]|\d+[.)])\s+(.+)$/
+const OK_RE = /^(문제\s*없음|이상\s*없음|문제\s*없어요|ok|no\s+issues?|lgtm)$/i
+
+const cleanItem = (s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM)
+
+/** "결과: 문제 없음" / "결과: 확인 필요" + "- " items; anything else = raw (shown as it is). */
+export function parseReview(answer: string): Pick<CcReviewInfo, 'verdict' | 'items' | 'raw'> {
+  const raw = String(answer ?? '').trim().slice(0, MAX_RAW)
+  const lines = raw.split(/\r?\n/)
+  let at = -1
+  let word = ''
+  for (let i = 0; i < lines.length && i < 40; i++) {
+    const m = lines[i].match(RESULT_RE) ?? lines[i].match(BARE_RE)
+    if (m) {
+      at = i
+      word = m[1].replace(/\s+/g, ' ').trim()
+      break
+    }
+  }
+  if (at < 0) return { verdict: 'raw', items: [], raw }
+  const ok = OK_RE.test(word)
+  const after = lines.slice(at + 1)
+  let items = after
+    .map((l) => l.match(ITEM_RE)?.[1])
+    .filter((x): x is string => !!x && !!x.trim())
+    .map(cleanItem)
+    .slice(0, MAX_ITEMS)
+  if (!ok && !items.length) {
+    items = after
+      .map((l) => l.trim())
+      .filter((l) => l && !/^```/.test(l))
+      .map(cleanItem)
+      .slice(0, 5)
+  }
+  if (!ok && !items.length) return { verdict: 'raw', items: [], raw }
+  return { verdict: ok ? 'ok' : 'issues', items, raw }
+}
+
+/** Text of [반영해 줘] (one user message). */
+export function applyText(cfg: ReviewConfig, info: CcReviewInfo): string {
+  const items = info.items.length ? info.items.map((x) => `- ${x}`).join('\n') : clip(info.raw, 8000)
+  return fillTemplate(cfg.applyTemplate, REVIEWER_NAME[info.reviewer], items).slice(0, 12000)
+}
+
+/** A stored card (content JSON "review") checked field by field; null = not a usable card. */
+export function cleanReviewInfo(v: unknown): CcReviewInfo | null {
+  if (!isObj(v)) return null
+  if (v.reviewer !== 'claude' && v.reviewer !== 'codex') return null
+  const verdict = v.verdict === 'ok' || v.verdict === 'issues' || v.verdict === 'raw' ? v.verdict : null
+  if (!verdict) return null
+  const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.round(x) : 0)
+  return {
+    reviewer: v.reviewer,
+    verdict,
+    items: Array.isArray(v.items)
+      ? v.items.filter((x): x is string => typeof x === 'string').slice(0, MAX_ITEMS).map((x) => x.slice(0, MAX_ITEM))
+      : [],
+    raw: typeof v.raw === 'string' ? v.raw.slice(0, MAX_RAW) : '',
+    durationMs: num(v.durationMs),
+    runId: typeof v.runId === 'string' ? v.runId.slice(0, 64) : '',
+    files: num(v.files),
+    request: typeof v.request === 'string' ? v.request.slice(0, 200) : '',
+    ...(v.state === 'applied' || v.state === 'dismissed' ? { state: v.state } : {}),
+    ...(v.kind === 'plan' ? { kind: 'plan' as const } : {}),
+    ...(v.kind === 'plan' && typeof v.requestId === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(v.requestId) ? { requestId: v.requestId } : {})
+  }
+}
+
+// ---------- reviewer command lines (no prompt inside: it goes through stdin) ----------
+
+/** Claude Code: print mode, no session file, no MCP at all, no edit / shell tools (read tools only). */
+export function claudeReviewArgs(model: string): string[] {
+  const a = ['-p', '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config', '--permission-mode', 'default']
+  a.push('--disallowedTools', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'KillShell', 'KillBash', 'WebFetch', 'WebSearch')
+  if (model && REVIEW_MODEL_RE.test(model)) a.push('--model', model)
+  return a
+}
+
+/** MCP server names in ~/.codex/config.toml (each is switched off for the review: an MCP tool runs outside the sandbox) */
+export function codexMcpNames(toml: string): { names: string[]; unsafe: boolean } {
+  const names: string[] = []
+  let unsafe = false
+  const add = (raw: string): void => {
+    const n = raw.trim()
+    if (/^[A-Za-z0-9_-]{1,64}$/.test(n)) {
+      if (!names.includes(n)) names.push(n)
+    } else unsafe = true
+  }
+  // the server's key right after "mcp_servers.": "quoted" or bare (a sub-table such as .env may follow)
+  const KEY = /^\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_-]+))/
+  const keyAfter = (rest: string): void => {
+    const k = rest.match(KEY)
+    if (k) add(k[1] ?? k[2] ?? k[3] ?? '')
+    else unsafe = true
+  }
+  let inServers = false // inside a plain [mcp_servers] table: `name = { ... }` lines
+  let top = true // before any table header: dotted keys `mcp_servers.name.command = ...`
+  for (const l of String(toml ?? '').split(/\r?\n/)) {
+    const h = l.match(/^\s*\[\s*([^\]]*)\]/)
+    if (h && !/^\s*\[\[/.test(l)) {
+      top = false
+      const head = h[1].trim()
+      inServers = /^mcp_servers$/.test(head)
+      const sub = head.match(/^mcp_servers\s*\.(.*)$/)
+      if (sub) keyAfter(sub[1])
+      continue
+    }
+    if (/^\s*\[\[/.test(l)) {
+      top = false
+      inServers = false
+      if (/^\s*\[\[\s*mcp_servers\b/.test(l)) unsafe = true
+      continue
+    }
+    if (inServers && /^\s*["'A-Za-z0-9_-]/.test(l) && /=/.test(l)) keyAfter(l)
+    else if (top) {
+      const d = l.match(/^\s*mcp_servers\s*\.(.*)$/)
+      if (d) keyAfter(d[1])
+    }
+  }
+  return { names: names.slice(0, 50), unsafe: unsafe || names.length > 50 }
+}
+
+/** Codex: read-only sandbox, never asks, no session kept, every MCP server off, final answer to lastFile. */
+export function codexReviewArgs(model: string, effort: string, cwd: string, lastFile: string, mcpOff: string[]): string[] {
+  const a = ['exec', '--sandbox', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never']
+  for (const n of mcpOff) if (/^[A-Za-z0-9_-]{1,64}$/.test(n)) a.push('-c', `mcp_servers.${n}.enabled=false`)
+  if (model && REVIEW_MODEL_RE.test(model)) a.push('-m', model)
+  if (EFFORTS.includes(effort)) a.push('-c', `model_reasoning_effort="${effort}"`)
+  a.push('-C', cwd, '-o', lastFile, '-')
+  return a
+}
+
+/** Every flag must stay away from permission skipping / writing. Throws. */
+export function assertReviewArgs(args: string[]): void {
+  for (const x of args) {
+    if (/danger|bypass|skip[-_]?permission|yolo|full[-_]?access|acceptEdits|workspace-write/i.test(x)) throw new Error('blocked flag')
+  }
+}
+
+/** Claude `-p --output-format json` stdout -> { ok, text } (null = not JSON) */
+export function parseClaudeJson(stdout: string): { ok: boolean; text: string } | null {
+  const t = String(stdout ?? '').trim()
+  const start = t.indexOf('{')
+  if (start < 0) return null
+  try {
+    const j = JSON.parse(t.slice(start)) as Record<string, unknown>
+    if (!j || typeof j !== 'object') return null
+    return { ok: j.is_error !== true && j.subtype !== 'error', text: typeof j.result === 'string' ? j.result : '' }
+  } catch {
+    return null
+  }
+}
+
+/** Short plain-Korean reason of a failed review run (shown as a small grey line). */
+export function failReason(reviewer: CcReviewer, r: { timedOut?: boolean; code?: number | null; out?: string }, timeoutMin: number): string {
+  const name = REVIEWER_NAME[reviewer]
+  if (r.timedOut) return `${name} 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`
+  const out = String(r.out ?? '')
+  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required/i.test(out)) {
+    return reviewer === 'codex'
+      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex login 을 한 번 실행해 주세요.'
+      : 'Claude 로그인이 필요해서 검토를 못 했어요. 터미널에서 claude 를 실행해 로그인해 주세요.'
+  }
+  if (/usage limit|rate limit|quota|limit reached|429/i.test(out)) return `${name} 사용 한도에 걸려 검토를 못 했어요.`
+  const last = out
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .pop()
+  return `${name} 검토가 실패했어요${r.code !== undefined && r.code !== null ? ` (종료 코드 ${r.code})` : ''}.${last ? ` ${last.slice(0, 200)}` : ''}`
+}

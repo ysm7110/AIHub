@@ -4525,3 +4525,168 @@
 .cc-unity-confirm-box p {
   margin: 0;
 }
+
+/* ---------- 자동 교차 검토 (Review.tsx) ---------- */
+.cc-review-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--space-2, 8px);
+  align-self: center;
+  margin: 4px 0;
+  padding: 4px 10px;
+  color: var(--text-dim);
+  font-size: var(--font-sm, 12px);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 6px);
+}
+.cc-review-live small {
+  opacity: 0.8;
+}
+.cc-review-ok {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.cc-review-card {
+  border: 1px solid var(--warn, #c9a227);
+  border-radius: var(--radius-md, 6px);
+  padding: var(--space-2, 8px) 10px;
+  margin: 4px 0;
+  font-size: var(--font-sm, 12px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cc-review-card.applied,
+.cc-review-card.dismissed {
+  border-color: var(--border);
+  opacity: 0.75;
+}
+.cc-review-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cc-review-meta,
+.cc-review-req,
+.cc-review-state {
+  color: var(--text-dim);
+}
+.cc-review-meta {
+  margin-left: auto;
+}
+.cc-review-req {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-review-items {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cc-review-items.small {
+  width: 100%;
+  text-align: left;
+}
+.cc-review-raw {
+  white-space: pre-wrap;
+  max-height: 7.5em;
+  overflow: hidden;
+}
+.cc-review-raw.open {
+  max-height: none;
+}
+.cc-review-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: inherit;
+}
+.cc-review-orig summary {
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.cc-review-actions {
+  display: flex;
+  gap: var(--space-2, 8px);
+}
+.cc-review-note {
+  color: var(--text-dim);
+}
+.cc-review-mode {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cc-review-mode small {
+  color: var(--text-dim);
+}
+/* 계획 검토 (Codex) inside the open plan card */
+.cc-review-live.plan {
+  align-self: stretch;
+  margin: 2px 0;
+}
+.cc-plan-review {
+  border: 1px solid var(--warn, #c9a227);
+  border-radius: var(--radius-md, 6px);
+  padding: 6px 10px;
+  margin: 4px 0;
+  font-size: var(--font-sm, 12px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cc-plan-review.ok {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  border-color: var(--border);
+  color: var(--text-dim);
+}
+
+/* [수정] under a sent picture (Codex rooms) */
+.cc-att-picwrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.cc-att-edit {
+  font-size: var(--font-sm, 12px);
+}
+
+/* 자동 교차 검토: reviewer model / effort / focus (room dialog) */
+.cc-review-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.cc-review-models .cc-review-mode {
+  flex-wrap: wrap;
+}
+.cc-review-focus {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cc-review-focus textarea {
+  resize: vertical;
+  min-height: 44px;
+}

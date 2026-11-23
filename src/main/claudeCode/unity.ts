@@ -25,6 +25,7 @@ import { handle } from '../ipc/handle'
 import { latestEnv, mergeEnv } from '../terminal/env'
 import { getMainWindow } from '../windows/mainWindow'
 import * as rooms from './rooms'
+import { parseRecompile, type RecompileResult } from './unityCheckCore'
 import {
   argPathOk,
   cleanFlags,
@@ -52,7 +53,7 @@ interface UnityConfig {
 }
 
 type Raw = Record<string, unknown>
-const userPath = (): string => join(app.getPath('userData'), 'unity.user.json')
+export const userPath = (): string => join(app.getPath('userData'), 'unity.user.json')
 
 function readUser(): Raw {
   const p = userPath()
@@ -70,7 +71,7 @@ const lines = (v: unknown, def: string[], max: number): string[] =>
 const int = (v: unknown, def: number, min: number, max: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : def
 
-function config(): UnityConfig {
+export function config(): UnityConfig {
   const d = defaults as unknown as UnityConfig
   const u = readUser()
   return {
@@ -110,7 +111,7 @@ function readText(p: string): string {
   }
 }
 
-function detectCwd(cwd: string): CcUnityDetect {
+export function detectCwd(cwd: string): CcUnityDetect {
   const root = findUnityRoot(cwd, fsProbe)
   if (!root || !argPathOk(root)) return { isUnity: false, projectPath: '', editorVersion: '' }
   return {
@@ -158,7 +159,7 @@ async function unityEnv(): Promise<Record<string, string>> {
 let exeCache: { at: number; exe: string } | null = null
 const EXE_CACHE_MS = 3000
 
-async function findExe(fresh = false): Promise<string> {
+export async function findExe(fresh = false): Promise<string> {
   if (!fresh && exeCache && Date.now() - exeCache.at < EXE_CACHE_MS) return exeCache.exe
   const env = await unityEnv()
   const exe = resolveUnityExe([...pathDirs(process.env), ...pathDirs(env), ...extraDirs(env)], fsProbe)
@@ -327,7 +328,7 @@ function unityRoom(id: unknown): CcRoom {
   return room
 }
 
-async function editorStatus(exe: string, root: string): Promise<CcUnityEditor> {
+export async function editorStatus(exe: string, root: string): Promise<CcUnityEditor> {
   const r = await runUnity(exe, statusArgs(root), { timeoutMs: config().statusTimeoutSec * 1000, cwd: root })
   if (r.startError) {
     return { state: 'error', code: '', message: `unity 를 실행하지 못했어요: ${r.startError}`, exitCode: null, compileErrors: [], compileErrorCount: 0 }
@@ -338,6 +339,16 @@ async function editorStatus(exe: string, root: string): Promise<CcUnityEditor> {
     e.message = `종료 코드 ${r.code ?? '-'}${first ? ` · ${first.slice(0, 200)}` : ''}`
   }
   return e
+}
+
+/**
+ * 작업 후 자동 확인: make the RUNNING editor refresh and compile now (`unity recompile`). A running editor does not
+ * go into safe mode for new errors (that only happens when it starts), so `unity status` alone cannot see them.
+ */
+export async function editorRecompile(exe: string, root: string, timeoutMs: number): Promise<RecompileResult> {
+  const r = await runUnity(exe, ['recompile', '--project-path', root, '--format', 'json', ...config().extraFlags], { timeoutMs, cwd: root })
+  if (r.startError) return { outcome: 'unknown', errors: [], count: 0, message: `unity 를 실행하지 못했어요: ${r.startError}` }
+  return parseRecompile(r.stdout, r.code, r.timedOut)
 }
 
 async function status(room: CcRoom, withEditor: boolean): Promise<CcUnityStatus> {

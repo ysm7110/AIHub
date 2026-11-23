@@ -162,9 +162,11 @@ interface PlanProps {
   /** send what should be changed; Claude makes a new plan */
   onRevise: (text: string) => Promise<Result>
   onRefuse: () => void
+  /** 계획 검토 (Codex) shown in the card; fill = put a text into the 고칠 점 box (the person sends it) */
+  review?: (fill: (text: string) => void) => React.ReactNode
 }
 
-export function PlanCard({ req, levelLabel, onProceed, onRevise, onRefuse }: PlanProps): React.JSX.Element {
+export function PlanCard({ req, levelLabel, onProceed, onRevise, onRefuse, review }: PlanProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -192,6 +194,11 @@ export function PlanCard({ req, levelLabel, onProceed, onRevise, onRefuse }: Pla
       <div className="cc-plan-body">
         <MarkdownText text={req.plan ?? ''} streaming={false} />
       </div>
+      {review?.((t) => {
+        // keep what the person already wrote: the review text goes after it (not twice)
+        setText((cur) => (cur.includes(t) ? cur : cur.trim() ? `${cur.trim()}\n\n${t}` : t))
+        setOpen(true)
+      })}
       <div className="cc-perm-actions">
         <button className="cx-btn primary" disabled={busy} onClick={onProceed}>
           <Ic icon={Play} />
@@ -213,7 +220,7 @@ export function PlanCard({ req, levelLabel, onProceed, onRevise, onRefuse }: Pla
         <div className="cc-plan-revise">
           <textarea
             className="cx-input"
-            rows={3}
+            rows={text.length > 200 ? 8 : 3}
             value={text}
             autoFocus
             placeholder="계획에서 바꾸고 싶은 점을 적어 주세요 (Enter 보내기 · Shift+Enter 줄바꿈)"

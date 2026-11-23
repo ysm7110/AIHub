@@ -30,7 +30,15 @@ export interface AppSettings {
   /** [api] optional stage */
   api: { enabled: boolean; monthlyLimitKrw: number; usdToKrw: number }
   /** [cc] Claude Code tab. exePath '' = auto-detect (PATH, then %USERPROFILE%\.local\bin\claude.exe) */
-  claudeCode: { exePath: string; /** [cc] daily cap of all scheduled runs (absent = 24) */ scheduleDailyMax?: number }
+  claudeCode: {
+    exePath: string
+    /** [cc] daily cap of all scheduled runs (absent = 24) */
+    scheduleDailyMax?: number
+    /** [cc] 자동 교차 검토 for every Claude Code / Codex room that follows the global switch (absent = true) */
+    autoReview?: boolean
+    /** [cc] 계획 검토: Codex also reads a Claude plan card in rooms that follow the global switch (absent = true) */
+    planReview?: boolean
+  }
   /** [cc] Codex tab. exePath '' = auto-detect (%APPDATA%\npm global install, then PATH) */
   codex: { exePath: string }
   /** [cc] Antigravity tab. exePath '' = auto-detect (%LOCALAPPDATA%\agy\bin, then PATH) */

@@ -42,7 +42,10 @@ import * as schedules from './schedules'
 import { exportRoom } from './exportRoom'
 import { dailyDays, dailySave, dailySummary } from './daily'
 import { disposeMcp, registerMcpIpc } from './mcp'
+import { registerHealthIpc } from './health'
+import { registerMcpSyncIpc } from './mcpSync'
 import { registerSubagentIpc } from './subagents'
+import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
 import { registerUnityIpc } from './unity'
 import { postCodexImages, registerGenImageIpc } from '../codex/genImages'
 import * as midrun from './midrun'
@@ -56,6 +59,9 @@ import { disposeTeams, emitAllTeams, registerTeamIpc } from './team'
 import { searchTeams } from './teamStore'
 import { cleanOldLogs } from './trimOutput'
 import { installTeamFake } from './teamFake'
+import { registerTemplateIpc } from './templates'
+import { registerGalleryIpc } from './gallery'
+import { registerUnityCheckIpc } from './unityCheck'
 
 const MAX_TEXT = 100_000
 const DECISIONS: CcDecision[] = ['allow', 'deny', 'allowAlways']
@@ -93,9 +99,15 @@ function setAgyEnabled(enabled: boolean): void {
 export function registerClaudeCodeIpc(): void {
   registerTeamIpc()
   registerMcpIpc() // cc:mcp* (MCP 연결 관리, ./mcp.ts)
+  registerHealthIpc() // cc:health* (도구 점검, ./health.ts)
+  registerMcpSyncIpc() // cc:mcpSync* (MCP 양쪽 맞추기, ./mcpSync.ts)
   registerSubagentIpc() // cc:subagent* (서로 도우미로 쓰기, ./subagents.ts)
+  registerReviewIpc() // cc:review* (자동 교차 검토, ./review.ts)
   registerUnityIpc() // cc:unity* (Unity 연결, ./unity.ts)
   registerGenImageIpc() // cc:genImage* (Codex 가 그린 그림, ../codex/genImages.ts)
+  registerTemplateIpc() // cc:template* (방 만들기 템플릿, ./templates.ts)
+  registerGalleryIpc() // cc:gallerySave (결과물 모아보기, ./gallery.ts)
+  registerUnityCheckIpc() // cc:unityCheck* (Unity 작업 후 자동 확인, ./unityCheck.ts; after registerReviewIpc)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
@@ -154,6 +166,7 @@ export function registerClaudeCodeIpc(): void {
   handle(CcChannels.deleteRoom, (req) => {
     const id = notTeamRoom(rooms.checkId(req?.id))
     midrun.forgetRoom(id) // waiting messages are dropped with the room
+    stopReview(id, 'deleted')
     killRun(id)
     changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
     schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
@@ -178,7 +191,7 @@ export function registerClaudeCodeIpc(): void {
     const id = rooms.checkId(req?.roomId)
     // a Codex room that is not running: pictures drawn earlier (before this feature, or in a lost run) show up too
     if (rooms.getRoom(id)?.engine === 'codex' && !runs.has(id)) await postCodexImages(id)
-    return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id) }
+    return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id), review: reviewLive(id) }
   })
   handle(CcChannels.send, async (req) => {
     const id = rooms.checkId(req?.roomId)
@@ -562,6 +575,7 @@ export function disposeClaudeCode(): void {
   schedules.disposeScheduler()
   disposeTeams()
   disposeMcp()
+  disposeReviews()
   killAllRuns()
   attachments.clearPasteDir()
 }

@@ -11,7 +11,8 @@ import {
   type CcRule,
   type CcRuleAction
 } from '../../shared/ipc'
-import { fmtSize } from './drafts'
+import { editPicture, fmtSize, setPrefill } from './drafts'
+import { useCc } from './store'
 import {
   AlarmClock,
   ArrowLeft,
@@ -21,13 +22,16 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FolderInput,
   FolderOpen,
+  PenLine,
   Hand,
   Hourglass,
   Image as ImageIcon,
   Languages,
   LockKeyhole,
   MessageSquare,
+  ScanSearch,
   Settings,
   TriangleAlert,
   Wrench,
@@ -35,6 +39,8 @@ import {
 } from 'lucide-react'
 import { Ic } from './icons'
 import { goToRoom } from './nav'
+import { ReviewCard } from './Review'
+import { UnityCheckCard } from './UnityCheck'
 
 interface TextProps {
   text: string
@@ -89,22 +95,35 @@ function ToolLine({ m }: { m: CcMessage }): React.JSX.Element | null {
 }
 
 /** Sent pictures (small copy kept with the message; click = bigger / smaller) + file-name chips of other files. */
-function SentAttachments({ list }: { list: CcAttachmentInfo[] }): React.JSX.Element {
+function SentAttachments({ list, roomId }: { list: CcAttachmentInfo[]; roomId: string }): React.JSX.Element {
   const [big, setBig] = useState<number | null>(null)
+  // [수정] only where the AI can draw (Codex rooms)
+  const canDraw = useCc().rooms.find((r) => r.id === roomId)?.engine === 'codex'
   const pics = list.map((a, i) => ({ a, i })).filter(({ a }) => a.kind === 'image' && a.preview)
   return (
     <div className="cc-att-list cc-att-sent">
       {pics.length > 0 && (
         <div className="cc-att-pics">
           {pics.map(({ a, i }) => (
-            <img
-              key={i}
-              className={`cc-att-pic${big === i ? ' big' : ''}`}
-              src={a.preview}
-              alt={a.name}
-              title={`${a.name} · ${fmtSize(a.size)} (누르면 ${big === i ? '작게' : '크게'})`}
-              onClick={() => setBig(big === i ? null : i)}
-            />
+            <span key={i} className="cc-att-picwrap">
+              <img
+                className={`cc-att-pic${big === i ? ' big' : ''}`}
+                src={a.preview}
+                alt={a.name}
+                title={`${a.name} · ${fmtSize(a.size)} (누르면 ${big === i ? '작게' : '크게'})`}
+                onClick={() => setBig(big === i ? null : i)}
+              />
+              {canDraw && a.preview && (
+                <button
+                  className="cx-btn cc-att-edit"
+                  title="이 그림을 입력창에 첨부해요 (작은 사본이에요. 선명하게 고치려면 원본 파일을 첨부하세요)"
+                  onClick={() => void editPicture(roomId, { dataUrl: a.preview as string, name: a.name })}
+                >
+                  <Ic icon={PenLine} size="xs" />
+                  수정
+                </button>
+              )}
+            </span>
           ))}
         </div>
       )}
@@ -143,6 +162,18 @@ function GenImage({ m, index, name }: { m: CcMessage; index: number; name: strin
     }
   }, [key, src, m.roomId, m.id, index])
   const req = { roomId: m.roomId, messageId: m.id, index }
+  const engine = useCc().rooms.find((r) => r.id === m.roomId)?.engine
+  const toProject = async (): Promise<void> => {
+    setNote('')
+    const r = await window.hub.invoke('cc:genImageToProject', req).catch(() => null)
+    if (r?.ok && r.path) setNote(`프로젝트에 넣었어요: ${r.path}`)
+    else if (r && !r.cancelled) setNote(r.error ?? '넣지 못했어요.')
+  }
+  // Codex room: attach and redraw there. Claude room: Claude asks its Codex helper again (it knows the path).
+  const edit = (): void => {
+    if (engine === 'codex') void editPicture(m.roomId, { messageId: m.id, index, generated: true })
+    else setPrefill(m.roomId, `Codex 도우미에게 방금 그림(${name})을 이렇게 고쳐 달라고 해줘: `)
+  }
   const save = async (): Promise<void> => {
     setNote('')
     const r = await window.hub.invoke('cc:genImageSave', req).catch(() => null)
@@ -175,6 +206,28 @@ function GenImage({ m, index, name }: { m: CcMessage; index: number; name: strin
         <button className="cx-btn" disabled={!src} onClick={() => open(true)} title="그림이 저장된 폴더 열기">
           <Ic icon={FolderOpen} size="xs" />
           폴더
+        </button>
+        <button
+          className="cx-btn"
+          disabled={!src}
+          onClick={edit}
+          title={
+            engine === 'codex'
+              ? '이 그림을 입력창에 첨부해요. 고칠 내용을 적어 보내면 Codex 가 새로 그려요'
+              : '입력창에 수정 요청 문장을 넣어요. 고칠 내용을 적어 보내면 Claude 가 Codex 도우미에게 다시 부탁해요'
+          }
+        >
+          <Ic icon={PenLine} size="xs" />
+          수정
+        </button>
+        <button
+          className="cx-btn"
+          disabled={!src}
+          onClick={() => void toProject()}
+          title="방의 작업 폴더 안(Unity 면 Assets)에 그림 파일을 복사해요. 위치와 이름은 직접 정해요"
+        >
+          <Ic icon={FolderInput} size="xs" />
+          프로젝트에 넣기
         </button>
         {note && <span className="cc-genimg-note">{note}</span>}
       </figcaption>
@@ -226,6 +279,12 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
               예약 실행
             </span>
           )}
+          {m.reviewFix && (
+            <span className="cc-sched-tag cc-midrun-tag" title="자동 교차 검토 카드의 [반영해 줘]로 보낸 메시지 (이 작업은 다시 검토하지 않아요)">
+              <Ic icon={ScanSearch} size="xs" />
+              검토 반영
+            </span>
+          )}
           {m.midRun && (
             <span
               className="cc-sched-tag cc-midrun-tag"
@@ -240,7 +299,7 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
             </span>
           )}
           {m.text}
-          {m.attachments?.length ? <SentAttachments list={m.attachments} /> : null}
+          {m.attachments?.length ? <SentAttachments list={m.attachments} roomId={m.roomId} /> : null}
         </div>
       )
     case 'assistant':
@@ -269,6 +328,8 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
         )
       }
       if (m.undoId) return <RevertLine m={m} />
+      if (m.review) return <ReviewCard m={m} />
+      if (m.unityCheck) return <UnityCheckCard m={m} />
       return <div className="cc-msg cc-system">{m.text}</div>
   }
 })

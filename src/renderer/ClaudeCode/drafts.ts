@@ -97,6 +97,29 @@ export function addFiles(roomId: string, files: File[]): Promise<void> {
   })
 }
 
+/** [수정] on a picture: attach it to the draft and start the request text (nothing is sent). */
+export function editPicture(
+  roomId: string,
+  from: { messageId: number; index: number; generated: true } | { dataUrl: string; name: string }
+): Promise<void> {
+  return guarded(roomId, async () => {
+    const keep = draftIds(roomId)
+    let r: CcAttachResult
+    if ('generated' in from) {
+      r = await window.hub.invoke('cc:genImageAttach', { roomId, keep, messageId: from.messageId, index: from.index })
+    } else {
+      // CSP has no connect-src data:, so decode the base64 by hand
+      const bin = atob(from.dataUrl.slice(from.dataUrl.indexOf(',') + 1))
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      const data = bytes.buffer
+      r = await window.hub.invoke('cc:attachData', { roomId, keep, name: from.name, data })
+    }
+    apply(roomId, [r])
+    if (r.added.length) setPrefill(roomId, '이 그림을 이렇게 고쳐줘: ')
+  })
+}
+
 export function removeItem(roomId: string, id: string): void {
   patch(roomId, { items: get(roomId).items.filter((a) => a.id !== id), note: '' })
   void window.hub.invoke('cc:discardAttachments', { ids: [id] })

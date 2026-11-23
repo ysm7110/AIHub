@@ -6,6 +6,7 @@
 
 ## 사용자
 - Windows 사용자. 코딩 설명은 쉬운 한국어로, 전문 용어는 한 번 풀어서 설명.
+- 작업 중간에 보이는 짧은 진행 문장("~를 확인할게요" 등)도 전부 한국어로. 영어로 쓰지 말 것.
 - 각 단계가 끝나면 "무엇이 됐는지 / 어떻게 실행해 보는지 / 다음 단계"를 3줄로 보고.
 
 ## 개발 단계
@@ -22,7 +23,7 @@
 4. [선택] 사용자가 "API 탭 켜줘"라고 할 때만 api-chat-dev 실행.
 
 ## 진행 상황 (전체 이력: docs/PROGRESS.md — 필요할 때만 읽을 것)
-- 1~3단계 완료, 설치 파일 생성됨(npm.cmd run dist → release\AI-Hub-Setup-<버전>.exe, 서명 없음). 버전 0.4.0(2026-11-20: Unity 연결 도우미(방 머리 Unity 칩, src/main/claudeCode/unity*.ts, config/unity.default.json, 0019, CLI 미설치라 실제 명령 미검증). 0.3.2: 보낸 그림 미리보기(첨부 preview를 메시지에 저장), Codex 그림 표시·저장(~/.codex/generated_images, src/main/codex/genImages.ts). 0.3.0 2026-11-19: 터미널 ↻ 재시작·PATH 갱신, 서로 도우미로 쓰기(aihub-agents MCP, Claude↔Codex, 용도 설정, Antigravity 제외). 기능 묶음마다 package.json 버전을 올릴 것).
+- 1~3단계 완료, 설치 파일 생성됨(npm.cmd run dist → release\AI-Hub-Setup-<버전>.exe, 서명 없음). 버전 0.5.1(2026-11-23: 자동 교차 검토(Claude↔Codex, 파일 바뀐 실행만, review.ts/reviewCore.ts, config/review.default.json, 0020, 기본 켜짐, 앱 안 전체 흐름 미검증), 그림 [수정] 버튼(cc:genImageAttach), 0.5.2: Claude 방 도우미 그림 카드(ask_codex 답의 generated_images 경로) + [프로젝트에 넣기](cc:genImageToProject), 0.5.3: 방 설정에서 검토 모델·추론 강도·검토 기준(focus) 고르기(review.user.json 에 저장), 0.6.0: 계획 검토(계획 카드 뜨면 Codex 가 검토, hubEvents cc:permission 감지, 앱 안 흐름 미검증), 0.7.0: 도구 점검(health.ts, config/health.default.json, Serena language_servers 고치기) + MCP 양쪽 맞추기(mcpSync.ts) + 방 템플릿(templates.ts, room-templates.json) + 결과물 모아보기(gallery.ts) + Unity 자동 컴파일 확인(unityCheck.ts, setAfterRun 여러 개). 모두 앱 안 화면 미검증. 0.7.1: Unity 자동 확인을 unity recompile 로(열린 에디터는 새 오류에 safe mode 안 됨, parseRecompile), 방별 끄기(unity.user.json autoCheckOffRooms), 도구 점검 시간초과 표시 수정. 0.7.2: 대화 스크롤이 중간에 멈추던 문제(늦게 그려지는 글·그림에 ResizeObserver 로 맨 아래 유지, ChatView·TeamChat). 0.4.0 2026-11-20: Unity 연결 도우미(방 머리 Unity 칩, src/main/claudeCode/unity*.ts, config/unity.default.json, 0019, CLI 미설치라 실제 명령 미검증). 0.3.2: 보낸 그림 미리보기(첨부 preview를 메시지에 저장), Codex 그림 표시·저장(~/.codex/generated_images, src/main/codex/genImages.ts). 0.3.0 2026-11-19: 터미널 ↻ 재시작·PATH 갱신, 서로 도우미로 쓰기(aihub-agents MCP, Claude↔Codex, 용도 설정, Antigravity 제외). 기능 묶음마다 package.json 버전을 올릴 것).
 - 테스트: AIHUB_PROFILE=test 로 실행(%APPDATA%\ai-hub-test). 도구에서 띄운 앱은 MSIX 가상화로 사용자 실제 데이터와 다르게 보임. 점검표: docs/QUICK_CHECK.md(먼저 5개), docs/TEST_CHECKLIST.md(전체)
 - 배포 시 제외: node_modules/@anthropic-ai/claude-agent-sdk-*/** (약 330MB), node_modules/@openai/codex/** 와 @openai/codex-win32-*/** (약 479MB).
   배포 시 포함/확인: resources/badge-*.png, thumb-*.png, icon.png / @lydell/node-pty* asarUnpack / src/main/claudeCode/teamFake.ts 는 개발 전용(AIHUB_TEAM_FAKE, 패키지 앱에선 비활성).

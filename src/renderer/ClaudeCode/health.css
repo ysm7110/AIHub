@@ -1,0 +1,82 @@
+/* [cc/health] 도구 점검 + MCP 양쪽 맞추기 (Health.tsx, McpSync.tsx). Colours come from the theme variables. */
+.cx-modal.cc-dialog.hc-dialog {
+  width: min(860px, calc(100vw - 60px));
+  max-height: calc(100vh - 60px);
+}
+.cx-modal.cc-dialog.hc-sub {
+  width: min(620px, calc(100vw - 80px));
+}
+.hc-over2 {
+  z-index: 120;
+}
+.hc-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.hc-h {
+  margin: 16px 0 6px;
+  font-size: var(--font-md, 14px);
+}
+.hc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hc-note {
+  margin-top: 3px;
+  font-size: var(--font-sm, 12px);
+  color: var(--text-dim);
+}
+.hc-proj .cc-mcp-notice,
+.hc-proj .cx-warn {
+  margin: 4px 0 0;
+}
+.hc-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-sm, 12px);
+}
+.hc-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-dim);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.hc-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.hc-table td b {
+  margin-right: 6px;
+}
+.hc-table tr.dim td {
+  opacity: 0.65;
+}
+.hc-act {
+  text-align: right;
+  white-space: nowrap;
+}
+.hc-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hc-none {
+  color: var(--text-dim);
+}
+.cc-mcp-out.hc-before {
+  color: var(--danger);
+  margin-bottom: 4px;
+}
+.cc-mcp-out.hc-after {
+  color: var(--ok, #4cc38a);
+}

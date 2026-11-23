@@ -13,6 +13,10 @@ import { useOverlay } from '../layout/overlay'
 import { ENGINE_NAME, ENGINE_SPEAKER, permHelp, permOption } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
+import { ReviewOptions } from './Review'
+import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
+import { UnityCheckOption } from './UnityCheck'
+import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
 import { InstructionWeightView, SaverOptions } from './TokenSaver'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
@@ -55,6 +59,32 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [exported, setExported] = useState('')
+  // 템플릿: what a picked template sets after the room is made (Unity AI 안내, 자동 검토)
+  const [extras, setExtras] = useState<TemplateExtras | null>(null)
+  const pickTemplate = (t: CcRoomTemplate): void => {
+    if (t.cwd) setCwd(t.cwd)
+    if (t.cwd && !name.trim()) setName(baseName(t.cwd))
+    setMv({ model: t.model, modelSlug: t.modelSlug, effort: t.effort })
+    setPermission(t.permission)
+    setPlanFirst(t.planFirst)
+    setConcise(t.concise)
+    setTrimOutput(t.trimOutput)
+    setExtras({ unityHint: t.unityHint, reviewMode: t.reviewMode })
+  }
+  const templateNow = (): CcRoomTemplateInput => ({
+    name: '',
+    engine,
+    cwd,
+    model: mv.model,
+    modelSlug: mv.modelSlug,
+    effort: mv.effort,
+    permission,
+    planFirst: engine === 'claude' && planFirst && permission !== 'read',
+    concise: engine === 'claude' && concise,
+    trimOutput: engine === 'claude' && trimOutput,
+    unityHint: room ? !!room.unityHint : !!extras?.unityHint,
+    reviewMode: room ? (room.reviewMode ?? 'auto') : (extras?.reviewMode ?? 'auto')
+  })
   const modelOk = !modelProblem(engine, mv)
 
   useEffect(() => {
@@ -88,7 +118,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
       const saved = room
         ? await window.hub.invoke('cc:updateRoom', { id: room.id, ...withSection })
         : await window.hub.invoke('cc:createRoom', withSection)
-      onSaved(saved)
+      onSaved(room ? saved : await applyTemplateExtras(saved, extras))
     } catch (e) {
       // ipc errors arrive as "Error invoking remote method 'cc:x': Error: <message>"
       setError(String((e as Error).message).replace(/^.*Error: /, ''))
@@ -129,6 +159,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
           </button>
         </div>
         <div className="cc-dialog-body">
+          {!room?.teamId && <RoomTemplates engine={engine} isNew={!room} current={templateNow} onPick={pickTemplate} />}
           <label className="cc-field">
             <span>방 이름</span>
             <input
@@ -226,6 +257,9 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             onConcise={setConcise}
             onTrimOutput={setTrimOutput}
           />
+          {/* 자동 교차 검토: saved at once (not with the 저장 button) */}
+          {room && !room.teamId && <ReviewOptions room={room} />}
+          {room && !room.teamId && <UnityCheckOption room={room} />}
           {room && engine === 'claude' && <InstructionWeightView room={room} cwdChanged={cwd !== room.cwd} />}
 
           {/* 승인 규칙: saved at once (not with the 저장 button); only Claude rooms have approval cards */}

@@ -84,9 +84,15 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
   const [sending, setSending] = useState(false)
   const memberKey = team.members.map((m) => m.roomId).join('|')
 
+  // another meeting in the same view: start at its newest remark before anything is painted
+  useLayoutEffect(() => {
+    stick.current = true
+    const el = listRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [team.id])
+
   useEffect(() => {
     void openTeam(team.id)
-    stick.current = true
   }, [team.id])
   // follow every participant room so the speaker's live text / log / cards arrive
   useEffect(() => {
@@ -107,6 +113,20 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
     const el = listRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [chat?.messages, speakerChat?.live, speakerChat?.log, speakerChat?.pending, st])
+
+  // late growth (lazy Markdown, cards) and a pane that was hidden: stay at the bottom if we were there
+  const colRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = listRef.current
+    const col = colRef.current
+    if (!el || !col || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(col)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [team.id])
 
   // search result clicked: scroll to the remark
   const { jump } = cc
@@ -297,7 +317,7 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
       </div>
 
       <div className="cc-list" ref={listRef} onScroll={onScroll}>
-        <div className="cc-col cc-col-list">
+        <div className="cc-col cc-col-list" ref={colRef}>
           {!chat?.loaded && <div className="cc-empty">불러오는 중…</div>}
           {chat?.loaded && chat.messages.length === 0 && !running && (
             <div className="cc-empty">
