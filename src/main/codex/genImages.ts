@@ -13,6 +13,7 @@ import { getMainWindow } from '../windows/mainWindow'
 import * as attachments from '../claudeCode/attachments'
 import * as rooms from '../claudeCode/rooms'
 import { persist } from '../claudeCode/runCore'
+import { composedPictures, composedRoot, sweepCopies } from './composed'
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const MIME: Record<string, string> = {
@@ -28,17 +29,22 @@ const ID_RE = /^[A-Za-z0-9-]{8,80}$/
 const codexHome = (): string => process.env.CODEX_HOME || join(homedir(), '.codex')
 const imagesRoot = (): string => join(codexHome(), 'generated_images')
 
-/** The real (links resolved) path of p when it is inside ~/.codex/generated_images, else null. Callers use the
- *  returned real path, so a link changed after the check cannot point a read/copy elsewhere. */
-export async function realInRoot(p: string, picture = true): Promise<string | null> {
+async function realIn(rootDir: string, p: string, picture: boolean): Promise<string | null> {
   try {
-    const [root, real] = await Promise.all([realpath(imagesRoot()), realpath(p)])
+    const [root, real] = await Promise.all([realpath(rootDir), realpath(p)])
     const rel = relative(root.toLowerCase(), real.toLowerCase())
     const inside = !!rel && !rel.startsWith('..') && !isAbsolute(rel)
     return inside && (!picture || IMAGE_EXT.has(extname(real).toLowerCase())) ? real : null
   } catch {
     return null
   }
+}
+
+/** The real (links resolved) path of p when it is inside ~/.codex/generated_images or our own copies of composed
+ *  pictures (./composed.ts), else null. Callers use the returned real path, so a link changed after the check cannot
+ *  point a read/copy elsewhere. */
+export async function realInRoot(p: string, picture = true): Promise<string | null> {
+  return (await realIn(imagesRoot(), p, picture)) ?? realIn(composedRoot(), p, picture)
 }
 
 /** one posting at a time per room (run end + room open could otherwise post the same picture twice) */
@@ -103,6 +109,41 @@ async function postCodexImagesNow(roomId: string): Promise<void> {
   } catch {
     /* never blocks the end of a run */
   }
+}
+
+/**
+ * Pictures Codex put together itself (kept only in its session file, ./composed.ts) that this room has not shown yet.
+ * Separate from postCodexImages: the first look reads the whole session file, so opening a room does not wait for it.
+ * Never throws.
+ */
+export function postComposedImages(roomId: string): Promise<void> {
+  return serial(roomId, async () => {
+    try {
+      const thread = rooms.getRoom(roomId)?.sessionId
+      if (!thread || !ID_RE.test(thread)) return
+      const images = (await newPictures(roomId, await composedPictures(thread))).map(({ path, name, size }) => ({ path, name, size }))
+      if (!images.length) return
+      const text = images.length === 1 ? 'Codex 가 만든 그림이에요.' : `Codex 가 만든 그림 ${images.length}장이에요. (맨 아래가 최신)`
+      persist(roomId, 'assistant', text, undefined, undefined, { images })
+    } catch {
+      /* never blocks the end of a run */
+    }
+  })
+}
+
+function sweepComposed(): void {
+  try {
+    void sweepCopies(rooms.allGenImagePaths()).catch(() => undefined)
+  } catch {
+    /* database not readable: nothing is deleted */
+  }
+}
+
+/** Room / meeting deleted (or app start): copies of composed pictures go with their messages. Again a little later for
+ *  copies too fresh to judge now. */
+export function forgetComposedSoon(): void {
+  sweepComposed()
+  setTimeout(sweepComposed, 3 * 60_000).unref()
 }
 
 /** picture paths inside ~/.codex/generated_images mentioned in a helper's answer (\ or / separators) */

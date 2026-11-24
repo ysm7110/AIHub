@@ -668,6 +668,16 @@ export function postedGenImagePaths(roomId: string): Set<string> {
   return out
 }
 
+/** Picture paths shown in any room. Throws when they cannot be read (the caller must then delete nothing). */
+export function allGenImagePaths(): Set<string> {
+  const rows = getDb().prepare("SELECT content FROM cc_messages WHERE role = 'assistant' AND content LIKE '%codex-images%'").all() as {
+    content: string
+  }[]
+  const out = new Set<string>()
+  for (const r of rows) for (const g of parseGenImages((JSON.parse(r.content) as { images?: unknown }).images)) out.add(g.path)
+  return out
+}
+
 const toMessage = (r: MessageRow): CcMessage => {
   let c: {
     text?: unknown

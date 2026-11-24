@@ -70,6 +70,11 @@ async function findFile(threadId: string): Promise<string | null> {
 
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
 
+/** The thread's session file (null = not found / not a thread id). Read-only use. */
+export async function codexSessionFile(threadId: string): Promise<string | null> {
+  return THREAD_RE.test(threadId) ? findFile(threadId) : null
+}
+
 /** null = session file not found / no token record in it (the caller falls back to the SDK's usage). */
 export async function readCodexContext(threadId: string | null | undefined): Promise<CodexContext | null> {
   if (!threadId || !THREAD_RE.test(threadId)) return null

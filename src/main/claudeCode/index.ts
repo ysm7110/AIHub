@@ -47,7 +47,8 @@ import { registerMcpSyncIpc } from './mcpSync'
 import { registerSubagentIpc } from './subagents'
 import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
 import { registerUnityIpc } from './unity'
-import { postCodexImages, registerGenImageIpc } from '../codex/genImages'
+import { forgetComposedSoon, postCodexImages, postComposedImages, registerGenImageIpc } from '../codex/genImages'
+import { registerLocalFileIpc } from './localFile'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
 import { cleanRules } from './rules'
@@ -104,6 +105,7 @@ export function registerClaudeCodeIpc(): void {
   registerSubagentIpc() // cc:subagent* (서로 도우미로 쓰기, ./subagents.ts)
   registerReviewIpc() // cc:review* (자동 교차 검토, ./review.ts)
   registerUnityIpc() // cc:unity* (Unity 연결, ./unity.ts)
+  registerLocalFileIpc() // cc:openLocalFile (답변 속 내 PC 파일 링크, ./localFile.ts)
   registerGenImageIpc() // cc:genImage* (Codex 가 그린 그림, ../codex/genImages.ts)
   registerTemplateIpc() // cc:template* (방 만들기 템플릿, ./templates.ts)
   registerGalleryIpc() // cc:gallerySave (결과물 모아보기, ./gallery.ts)
@@ -171,6 +173,7 @@ export function registerClaudeCodeIpc(): void {
     changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
     schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
     rooms.deleteRoom(id)
+    forgetComposedSoon()
     sendRoom(id) // room: null => deleted
     schedules.emitSchedules()
   })
@@ -190,7 +193,10 @@ export function registerClaudeCodeIpc(): void {
   handle(CcChannels.messages, async (req) => {
     const id = rooms.checkId(req?.roomId)
     // a Codex room that is not running: pictures drawn earlier (before this feature, or in a lost run) show up too
-    if (rooms.getRoom(id)?.engine === 'codex' && !runs.has(id)) await postCodexImages(id)
+    if (rooms.getRoom(id)?.engine === 'codex' && !runs.has(id)) {
+      await postCodexImages(id)
+      void postComposedImages(id) // arrives as a message event
+    }
     return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id), review: reviewLive(id) }
   })
   handle(CcChannels.send, async (req) => {
@@ -557,6 +563,7 @@ export function initClaudeCode(): void {
   attachments.clearPasteDir()
   // 긴 명령 결과 줄이기: logs from earlier days (%TEMP%\aihub-logs)
   cleanOldLogs()
+  forgetComposedSoon()
   // 끊긴 작업: runs and waiting messages the last session left behind become notices / held messages. Must come
   // before anything can start a run (the scheduler below); nothing is started from them.
   initInterrupted()

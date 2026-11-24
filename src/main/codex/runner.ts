@@ -32,7 +32,7 @@ import {
 } from '../claudeCode/runCore'
 import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
-import { postCodexImages } from './genImages'
+import { postCodexImages, postComposedImages } from './genImages'
 import { hideConsoleFor } from './hideConsole'
 import { codexUnityLead } from '../claudeCode/unity'
 
@@ -353,7 +353,8 @@ export async function driveCodex(
     flushDelta(run)
     if (run.live.trim()) persist(run.roomId, 'assistant', run.live)
     run.live = ''
-    await postCodexImages(run.roomId) // pictures come after the reply text, before the run summary
+    await postCodexImages(run.roomId)
+    await postComposedImages(run.roomId) // pictures come after the reply text, before the run summary
     await measureContext(run)
     await endRun(run)
   }

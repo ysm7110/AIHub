@@ -34,6 +34,7 @@ import { safeFileName } from './exportRoom'
 import * as midrun from './midrun'
 import { settingLabel } from './models'
 import * as rooms from './rooms'
+import { forgetComposedSoon } from '../codex/genImages'
 import { killRun, startRun, stopRun } from './runner'
 import * as store from './teamStore'
 import { ENGINE_LABEL } from './teamStore'
@@ -772,6 +773,7 @@ export function registerTeamIpc(): void {
     for (const m of prev.members) if (!input.members.some((x) => x.engine === m.engine)) dropRoom(m.roomId)
     const { team, removed } = store.updateTeam(prev.id, input, sectionId)
     for (const id of removed) store.deleteMemberRoom(id)
+    if (removed.length) forgetComposedSoon()
     const live = lives.get(team.id)
     if (live) live.maxRounds = team.maxRounds
     if (prev.cwd.toLowerCase() !== team.cwd.toLowerCase()) say(team.id, 'system', `작업 폴더가 바뀌어 참가자들이 새 대화로 시작해요: ${team.cwd}`)
@@ -792,6 +794,7 @@ export function registerTeamIpc(): void {
     if (live) live.stopReq = true
     for (const m of team.members) dropRoom(m.roomId)
     store.deleteTeam(team.id)
+    forgetComposedSoon()
     lives.delete(team.id)
     send({ teamId: team.id, type: 'team', team: null })
     hubEvents.emit('cc:team-end', { teamId: team.id, name: team.name, reason: 'stopped' })

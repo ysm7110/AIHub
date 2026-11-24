@@ -3,6 +3,7 @@
 //  - raw HTML is never parsed (no rehype-raw): it is shown as plain text
 //  - links never navigate the app: a click opens http/https/mailto in the default browser via views:openLink (main re-checks);
 //    unsafe / relative URLs become plain text through rehype-harden
+//  - links to a file on this PC (C:/...) become a button: main opens real pictures only, other files are shown in Explorer
 //  - images are never loaded (replaced by a text placeholder before rendering; harden + CSP img-src block the rest)
 //  - mermaid runs with securityLevel 'strict'; shiki uses its JavaScript engine (no eval / WebAssembly)
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -52,8 +53,41 @@ function blockImages() {
   return (tree: HastNode): void => walk(tree)
 }
 
+/** "C:/a/b.png" or "file:///C:/a/b.png" (also %-encoded) -> the path; null = not a file on a drive of this PC. */
+function localPathOf(href: unknown): string | null {
+  if (typeof href !== 'string') return null
+  let p = href.replace(/^file:\/\/\//i, '')
+  try {
+    p = decodeURIComponent(p)
+  } catch {
+    /* a bare % in a file name */
+  }
+  return /^[A-Za-z]:[\\/]/.test(p) ? p : null
+}
+
+/** rehype (before harden, which would drop them): links to local files become a button-like span. */
+function localLinks() {
+  const walk = (node: HastNode): void => {
+    node.children?.forEach((c) => {
+      const path = c.type === 'element' && c.tagName === 'a' ? localPathOf(c.properties?.href) : null
+      if (path) {
+        c.tagName = 'span'
+        c.properties = {
+          className: ['cc-file-link'],
+          dataFile: path,
+          role: 'button',
+          tabIndex: 0,
+          title: `${path}\n(그림이면 열고, 다른 파일이면 폴더에서 위치를 보여 줘요)`
+        }
+      } else walk(c)
+    })
+  }
+  return (tree: HastNode): void => walk(tree)
+}
+
 const REHYPE = [
   blockImages,
+  localLinks,
   [
     harden,
     {
@@ -246,8 +280,26 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
   const plugins = useMemo(() => ({ cjk, code: lazyCode, mermaid: lazyMermaid, ...(math ? { math } : {}) }), [math])
   const source = useMemo(() => (math ? escapeLooseDollars(text) : text), [math, text])
 
+  const [fileNote, setFileNote] = useState('')
+  const openFile = (target: EventTarget): boolean => {
+    const path = (target as HTMLElement).closest?.<HTMLElement>('[data-file]')?.dataset.file
+    if (!path) return false
+    setFileNote('')
+    window.hub.invoke('cc:openLocalFile', { path }).then(
+      (r) => !r.ok && setFileNote(r.error ?? '파일을 열지 못했어요.'),
+      () => setFileNote('파일을 열지 못했어요.')
+    )
+    return true
+  }
+
   return (
-    <div className="cc-rich">
+    <div
+      className="cc-rich"
+      onClick={(e) => openFile(e.target)}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && openFile(e.target)) e.preventDefault()
+      }}
+    >
       <Streamdown
         key={dark ? 'dark' : 'light'} // diagrams are redrawn in the new theme
         mode={everLive.current ? 'streaming' : 'static'}
@@ -269,6 +321,11 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
       >
         {source}
       </Streamdown>
+      {fileNote && (
+        <div className="cc-file-note" role="status">
+          {fileNote}
+        </div>
+      )}
     </div>
   )
 })

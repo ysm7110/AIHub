@@ -193,3 +193,15 @@
 .cc-rich-portal > * {
   z-index: 10000;
 }
+
+/* link to a file on this PC (a button: main opens it) */
+.cc-rich .cc-file-link {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.cc-file-note {
+  margin-top: 4px;
+  color: var(--warn);
+  font-size: var(--font-sm, 12px);
+}
