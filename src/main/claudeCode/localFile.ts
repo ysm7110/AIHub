@@ -1,12 +1,29 @@
 // [cc] A clicked link in an answer that points at a file on this PC (cc:openLocalFile). The path comes from text an
-// AI wrote, so nothing is ever run: a real picture opens in the photo viewer, anything else is only shown in
-// Explorer (the person decides there). Network paths are refused. Checks: ./localFileCore.ts
+// AI wrote, so nothing is ever run: a real picture opens in the photo viewer, a document or source file is shown in
+// Notepad (fixed program, text only), anything else is only shown in Explorer (the person decides there). Network
+// paths are refused. Checks: ./localFileCore.ts
+import { spawn } from 'node:child_process'
 import { open, realpath } from 'node:fs/promises'
-import { extname } from 'node:path'
+import { extname, join } from 'node:path'
 import { shell } from 'electron'
 import { CcChannels } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
-import { cleanLocalPath, isOpenablePicture } from './localFileCore'
+import { cleanLocalPath, isOpenablePicture, isReadableText } from './localFileCore'
+
+const HEAD_BYTES = 4096
+
+/** fixed exe + one argument, no shell; false = Notepad could not be started */
+function notepad(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'notepad.exe')
+    const child = spawn(exe, [path], { detached: true, stdio: 'ignore' })
+    child.once('error', () => resolve(false))
+    child.once('spawn', () => {
+      child.unref()
+      resolve(true)
+    })
+  })
+}
 
 export function registerLocalFileIpc(): void {
   handle(CcChannels.openLocalFile, async (req) => {
@@ -20,14 +37,18 @@ export function registerLocalFileIpc(): void {
       return { ok: false, error: '파일을 찾지 못했어요. 지워졌거나 옮겨졌을 수 있어요. (대화에 붙여넣은 그림은 임시 파일이라 앱을 끄면 지워져요)' }
     }
     if (!real) return { ok: false, error: '네트워크 위치의 파일은 열지 않아요.' }
-    let picture = false
+    let kind: 'picture' | 'text' | 'other' = 'other'
     try {
       const fh = await open(real, 'r')
       try {
-        if ((await fh.stat()).isFile()) {
-          const head = Buffer.alloc(16)
-          const { bytesRead } = await fh.read(head, 0, 16, 0)
-          picture = isOpenablePicture(extname(real), head.subarray(0, bytesRead))
+        const s = await fh.stat()
+        if (s.isFile()) {
+          const buf = Buffer.alloc(HEAD_BYTES)
+          const { bytesRead } = await fh.read(buf, 0, HEAD_BYTES, 0)
+          const head = buf.subarray(0, bytesRead)
+          const ext = extname(real)
+          if (isOpenablePicture(ext, head)) kind = 'picture'
+          else if (isReadableText(ext, s.size, head)) kind = 'text'
         }
       } finally {
         await fh.close()
@@ -35,7 +56,8 @@ export function registerLocalFileIpc(): void {
     } catch {
       /* a folder, or not readable: only shown in Explorer */
     }
-    if (picture && !(await shell.openPath(real))) return { ok: true, how: 'open' }
+    if (kind === 'picture' && !(await shell.openPath(real))) return { ok: true, how: 'open' }
+    if (kind === 'text' && (await notepad(real))) return { ok: true, how: 'text' }
     shell.showItemInFolder(real)
     return { ok: true, how: 'folder' }
   })

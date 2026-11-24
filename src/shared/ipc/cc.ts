@@ -1424,9 +1424,10 @@ export interface CcInvoke {
     req: { roomId: string; messageId: number; index: number }
     res: { ok: boolean; cancelled?: boolean; path?: string; error?: string }
   }
-  /** Clicked link in an answer to a file on this PC: a real picture opens (how 'open'), anything else is only shown in
-   *  Explorer ('folder'), never run. Main checks the path (drive letter only, no network path). */
-  'cc:openLocalFile': { req: { path: string }; res: { ok: boolean; how?: 'open' | 'folder'; error?: string } }
+  /** Clicked link in an answer to a file on this PC: a real picture opens (how 'open'), documents and source code are
+   *  shown in Notepad ('text'), anything else is only shown in Explorer ('folder'), never run. Main checks the path
+   *  (drive letter only, no network path). */
+  'cc:openLocalFile': { req: { path: string }; res: { ok: boolean; how?: 'open' | 'text' | 'folder'; error?: string } }
   'cc:genImageOpen': { req: { roomId: string; messageId: number; index: number; folder?: boolean }; res: { ok: boolean } }
   /** 오늘 한 일: one local day (YYYY-MM-DD, default today) from stored rooms / run logs. engine absent = all tabs */
   'cc:dailySummary': { req: { date?: string; engine?: CcDailyEngine } | void; res: CcDailySummary }

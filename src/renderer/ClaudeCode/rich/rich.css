@@ -200,8 +200,21 @@
   text-decoration: underline;
   cursor: pointer;
 }
+.cc-rich:has(> .cc-file-note) {
+  position: relative; /* the note sits right under the clicked link */
+}
 .cc-file-note {
-  margin-top: 4px;
-  color: var(--warn);
+  position: absolute;
+  left: 0;
+  z-index: 5;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  color: var(--text);
   font-size: var(--font-sm, 12px);
+}
+.cc-file-note.bad {
+  border-color: var(--warn);
 }

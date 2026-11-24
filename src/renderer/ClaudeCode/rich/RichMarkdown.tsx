@@ -3,7 +3,7 @@
 //  - raw HTML is never parsed (no rehype-raw): it is shown as plain text
 //  - links never navigate the app: a click opens http/https/mailto in the default browser via views:openLink (main re-checks);
 //    unsafe / relative URLs become plain text through rehype-harden
-//  - links to a file on this PC (C:/...) become a button: main opens real pictures only, other files are shown in Explorer
+//  - links to a file on this PC (C:/...) become a button: main opens pictures, shows text in Notepad, other files in Explorer
 //  - images are never loaded (replaced by a text placeholder before rendering; harden + CSP img-src block the rest)
 //  - mermaid runs with securityLevel 'strict'; shiki uses its JavaScript engine (no eval / WebAssembly)
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -21,6 +21,7 @@ import {
 import { cjk } from '@streamdown/cjk'
 import { escapeLooseDollars, lazyCode, lazyMermaid, useMathPlugin } from './plugins'
 import { richPortal } from './portal'
+import { fixWindowsLinks } from './winLinks'
 import './rich.css'
 
 /** Tailwind prefix of Streamdown's classes (see rich.css): keeps them apart from the app's own class names. */
@@ -77,7 +78,7 @@ function localLinks() {
           dataFile: path,
           role: 'button',
           tabIndex: 0,
-          title: `${path}\n(그림이면 열고, 다른 파일이면 폴더에서 위치를 보여 줘요)`
+          title: `${path}\n(그림은 사진 앱, 문서·코드는 메모장으로 열어요. 다른 파일은 폴더에서 위치만 보여 줘요)`
         }
       } else walk(c)
     })
@@ -278,16 +279,33 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
 
   const math = useMathPlugin(text)
   const plugins = useMemo(() => ({ cjk, code: lazyCode, mermaid: lazyMermaid, ...(math ? { math } : {}) }), [math])
-  const source = useMemo(() => (math ? escapeLooseDollars(text) : text), [math, text])
+  const source = useMemo(() => fixWindowsLinks(math ? escapeLooseDollars(text) : text), [math, text])
 
-  const [fileNote, setFileNote] = useState('')
-  const openFile = (target: EventTarget): boolean => {
-    const path = (target as HTMLElement).closest?.<HTMLElement>('[data-file]')?.dataset.file
-    if (!path) return false
-    setFileNote('')
+  // what happened after a click, right under the link (the end of a long answer may be far out of view)
+  const [fileNote, setFileNote] = useState<{ text: string; bad: boolean; top: number } | null>(null)
+  useEffect(() => {
+    if (!fileNote) return
+    const t = setTimeout(() => setFileNote(null), fileNote.bad ? 8000 : 3000)
+    return () => clearTimeout(t)
+  }, [fileNote])
+  const openFile = (target: EventTarget, box: HTMLElement): boolean => {
+    const link = (target as HTMLElement).closest?.<HTMLElement>('[data-file]')
+    const path = link?.dataset.file
+    if (!link || !path) return false
+    const top = link.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 4
+    const say = (text: string, bad: boolean): void => setFileNote({ text, bad, top })
     window.hub.invoke('cc:openLocalFile', { path }).then(
-      (r) => !r.ok && setFileNote(r.error ?? '파일을 열지 못했어요.'),
-      () => setFileNote('파일을 열지 못했어요.')
+      (r) => {
+        if (!r.ok) say(r.error ?? '파일을 열지 못했어요.', true)
+        else say(r.how === 'folder' ? '폴더에서 위치를 보여 줬어요.' : r.how === 'text' ? '메모장으로 열었어요.' : '그림을 열었어요.', false)
+      },
+      (e) =>
+        say(
+          /No handler registered/i.test(String(e))
+            ? '앱이 업데이트되기 전 상태예요. AI Hub 를 완전히 껐다 켜면 열 수 있어요.'
+            : '파일을 열지 못했어요.',
+          true
+        )
     )
     return true
   }
@@ -295,9 +313,9 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
   return (
     <div
       className="cc-rich"
-      onClick={(e) => openFile(e.target)}
+      onClick={(e) => openFile(e.target, e.currentTarget)}
       onKeyDown={(e) => {
-        if ((e.key === 'Enter' || e.key === ' ') && openFile(e.target)) e.preventDefault()
+        if ((e.key === 'Enter' || e.key === ' ') && openFile(e.target, e.currentTarget)) e.preventDefault()
       }}
     >
       <Streamdown
@@ -322,8 +340,8 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
         {source}
       </Streamdown>
       {fileNote && (
-        <div className="cc-file-note" role="status">
-          {fileNote}
+        <div className={`cc-file-note${fileNote.bad ? ' bad' : ''}`} role="status" style={{ top: fileNote.top }}>
+          {fileNote.text}
         </div>
       )}
     </div>
