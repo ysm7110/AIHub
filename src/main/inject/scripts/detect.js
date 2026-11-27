@@ -46,6 +46,12 @@
   let ansChange = 0
   let lastReported = ''
   const limitSeen = new Map()
+  // Sites re-draw the conversation (opening a chat, long chats loading lazily): messages vanish for a moment and come
+  // back. Without these, "one more user message" looked like a send and the old answer like a new one.
+  const norm = (s) => (s || '').replace(/\s+/g, '')
+  let lastUserSeen = '' // newest user message while the count was steady
+  let dipAt = 0 // when the count last went down
+  const recentAnswers = [] // answers already reported (normalized), newest last
 
   const sentEvent = () => {
     const now = Date.now()
@@ -58,6 +64,9 @@
     ansChange = now
     if (!quiet) queue.push({ type: 'message-sent', text: lastText(c.userMessage).slice(0, 4000), at: now })
   }
+
+  /** a count that grew by one right after it shrank, back to the same newest message = a re-draw, not a send */
+  const isRedraw = (now) => now - dipAt < 15000 && !!lastUserSeen && norm(lastRaw(c.userMessage)) === lastUserSeen
 
   const checkLimit = (now) => {
     const pats = (c.limitText || []).map((p) => p.toLowerCase())
@@ -93,10 +102,13 @@
       base = n
       navPrev = -1
     } else if (n > base) {
-      if (n === base + 1) sentEvent() // bigger jumps = history loading, not a send
+      if (n === base + 1 && !isRedraw(now)) sentEvent() // bigger jumps = history loading, not a send
       base = n
     } else if (n < base) {
       base = n
+      dipAt = now
+    } else if (n > 0) {
+      lastUserSeen = norm(lastRaw(c.userMessage))
     }
     lastSeen = n
 
@@ -106,9 +118,13 @@
         ansText = t
         ansChange = now
       }
-      if (t && t !== lastReported && now - sentAt > 2500 && now - ansChange >= 3500) {
+      // the same words as before (only spaces / re-drawn) are not a new answer
+      const known = norm(t) === norm(lastReported) || recentAnswers.includes(norm(t))
+      if (t && !known && now - sentAt > 2500 && now - ansChange >= 3500) {
         lastReported = t
         awaiting = false
+        recentAnswers.push(norm(t))
+        if (recentAnswers.length > 5) recentAnswers.shift()
         queue.push({ type: 'response', text: lastText(c.assistantMessage).slice(0, 20000), at: now })
       } else if (now - sentAt > 300000) {
         awaiting = false
