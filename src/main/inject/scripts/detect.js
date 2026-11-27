@@ -49,9 +49,29 @@
   // Sites re-draw the conversation (opening a chat, long chats loading lazily): messages vanish for a moment and come
   // back. Without these, "one more user message" looked like a send and the old answer like a new one.
   const norm = (s) => (s || '').replace(/\s+/g, '')
-  let lastUserSeen = '' // newest user message while the count was steady
-  let dipAt = 0 // when the count last went down
+  /** user messages: only runs of spaces / line breaks are made equal, so "a b" and "ab" stay different */
+  const words = (s) => (s || '').replace(/\s+/g, ' ').trim()
+  let lastUserSeen = '' // newest user message on the page (updated also when the count grows)
+  let submitAt = 0 // the person pressed Enter in the message box or clicked send, with text in the box
   const recentAnswers = [] // answers already reported (normalized), newest last
+
+  // A real send starts with Enter / the send button: seen the moment it happens (also a paste sent at once).
+  // Isolated-world listeners see the page's events but never change them.
+  const inside = (el, list) => {
+    for (const s of list || []) {
+      try {
+        if (el && el.closest && el.closest(s)) return true
+      } catch (e) { /* bad selector */ }
+    }
+    return false
+  }
+  const boxHasText = () => !!words(lastRaw(c.input))
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && inside(e.target, c.input) && boxHasText()) submitAt = Date.now()
+  }, true)
+  document.addEventListener('click', (e) => {
+    if (inside(e.target, c.send) && boxHasText()) submitAt = Date.now()
+  }, true)
 
   const sentEvent = () => {
     const now = Date.now()
@@ -65,8 +85,18 @@
     if (!quiet) queue.push({ type: 'message-sent', text: lastText(c.userMessage).slice(0, 4000), at: now })
   }
 
-  /** a count that grew by one right after it shrank, back to the same newest message = a re-draw, not a send */
-  const isRedraw = (now) => now - dipAt < 15000 && !!lastUserSeen && norm(lastRaw(c.userMessage)) === lastUserSeen
+  /**
+   * One more user message is a send only if it says something new, or the person just pressed Enter / send (the same
+   * words sent again). Otherwise the page drew the same message again (re-draw, a second copy of the node): no
+   * "sent", so no "working" and no "answer done" for an old answer. A draft in the box alone proves nothing.
+   */
+  const isSend = (now) => {
+    const newest = words(lastRaw(c.userMessage))
+    const yes = !lastUserSeen || newest !== lastUserSeen || now - submitAt < 10000
+    lastUserSeen = newest
+    if (yes) submitAt = 0 // one press = one send: a copy drawn right after is not another one
+    return yes
+  }
 
   const checkLimit = (now) => {
     const pats = (c.limitText || []).map((p) => p.toLowerCase())
@@ -102,13 +132,12 @@
       base = n
       navPrev = -1
     } else if (n > base) {
-      if (n === base + 1 && !isRedraw(now)) sentEvent() // bigger jumps = history loading, not a send
+      if (n === base + 1 && isSend(now)) sentEvent() // bigger jumps = history loading, not a send
       base = n
     } else if (n < base) {
       base = n
-      dipAt = now
     } else if (n > 0) {
-      lastUserSeen = norm(lastRaw(c.userMessage))
+      lastUserSeen = words(lastRaw(c.userMessage))
     }
     lastSeen = n
 
