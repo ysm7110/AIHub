@@ -333,6 +333,11 @@ function wireSources(): void {
       // only a response after a detected send counts (page reloads re-detect old answers)
       if (cur?.state === 'working') markDone(cur)
     }),
+    hubEvents.on('site:idle', ({ serviceId }) => {
+      const cur = st.getTarget(serviceId)
+      // the site stopped without a new answer: nothing to announce, just no "working" left behind
+      if (cur && !cur.roomId && cur.state === 'working' && st.removeTarget(serviceId)) changed()
+    }),
     hubEvents.on('services:changed', () => changed())
   )
 }

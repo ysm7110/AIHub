@@ -27,6 +27,8 @@
         ],
         "userMessage": ["[data-testid='user-message']", "div[data-test-render-count] .font-user-message"],
         "assistantMessage": [".font-claude-response", "[data-testid='assistant-message']", "div[data-is-streaming]"],
+        "streaming": ["[data-is-streaming='true']"],
+        "stop": ["button[aria-label='Stop response']", "button[aria-label*='Stop']", "button[aria-label*='중지']", "button[aria-label*='중단']"],
         "limitText": [
           "usage limit", "message limit", "reached your limit", "reached the limit", "limit reached",
           "사용 한도", "한도에 도달", "한도를 초과"

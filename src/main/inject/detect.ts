@@ -27,6 +27,8 @@ export function selectorsOf(serviceId: string): Record<string, string[]> {
     send: s.send ?? [],
     userMessage: s.userMessage ?? [],
     assistantMessage: s.assistantMessage ?? [],
+    streaming: s.streaming ?? [],
+    stop: s.stop ?? [],
     limitText: s.limitText ?? []
   }
 }
@@ -35,8 +37,10 @@ export function selectorsOf(serviceId: string): Record<string, string[]> {
 export async function installDetector(serviceId: string, wc: WebContents): Promise<void> {
   if (wc.isDestroyed()) return
   try {
-    await runScript(wc, detectScript, selectorsOf(serviceId))
+    const how = await runScript<string>(wc, detectScript, selectorsOf(serviceId))
     clearInjectError(serviceId, 'detect')
+    // a freshly loaded page knows nothing about an answer the old page was waiting for: no "working" left behind
+    if (how === 'installed') hubEvents.emit('site:idle', { serviceId, at: Date.now() })
   } catch (e) {
     hubEvents.emit('site:inject-error', {
       serviceId,
@@ -48,7 +52,7 @@ export async function installDetector(serviceId: string, wc: WebContents): Promi
 }
 
 interface QueuedEvent {
-  type: 'message-sent' | 'response' | 'limit-hit'
+  type: 'message-sent' | 'response' | 'limit-hit' | 'idle'
   text?: string
   at?: number
 }
@@ -70,6 +74,7 @@ export function emitSiteEvent(serviceId: string, type: string, text: string, at:
   if (type === 'message-sent') hubEvents.emit('site:message-sent', { serviceId, text: text || undefined, at })
   else if (type === 'response') hubEvents.emit('site:response', { serviceId, text, at })
   else if (type === 'limit-hit') hubEvents.emit('site:limit-hit', { serviceId, text, at })
+  else if (type === 'idle') hubEvents.emit('site:idle', { serviceId, at })
 }
 
 export function startDetectorPolling(): void {

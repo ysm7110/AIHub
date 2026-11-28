@@ -16,6 +16,10 @@ export interface ServiceDef extends ServiceInfo {
     send?: string[]
     userMessage?: string[]
     assistantMessage?: string[]
+    /** present only while the site is still writing its answer (optional) */
+    streaming?: string[]
+    /** the site's "stop answering" button (optional): a click on it ends "working" without "answer done" */
+    stop?: string[]
     limitText?: string[]
   }
   usage?: { mode: 'plan-limits' | 'count' | 'none'; url?: string }

@@ -45,6 +45,10 @@
   let ansText = ''
   let ansChange = 0
   let lastReported = ''
+  // "still writing" mark of the site (selectors.streaming, optional): while it is on, the answer is not finished
+  let sawLive = false
+  let liveOff = 0
+  let stopAt = 0
   const limitSeen = new Map()
   // Sites re-draw the conversation (opening a chat, long chats loading lazily): messages vanish for a moment and come
   // back. Without these, "one more user message" looked like a send and the old answer like a new one.
@@ -71,6 +75,8 @@
   }, true)
   document.addEventListener('click', (e) => {
     if (inside(e.target, c.send) && boxHasText()) submitAt = Date.now()
+    // the person pressed the site's stop button (selectors.stop, optional): what is on the page is not a finished answer
+    else if (awaiting && inside(e.target, c.stop)) stopAt = Date.now()
   }, true)
 
   const sentEvent = () => {
@@ -82,6 +88,9 @@
     lastReported = lastRaw(c.assistantMessage) // old answer must not be reported as new
     ansText = lastReported
     ansChange = now
+    sawLive = false
+    liveOff = 0
+    stopAt = 0
     if (!quiet) queue.push({ type: 'message-sent', text: lastText(c.userMessage).slice(0, 4000), at: now })
   }
 
@@ -147,16 +156,43 @@
         ansText = t
         ansChange = now
       }
+      const live = count(c.streaming) > 0
+      if (live) {
+        sawLive = true
+        liveOff = 0
+      } else if (sawLive && !liveOff) liveOff = now
       // the same words as before (only spaces / re-drawn) are not a new answer
       const known = norm(t) === norm(lastReported) || recentAnswers.includes(norm(t))
-      if (t && !known && now - sentAt > 2500 && now - ansChange >= 3500) {
+      // finished = the site's "writing" mark went off; without that mark, the text stood still for 3.5 s
+      const still = sawLive ? now - liveOff >= 3000 && now - ansChange >= 1500 : now - ansChange >= 3500
+      if (stopAt) {
+        // stopped by the person: no "answer done", whether or not part of an answer is on the page. The part
+        // that is there must not be reported later as a new answer.
+        if (now - stopAt >= 2000 && !live) {
+          awaiting = false
+          stopAt = 0
+          lastReported = t
+          if (t) {
+            recentAnswers.push(norm(t))
+            if (recentAnswers.length > 5) recentAnswers.shift()
+          }
+          queue.push({ type: 'idle', at: now })
+        } else if (now - stopAt > 15000) stopAt = 0 // still writing: that click did not stop it
+      } else if (t && !known && !live && now - sentAt > 2500 && still) {
         lastReported = t
         awaiting = false
         recentAnswers.push(norm(t))
         if (recentAnswers.length > 5) recentAnswers.shift()
         queue.push({ type: 'response', text: lastText(c.assistantMessage).slice(0, 20000), at: now })
-      } else if (now - sentAt > 300000) {
+      } else if (
+        // gave up: nothing moved for 5 minutes (a long answer that keeps moving is waited for), the site stopped
+        // writing without a new answer (stopped by the person), or one hour passed. Main then drops "working".
+        (!live && now - Math.max(sentAt, ansChange) > 300000) ||
+        (!live && sawLive && now - liveOff > 8000) ||
+        now - sentAt > 3600000
+      ) {
         awaiting = false
+        queue.push({ type: 'idle', at: now })
       }
     }
     checkLimit(now)

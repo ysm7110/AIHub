@@ -8,6 +8,8 @@ export interface HubEventMap {
   'site:message-sent': { serviceId: string; text?: string; at: number }
   /** webview: an assistant answer finished (best effort). text = answer text if known */
   'site:response': { serviceId: string; text: string; at: number }
+  /** webview: the site is no longer answering and no finished answer was seen (stopped, gave up, page reloaded) */
+  'site:idle': { serviceId: string; at: number }
   /** webview: the site shows a usage-limit message */
   'site:limit-hit': { serviceId: string; text: string; at: number }
   /** webview: custom CSS/JS or selector failure, shown as ⚠ in the status bar */
