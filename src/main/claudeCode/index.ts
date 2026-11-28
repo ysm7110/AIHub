@@ -62,6 +62,7 @@ import { cleanOldLogs } from './trimOutput'
 import { installTeamFake } from './teamFake'
 import { registerTemplateIpc } from './templates'
 import { registerGalleryIpc } from './gallery'
+import { disposeWatch, registerWatchIpc } from './watch'
 import { registerUnityCheckIpc } from './unityCheck'
 
 const MAX_TEXT = 100_000
@@ -109,6 +110,7 @@ export function registerClaudeCodeIpc(): void {
   registerGenImageIpc() // cc:genImage* (Codex 가 그린 그림, ../codex/genImages.ts)
   registerTemplateIpc() // cc:template* (방 만들기 템플릿, ./templates.ts)
   registerGalleryIpc() // cc:gallerySave (결과물 모아보기, ./gallery.ts)
+  registerWatchIpc() // cc:watch* (자동 실행 보기: 바깥에서 돌린 Claude Code 기록 읽기 전용, ./watch.ts)
   registerUnityCheckIpc() // cc:unityCheck* (Unity 작업 후 자동 확인, ./unityCheck.ts; after registerReviewIpc)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
@@ -580,6 +582,7 @@ export function disposeClaudeCode(): void {
   // first, while the runs are untouched and the database is open: what is still working is marked as cut off
   quitInterrupted()
   schedules.disposeScheduler()
+  disposeWatch()
   disposeTeams()
   disposeMcp()
   disposeReviews()

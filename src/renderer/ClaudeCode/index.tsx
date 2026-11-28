@@ -17,7 +17,8 @@ import { SERVICE_OF } from './nav'
 import { SearchBox } from './Search'
 import { ensureStatus, holdStatus, requestJump, retryStatus, useCc, type StatusCheck } from './store'
 import { UsageCard } from './UsageCard'
-import { Plug, Plus } from 'lucide-react'
+import { WatchDialog } from './Watch'
+import { Eye, Plug, Plus } from 'lucide-react'
 import { Ic } from './icons'
 import { useSidebar } from './useSidebar'
 import { USAGE_PERIODS, useUsage, type UsagePeriod } from './usage'
@@ -95,6 +96,8 @@ export function ClaudeCodePane({
   const [search, setSearch] = useState('')
   /** MCP 연결 관리 창 (Claude Code / Codex panes only) */
   const [mcpOpen, setMcpOpen] = useState(false)
+  /** 자동 실행 보기 (Claude Code panes only: outside runs of Claude Code, read-only) */
+  const [watchOpen, setWatchOpen] = useState(false)
   const [period, setPeriod] = useState<UsagePeriod>(() => {
     const v = load(usagePeriodKey(engine)) as UsagePeriod | null
     return v && USAGE_PERIODS.includes(v) ? v : 'today'
@@ -173,6 +176,16 @@ export function ClaudeCodePane({
                   연결(MCP)
                 </button>
               )}
+              {engine === 'claude' && (
+                <button
+                  className="cc-icon"
+                  title="자동 실행 보기: 앱 바깥(PowerShell 등)에서 돌고 있는 Claude Code 의 대화를 읽기 전용으로 봐요"
+                  aria-label="자동 실행 보기"
+                  onClick={() => setWatchOpen(true)}
+                >
+                  <Ic icon={Eye} size="xs" />
+                </button>
+              )}
               <button className="cc-icon" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
                 <Ic icon={Plus} size="md" />
               </button>
@@ -241,6 +254,7 @@ export function ClaudeCodePane({
         />
       )}
       <CompareHost />
+      {watchOpen && engine === 'claude' && <WatchDialog onClose={() => setWatchOpen(false)} />}
       {mcpOpen && engine !== 'antigravity' && <McpDialog engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
       {dialog && (
         <RoomDialog

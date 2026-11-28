@@ -1196,6 +1196,118 @@ export interface CcUnityActionResult {
   error?: string
 }
 
+// ---- 자동 실행 보기 (read-only view of Claude Code runs started outside the app; main: src/main/claudeCode/watch.ts) ----
+// The renderer only ever sends a folder key (a folder name under <claude config>/projects) and a session id,
+// both [A-Za-z0-9_-]. Every real path is built and checked in main. Nothing is written under ~/.claude or the project.
+
+/** running = 기록이 늘고 있음, done = 끝남, stalled = 진행 중인데 오래 기록이 안 늘어남 */
+export type CcWatchState = 'running' | 'done' | 'stalled'
+
+export interface CcWatchSession {
+  id: string
+  /** file modified time (epoch ms) */
+  lastAt: number
+  size: number
+}
+
+export interface CcWatchFolder {
+  /** folder name under projects (the only id the renderer sends back) */
+  key: string
+  /** real work folder (cwd field of the record); '' = not found in the record */
+  folder: string
+  /** last part of the folder path (or the key when the folder is unknown) */
+  name: string
+  /** newest session */
+  sessionId: string
+  lastAt: number
+  state: CcWatchState
+  /** the newest session was run by an AI Hub room */
+  hubRoom: boolean
+  /** that room's name */
+  roomName?: string
+  /** 소식 받기 (watch.user.json folders[].notify) */
+  notify: boolean
+  /** a status / journal file is set for this folder in watch.user.json */
+  hasStatus: boolean
+  hasJournal: boolean
+  /** recent sessions, newest first (at most CC_WATCH_SESSIONS_MAX) */
+  sessions: CcWatchSession[]
+}
+
+export interface CcWatchList {
+  folders: CcWatchFolder[]
+  /** how far back the list looks (config days) */
+  days: number
+  stallMinutes: number
+  /** how often the open screen reads again (seconds) */
+  viewPollSeconds: number
+  /** %APPDATA%\ai-hub\watch.user.json (shown so the person can edit it) */
+  userFile: string
+  /** projects folder that was read */
+  root: string
+}
+
+/** user = 사용자 글, assistant = AI 답변, tool = 도구 사용 한 줄, result = 도구 결과 미리보기, error = 오류, note = 안내 */
+export type CcWatchItemKind = 'user' | 'assistant' | 'tool' | 'result' | 'error' | 'note'
+
+export interface CcWatchItem {
+  /** unique inside one session file (byte offset of the line end + block index) */
+  id: string
+  kind: CcWatchItemKind
+  /** epoch ms, null = the line had no time */
+  at: number | null
+  /** already cut to the per-kind limit in main */
+  text: string
+  /** tool: tool name */
+  tool?: string
+  /** tool / result: tool_use id (pairs a result with its tool line) */
+  toolId?: string
+  /** result: the tool reported an error */
+  isError?: boolean
+  /** text was cut */
+  cut?: boolean
+}
+
+export interface CcWatchRead {
+  sessionId: string
+  /** newest session of the folder: different from sessionId = a newer run started (the screen moves on) */
+  latestSessionId: string
+  items: CcWatchItem[]
+  /** pass back as offset on the next read */
+  nextOffset: number
+  /** file size now */
+  size: number
+  /** more is already waiting after nextOffset (read again right away) */
+  more: boolean
+  /** this read began in the middle of the file (long record: only the last part is shown) */
+  skipped: boolean
+  /** the file got smaller than the given offset: reading started over (drop what is shown) */
+  reset: boolean
+  state: CcWatchState
+  lastAt: number
+}
+
+export interface CcWatchDoc {
+  /** relative path as written in the settings */
+  path: string
+  text: string
+  /** only part of the file is shown (status: the beginning, journal: the end) */
+  cut: boolean
+  /** modified time (epoch ms), 0 = not read */
+  at: number
+  /** Korean reason when it could not be read (text is '') */
+  error?: string
+}
+
+export interface CcWatchStatus {
+  status?: CcWatchDoc
+  journal?: CcWatchDoc
+}
+
+export const CC_WATCH_SESSIONS_MAX = 20
+export const CC_WATCH_KEY_MAX = 255
+export const CC_WATCH_SESSION_ID_MAX = 80
+
 export const CcChannels = {
   status: 'cc:status',
   setExePath: 'cc:setExePath',
@@ -1568,6 +1680,14 @@ export interface CcInvoke {
   /** 계획 검토 [이 의견으로 고칠 점 보내기]: main builds the 고칠 점 text from the stored plan review (the card's
    *  input box is filled with it; the person edits and sends it through the plan card's own [고칠 점] path) */
   'cc:planReviewText': { req: { roomId: string; messageId: number }; res: { ok: boolean; text?: string; error?: string } }
+  /** 자동 실행 보기: folders with a record in the last days (read-only, ./watch.ts) */
+  'cc:watchList': { req: void; res: CcWatchList }
+  /** new items of a session from offset on (absent sessionId = newest; absent offset = the last part of the file) */
+  'cc:watchRead': { req: { key: string; sessionId?: string; offset?: number }; res: CcWatchRead }
+  /** content of the status / journal file set for the folder in watch.user.json (text as it is, size capped) */
+  'cc:watchStatus': { req: { key: string }; res: CcWatchStatus }
+  /** 소식 받기 on / off for a folder (saved in watch.user.json, the app's own file) */
+  'cc:watchSetNotify': { req: { key: string; on: boolean }; res: CcWatchList }
 }
 
 export interface CcEvents {

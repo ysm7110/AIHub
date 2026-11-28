@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "_help": [
+    "'자동 실행 보기' 화면의 설정이에요. AI Hub 바깥(PowerShell 스크립트 등)에서 돌린 Claude Code 의 대화 기록을 읽기만 해요. 아무것도 고치거나 멈추지 않아요.",
+    "고치려면 %APPDATA%\\ai-hub\\watch.user.json 에 같은 키를 적으세요 (적은 키만 바뀌어요). 이 파일은 고치지 마세요.",
+    "days: 최근 며칠 안에 기록이 있는 폴더만 목록에 보여요 (1~60).",
+    "stallMinutes: 진행 중인데 이 시간(분) 동안 기록이 안 늘면 '오래 멈춤'으로 봐요 (1~1440).",
+    "giveUpHours: '오래 멈춤' 상태가 이 시간(시간)을 넘으면 끝난 것으로 봐요 (1~168).",
+    "pollSeconds: '소식 받기'를 켠 폴더를 몇 초마다 확인할지 (10~3600). 파일 크기와 수정 시각만 봐요.",
+    "viewPollSeconds: 화면이 열려 있는 동안 몇 초마다 이어 읽을지 (2~60).",
+    "folders: 폴더별 선택 항목. 없어도 대화 보기는 돼요. 한 항목은 아래 _folderExample 처럼 적어요.",
+    "  folder: 실제 작업 폴더 경로 (역슬래시는 \\\\ 로 두 번 적어요).",
+    "  status / journal: 그 폴더 안의 상태 파일 / 기록 파일 (폴더 기준 상대 경로, .. 은 안 돼요). 글 파일만 돼요: md, txt, log, json, jsonl, yaml, yml, csv, ini, toml",
+    "  notify: true 면 실행이 한 차례 끝났을 때와 오래 멈췄을 때 알림(PC·휴대폰)을 받아요. 새 실행 시작과 기록 파일에 새 줄은 알리지 않아요(반복 실행이면 매 차례 겹쳐서요). 화면의 '소식 받기' 스위치와 같아요."
+  ],
+  "_folderExample": {
+    "folder": "C:\\Users\\me\\Desktop\\MyProject",
+    "status": "AUTOPILOT\\STATE.md",
+    "journal": "AUTOPILOT\\JOURNAL.md",
+    "notify": true
+  },
+  "days": 7,
+  "stallMinutes": 60,
+  "giveUpHours": 6,
+  "pollSeconds": 30,
+  "viewPollSeconds": 3,
+  "folders": []
+}

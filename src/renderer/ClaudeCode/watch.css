@@ -1,0 +1,257 @@
+/* [cc/watch] 자동 실행 보기 (Watch.tsx). Colours come from the theme variables only. */
+.cx-modal.cc-dialog.wt-dialog {
+  width: min(1100px, calc(100vw - 48px));
+  height: min(820px, calc(100vh - 48px));
+}
+.wt-readonly {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.wt-dim {
+  color: var(--text-dim);
+  font-size: var(--font-sm, 12px);
+}
+.wt-pad {
+  padding: var(--space-3, 12px);
+}
+.wt-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-4, 16px);
+  text-align: center;
+  color: var(--text-dim);
+}
+.wt-empty b {
+  color: var(--text);
+  font-size: var(--font-lg, 15px);
+}
+.wt-empty p {
+  margin: 0;
+  max-width: 460px;
+}
+.wt-empty small {
+  overflow-wrap: anywhere;
+}
+
+/* left: folders */
+.wt-list {
+  width: 230px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: var(--space-2, 8px);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wt-folder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  width: 100%;
+  padding: 6px var(--space-2, 8px);
+  border: 0;
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wt-folder:hover {
+  background: var(--bg-hover);
+}
+.wt-folder.on {
+  background: var(--accent-weak);
+}
+.wt-folder:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.wt-folder-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.wt-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-md, 13px);
+}
+.wt-folder-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: var(--font-xs, 11px);
+}
+.wt-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-dim);
+  opacity: 0.6;
+}
+.wt-dot.running {
+  background: var(--ok);
+  opacity: 1;
+}
+.wt-dot.stalled {
+  background: var(--warn);
+  opacity: 1;
+}
+
+/* right */
+.wt-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.wt-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border-bottom: 1px solid var(--border);
+}
+.wt-bar-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-session {
+  width: auto;
+  max-width: 220px;
+  flex-shrink: 0;
+}
+.wt-notify {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--font-sm, 12px);
+  cursor: pointer;
+}
+.wt-note {
+  margin: 0;
+  padding: 6px var(--space-3, 12px) 0;
+}
+.wt-docs {
+  flex-shrink: 0;
+  padding: 6px var(--space-3, 12px);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-sm, 12px);
+}
+.wt-docs > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  user-select: none;
+}
+.wt-docs-off p {
+  margin: 6px 0 0;
+}
+.wt-docs-grid {
+  display: flex;
+  gap: var(--space-2, 8px);
+  margin-top: 6px;
+}
+.wt-doc {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg-elev);
+  padding: 6px var(--space-2, 8px);
+}
+.wt-doc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.wt-doc-head .wt-dim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-xs, 11px);
+}
+.wt-doc p {
+  margin: 4px 0 0;
+}
+.wt-doc-text {
+  margin: 4px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs, 11px);
+  color: var(--text);
+}
+.wt-code {
+  display: inline-block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs, 11px);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* conversation */
+.wt-chat {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.wt-chat-inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: var(--space-3, 12px);
+}
+.wt-user {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wt-cut {
+  opacity: 0.7;
+  font-family: var(--font);
+}
+.wt-live {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: var(--font-sm, 12px);
+}
+.wt-live.stalled {
+  color: var(--warn);
+}
+.wt-foot {
+  flex-shrink: 0;
+  padding: 4px var(--space-3, 12px);
+  border-top: 1px solid var(--border);
+  font-size: var(--font-xs, 11px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}

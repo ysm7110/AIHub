@@ -338,6 +338,23 @@ function wireSources(): void {
       // the site stopped without a new answer: nothing to announce, just no "working" left behind
       if (cur && !cur.roomId && cur.state === 'working' && st.removeTarget(serviceId)) changed()
     }),
+    // 자동 실행 보기: a Claude Code run started outside the app, for folders with 소식 받기 on. Only the folder name
+    // and a fixed status phrase go out (see phone.ts). started / journal are not announced: a repeating script
+    // would send one of each per round, and "finished" already tells that a round ended.
+    hubEvents.on('watch:event', ({ folderKey, name, kind }) => {
+      if (kind !== 'finished' && kind !== 'stalled') return
+      const key = `watch:${folderKey}`
+      const label = `${name} (자동 실행)`
+      const a = readAlerts()
+      if (kind === 'finished') {
+        phoneNotify('done', key, label, mainFocused())
+        if (!mainFocused() && a.notifyDone) notifyDone(key, label, () => focusTarget(key), `${label} 한 차례 끝남`)
+      } else {
+        if (!a.stall.enabled) return
+        phoneNotify('stall', key, label, mainFocused())
+        if (!mainFocused()) notifyStall(key, label, () => focusTarget(key))
+      }
+    }),
     hubEvents.on('services:changed', () => changed())
   )
 }

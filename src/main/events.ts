@@ -38,6 +38,11 @@ export interface HubEventMap {
   'cc:team-end': { teamId: string; name: string; reason: 'done' | 'paused' | 'stopped' }
   /** cc -> usage: Claude Code rate_limit_event (utilization raw as sent; resetsAt epoch seconds) */
   'limits:claude-hint': { rateLimitType?: string; utilization?: number; resetsAt?: number; status?: string }
+  /** cc/watch (자동 실행 보기): news about a Claude Code run started OUTSIDE the app, only for folders with 소식 받기 on.
+   *  folderKey = folder name under ~/.claude/projects, name = last part of the work folder path. Never carries
+   *  conversation or file content. started = a new session file, finished = a running session ended,
+   *  stalled = running but the record did not grow for stallMinutes (once), journal = the journal file grew */
+  'watch:event': { folderKey: string; name: string; kind: 'started' | 'finished' | 'stalled' | 'journal'; at: number }
 }
 
 type Key = keyof HubEventMap
