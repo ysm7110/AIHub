@@ -255,3 +255,33 @@
   white-space: nowrap;
   user-select: text;
 }
+
+/* "지금" lines: leading "- key: value" lines of the status file, always visible above the conversation */
+.wt-now {
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  display: grid;
+  gap: 3px;
+  font-size: 12.5px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+.wt-now-row {
+  display: grid;
+  grid-template-columns: 124px 1fr;
+  gap: 8px;
+}
+.wt-now dt {
+  color: var(--text-dim);
+}
+.wt-now dd {
+  margin: 0;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}

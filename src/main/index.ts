@@ -16,6 +16,7 @@ import { disposeUpdate, initUpdate } from './update'
 import { disposeUsage, initUsage } from './usage'
 import { initViews, destroyAllViews } from './views'
 import { closesToTray, createMainWindow, markQuitting, showMainWindow } from './windows/mainWindow'
+import { disposeFocusDiag, initFocusDiag } from './windows/focusDiag'
 import { allowQuit, watchSessionEnd } from './windows/quitGuard'
 import { createTray, destroyTray } from './windows/tray'
 
@@ -63,6 +64,7 @@ if (!app.requestSingleInstanceLock()) {
     const win = createMainWindow()
     trustSender(win.webContents)
     initViews(win)
+    initFocusDiag(win)
     watchSessionEnd(win)
     createTray()
 
@@ -92,6 +94,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     disposeUpdate()
+    disposeFocusDiag()
     disposeBackup()
     disposeTerminal()
     disposeActivity()

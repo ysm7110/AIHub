@@ -24,6 +24,7 @@ import {
   isKey,
   isSessionId,
   judge,
+  statusFields,
   mergeConfig,
   step,
   withNotify,
@@ -165,6 +166,7 @@ async function scan(): Promise<CcWatchList> {
     if (!latest || latest.mtimeMs < cutoff) continue
     const cwd = cwdOf(key, sessions)
     const f = folderCfgFor(cfg, key, cwd)
+    const docs = docsFor(cfg, key, cwd)
     const roomName = byRoom.get(latest.id)
     folders.push({
       key,
@@ -176,8 +178,8 @@ async function scan(): Promise<CcWatchList> {
       hubRoom: roomName !== undefined,
       ...(roomName !== undefined ? { roomName } : {}),
       notify: !!f?.notify,
-      hasStatus: !!f?.status,
-      hasJournal: !!f?.journal,
+      hasStatus: !!docs.status,
+      hasJournal: !!docs.journal,
       sessions: sessions.slice(0, CC_WATCH_SESSIONS_MAX).map((s) => ({ id: s.id, lastAt: s.mtimeMs, size: s.size }))
     })
   }
@@ -226,12 +228,32 @@ function read(req: { key?: unknown; sessionId?: unknown; offset?: unknown } | un
 function status(req: { key?: unknown } | undefined): CcWatchStatus {
   const key = req?.key
   const dir = projectDir(root(), key)
-  const f = folderCfgFor(config(), key as string, cwdOf(key as string, listSessions(dir)))
-  if (!f) return {}
+  const f = docsFor(config(), key as string, cwdOf(key as string, listSessions(dir)))
+  if (!f.folder) return {}
+  const st = f.status ? readDoc(f.folder, f.status, 'head') : undefined
+  const fields = st && !st.error ? statusFields(st.text) : []
   return {
-    ...(f.status ? { status: readDoc(f.folder, f.status, 'head') } : {}),
-    ...(f.journal ? { journal: readDoc(f.folder, f.journal, 'tail') } : {})
+    ...(st ? { status: st } : {}),
+    ...(f.journal ? { journal: readDoc(f.folder, f.journal, 'tail') } : {}),
+    ...(fields.length ? { fields } : {}),
+    ...(f.auto ? { auto: true } : {})
   }
+}
+
+/**
+ * Status / journal files of a folder: the ones written for it in the settings; otherwise the first of the
+ * autoStatus / autoJournal names that exists in the work folder (same checks: inside the folder, a text file).
+ * Read-only either way.
+ */
+function docsFor(cfg: WatchConfig, key: string, cwd: string): { folder: string; status?: string; journal?: string; auto?: boolean } {
+  const f = folderCfgFor(cfg, key, cwd)
+  if (f && (f.status || f.journal)) return { folder: f.folder, status: f.status, journal: f.journal }
+  const folder = f?.folder ?? cwd
+  if (!folder) return { folder: '' }
+  const first = (names: string[]): string | undefined => names.find((n) => !('error' in resolveDoc(folder, n)))
+  const status = first(cfg.autoStatus)
+  const journal = first(cfg.autoJournal)
+  return { folder, status, journal, auto: !!(status || journal) }
 }
 
 async function setNotify(req: { key?: unknown; on?: unknown } | undefined): Promise<CcWatchList> {

@@ -81,7 +81,18 @@ export interface WatchConfig {
   /** a run that waits longer than this is taken as ended (never 'stalled' for days) */
   giveUpHours: number
   folders: WatchFolderCfg[]
+  /** status / journal files looked for by themselves in a folder that has no entry of its own (first one found) */
+  autoStatus: string[]
+  autoJournal: string[]
 }
+
+const relList = (v: unknown): string[] | null =>
+  Array.isArray(v)
+    ? v
+        .filter((x): x is string => !!safeRelParts(x) && isTextName((x as string).trim()))
+        .map((x) => x.trim())
+        .slice(0, 12)
+    : null
 
 const FOLDERS_MAX = 200
 
@@ -120,7 +131,9 @@ export function mergeConfig(defaults: unknown, user: unknown): WatchConfig {
     pollSeconds: pick('pollSeconds', 10, 3600, 30),
     viewPollSeconds: pick('viewPollSeconds', 2, 60, 3),
     giveUpHours: pick('giveUpHours', 1, 168, 6),
-    folders: [...byFolder.values()].slice(0, FOLDERS_MAX)
+    folders: [...byFolder.values()].slice(0, FOLDERS_MAX),
+    autoStatus: relList(u.autoStatus) ?? relList(d.autoStatus) ?? [],
+    autoJournal: relList(u.autoJournal) ?? relList(d.autoJournal) ?? []
   }
 }
 
@@ -215,6 +228,72 @@ export function toolSummary(input: unknown, max = DEFAULT_LIMITS.tool): string {
   }
 }
 
+/** last two parts of a path: enough to tell which file, short enough for one line */
+const shortPath = (p: string): string => p.split(/[\\/]+/).filter(Boolean).slice(-2).join('\\')
+
+/**
+ * A tool call in plain words for a person who does not know the tool names: what was done (label) and to what
+ * (text). Unknown tools keep their own name and the most telling input field.
+ */
+export function toolPlain(name: string, input: unknown, max = DEFAULT_LIMITS.tool): { label: string; text: string } {
+  const o = obj(input)
+  const s = (k: string): string => (typeof o[k] === 'string' ? oneLine(o[k] as string) : '')
+  const out = (label: string, text: string): { label: string; text: string } => ({ label, text: cut(text, max).text })
+  const file = shortPath(s('file_path') || s('path') || s('notebook_path'))
+  switch (name) {
+    case 'Read':
+      return out('파일 읽기', file)
+    case 'Write':
+      return out('파일 새로 쓰기', file)
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return out('파일 고치기', file)
+    case 'Glob':
+      return out('파일 찾기', s('pattern'))
+    case 'Grep':
+      return out('글자 찾기', [s('pattern'), s('path') && `(${shortPath(s('path'))})`].filter(Boolean).join(' '))
+    case 'Bash':
+    case 'PowerShell': {
+      // the run's own one-line description says what the command is for; the command itself follows
+      const d = s('description')
+      const c = s('command')
+      return out('명령 실행', d && c ? `${d} · ${c}` : d || c)
+    }
+    case 'Task':
+    case 'Agent':
+      return out('보조 Agent 에게 맡기기', [s('subagent_type'), s('description')].filter(Boolean).join(' · ') || s('prompt'))
+    case 'TodoWrite':
+    case 'TaskCreate':
+    case 'TaskUpdate':
+      return out('할 일 목록 정리', s('subject') || s('description'))
+    case 'WebFetch':
+      return out('웹 페이지 읽기', s('url'))
+    case 'WebSearch':
+      return out('웹 검색', s('query'))
+    case 'Skill':
+      return out('스킬 사용', s('skill'))
+    default: {
+      const m = /^mcp__(.+?)__(.+)$/.exec(name)
+      if (m) return out(`연결 도구 (${m[1]})`, [m[2], toolSummary(input, max)].filter(Boolean).join(' · '))
+      return out(name || '도구', toolSummary(input, max))
+    }
+  }
+}
+
+/** leading "- key: value" lines of a status file (before its first "## " heading): the "지금" line of the screen */
+export function statusFields(text: string, maxFields = 8, maxValue = 400): { key: string; value: string }[] {
+  const out: { key: string; value: string }[] = []
+  for (const line of text.split(/\r?\n/)) {
+    if (/^##\s/.test(line)) break
+    const m = /^\s*[-*]\s+([A-Za-z0-9_가-힣 ]{1,40}?)\s*:\s*(.+)$/.exec(line)
+    if (!m) continue
+    out.push({ key: m[1].trim(), value: cut(m[2].trim(), maxValue).text })
+    if (out.length >= maxFields) break
+  }
+  return out
+}
+
 function resultText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
@@ -304,10 +383,11 @@ export function lineToItems(line: string, id: string, limits: ItemLimits = DEFAU
         const c = cut(blk.text, apiError ? limits.result : limits.assistant)
         push({ kind: apiError ? 'error' : 'assistant', text: c.text, ...(c.cut ? { cut: true } : {}) })
       } else if (blk.type === 'tool_use') {
+        const plain = toolPlain(typeof blk.name === 'string' ? blk.name.slice(0, 80) : '', blk.input, limits.tool)
         push({
           kind: 'tool',
-          tool: typeof blk.name === 'string' ? blk.name.slice(0, 80) : '도구',
-          text: toolSummary(blk.input, limits.tool),
+          tool: plain.label,
+          text: plain.text,
           ...(typeof blk.id === 'string' ? { toolId: blk.id.slice(0, 80) } : {})
         })
       }

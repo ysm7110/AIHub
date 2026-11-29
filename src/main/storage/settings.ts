@@ -13,7 +13,7 @@ export interface WindowBoundsSetting {
 
 export interface AppSettings {
   window: WindowBoundsSetting
-  general: { closeToTray: boolean; startup: boolean }
+  general: { closeToTray: boolean; startup: boolean; /** 포커스 진단 (windows/focusDiag.ts), absent = off */ focusDiag?: boolean }
   layout: {
     current: LayoutState
     ratiosByMode: Record<string, number[]>

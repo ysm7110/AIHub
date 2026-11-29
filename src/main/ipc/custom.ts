@@ -53,6 +53,7 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
       const cur = s.get('general')
       if (typeof value.closeToTray === 'boolean') cur.closeToTray = value.closeToTray
       if (typeof value.startup === 'boolean') cur.startup = value.startup
+      if (typeof value.focusDiag === 'boolean') cur.focusDiag = value.focusDiag
       s.set('general', cur)
       applyLoginItem()
       break

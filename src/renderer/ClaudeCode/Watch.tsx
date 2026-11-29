@@ -12,10 +12,26 @@ import '../Settings/settings.css'
 import './watch.css'
 
 const STATE_LABEL: Record<CcWatchState, string> = { running: '진행 중', done: '끝남', stalled: '오래 멈춤' }
+/** common names of status-file lines in plain words; any other name is shown as it is written */
+const FIELD_LABEL: Record<string, string> = {
+  current_tool: '지금 만드는 것',
+  current_task: '지금 하는 일',
+  task: '지금 하는 일',
+  phase: '단계',
+  step: '단계',
+  status: '상태',
+  next_step: '다음 할 일',
+  next: '다음 할 일',
+  last_test_result: '마지막 테스트',
+  failed_attempts_on_current_problem: '같은 문제 실패 횟수',
+  updated: '갱신'
+}
 /** items kept on screen (older ones are dropped while a long run goes on) */
 const ITEMS_KEEP = 1500
 const LIST_EVERY_MS = 10_000
 const NEAR_BOTTOM_PX = 48
+/** another run counts as "also active" when it wrote within this time */
+const OTHER_RECENT_MS = 5 * 60_000
 
 const errMsg = (e: unknown): string =>
   String((e as Error)?.message ?? e)
@@ -88,7 +104,8 @@ function RowView({ r }: { r: Row }): React.JSX.Element {
             </span>
             <b>{r.name}</b>
             <span className="cc-tool-sum">{r.summary}</span>
-            {res?.isError && <span className="cc-tool-status">오류</span>}
+            {res?.isError && <span className="cc-tool-status">실패</span>}
+            {!res && <span className="cc-tool-status wt-dim">결과 기다리는 중</span>}
           </summary>
           {res ? (
             <div className="cc-tool-result">
@@ -127,8 +144,10 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
   const [items, setItems] = useState<CcWatchItem[]>([])
   const [head, setHead] = useState<Head | null>(null)
   const [readError, setReadError] = useState('')
+  /** folder keys in the order they were first seen: the list must not reshuffle each time a run writes */
+  const order = useRef<string[]>([])
   const [docs, setDocs] = useState<CcWatchStatus>({})
-  const [docsOpen, setDocsOpen] = useState(true)
+  const [docsOpen, setDocsOpen] = useState(false) // the "지금" lines above already say the gist
   const [saving, setSaving] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
@@ -141,6 +160,11 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
   const loadList = useCallback(async (): Promise<void> => {
     try {
       const l = await window.hub.invoke('cc:watchList')
+      // first load: newest first (as sent). Later: keep each folder's place, new folders go on top.
+      const known = new Set(order.current)
+      order.current = [...l.folders.filter((f) => !known.has(f.key)).map((f) => f.key), ...order.current]
+      const at = new Map(order.current.map((k, i) => [k, i]))
+      l.folders.sort((a, b) => (at.get(a.key) ?? 0) - (at.get(b.key) ?? 0))
       setList(l)
       setListError('')
       setKey((k) => (k && l.folders.some((f) => f.key === k) ? k : (l.folders[0]?.key ?? null)))
@@ -206,8 +230,10 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
         const wasMoved = moved
         setHead((h) => ({ sessionId: r.sessionId, state: r.state, lastAt: r.lastAt, skipped: fresh ? r.skipped : (h?.skipped ?? false), moved: wasMoved }))
         setReadError('')
-        // following the newest run: once this one is read to its end and a newer one exists, move on
-        if (pick === null && !r.more && r.latestSessionId !== r.sessionId) {
+        // following the newest run: once this one is read to its end AND has ended, move on to the newer one.
+        // While this one is still going (two runs in one folder write in turns), stay here: jumping to whichever
+        // wrote last would flip the screen back and forth. The person is told and can switch (see `other` below).
+        if (pick === null && !r.more && r.latestSessionId !== r.sessionId && r.state !== 'running') {
           sid = r.latestSessionId
           offset = undefined
           moved = true
@@ -277,6 +303,14 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
   const rows = useMemo(() => toRows(items), [items])
   const state = head?.state ?? folder?.state ?? 'done'
   const shownSession = head?.sessionId ?? folder?.sessionId ?? ''
+  // Another run of this folder that wrote within the last few minutes, while the newest run is being followed and
+  // the shown one is still going. Taken from the folder list (refreshed every 10 s) with a time window, so the
+  // notice neither blinks each time a run writes nor stays for a run that stopped long ago. Whether that run has
+  // ended is not known here: the wording only says when it last wrote.
+  const other =
+    pick === null && state === 'running' && folder
+      ? folder.sessions.find((s) => s.id !== shownSession && now - s.lastAt < OTHER_RECENT_MS)
+      : undefined
 
   return (
     <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -356,7 +390,7 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
                       className="wt-notify"
                       title={
                         folder.folder
-                          ? '새 실행 시작 / 끝남 / 오래 멈춤 / 기록 파일에 새 줄이 생기면 알려 줘요. 앱이 켜져 있는 동안만 확인해요.'
+                          ? '실행이 한 차례 끝났을 때와 오래 멈췄을 때 알려 줘요. 앱이 켜져 있는 동안만 확인해요.'
                           : '이 기록에서 실제 폴더 경로를 찾지 못해서 켤 수 없어요.'
                       }
                     >
@@ -371,9 +405,20 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
                     </p>
                   )}
 
+                  {!!docs.fields?.length && (
+                    <dl className="wt-now" aria-label="지금 하는 일">
+                      {docs.fields.map((f, i) => (
+                        // by position: a status file may repeat a name
+                        <div className="wt-now-row" key={i}>
+                          <dt>{FIELD_LABEL[f.key.toLowerCase()] ?? f.key}</dt>
+                          <dd title={f.value}>{f.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
                   {hasDocs ? (
                     <details className="wt-docs" open={docsOpen} onToggle={(e) => setDocsOpen((e.target as HTMLDetailsElement).open)}>
-                      <summary>상태 파일 · 기록 파일</summary>
+                      <summary>상태 파일 · 기록 파일 전체 보기{docs.auto ? ' (폴더에서 저절로 찾았어요)' : ''}</summary>
                       <div className="wt-docs-grid">
                         {(['status', 'journal'] as const).map((k) => {
                           const d = docs[k]
@@ -423,7 +468,16 @@ export function WatchDialog({ onClose }: { onClose: () => void }): React.JSX.Ele
               >
                 <div className="wt-chat-inner" ref={inner}>
                   {folder && head?.moved && <div className="cc-msg cc-system">새 실행이 시작돼서 그쪽으로 넘어왔어요.</div>}
-                  {folder && head?.skipped && <div className="cc-msg cc-system">기록이 길어서 뒷부분만 보여 드려요.</div>}
+                  {folder && other && (
+                    <div className="cc-msg cc-system">
+                      이 폴더의 다른 실행({other.id.slice(0, 8)})도 {ago(other.lastAt, now)}에 기록을 남겼어요. 지금 보는 실행이 끝나면 가장 최근 실행으로
+                      저절로 넘어가요.{' '}
+                      <button className="cx-btn" onClick={() => setPick(other.id)}>
+                        그 실행 보기
+                      </button>
+                    </div>
+                  )}
+                  {folder && head?.skipped &&<div className="cc-msg cc-system">기록이 길어서 뒷부분만 보여 드려요.</div>}
                   {rows.map((r) => (
                     <RowView key={r.id} r={r} />
                   ))}

@@ -8,6 +8,7 @@
     "giveUpHours: '오래 멈춤' 상태가 이 시간(시간)을 넘으면 끝난 것으로 봐요 (1~168).",
     "pollSeconds: '소식 받기'를 켠 폴더를 몇 초마다 확인할지 (10~3600). 파일 크기와 수정 시각만 봐요.",
     "viewPollSeconds: 화면이 열려 있는 동안 몇 초마다 이어 읽을지 (2~60).",
+    "autoStatus / autoJournal: folders 에 따로 적지 않은 폴더에서 저절로 찾아볼 상태 파일 / 기록 파일 이름들 (작업 폴더 기준 상대 경로, 앞에서부터 처음 있는 것 하나). 상태 파일 앞쪽의 '- 이름: 값' 줄은 화면 맨 위 '지금' 칸에 보여요. 빈 목록 [] 으로 두면 찾지 않아요.",
     "folders: 폴더별 선택 항목. 없어도 대화 보기는 돼요. 한 항목은 아래 _folderExample 처럼 적어요.",
     "  folder: 실제 작업 폴더 경로 (역슬래시는 \\\\ 로 두 번 적어요).",
     "  status / journal: 그 폴더 안의 상태 파일 / 기록 파일 (폴더 기준 상대 경로, .. 은 안 돼요). 글 파일만 돼요: md, txt, log, json, jsonl, yaml, yml, csv, ini, toml",
@@ -24,5 +25,7 @@
   "giveUpHours": 6,
   "pollSeconds": 30,
   "viewPollSeconds": 3,
+  "autoStatus": ["AUTOPILOT\\STATE.md", "STATE.md", "STATUS.md", "docs\\STATE.md", "docs\\PROGRESS.md", "PROGRESS.md"],
+  "autoJournal": ["AUTOPILOT\\JOURNAL.md", "JOURNAL.md", "docs\\JOURNAL.md", "CHANGELOG.md"],
   "folders": []
 }

@@ -106,6 +106,18 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
       </div>
       <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>
       <BackupRow />
+      <div className="cx-row">
+        <label className="cx-check grow">
+          <input type="checkbox" checked={!!cfg.general.focusDiag} onChange={(e) => void save('general', { focusDiag: e.target.checked })} />
+          포커스 진단: 글을 치다가 입력창이 풀릴 때, 그 순간 어떤 프로그램이 앞에 나왔는지 기록하기
+        </label>
+        <button className="cx-btn" onClick={() => void window.hub.invoke('shell:focusDiagOpen')}>
+          기록 파일 보기
+        </button>
+      </div>
+      <p className="cx-hint">
+        원인을 찾을 때만 켜 두세요. 이 PC의 기록 파일(focus-diag.log)에 프로그램 이름, 창 제목(앞 80자), 화면 요소 이름이 남아요. AI Hub 에 입력한 글은 읽지 않지만, 다른 프로그램의 창 제목에 문서 이름이나 검색어가 들어 있으면 그 부분은 기록돼요.
+      </p>
       <QuickSettings />
     </>
   )

@@ -80,6 +80,10 @@ export interface ShellInvoke {
   'shell:backupNow': { req: void; res: BackupResult }
   'shell:backupInfo': { req: void; res: BackupInfo }
   'shell:backupOpenFolder': { req: void; res: void }
+  /** 포커스 진단: a text box of the app lost focus (element names only; ignored while the diagnosis is off) */
+  'shell:focusNote': { req: { what: string }; res: void }
+  /** 포커스 진단: show the log file in its folder */
+  'shell:focusDiagOpen': { req: void; res: void }
 }
 
 export interface ShellEvents {

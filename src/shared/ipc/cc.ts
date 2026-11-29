@@ -1302,6 +1302,10 @@ export interface CcWatchDoc {
 export interface CcWatchStatus {
   status?: CcWatchDoc
   journal?: CcWatchDoc
+  /** leading "- key: value" lines of the status file (what is being done now), shown above the conversation */
+  fields?: { key: string; value: string }[]
+  /** true = the files were found by themselves (settings autoStatus / autoJournal), not written for this folder */
+  auto?: boolean
 }
 
 export const CC_WATCH_SESSIONS_MAX = 20

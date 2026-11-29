@@ -3,7 +3,7 @@
 export type SettingsKey = 'general' | 'services' | 'theme' | 'shortcuts' | 'usage' | 'api'
 
 export interface SettingsSnapshot {
-  general: { closeToTray: boolean; startup: boolean }
+  general: { closeToTray: boolean; startup: boolean; focusDiag?: boolean }
   services: { hidden: string[]; order: string[] }
   theme: { mode: 'dark' | 'light' | 'custom'; vars: Record<string, string> }
   shortcuts: { toggleWindow: string; broadcast: string; jumpNext: string; quickAsk: string; quickCapture: string }
