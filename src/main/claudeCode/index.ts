@@ -295,7 +295,7 @@ export function registerClaudeCodeIpc(): void {
         : undefined
     const rate = Number(settings().get('api')?.usdToKrw)
     // Claude: what ran outside the rooms (autopilot loops, the terminal) is read from Claude Code's own records
-    let outside: { in: number; out: number; sessions: number } | undefined
+    let outside: Awaited<ReturnType<typeof outsideUsage>> | undefined
     if (engine === 'claude') {
       try {
         outside = await outsideUsage(since)

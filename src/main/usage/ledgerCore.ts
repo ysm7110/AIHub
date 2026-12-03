@@ -11,8 +11,43 @@ export type TokRow = [number, number, number, number, number]
 /** [resultChars, count] */
 export type ToolRow = [number, number]
 
-/** [day, session, cwd, model, input, cacheWrite, cacheRead, output] - one record per message.id */
-export type MsgRec = [string, string, string, string, number, number, number, number]
+/** [day, session, cwd, model, input, cacheWrite, cacheRead, output, cacheWrite1h] - one record per message.id.
+ *  cacheWrite1h = the part of cacheWrite kept for one hour (it costs more than the 5-minute kind) */
+export type MsgRec = [string, string, string, string, number, number, number, number, number]
+
+/** USD per 1,000,000 tokens of one model (config/ledger.default.json "prices") */
+export interface Price {
+  input: number
+  output: number
+  cacheRead: number
+  /** absent = input x 1.25 */
+  cacheWrite5m?: number
+  /** absent = input x 2 */
+  cacheWrite1h?: number
+}
+/** key = start of the model id ("claude-opus-5-5", "claude-opus"): the longest matching key is used */
+export type Prices = Record<string, Price>
+
+export function priceOf(model: string, prices: Prices): Price | undefined {
+  let best = ''
+  for (const k of Object.keys(prices)) if (k.length > best.length && model.startsWith(k)) best = k
+  return best ? prices[best] : undefined
+}
+
+/** estimated API price (USD) of one record; 0 when the model has no price */
+export function msgCost(m: MsgRec, prices: Prices): number {
+  const p = priceOf(m[3], prices)
+  if (!p) return 0
+  const w1h = Math.min(m[8] ?? 0, m[5])
+  return (
+    (m[4] * p.input +
+      (m[5] - w1h) * (p.cacheWrite5m ?? p.input * 1.25) +
+      w1h * (p.cacheWrite1h ?? p.input * 2) +
+      m[6] * p.cacheRead +
+      m[7] * p.output) /
+    1_000_000
+  )
+}
 
 /** One jsonl file reduced to small records (this is what the cache stores). Duplicates across files are removed in summarize(). */
 export interface FileAgg {
@@ -22,6 +57,8 @@ export interface FileAgg {
   /** how the conversation was started, as Claude Code records it ('sdk-ts' = an app built on the Agent SDK such as
    *  an AI Hub room, 'sdk-cli' = `claude -p`, 'cli' = the terminal); absent = not recorded */
   ep?: string
+  /** true = a helper agent's record (<session>/subagents/*.jsonl), not the conversation's own file */
+  sub?: boolean
 }
 
 export interface Feeder {
@@ -49,7 +86,7 @@ function resultChars(c: unknown): number {
 
 /** Reads one file line by line. Same message.id (streamed copies) counts once: the largest value of each field wins. */
 export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
-  const msgs = new Map<string, { day: string; cwd: string; model: string; t: [number, number, number, number] }>()
+  const msgs = new Map<string, { day: string; cwd: string; model: string; t: [number, number, number, number, number] }>()
   const toolNames = new Map<string, string>()
   const tools: Record<string, ToolRow> = {}
   let cwd = fallbackCwd
@@ -80,14 +117,15 @@ export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
         const u = o.message?.usage
         const id = o.message?.id
         if (!u || typeof id !== 'string') return
-        const t: [number, number, number, number] = [
+        const t: [number, number, number, number, number] = [
           num(u.input_tokens),
           num(u.cache_creation_input_tokens),
           num(u.cache_read_input_tokens),
-          num(u.output_tokens)
+          num(u.output_tokens),
+          num(u.cache_creation?.ephemeral_1h_input_tokens)
         ]
         const prev = msgs.get(id)
-        if (prev) for (let i = 0; i < 4; i++) prev.t[i] = Math.max(prev.t[i], t[i])
+        if (prev) for (let i = 0; i < 5; i++) prev.t[i] = Math.max(prev.t[i], t[i])
         else msgs.set(id, { day: localDay(ts), cwd, model: String(o.message?.model ?? '?').slice(0, 80), t })
       } else if (o.type === 'user' && Array.isArray(content)) {
         for (const b of content) {
@@ -102,7 +140,7 @@ export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
     },
     done() {
       const out: Record<string, MsgRec> = {}
-      for (const [id, m] of msgs) out[id] = [m.day, sessionId, m.cwd, m.model, m.t[0], m.t[1], m.t[2], m.t[3]]
+      for (const [id, m] of msgs) out[id] = [m.day, sessionId, m.cwd, m.model, m.t[0], m.t[1], m.t[2], m.t[3], m.t[4]]
       return { msgs: out, tools, ...(ep ? { ep } : {}) }
     }
   }
@@ -117,29 +155,46 @@ export const ROOM_ENTRYPOINT = 'sdk-ts'
  * A file is "outside" when Claude Code recorded how it was started and that is not the Agent SDK, and it is not a
  * room's current conversation. Files without that record are left out (they cannot be told apart from room runs,
  * and counting them could count a room's tokens twice). The same message in several files counts once.
+ *
+ * helpers = tokens of helper agents (subagents) started inside Agent SDK conversations (the rooms): a room's run log
+ * only has the main conversation's tokens, the helpers' are in their own record files.
+ *
+ * costUsd = what the outside conversations would cost at the API prices given (no cost is recorded for them).
+ * The helpers have none: the CLI's cost of a room's run already covers them.
  */
 export function outsideTotals(
   files: FileAgg[],
   fromDay: string,
-  isRoomSession: (sessionId: string) => boolean
-): { in: number; out: number; sessions: number } {
+  isRoomSession: (sessionId: string) => boolean,
+  prices: Prices = {}
+): { in: number; out: number; sessions: number; costUsd: number; helpers: { in: number; out: number } } {
   const seen = new Set<string>()
   const sessions = new Set<string>()
   let tin = 0
   let tout = 0
+  const helpers = { in: 0, out: 0 }
+  let costUsd = 0
   for (const f of files) {
-    if (!f.ep || f.ep === ROOM_ENTRYPOINT) continue
+    if (!f.ep) continue
+    const room = f.ep === ROOM_ENTRYPOINT
+    if (room && !f.sub) continue // a room's own conversation: in the room logs already
     for (const [id, m] of Object.entries(f.msgs)) {
       if (seen.has(id)) continue
       seen.add(id)
       if (fromDay && m[0] < fromDay) continue
+      if (room) {
+        helpers.in += m[4] + m[5] + m[6]
+        helpers.out += m[7]
+        continue
+      }
       if (isRoomSession(m[1])) continue
       tin += m[4] + m[5] + m[6]
       tout += m[7]
+      costUsd += msgCost(m, prices)
       sessions.add(m[1])
     }
   }
-  return { in: tin, out: tout, sessions: sessions.size }
+  return { in: tin, out: tout, sessions: sessions.size, costUsd, helpers }
 }
 
 export interface RoomRef {

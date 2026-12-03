@@ -33,7 +33,17 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   const rooms = data.period.total
   // Claude: conversations run outside the rooms (autopilot loops, the terminal) are added to the numbers shown
   const outside = data.period.outside
-  const t = outside ? { ...rooms, in: rooms.in + outside.in, out: rooms.out + outside.out } : rooms
+  // … and so are the helper agents (subagents) started in the rooms: a run log only has the main conversation's tokens
+  const helpers = outside?.helpers
+  const outCost = outside?.costUsd ?? 0
+  const t = outside
+    ? {
+        ...rooms,
+        in: rooms.in + outside.in + (helpers?.in ?? 0),
+        out: rooms.out + outside.out + (helpers?.out ?? 0),
+        costUsd: rooms.costUsd + outCost
+      }
+    : rooms
   const sum = t.in + t.out
   const inPct = sum > 0 ? (t.in / sum) * 100 : 0
   const showCost = engine === 'claude'
@@ -116,9 +126,10 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
         {showCost && (
           <div
             className="cc-usage-cost"
-            title={`Claude Code 가 알려 준 추정 비용이에요 (실제 청구액과 다를 수 있어요).${outside && outside.sessions > 0 ? '\n앱 밖 실행은 비용을 알 수 없어 빠져 있어요.' : ''}\n$${t.costUsd.toFixed(6)}${
-              rate > 0 ? `\n환율 1$ = ${rate.toLocaleString('ko-KR')}원` : ''
-            }`}
+            title={`API 요금으로 따진 추정 비용이에요 (구독으로 쓰면 실제 청구액과 달라요).
+방: ${fmtUsd(rooms.costUsd)} (Claude Code 가 알려 준 값, 보조 Agent 포함)${
+              outside && outside.sessions > 0 ? `\n앱 밖 실행: ${fmtUsd(outCost)} (토큰 수 × 요금표로 계산)` : ''
+            }${rate > 0 ? `\n환율 1$ = ${rate.toLocaleString('ko-KR')}원` : ''}`}
           >
             추정 {fmtUsd(t.costUsd)}
             {rate > 0 && <span> ≈ {fmtKrw(t.costUsd, rate)}</span>}
@@ -128,13 +139,31 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
         {outside && outside.sessions > 0 && (
           <div
             className="cc-usage-room"
-            title={`AI Hub 방이 아닌 곳에서 돌린 Claude Code 예요 (자동 실행 스크립트, 터미널 등).
+            title={`AI Hub 방이 아닌 곳에서 돌린 Claude Code 예요 (자동 실행 스크립트, 터미널, Claude 앱 등).
 입력 ${exact(outside.in)}
 출력 ${exact(outside.out)}
 대화 ${outside.sessions.toLocaleString('ko-KR')}개
-위 합계에 들어 있어요. 실행 횟수와 추정 비용에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
+추정 비용 ${fmtUsd(outCost)} (토큰 수 × 요금표)
+위 합계와 추정 비용에 들어 있어요. 실행 횟수에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
           >
-            그중 앱 밖 실행: 입력 {fmtTok(outside.in)} · 출력 {fmtTok(outside.out)}
+            <span>그중 앱 밖 실행</span>
+            <span>
+              입력 {fmtTok(outside.in)} · 출력 {fmtTok(outside.out)}
+            </span>
+          </div>
+        )}
+        {helpers && helpers.in + helpers.out > 0 && (
+          <div
+            className="cc-usage-room"
+            title={`방에서 일하다가 부른 보조 Agent(도우미)가 쓴 토큰이에요.
+입력 ${exact(helpers.in)}
+출력 ${exact(helpers.out)}
+위 합계에 들어 있어요. 방별 숫자("이 방")에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
+          >
+            <span>그중 보조 Agent</span>
+            <span>
+              입력 {fmtTok(helpers.in)} · 출력 {fmtTok(helpers.out)}
+            </span>
           </div>
         )}
         {mine && (
@@ -142,7 +171,10 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
             className="cc-usage-room"
             title={`${room?.name}\n입력 ${exact(mine.in)}\n출력 ${exact(mine.out)}\n${mine.runs}회`}
           >
-            이 방: 입력 {fmtTok(mine.in)} · 출력 {fmtTok(mine.out)}
+            <span>이 방</span>
+            <span>
+              입력 {fmtTok(mine.in)} · 출력 {fmtTok(mine.out)}
+            </span>
           </div>
         )}
         {!data.loaded && <div className="cc-usage-room">불러오는 중…</div>}

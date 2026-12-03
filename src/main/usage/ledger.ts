@@ -9,9 +9,9 @@ import { handle } from '../ipc/handle'
 import { getDb } from '../storage/db'
 import type { LedgerResult } from '../../shared/ipc'
 import defaults from '../../../config/ledger.default.json'
-import { createFeeder, localDay, outsideTotals, summarize, type FileAgg, type Weights } from './ledgerCore'
+import { createFeeder, localDay, outsideTotals, summarize, type FileAgg, type Price, type Prices, type Weights } from './ledgerCore'
 
-const CACHE_VERSION = 3 // 3: FileAgg.ep
+const CACHE_VERSION = 5 // 3: FileAgg.ep, 4: FileAgg.sub, 5: MsgRec cacheWrite1h
 const MAX_FILES = 20_000
 const root = (): string => join(homedir(), '.claude', 'projects')
 const cacheFile = (): string => join(app.getPath('userData'), 'ledger.cache.json')
@@ -51,6 +51,33 @@ function weights(): Weights {
     /* broken user file: defaults */
   }
   return w
+}
+
+/** API prices per model (USD per million tokens): config/ledger.default.json "prices", overridden per model by ledger.user.json */
+function prices(): Prices {
+  const out: Prices = {}
+  const add = (src: unknown): void => {
+    if (!src || typeof src !== 'object') return
+    for (const [k, v] of Object.entries(src as Record<string, Partial<Price>>)) {
+      const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100_000
+      if (!k || k.length > 80 || !v || typeof v !== 'object' || !ok(v.input) || !ok(v.output) || !ok(v.cacheRead)) continue
+      out[k] = {
+        input: v.input,
+        output: v.output,
+        cacheRead: v.cacheRead,
+        ...(ok(v.cacheWrite5m) ? { cacheWrite5m: v.cacheWrite5m } : {}),
+        ...(ok(v.cacheWrite1h) ? { cacheWrite1h: v.cacheWrite1h } : {})
+      }
+    }
+  }
+  add((defaults as { prices?: unknown }).prices)
+  try {
+    const p = join(app.getPath('userData'), 'ledger.user.json')
+    if (existsSync(p)) add((JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as { prices?: unknown }).prices)
+  } catch {
+    /* broken user file: defaults */
+  }
+  return out
 }
 
 /** dailyBudget in ledger.user.json, in millions of relative cost (0 / missing = off) */
@@ -96,7 +123,10 @@ async function readFileAgg(file: string): Promise<FileAgg> {
   const f = createFeeder(sid, cwd)
   const rl = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity })
   for await (const line of rl) f.feed(line)
-  return f.done()
+  const agg = f.done()
+  // <project>/<session>/subagents/agent-x.jsonl = a helper agent's record
+  if (file.slice(root().length + 1).split(sep).length > 2) agg.sub = true
+  return agg
 }
 
 let running: Promise<unknown> | null = null
@@ -169,7 +199,9 @@ let aggsMemo: { at: number; aggs: FileAgg[] } | null = null
  * undefined = all time). The scan is shared for a minute: the card asks for three periods at once and again after
  * every run, and a running outside conversation changes its file all the time.
  */
-export async function outsideUsage(since?: number): Promise<{ in: number; out: number; sessions: number }> {
+export async function outsideUsage(
+  since?: number
+): Promise<ReturnType<typeof outsideTotals>> {
   while (running) await running.catch(() => undefined) // one scan at a time
   if (!aggsMemo || Date.now() - aggsMemo.at > OUTSIDE_TTL_MS) {
     const p = loadAggs()
@@ -181,7 +213,7 @@ export async function outsideUsage(since?: number): Promise<{ in: number; out: n
     }
   }
   const rooms = roomSessionMap()
-  return outsideTotals(aggsMemo.aggs, since === undefined ? '' : localDay(since), (s) => rooms.has(s))
+  return outsideTotals(aggsMemo.aggs, since === undefined ? '' : localDay(since), (s) => rooms.has(s), prices())
 }
 
 async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {

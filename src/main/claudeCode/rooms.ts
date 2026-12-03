@@ -869,7 +869,57 @@ interface UsageRow {
   tin: number | null
   tout: number | null
   runs: number
-  cost: number | null
+}
+
+/**
+ * A run log's costUsd is what the CLI reports (total_cost_usd), and that is the running total of the whole
+ * conversation, not of the one run: adding the logs up counts earlier runs again and again. One run's cost is
+ * the rise since the room's previous log; a value below the previous one means a new conversation started.
+ */
+export function costDelta(prev: number, cur: number): number {
+  return cur >= prev ? cur - prev : cur
+}
+
+/** room id -> summed per-run cost (USD) of the Claude rooms' runs logged in [since, until) */
+export function runCosts(since: number, until = Number.MAX_SAFE_INTEGER): Map<string, number> {
+  const rows = getDb()
+    .prepare(
+      `SELECT m.room_id AS room_id, m.created_at AS at, json_extract(m.content, '$.log.costUsd') AS cost
+         FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+        WHERE m.role = 'log' AND r.engine = 'claude' AND m.created_at < ? AND json_valid(m.content)
+          AND json_type(m.content, '$.log.costUsd') IN ('integer', 'real')
+        ORDER BY m.room_id, m.created_at, m.id`
+    )
+    .all(until) as { room_id: string; at: number; cost: number }[]
+  const out = new Map<string, number>()
+  let room = ''
+  let prev = 0
+  for (const r of rows) {
+    if (r.room_id !== room) {
+      room = r.room_id
+      prev = 0
+    }
+    if (!(r.cost > 0)) continue // a stopped run without a result: the total did not move
+    if (r.at >= since) out.set(room, (out.get(room) ?? 0) + costDelta(prev, r.cost))
+    prev = r.cost
+  }
+  return out
+}
+
+/** cost (USD) of the run that just reported `total` as its conversation total (its log is not saved yet) */
+export function runCostNow(roomId: string, total: number): number {
+  try {
+    const r = getDb()
+      .prepare(
+        `SELECT json_extract(content, '$.log.costUsd') AS cost FROM cc_messages
+          WHERE room_id = ? AND role = 'log' AND json_valid(content) AND json_extract(content, '$.log.costUsd') > 0
+          ORDER BY created_at DESC, id DESC LIMIT 1`
+      )
+      .get(roomId) as { cost: number } | undefined
+    return costDelta(r?.cost ?? 0, total)
+  } catch {
+    return total
+  }
 }
 
 /** numeric JSON field of the log, 0 when absent / not a number */
@@ -884,13 +934,13 @@ export function usageSummary(engine: CcEngine, since?: number): Omit<CcUsageSumm
       `SELECT m.room_id AS room_id,
               SUM(${num('$.log.tokensIn')}) AS tin,
               SUM(${num('$.log.tokensOut')}) AS tout,
-              COUNT(*) AS runs,
-              SUM(${num('$.log.costUsd')}) AS cost
+              COUNT(*) AS runs
          FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
         WHERE m.role = 'log' AND m.created_at >= ? AND r.engine = ? AND json_valid(m.content)
         GROUP BY m.room_id`
     )
     .all(since ?? 0, engine) as UsageRow[]
+  const costs = engine === 'claude' ? runCosts(since ?? 0) : new Map<string, number>()
   const total: CcUsageTotals = { in: 0, out: 0, runs: 0, costUsd: 0 }
   const byRoom: Record<string, CcUsageTotals> = {}
   for (const r of rows) {
@@ -898,7 +948,7 @@ export function usageSummary(engine: CcEngine, since?: number): Omit<CcUsageSumm
       in: Math.max(0, Math.round(r.tin ?? 0)),
       out: Math.max(0, Math.round(r.tout ?? 0)),
       runs: r.runs,
-      costUsd: Math.max(0, r.cost ?? 0)
+      costUsd: costs.get(r.room_id) ?? 0
     }
     byRoom[r.room_id] = t
     total.in += t.in

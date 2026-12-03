@@ -743,7 +743,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
       run.ok = ok
       const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
       // one run can have several results (messages sent mid-run that became their own turn): tokens add up,
-      // total_cost_usd is already the CLI process total
+      // total_cost_usd is the running total of the whole conversation (kept as is in the log: rooms.costDelta)
       if (r.usage) {
         run.tokensIn =
           (run.tokensIn ?? 0) +
@@ -761,7 +761,14 @@ function handleMessage(run: Run, m: SDKMessage): void {
         persist(roomId, run.stopping ? 'system' : 'error', error)
         run.error = error
       }
-      send({ roomId, type: 'result', ok, costUsd: r.total_cost_usd, error })
+      // total_cost_usd is the conversation's running total: the card under the input shows this run's part
+      send({
+        roomId,
+        type: 'result',
+        ok,
+        costUsd: typeof r.total_cost_usd === 'number' ? rooms.runCostNow(roomId, r.total_cost_usd) : undefined,
+        error
+      })
       return
     }
     default:

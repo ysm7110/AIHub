@@ -16,6 +16,7 @@ import {
 import { getDb } from '../storage/db'
 import { getMainWindow } from '../windows/mainWindow'
 import { idLabel } from './models'
+import { runCosts } from './rooms'
 
 const MAX_ROWS = 5000
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -262,7 +263,6 @@ export function dailySummary(dateIn: unknown, engineIn: unknown): CcDailySummary
       totals.tokensOut += tout
       room.tokensIn += tin
       room.tokensOut += tout
-      if (room.engine === 'claude') totals.costUsd += num(log.costUsd)
       const hour = startedAt >= start && startedAt < end ? new Date(startedAt).getHours() : startedAt < start ? 0 : 23
       byHour[hour].runs++
       byHour[hour].tokens += tin + tout
@@ -307,6 +307,8 @@ export function dailySummary(dateIn: unknown, engineIn: unknown): CcDailySummary
   }
 
   totals.files = filesAll.size
+  // a log's costUsd is the conversation's running total: the day's cost is the sum of each run's rise (rooms.costDelta)
+  for (const [id, c] of runCosts(start, end)) if (accs.has(id)) totals.costUsd += c
   const roomsOut: CcDailyRoom[] = [...accs.values()].map((a) => {
     const entries = [...a.files.entries()]
     return {

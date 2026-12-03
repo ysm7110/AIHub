@@ -5,6 +5,22 @@
     "%APPDATA%\\ai-hub\\ledger.user.json 에 같은 모양으로 바꿀 값만 적으면 덮어써요. 예: { \"weights\": { \"output\": 4 } }",
     "dailyBudget: 하루 목표(상대 비용, 백만 단위). 0 이면 끄고, 지난 7일 중 사용한 날의 평균을 선으로 써요. 예: { \"dailyBudget\": 30 }"
   ],
+  "_help_prices": [
+    "prices: 앱 밖 실행(자동 실행 스크립트·터미널)의 추정 비용을 계산할 때 쓰는 API 요금표예요. 단위는 토큰 100만 개당 달러($).",
+    "이름은 모델 이름의 앞부분이에요. 가장 길게 맞는 줄을 써요 (예: claude-fable-5-2 는 'claude-fable' 줄).",
+    "cacheWrite5m / cacheWrite1h 를 안 적으면 input 의 1.25배 / 2배로 계산해요. 요금이 바뀌면 ledger.user.json 에 같은 모양으로 적어 덮어쓰세요.",
+    "2026-10-06 기준 값이에요. 구독(Pro/Max)으로 쓰면 실제로 이 돈이 나가는 건 아니고 'API 로 썼다면' 의 참고값이에요."
+  ],
+  "prices": {
+    "claude-fable": { "input": 10, "output": 50, "cacheRead": 0.25 },
+    "claude-mythos": { "input": 10, "output": 50, "cacheRead": 0.25 },
+    "claude-opus-5-5": { "input": 4, "output": 20, "cacheRead": 0.2 },
+    "claude-opus": { "input": 5, "output": 25, "cacheRead": 0.5 },
+    "claude-sonnet-5": { "input": 2, "output": 10, "cacheRead": 0.2 },
+    "claude-sonnet": { "input": 3, "output": 15, "cacheRead": 0.3 },
+    "claude-haiku-5-5": { "input": 0.1, "output": 0.5, "cacheRead": 0.01 },
+    "claude-haiku": { "input": 1, "output": 5, "cacheRead": 0.1 }
+  },
   "dailyBudget": 0,
   "weights": { "input": 1, "cacheWrite": 1.25, "cacheRead": 0.1, "output": 5 }
 }

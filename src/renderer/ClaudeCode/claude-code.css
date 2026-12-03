@@ -270,6 +270,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* 이름 한 줄 + 숫자 한 줄: 좁은 사이드바에서도 숫자가 … 으로 잘리지 않게 */
+.cc-usage-room > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 사이드바가 낮을 때(작은 창, 위아래 분할): 방 목록이 밀려나지 않게 카드의 자세한 줄을 접어요.

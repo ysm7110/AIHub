@@ -401,14 +401,16 @@ const num = (path: string): string =>
 export function teamUsage(since?: number): Omit<CcTeamUsage, 'usdToKrw'> {
   const rows = getDb()
     .prepare(
-      `SELECT r.team_id AS team_id, r.engine AS engine,
+      `SELECT r.team_id AS team_id, r.engine AS engine, m.room_id AS room_id,
               SUM(${num('$.log.tokensIn')}) AS tin, SUM(${num('$.log.tokensOut')}) AS tout,
-              COUNT(*) AS runs, SUM(${num('$.log.costUsd')}) AS cost
+              COUNT(*) AS runs
          FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
         WHERE m.role = 'log' AND m.created_at >= ? AND r.team_id IS NOT NULL AND json_valid(m.content)
-        GROUP BY r.team_id, r.engine`
+        GROUP BY r.team_id, r.engine, m.room_id`
     )
-    .all(since ?? 0) as { team_id: string; engine: string; tin: number | null; tout: number | null; runs: number; cost: number | null }[]
+    .all(since ?? 0) as { team_id: string; engine: string; room_id: string; tin: number | null; tout: number | null; runs: number }[]
+  // a log's costUsd is the conversation's running total: per-run cost comes from runCosts (rooms.ts)
+  const costs = rooms.runCosts(since ?? 0)
   const zero = (): CcUsageTotals => ({ in: 0, out: 0, runs: 0, costUsd: 0 })
   const add = (a: CcUsageTotals, b: CcUsageTotals): void => {
     a.in += b.in
@@ -424,7 +426,7 @@ export function teamUsage(since?: number): Omit<CcTeamUsage, 'usdToKrw'> {
       in: Math.max(0, Math.round(r.tin ?? 0)),
       out: Math.max(0, Math.round(r.tout ?? 0)),
       runs: r.runs,
-      costUsd: Math.max(0, r.cost ?? 0)
+      costUsd: costs.get(r.room_id) ?? 0
     }
     add(out.total, t)
     add((out.byEngine[e] ??= zero()), t)

@@ -382,7 +382,7 @@ export function finishLog(run: Run): void {
   if (run.tokensIn !== undefined || run.tokensOut !== undefined) {
     parts.push(`입력 ${fmtTok(run.tokensIn ?? 0)} · 출력 ${fmtTok(run.tokensOut ?? 0)} 토큰`)
   }
-  if (run.costUsd !== undefined) parts.push(`추정 $${run.costUsd.toFixed(4)}`)
+  if (run.costUsd !== undefined) parts.push(`추정 $${rooms.runCostNow(run.roomId, run.costUsd).toFixed(4)}`)
   const result =
     outcome === 'error' && run.error ? run.error.split(/\r?\n/)[0].slice(0, 200) : parts.join(' · ') || undefined
   // the final step is always recorded, even past the cap

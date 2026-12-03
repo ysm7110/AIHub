@@ -1418,8 +1418,11 @@ export interface CcUsageSummary {
   byRoom: Record<string, CcUsageTotals>
   /** Claude only: tokens of Claude Code conversations run outside the app's rooms in the same period (`claude -p`
    *  loops such as an autopilot script, the terminal), read from Claude Code's own records. NOT part of `total`
-   *  (no run count / cost estimate exists for them). sessions = how many conversations. Absent = could not be read. */
-  outside?: { in: number; out: number; sessions: number }
+   *  (no run count / cost estimate exists for them). sessions = how many conversations. Absent = could not be read.
+   *  helpers = tokens of helper agents (subagents) started in the rooms: a run log only has the main conversation's
+   *  tokens, so these are NOT part of `total` either (their cost is: the CLI's cost estimate covers them).
+   *  costUsd = estimate from the API price list (config/ledger.default.json "prices"); NOT part of total.costUsd. */
+  outside?: { in: number; out: number; sessions: number; costUsd?: number; helpers?: { in: number; out: number } }
   /** settings.api.usdToKrw (0 = no KRW conversion) */
   usdToKrw: number
 }
