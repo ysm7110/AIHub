@@ -9,9 +9,9 @@ import { handle } from '../ipc/handle'
 import { getDb } from '../storage/db'
 import type { LedgerResult } from '../../shared/ipc'
 import defaults from '../../../config/ledger.default.json'
-import { createFeeder, localDay, summarize, type FileAgg, type Weights } from './ledgerCore'
+import { createFeeder, localDay, outsideTotals, summarize, type FileAgg, type Weights } from './ledgerCore'
 
-const CACHE_VERSION = 2
+const CACHE_VERSION = 3 // 3: FileAgg.ep
 const MAX_FILES = 20_000
 const root = (): string => join(homedir(), '.claude', 'projects')
 const cacheFile = (): string => join(app.getPath('userData'), 'ledger.cache.json')
@@ -101,7 +101,8 @@ async function readFileAgg(file: string): Promise<FileAgg> {
 
 let running: Promise<unknown> | null = null
 
-async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {
+/** every record file reduced to its small records; files that did not change come from the cache */
+async function loadAggs(): Promise<FileAgg[]> {
   const cache = loadCache()
   const files: string[] = []
   listJsonl(root(), files)
@@ -141,9 +142,11 @@ async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {
       /* cache is optional */
     }
   }
-  const start = new Date()
-  start.setHours(0, 0, 0, 0)
-  start.setDate(start.getDate() - (days - 1))
+  return aggs
+}
+
+/** session ids of the rooms' current conversations */
+function roomSessionMap(): Map<string, { roomId: string; name: string }> {
   const rooms = new Map<string, { roomId: string; name: string }>()
   try {
     const rs = getDb().prepare('SELECT id, name, session_id FROM cc_rooms WHERE session_id IS NOT NULL').all() as Array<{
@@ -155,6 +158,38 @@ async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {
   } catch {
     /* no rooms table yet */
   }
+  return rooms
+}
+
+const OUTSIDE_TTL_MS = 60_000
+let aggsMemo: { at: number; aggs: FileAgg[] } | null = null
+
+/**
+ * 토큰 사용량 card: tokens used by Claude Code outside the app's rooms since `since` (epoch ms, a local midnight;
+ * undefined = all time). The scan is shared for a minute: the card asks for three periods at once and again after
+ * every run, and a running outside conversation changes its file all the time.
+ */
+export async function outsideUsage(since?: number): Promise<{ in: number; out: number; sessions: number }> {
+  while (running) await running.catch(() => undefined) // one scan at a time
+  if (!aggsMemo || Date.now() - aggsMemo.at > OUTSIDE_TTL_MS) {
+    const p = loadAggs()
+    running = p
+    try {
+      aggsMemo = { at: Date.now(), aggs: await p }
+    } finally {
+      running = null
+    }
+  }
+  const rooms = roomSessionMap()
+  return outsideTotals(aggsMemo.aggs, since === undefined ? '' : localDay(since), (s) => rooms.has(s))
+}
+
+async function compute(days: 1 | 7 | 30): Promise<LedgerResult> {
+  const aggs = await loadAggs()
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - (days - 1))
+  const rooms = roomSessionMap()
   const weekFrom = new Date()
   weekFrom.setHours(0, 0, 0, 0)
   weekFrom.setDate(weekFrom.getDate() - 7)

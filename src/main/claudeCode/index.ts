@@ -63,6 +63,7 @@ import { installTeamFake } from './teamFake'
 import { registerTemplateIpc } from './templates'
 import { registerGalleryIpc } from './gallery'
 import { disposeWatch, registerWatchIpc } from './watch'
+import { outsideUsage } from '../usage/ledger'
 import { registerUnityCheckIpc } from './unityCheck'
 
 const MAX_TEXT = 100_000
@@ -283,7 +284,7 @@ export function registerClaudeCodeIpc(): void {
   // model list with versions (Claude / Codex: read from the installed CLI, no prompt sent; Antigravity: empty,
   // agy is never run here)
   handle(CcChannels.modelCatalog, (req) => catalogFor(rooms.checkEngine(req?.engine), req?.refresh === true))
-  handle(CcChannels.usageSummary, (req) => {
+  handle(CcChannels.usageSummary, async (req) => {
     if (req?.engine === undefined) throw new Error('엔진이 필요해요')
     const engine = rooms.checkEngine(req.engine)
     const s = req.since
@@ -293,7 +294,16 @@ export function registerClaudeCodeIpc(): void {
         ? Math.floor(s)
         : undefined
     const rate = Number(settings().get('api')?.usdToKrw)
-    return { ...rooms.usageSummary(engine, since), usdToKrw: Number.isFinite(rate) && rate > 0 ? rate : 0 }
+    // Claude: what ran outside the rooms (autopilot loops, the terminal) is read from Claude Code's own records
+    let outside: { in: number; out: number; sessions: number } | undefined
+    if (engine === 'claude') {
+      try {
+        outside = await outsideUsage(since)
+      } catch {
+        /* records unreadable: the card shows the rooms only */
+      }
+    }
+    return { ...rooms.usageSummary(engine, since), ...(outside ? { outside } : {}), usdToKrw: Number.isFinite(rate) && rate > 0 ? rate : 0 }
   })
   // ---- changed files / search / export ----
   changes.setEmitter((roomId, message) => send({ roomId, type: 'message', message }))

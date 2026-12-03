@@ -1416,6 +1416,10 @@ export interface CcUsageSummary {
   total: CcUsageTotals
   /** only rooms with at least one run in the range */
   byRoom: Record<string, CcUsageTotals>
+  /** Claude only: tokens of Claude Code conversations run outside the app's rooms in the same period (`claude -p`
+   *  loops such as an autopilot script, the terminal), read from Claude Code's own records. NOT part of `total`
+   *  (no run count / cost estimate exists for them). sessions = how many conversations. Absent = could not be read. */
+  outside?: { in: number; out: number; sessions: number }
   /** settings.api.usdToKrw (0 = no KRW conversion) */
   usdToKrw: number
 }

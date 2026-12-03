@@ -19,6 +19,9 @@ export interface FileAgg {
   msgs: Record<string, MsgRec>
   /** key: day TAB tool */
   tools: Record<string, ToolRow>
+  /** how the conversation was started, as Claude Code records it ('sdk-ts' = an app built on the Agent SDK such as
+   *  an AI Hub room, 'sdk-cli' = `claude -p`, 'cli' = the terminal); absent = not recorded */
+  ep?: string
 }
 
 export interface Feeder {
@@ -50,6 +53,7 @@ export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
   const toolNames = new Map<string, string>()
   const tools: Record<string, ToolRow> = {}
   let cwd = fallbackCwd
+  let ep = ''
   return {
     feed(line) {
       const isAsst = line.includes('"type":"assistant"')
@@ -63,6 +67,7 @@ export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
       }
       if (!o || typeof o !== 'object') return
       if (typeof o.cwd === 'string' && o.cwd) cwd = o.cwd
+      if (!ep && typeof o.entrypoint === 'string') ep = o.entrypoint.slice(0, 40)
       const ts = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
       if (!Number.isFinite(ts)) return
       const content = o.message?.content
@@ -98,9 +103,43 @@ export function createFeeder(sessionId: string, fallbackCwd: string): Feeder {
     done() {
       const out: Record<string, MsgRec> = {}
       for (const [id, m] of msgs) out[id] = [m.day, sessionId, m.cwd, m.model, m.t[0], m.t[1], m.t[2], m.t[3]]
-      return { msgs: out, tools }
+      return { msgs: out, tools, ...(ep ? { ep } : {}) }
     }
   }
+}
+
+/** entrypoint of conversations run by an app on the Agent SDK (AI Hub rooms): their tokens are in the room logs already */
+export const ROOM_ENTRYPOINT = 'sdk-ts'
+
+/**
+ * Tokens of conversations run OUTSIDE the app's rooms (`claude -p` loops, the terminal) from local day `fromDay`
+ * ('' = all time). Counted the same way as a room's run log: in = input + cache write + cache read, out = output.
+ * A file is "outside" when Claude Code recorded how it was started and that is not the Agent SDK, and it is not a
+ * room's current conversation. Files without that record are left out (they cannot be told apart from room runs,
+ * and counting them could count a room's tokens twice). The same message in several files counts once.
+ */
+export function outsideTotals(
+  files: FileAgg[],
+  fromDay: string,
+  isRoomSession: (sessionId: string) => boolean
+): { in: number; out: number; sessions: number } {
+  const seen = new Set<string>()
+  const sessions = new Set<string>()
+  let tin = 0
+  let tout = 0
+  for (const f of files) {
+    if (!f.ep || f.ep === ROOM_ENTRYPOINT) continue
+    for (const [id, m] of Object.entries(f.msgs)) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      if (fromDay && m[0] < fromDay) continue
+      if (isRoomSession(m[1])) continue
+      tin += m[4] + m[5] + m[6]
+      tout += m[7]
+      sessions.add(m[1])
+    }
+  }
+  return { in: tin, out: tout, sessions: sessions.size }
 }
 
 export interface RoomRef {

@@ -30,7 +30,10 @@ interface Props {
 }
 
 export function UsageCard({ engine, data, period, onPeriod, room }: Props): React.JSX.Element {
-  const t = data.period.total
+  const rooms = data.period.total
+  // Claude: conversations run outside the rooms (autopilot loops, the terminal) are added to the numbers shown
+  const outside = data.period.outside
+  const t = outside ? { ...rooms, in: rooms.in + outside.in, out: rooms.out + outside.out } : rooms
   const sum = t.in + t.out
   const inPct = sum > 0 ? (t.in / sum) * 100 : 0
   const showCost = engine === 'claude'
@@ -113,7 +116,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
         {showCost && (
           <div
             className="cc-usage-cost"
-            title={`Claude Code 가 알려 준 추정 비용이에요 (실제 청구액과 다를 수 있어요).\n$${t.costUsd.toFixed(6)}${
+            title={`Claude Code 가 알려 준 추정 비용이에요 (실제 청구액과 다를 수 있어요).${outside && outside.sessions > 0 ? '\n앱 밖 실행은 비용을 알 수 없어 빠져 있어요.' : ''}\n$${t.costUsd.toFixed(6)}${
               rate > 0 ? `\n환율 1$ = ${rate.toLocaleString('ko-KR')}원` : ''
             }`}
           >
@@ -122,6 +125,18 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
           </div>
         )}
 
+        {outside && outside.sessions > 0 && (
+          <div
+            className="cc-usage-room"
+            title={`AI Hub 방이 아닌 곳에서 돌린 Claude Code 예요 (자동 실행 스크립트, 터미널 등).
+입력 ${exact(outside.in)}
+출력 ${exact(outside.out)}
+대화 ${outside.sessions.toLocaleString('ko-KR')}개
+위 합계에 들어 있어요. 실행 횟수와 추정 비용에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
+          >
+            그중 앱 밖 실행: 입력 {fmtTok(outside.in)} · 출력 {fmtTok(outside.out)}
+          </div>
+        )}
         {mine && (
           <div
             className="cc-usage-room"
