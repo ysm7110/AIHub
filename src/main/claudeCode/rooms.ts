@@ -632,6 +632,8 @@ export interface StoredGenImage {
   path: string
   name: string
   size: number
+  /** a finished file Codex linked in its answer (path = our copy): where the original is, for [폴더] */
+  orig?: string
 }
 
 const parseGenImages = (v: unknown): StoredGenImage[] => {
@@ -642,7 +644,8 @@ const parseGenImages = (v: unknown): StoredGenImage[] => {
     .map((a) => ({
       path: String(a.path),
       name: String(a.name).slice(0, 200),
-      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0
+      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
+      ...(typeof a.orig === 'string' && a.orig ? { orig: String(a.orig) } : {})
     }))
 }
 
@@ -887,49 +890,76 @@ interface UsageRow {
 /**
  * A run log's costUsd is what the CLI reports (total_cost_usd), and that is the running total of the whole
  * conversation, not of the one run: adding the logs up counts earlier runs again and again. One run's cost is
- * the rise since the room's previous log; a value below the previous one means a new conversation started.
+ * the rise since the room's previous log. A new conversation restarts the total from 0: known when the two logs
+ * name different sessions (logs carry sessionId from 0.8.4 on), else guessed from a value below the previous one.
  */
-export function costDelta(prev: number, cur: number): number {
-  return cur >= prev ? cur - prev : cur
+export interface CostPoint {
+  cost: number
+  sid?: string | null
+}
+export function costDelta(prev: CostPoint | undefined, cur: CostPoint): number {
+  if (!prev) return cur.cost
+  if (prev.sid && cur.sid && prev.sid !== cur.sid) return cur.cost
+  return cur.cost >= prev.cost ? cur.cost - prev.cost : cur.cost
 }
 
-/** room id -> summed per-run cost (USD) of the Claude rooms' runs logged in [since, until) */
+/** how far back to look for a room's previous costed log (stopped runs without a result have no cost) */
+const PREV_SCAN = 200
+
+/** the room's newest log with a cost, among logs with id < beforeId (walks the (room_id, id) index backwards) */
+function prevCostPoint(roomId: string, beforeId = Number.MAX_SAFE_INTEGER): CostPoint | undefined {
+  const it = getDb()
+    .prepare(
+      `SELECT CASE WHEN json_valid(content) THEN json_extract(content, '$.log.costUsd') END AS cost,
+              CASE WHEN json_valid(content) THEN json_extract(content, '$.log.sessionId') END AS sid
+         FROM cc_messages WHERE room_id = ? AND id < ? AND role = 'log'
+        ORDER BY id DESC LIMIT ${PREV_SCAN}`
+    )
+    .iterate(roomId, beforeId) as IterableIterator<{ cost: unknown; sid: unknown }>
+  for (const r of it) {
+    if (typeof r.cost === 'number' && r.cost > 0) {
+      const p: CostPoint = { cost: r.cost, sid: typeof r.sid === 'string' ? r.sid : null }
+      it.return?.()
+      return p
+    }
+  }
+  return undefined
+}
+
+/** room id -> summed per-run cost (USD) of the Claude rooms' runs logged in [since, until).
+ *  Reads only the logs in the range (time index) plus one earlier costed log per room, not the whole history. */
 export function runCosts(since: number, until = Number.MAX_SAFE_INTEGER): Map<string, number> {
   const rows = getDb()
     .prepare(
-      `SELECT m.room_id AS room_id, m.created_at AS at, json_extract(m.content, '$.log.costUsd') AS cost
+      `SELECT m.id AS id, m.room_id AS room_id, json_extract(m.content, '$.log.costUsd') AS cost,
+              json_extract(m.content, '$.log.sessionId') AS sid
          FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
-        WHERE m.role = 'log' AND r.engine = 'claude' AND m.created_at < ? AND json_valid(m.content)
+        WHERE m.role = 'log' AND r.engine = 'claude' AND m.created_at >= ? AND m.created_at < ? AND json_valid(m.content)
           AND json_type(m.content, '$.log.costUsd') IN ('integer', 'real')
-        ORDER BY m.room_id, m.created_at, m.id`
+        ORDER BY m.room_id, m.id`
     )
-    .all(until) as { room_id: string; at: number; cost: number }[]
+    .all(since, until) as { id: number; room_id: string; cost: number; sid: unknown }[]
   const out = new Map<string, number>()
   let room = ''
-  let prev = 0
+  let prev: CostPoint | undefined
   for (const r of rows) {
     if (r.room_id !== room) {
       room = r.room_id
-      prev = 0
+      prev = since > 0 ? prevCostPoint(room, r.id) : undefined
     }
     if (!(r.cost > 0)) continue // a stopped run without a result: the total did not move
-    if (r.at >= since) out.set(room, (out.get(room) ?? 0) + costDelta(prev, r.cost))
-    prev = r.cost
+    const cur: CostPoint = { cost: r.cost, sid: typeof r.sid === 'string' ? r.sid : null }
+    out.set(room, (out.get(room) ?? 0) + costDelta(prev, cur))
+    prev = cur
   }
   return out
 }
 
-/** cost (USD) of the run that just reported `total` as its conversation total (its log is not saved yet) */
-export function runCostNow(roomId: string, total: number): number {
+/** cost (USD) of the run that just reported `total` as the running total of conversation `sessionId`
+ *  (its log is not saved yet) */
+export function runCostNow(roomId: string, total: number, sessionId?: string | null): number {
   try {
-    const r = getDb()
-      .prepare(
-        `SELECT json_extract(content, '$.log.costUsd') AS cost FROM cc_messages
-          WHERE room_id = ? AND role = 'log' AND json_valid(content) AND json_extract(content, '$.log.costUsd') > 0
-          ORDER BY created_at DESC, id DESC LIMIT 1`
-      )
-      .get(roomId) as { cost: number } | undefined
-    return costDelta(r?.cost ?? 0, total)
+    return costDelta(prevCostPoint(roomId), { cost: total, sid: sessionId ?? null })
   } catch {
     return total
   }

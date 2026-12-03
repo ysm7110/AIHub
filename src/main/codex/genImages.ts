@@ -2,7 +2,8 @@
 // ~/.codex/generated_images/<thread id>/<item id>.png, but `codex exec --json` sends no event for it, so after a
 // turn the thread's folder is checked and new pictures are posted as one assistant message (CcMessage.images).
 // The renderer never gets paths: it asks for a picture by message id + index (cc:genImage / Save / Open).
-import { copyFile, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join, relative, isAbsolute } from 'node:path'
 import { statSync } from 'node:fs'
@@ -14,6 +15,7 @@ import * as attachments from '../claudeCode/attachments'
 import * as rooms from '../claudeCode/rooms'
 import { persist } from '../claudeCode/runCore'
 import { composedPictures, composedRoot, sweepCopies } from './composed'
+import { copyExt, linkedPicturePaths } from './composedCore'
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const MIME: Record<string, string> = {
@@ -80,11 +82,66 @@ async function newPictures(roomId: string, paths: string[]): Promise<(rooms.Stor
  * After a Codex turn: post the thread's pictures that this room has not shown yet (also ones drawn before this
  * feature existed). Never throws.
  */
-export function postCodexImages(roomId: string): Promise<void> {
-  return serial(roomId, () => postCodexImagesNow(roomId))
+export function postCodexImages(roomId: string, material = false): Promise<void> {
+  return serial(roomId, () => postCodexImagesNow(roomId, material))
 }
 
-async function postCodexImagesNow(roomId: string): Promise<void> {
+/**
+ * After a Codex turn: picture files the reply links on this PC (e.g. a GIF it made from a drawn picture, saved in a
+ * project folder) that were written during this run. A copy goes to <userData>/codex-images/<thread>/ (so showing,
+ * saving and cleanup work like composed pictures); [폴더] shows the original. Resolves to how many were posted.
+ * Never throws.
+ */
+export function postLinkedImages(roomId: string, text: string, sinceMs: number): Promise<number> {
+  let posted = 0
+  return serial(roomId, async () => {
+    try {
+      const room = rooms.getRoom(roomId)
+      const thread = room?.sessionId
+      if (!thread || !ID_RE.test(thread) || !room?.cwd) return
+      const origOf = new Map<string, string>()
+      // newest mentions last; the end of the text holds the final answer
+      for (const p of linkedPicturePaths(text.slice(-200_000))) {
+        try {
+          // only files inside the room's work folder (where Codex may write): a personal picture another app just
+          // saved elsewhere is never copied into the chat
+          const real = await realIn(room.cwd, p, true)
+          if (!real) continue
+          if (await realInRoot(real)) continue // a drawn picture or our own copy: postCodexImages / composed
+          const ext = copyExt(extname(real))
+          const s = await stat(real)
+          if (!ext || !s.isFile() || !s.size || s.size > MAX_BYTES || s.mtimeMs < sinceMs - 5_000) continue
+          const data = await readFile(real)
+          const dir = join(composedRoot(), thread)
+          await mkdir(dir, { recursive: true })
+          const copy = join(dir, `${createHash('sha256').update(data).digest('hex').slice(0, 32)}${ext}`)
+          await writeFile(copy, data, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
+            if (e.code !== 'EEXIST') throw e
+          })
+          // same content saved in two places = one card; the latest-mentioned place wins (paths come oldest first)
+          origOf.set(basename(copy).toLowerCase(), real)
+        } catch {
+          /* missing, unreadable: skip this one */
+        }
+      }
+      if (!origOf.size) return
+      const images = (await newPictures(roomId, [...origOf.keys()].map((n) => join(composedRoot(), thread, n)))).map(
+        ({ path, size }) => {
+          const orig = origOf.get(basename(path).toLowerCase())
+          return { path, name: orig ? basename(orig) : basename(path), size, ...(orig ? { orig } : {}) }
+        }
+      )
+      if (!images.length) return
+      const text2 = images.length === 1 ? `Codex 가 만든 완성 파일이에요: ${images[0].name}` : `Codex 가 만든 완성 파일 ${images.length}개예요.`
+      persist(roomId, 'assistant', text2, undefined, undefined, { images })
+      posted = images.length
+    } catch {
+      /* never blocks the end of a run */
+    }
+  }).then(() => posted)
+}
+
+async function postCodexImagesNow(roomId: string, material: boolean): Promise<void> {
   try {
     const thread = rooms.getRoom(roomId)?.sessionId
     if (!thread || !ID_RE.test(thread)) return
@@ -104,7 +161,8 @@ async function postCodexImagesNow(roomId: string): Promise<void> {
     if (!found.length) return
     found.sort((a, b) => a.t - b.t)
     const images = found.slice(0, 20).map(({ path, name, size }) => ({ path, name, size }))
-    const text = images.length === 1 ? 'Codex 가 그린 그림이에요.' : `Codex 가 그린 그림 ${images.length}장이에요.`
+    const what = material ? 'Codex 가 작업 재료로 그린 그림' : 'Codex 가 그린 그림'
+    const text = images.length === 1 ? `${what}이에요.` : `${what} ${images.length}장이에요.`
     persist(roomId, 'assistant', text, undefined, undefined, { images })
   } catch {
     /* never blocks the end of a run */
@@ -291,7 +349,17 @@ export function registerGenImageIpc(): void {
   handle(CcChannels.genImageOpen, async (req) => {
     try {
       const path = await pictureOf(req)
-      if (req?.folder) shell.showItemInFolder(path)
+      if (req?.folder) {
+        // a linked finished file: show where it really is (our copy only if it was moved or deleted)
+        const orig = rooms.genImageOf(String(req.roomId), Number(req.messageId), Number(req.index))?.orig
+        let there = false
+        try {
+          there = !!orig && statSync(orig).isFile()
+        } catch {
+          /* gone */
+        }
+        shell.showItemInFolder(there && orig ? orig : path)
+      }
       else if (await shell.openPath(path)) return { ok: false }
       return { ok: true }
     } catch {

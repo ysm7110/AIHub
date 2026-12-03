@@ -415,6 +415,8 @@ export interface CcRunLog {
   tokensIn?: number
   tokensOut?: number
   costUsd?: number
+  /** conversation (CLI session) of the run: costUsd is that conversation's running total (absent = older logs) */
+  sessionId?: string
   entries: CcLogEntry[]
   /** files changed in the work folder's git repo during this run (absent = logs from before this feature) */
   changes?: CcRunChanges

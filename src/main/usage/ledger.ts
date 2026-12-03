@@ -58,9 +58,13 @@ function prices(): Prices {
   const out: Prices = {}
   const add = (src: unknown): void => {
     if (!src || typeof src !== 'object') return
-    for (const [k, v] of Object.entries(src as Record<string, Partial<Price>>)) {
+    for (const [k, raw] of Object.entries(src as Record<string, Partial<Price>>)) {
       const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100_000
-      if (!k || k.length > 80 || !v || typeof v !== 'object' || !ok(v.input) || !ok(v.output) || !ok(v.cacheRead)) continue
+      if (!k || k.length > 80 || !raw || typeof raw !== 'object') continue
+      // the user file may name only the prices that changed (e.g. just "output"): the rest come from the line above
+      const v: Partial<Price> = { ...out[k] }
+      for (const f of ['input', 'output', 'cacheRead', 'cacheWrite5m', 'cacheWrite1h'] as const) if (ok(raw[f])) v[f] = raw[f]
+      if (!ok(v.input) || !ok(v.output) || !ok(v.cacheRead)) continue
       out[k] = {
         input: v.input,
         output: v.output,

@@ -32,7 +32,7 @@ import {
 } from '../claudeCode/runCore'
 import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
-import { postCodexImages, postComposedImages } from './genImages'
+import { postCodexImages, postComposedImages, postLinkedImages } from './genImages'
 import { hideConsoleFor } from './hideConsole'
 import { codexUnityLead } from '../claudeCode/unity'
 
@@ -126,7 +126,10 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
       logEnd(run, e, 'ok')
       flushDelta(run)
       run.live = ''
-      if (item.text?.trim()) persist(run.roomId, 'assistant', item.text)
+      if (item.text?.trim()) {
+        persist(run.roomId, 'assistant', item.text)
+        ;(run.replies ??= []).push(item.text)
+      }
       return
     }
     case 'reasoning': {
@@ -351,9 +354,14 @@ export async function driveCodex(
     }
   } finally {
     flushDelta(run)
-    if (run.live.trim()) persist(run.roomId, 'assistant', run.live)
+    if (run.live.trim()) {
+      persist(run.roomId, 'assistant', run.live)
+      ;(run.replies ??= []).push(run.live)
+    }
     run.live = ''
-    await postCodexImages(run.roomId)
+    // finished picture files the reply links (e.g. a GIF made from a drawn picture) first, then the drawn ones
+    const linked = await postLinkedImages(run.roomId, (run.replies ?? []).join('\n'), run.startedAt)
+    await postCodexImages(run.roomId, linked > 0)
     await postComposedImages(run.roomId) // pictures come after the reply text, before the run summary
     await measureContext(run)
     await endRun(run)

@@ -135,6 +135,32 @@ const DIR_RE = /^[A-Za-z0-9-]{8,80}$/
 export const isCopyDir = (name: string): boolean => DIR_RE.test(name)
 export const isCopyName = (name: string): boolean => COPY_RE.test(name)
 
+/** Windows picture paths in a reply (plain, markdown link target, file:/// link; %xx decoded), no repeats; the LAST
+ *  `max` mentioned (the final answer's result counts most). No ':' inside a match, so it never runs on into the next
+ *  path; brackets are allowed ("토끼 (최종).gif") — a match ends at the first picture extension, so a markdown link's
+ *  closing ')' is never taken. */
+const LINKED_RE = /[A-Za-z]:[\\/][^\r\n"'`<>|*?:]*?\.(?:png|jpe?g|webp|gif)(?!\.?\w)/gi
+export function linkedPicturePaths(text: string, max = 10): string[] {
+  const out: string[] = []
+  for (const m of (text.match(LINKED_RE) ?? []).reverse()) {
+    let p = m.trim()
+    if (/%[0-9a-f]{2}/i.test(p)) {
+      try {
+        p = decodeURIComponent(p)
+      } catch {
+        /* keep as written */
+      }
+    }
+    p = p.replace(/\//g, '\\')
+    if (!out.some((o) => o.toLowerCase() === p.toLowerCase())) out.push(p)
+    if (out.length >= max) break
+  }
+  return out.reverse()
+}
+
+/** file extension used for our copy of a picture (only names COPY_RE accepts) */
+export const copyExt = (ext: string): string => EXT[ext.toLowerCase().replace(/^\./, '').replace(/^jpg$/, 'jpeg')] ?? ''
+
 /** "<thread>/<file>" of a stored picture path inside codex-images ('' = some other picture). */
 export function copyKey(path: string): string {
   const s = path.replace(/\\/g, '/').toLowerCase().split('/')

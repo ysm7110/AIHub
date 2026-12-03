@@ -73,6 +73,8 @@ export interface Run {
   pending: Map<string, Pending>
   /** streamed assistant text not yet persisted */
   live: string
+  /** Codex: reply texts of this run (picture files it links are shown as cards, ../codex/genImages.ts) */
+  replies?: string[]
   deltaBuf: string
   deltaTimer?: NodeJS.Timeout
   tools: Map<string, CcMessage>
@@ -388,7 +390,14 @@ export function finishLog(run: Run): void {
   if (run.tokensIn !== undefined || run.tokensOut !== undefined) {
     parts.push(`입력 ${fmtTok(run.tokensIn ?? 0)} · 출력 ${fmtTok(run.tokensOut ?? 0)} 토큰`)
   }
-  if (run.costUsd !== undefined) parts.push(`추정 $${rooms.runCostNow(run.roomId, run.costUsd).toFixed(4)}`)
+  // conversation the run belonged to (set from the result message): a different one = costUsd restarted from 0
+  let sessionId: string | undefined
+  try {
+    sessionId = rooms.getRoom(run.roomId)?.sessionId ?? undefined
+  } catch {
+    /* room deleted */
+  }
+  if (run.costUsd !== undefined) parts.push(`추정 $${rooms.runCostNow(run.roomId, run.costUsd, sessionId).toFixed(4)}`)
   const result =
     outcome === 'error' && run.error ? run.error.split(/\r?\n/)[0].slice(0, 200) : parts.join(' · ') || undefined
   // the final step is always recorded, even past the cap
@@ -414,6 +423,7 @@ export function finishLog(run: Run): void {
       tokensIn: run.tokensIn,
       tokensOut: run.tokensOut,
       costUsd: run.costUsd,
+      ...(sessionId ? { sessionId } : {}),
       entries: run.log,
       ...(run.changes ? { changes: run.changes } : {}),
       ...(boardEmpty(run.board) ? {} : { board: boardSummary(run.board) })

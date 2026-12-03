@@ -771,7 +771,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
         roomId,
         type: 'result',
         ok,
-        costUsd: typeof r.total_cost_usd === 'number' ? rooms.runCostNow(roomId, r.total_cost_usd) : undefined,
+        costUsd: typeof r.total_cost_usd === 'number' ? rooms.runCostNow(roomId, r.total_cost_usd, m.session_id) : undefined,
         error
       })
       return
