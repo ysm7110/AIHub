@@ -66,21 +66,38 @@ function localPathOf(href: unknown): string | null {
   return /^[A-Za-z]:[\\/]/.test(p) ? p : null
 }
 
-/** rehype (before harden, which would drop them): links to local files become a button-like span. */
+const fileLinkProps = (path: string): Record<string, unknown> => ({
+  className: ['cc-file-link'],
+  dataFile: path,
+  role: 'button',
+  tabIndex: 0,
+  title: `${path}\n(그림은 사진 앱, 문서·코드는 메모장으로 열어요. 다른 파일은 폴더에서 위치만 보여 줘요)`
+})
+
+/** inline code that is nothing but an absolute Windows path to a file ("`C:\a\토끼 (최종).gif`"): that path, else
+ *  null. It must end in a file extension, and a command ("C:\Tools\app.exe --help", "C:\a.exe C:\b.png") is not a
+ *  path: no " -" / " /" option and no second drive inside. */
+function inlineCodePath(node: HastNode): string | null {
+  if (node.type !== 'element' || node.tagName !== 'code' || node.children?.length !== 1) return null
+  const t = node.children[0]
+  const v = t.type === 'text' ? (t.value ?? '').trim() : ''
+  if (v.length >= 400 || !/^[A-Za-z]:[\\/][^\r\n<>|*?":]*\.[A-Za-z0-9]{1,8}$/.test(v)) return null
+  return /\s[-/]/.test(v) ? null : v
+}
+
+/** rehype (before harden, which would drop them): links to local files become a button-like span; so does inline
+ *  code holding only a Windows path (wrapped, the code look stays). Code blocks (<pre>) are left alone. */
 function localLinks() {
   const walk = (node: HastNode): void => {
-    node.children?.forEach((c) => {
+    node.children?.forEach((c, i, list) => {
       const path = c.type === 'element' && c.tagName === 'a' ? localPathOf(c.properties?.href) : null
+      const codePath = path ? null : inlineCodePath(c)
       if (path) {
         c.tagName = 'span'
-        c.properties = {
-          className: ['cc-file-link'],
-          dataFile: path,
-          role: 'button',
-          tabIndex: 0,
-          title: `${path}\n(그림은 사진 앱, 문서·코드는 메모장으로 열어요. 다른 파일은 폴더에서 위치만 보여 줘요)`
-        }
-      } else walk(c)
+        c.properties = fileLinkProps(path)
+      } else if (codePath) {
+        list[i] = { type: 'element', tagName: 'span', properties: fileLinkProps(codePath), children: [c] }
+      } else if (!(c.type === 'element' && (c.tagName === 'pre' || c.tagName === 'a'))) walk(c) // never a button inside a web link
     })
   }
   return (tree: HastNode): void => walk(tree)
