@@ -76,6 +76,43 @@ interface Props {
   onScheduled: () => void
 }
 
+/** The window this banner is about: full (cap reached) first, then near the cap (>= alertPct or soon used up). */
+function limitPick(
+  windows: LimitWindow[] | undefined,
+  family: string,
+  alertPct: number,
+  now: number
+): { w: LimitWindow; level: 'full' | 'warn' } | null {
+  if (!windows) return null
+  const live = windows.filter((w) => (w.resetsAt === null || w.resetsAt > now) && relevant(w, family))
+  const full = live.filter(isFull)
+  if (full.length) {
+    const w = full.reduce((a, b) => ((b.resetsAt ?? 0) > (a.resetsAt ?? 0) ? b : a))
+    return { w, level: 'full' }
+  }
+  const soon = (w: LimitWindow): boolean => w.confidence === 'ok' && !!w.exhaustAt && w.exhaustAt > now && w.exhaustAt - now <= SOON_MS
+  const warn = live.filter((w) => w.usedPct >= alertPct || soon(w))
+  if (!warn.length) return null
+  const w = warn.find((x) => x.key === 'five_hour') ?? warn.reduce((a, b) => (b.usedPct > a.usedPct ? b : a))
+  return { w, level: 'warn' }
+}
+
+/** 캐시 만료 전 안내: is this room's usage near / at the cap right now (same rule as the banner, also when the
+ *  banner was dismissed or switched off)? Re-checked every 30 s. */
+export function useLimitTight(room: CcRoom): boolean {
+  const limits = useLimits()
+  const alertPct = useAlertPct()
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(t)
+  }, [])
+  const shown = modelDisplay(room)
+  const family = shown.entry?.family ?? ccParseModelId(shown.id)?.family ?? ''
+  if (room.engine === 'antigravity') return false
+  return !!limitPick(limits[room.engine]?.windows, family, alertPct, now)
+}
+
 export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): React.JSX.Element | null {
   const engine = room.engine
   const limits = useLimits()
@@ -101,23 +138,10 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): Rea
   const family = shown.entry?.family ?? ccParseModelId(shown.id)?.family ?? ''
   const catalog = engine === 'antigravity' ? undefined : cats[engine]
 
-  const pick = useMemo(() => {
-    if (engine === 'antigravity') return null
-    const src = limits[engine]
-    if (!src) return null
-    const live = src.windows.filter((w) => (w.resetsAt === null || w.resetsAt > now) && relevant(w, family))
-    const full = live.filter(isFull)
-    if (full.length) {
-      const w = full.reduce((a, b) => ((b.resetsAt ?? 0) > (a.resetsAt ?? 0) ? b : a))
-      return { w, level: 'full' as const }
-    }
-    const soon = (w: LimitWindow): boolean =>
-      w.confidence === 'ok' && !!w.exhaustAt && w.exhaustAt > now && w.exhaustAt - now <= SOON_MS
-    const warn = live.filter((w) => w.usedPct >= alertPct || soon(w))
-    if (!warn.length) return null
-    const w = warn.find((x) => x.key === 'five_hour') ?? warn.reduce((a, b) => (b.usedPct > a.usedPct ? b : a))
-    return { w, level: 'warn' as const }
-  }, [limits, engine, family, alertPct, now])
+  const pick = useMemo(
+    () => (engine === 'antigravity' ? null : limitPick(limits[engine]?.windows, family, alertPct, now)),
+    [limits, engine, family, alertPct, now]
+  )
 
   if (!adv.enabled || !pick) return null
   const { w, level } = pick

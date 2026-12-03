@@ -107,10 +107,12 @@ interface OptionsProps {
   trimOutput: boolean
   onConcise: (on: boolean) => void
   onTrimOutput: (on: boolean) => void
+  /** more switches of this group that save at once (캐시 만료 전 안내, saved rooms only) */
+  extra?: React.ReactNode
 }
 
 /** Room dialog: the two switches (Claude rooms) or why they are not there (Codex / Antigravity). */
-export function SaverOptions({ engine, concise, trimOutput, onConcise, onTrimOutput }: OptionsProps): React.JSX.Element {
+export function SaverOptions({ engine, concise, trimOutput, onConcise, onTrimOutput, extra }: OptionsProps): React.JSX.Element {
   const claude = engine === 'claude'
   return (
     <div className="cc-field">
@@ -134,6 +136,7 @@ export function SaverOptions({ engine, concise, trimOutput, onConcise, onTrimOut
           </small>
         </span>
       </label>
+      {claude && extra}
       {!claude && (
         <small className="cc-perm-note cc-plan-na">
           토큰 절약 설정은 Claude Code 방에서만 쓸 수 있어요. (이 AI 는 실행 설정을 안전하게 바꿀 수 없어요)

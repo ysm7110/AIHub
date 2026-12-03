@@ -23,7 +23,7 @@ export interface HubEventMap {
   /** cc: a Claude Code / Codex / Antigravity run started in a room (engine = which CLI) */
   'cc:run-start': { roomId: string; roomName: string; engine: CcEngine }
   /** cc: run finished. ok = success result, stopped = user stopped / room deleted */
-  'cc:run-end': { roomId: string; engine: CcEngine; ok: boolean; stopped: boolean }
+  'cc:run-end': { roomId: string; engine: CcEngine; ok: boolean; stopped: boolean; quiet?: boolean }
   /** cc: a running room showed progress (new step or answer text). Throttled by the sender: at most once per 15 s per room */
   'cc:run-activity': { roomId: string; at: number }
   /** cc: a card is waiting for the user. kind absent / 'tool' = tool permission (summary = short input summary);

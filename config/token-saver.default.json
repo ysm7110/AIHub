@@ -28,5 +28,15 @@
     "bigEfforts": ["xhigh", "max", "ultra"],
     "smallFamilies": ["sonnet", "haiku"],
     "smallNamePattern": "(^|[-_ .])(mini|nano|lite|flash)($|[-_ .])"
+  },
+  "cacheWarn": {
+    "_comment": "캐시 만료 전 안내 (Claude Code 방). Claude 는 대화를 마지막 호출 뒤 cacheMin 분 동안 캐시에 둬요. 그 뒤 다음 메시지는 대화 전체를 다시 읽어요(비쌈). 마지막 실행이 끝나고 warnAfterMin 분 동안 새 실행이 없고 대화가 minTokens 토큰 이상이면 방에 안내를 띄워요. [2시간만 유지]는 keepAliveIntervalMin 분마다 keepAliveText 를 보내고 keepAliveMaxMin 분 뒤 멈춰요. enabled=false 면 모든 방에서 꺼요. 방마다 끄기는 방 설정에서.",
+    "enabled": true,
+    "cacheMin": 60,
+    "warnAfterMin": 50,
+    "minTokens": 200000,
+    "keepAliveIntervalMin": 55,
+    "keepAliveMaxMin": 120,
+    "keepAliveText": "캐시 유지용 확인이에요. 다른 작업은 하지 말고 '확인'이라고만 답해 주세요."
   }
 }

@@ -18,6 +18,7 @@ import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templ
 import { UnityCheckOption } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
 import { InstructionWeightView, SaverOptions } from './TokenSaver'
+import { CacheWarnOption } from './CacheWarn'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
 import { useCc } from './store'
@@ -256,6 +257,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             trimOutput={trimOutput}
             onConcise={setConcise}
             onTrimOutput={setTrimOutput}
+            extra={room && !room.teamId ? <CacheWarnOption room={room} /> : undefined}
           />
           {/* 자동 교차 검토: saved at once (not with the 저장 button) */}
           {room && !room.teamId && <ReviewOptions room={room} />}

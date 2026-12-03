@@ -181,6 +181,9 @@ export async function sendMessage(
   }
   // [반영해 줘] always waits for the running work (its own run, never folded into another one)
   let m: CcSendMode = reviewFix ? 'queue' :(mode ?? ccDefaultSendMode(room.engine))
+  // a keep-alive message (캐시 만료 전 안내) is running: it uses no tools, so the user's message waits for its one-word
+  // answer and then starts a run of its own (never folded into it)
+  if (runs.get(roomId)?.keepAlive && m === 'steer') m = 'queue'
   if (m === 'steer' && !CC_STEER_ENGINES.includes(room.engine)) m = 'queue'
   if (m === 'steer' && !restartWith.has(roomId)) {
     const r = steerRun(roomId, text, att)

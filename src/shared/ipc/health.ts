@@ -113,7 +113,80 @@ export interface McpSyncPreview {
   notes: string[]
 }
 
+// ---------- Unity 도구 자동 업데이트 (src/main/claudeCode/unityUpdate.ts) ----------
+
+export interface UnityUpdResult {
+  at: number
+  kind: 'update' | 'rollback'
+  ok: boolean
+  /** started by a button (not by the schedule) */
+  manual: boolean
+  from: string
+  to: string
+  /** AI clients whose Unity skills were synced */
+  skillClients: string[]
+  /** number of skills that changed */
+  skillsChanged: number
+  /** Korean, one per failed client */
+  skillErrors: string[]
+  /** Korean ('' = ok) */
+  error: string
+}
+
+export interface UnityUpdProject {
+  /** a Claude Code / Codex room working in this project (what [올리기] sends back) */
+  roomId: string
+  roomName: string
+  projectPath: string
+  /** com.unity.pipeline in Packages/manifest.json ('' = not installed) */
+  version: string
+  /** a newer package exists (pipelineLatest) */
+  outdated: boolean
+  /** exactly what [올리기] runs */
+  command: string
+}
+
+export interface UnityUpdView {
+  /** Unity CLI found on this PC (none = the updater does nothing) */
+  cliFound: boolean
+  auto: boolean
+  current: string
+  latest: string
+  updateAvailable: boolean
+  latestIsBeta: boolean
+  lastCheckAt: number | null
+  /** Korean ('' = last check worked) */
+  checkError: string
+  /** Korean: why an available update waits ('' = not waiting) */
+  waiting: string
+  /** an install failed today: not tried again by itself today */
+  failedToday: boolean
+  /** version the user rolled back from: not installed again by itself */
+  skipVersion: string
+  running: '' | 'check' | 'install' | 'rollback'
+  lastResult: UnityUpdResult | null
+  nextCheckAt: number | null
+  intervalHours: number
+  commands: { install: string; rollback: string }
+  pipelineLatest: string
+  projects: UnityUpdProject[]
+  optionsFile: string
+}
+
 export interface HealthInvoke {
+  /** Unity CLI·스킬 자동 업데이트 state (files only; nothing runs) */
+  'cc:unityUpdState': { req: void; res: UnityUpdView }
+  /** switch automatic updates on / off (unity.user.json autoUpdate) */
+  'cc:unityUpdSettings': { req: { auto: boolean }; res: UnityUpdView }
+  /** check now (`self-update --check`, `pipeline list-versions`); with auto on, installs if Unity is free */
+  'cc:unityUpdCheck': { req: void; res: UnityUpdView }
+  /** install the newest CLI now + sync skills (after the user pressed [지금 업데이트]) */
+  'cc:unityUpdInstall': { req: void; res: UnityUpdView }
+  /** `self-update --rollback` (after the confirm box) */
+  'cc:unityUpdRollback': { req: void; res: UnityUpdView }
+  /** release notes of the last updated-to version (or the newest) */
+  'cc:unityUpdChangelog': { req: void; res: { version: string; text: string } }
+
   /** installed programs + versions (several short `--version` runs) */
   'cc:healthTools': { req: void; res: HealthTools }
   /** Serena projects and their language_servers (files only, nothing runs) */

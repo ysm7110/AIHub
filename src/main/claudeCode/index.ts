@@ -65,6 +65,8 @@ import { registerGalleryIpc } from './gallery'
 import { disposeWatch, registerWatchIpc } from './watch'
 import { outsideUsage } from '../usage/ledger'
 import { registerUnityCheckIpc } from './unityCheck'
+import { registerUnityUpdateIpc } from './unityUpdate'
+import { disposeCacheWarn, forgetCacheWarn, registerCacheWarnIpc } from './cacheWarn'
 
 const MAX_TEXT = 100_000
 const DECISIONS: CcDecision[] = ['allow', 'deny', 'allowAlways']
@@ -113,6 +115,8 @@ export function registerClaudeCodeIpc(): void {
   registerGalleryIpc() // cc:gallerySave (결과물 모아보기, ./gallery.ts)
   registerWatchIpc() // cc:watch* (자동 실행 보기: 바깥에서 돌린 Claude Code 기록 읽기 전용, ./watch.ts)
   registerUnityCheckIpc() // cc:unityCheck* (Unity 작업 후 자동 확인, ./unityCheck.ts; after registerReviewIpc)
+  registerUnityUpdateIpc() // cc:unityUpd* (Unity CLI·스킬 자동 업데이트, ./unityUpdate.ts)
+  registerCacheWarnIpc() // cc:cacheWarn* / cc:setCacheWarn (캐시 만료 전 안내, ./cacheWarn.ts)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
@@ -171,6 +175,7 @@ export function registerClaudeCodeIpc(): void {
   handle(CcChannels.deleteRoom, (req) => {
     const id = notTeamRoom(rooms.checkId(req?.id))
     midrun.forgetRoom(id) // waiting messages are dropped with the room
+    forgetCacheWarn(id) // no more keep-alive messages
     stopReview(id, 'deleted')
     killRun(id)
     changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
@@ -596,6 +601,7 @@ export function disposeClaudeCode(): void {
   disposeTeams()
   disposeMcp()
   disposeReviews()
+  disposeCacheWarn()
   killAllRuns()
   attachments.clearPasteDir()
 }

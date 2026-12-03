@@ -80,3 +80,9 @@
 .cc-mcp-out.hc-after {
   color: var(--ok, #4cc38a);
 }
+/* Unity 도구 업데이트 (UnityUpdate.tsx): release notes */
+.hc-notes {
+  max-height: 55vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}

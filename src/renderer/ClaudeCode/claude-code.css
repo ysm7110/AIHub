@@ -4706,3 +4706,18 @@
   resize: vertical;
   min-height: 44px;
 }
+
+/* ---------- 캐시 만료 전 안내 (CacheWarn.tsx): 방 위쪽 띠, .cc-cut 모양을 같이 씀 ---------- */
+.cc-cache {
+  background: color-mix(in srgb, var(--accent, #4a8cff) 10%, transparent);
+}
+.cc-cache .cc-cut-icon {
+  color: var(--accent, #4a8cff);
+}
+.cc-cache-rec {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: var(--font-xs, 11px);
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}

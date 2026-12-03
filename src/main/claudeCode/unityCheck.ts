@@ -16,7 +16,7 @@ import { getDb } from '../storage/db'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
 import { persist, runs, send, setAfterRun, type Run } from './runCore'
-import { config as unityConfig, detectCwd, editorRecompile, editorStatus, findExe, userPath } from './unity'
+import { config as unityConfig, detectCwd, editorRecompile, editorStatus, findExe, unityActivity, userPath } from './unity'
 import { fillFixPrompt } from './unityCore'
 import { cardTitle, checkSkipReason, mergeCheckConfig, nextStep, scriptChanged, stepLine, type CheckConfig } from './unityCheckCore'
 
@@ -24,6 +24,9 @@ import { cardTitle, checkSkipReason, mergeCheckConfig, nextStep, scriptChanged, 
 const gens = new Map<string, number>()
 let genSeq = 0
 let quitting = false
+
+/** checks going on now (the Unity CLI updater waits for them: ./unityUpdate.ts) */
+export const activeChecks = (): number => gens.size
 
 function readUser(): unknown {
   const p = userPath()
@@ -68,7 +71,7 @@ function saveRoomOn(roomId: string, on: boolean): void {
 }
 
 /** unity.user.json fields (other keys kept; temp file then rename, so a failed write never half-writes it). */
-function saveUser(fields: Record<string, unknown>): void {
+export function saveUser(fields: Record<string, unknown>): void {
   const p = userPath()
   let base: Record<string, unknown> = {}
   if (existsSync(p)) {
@@ -106,6 +109,12 @@ async function runCheck(room: CcRoom, projectPath: string, runId: string, gen: n
   const started = Date.now()
   for (;;) {
     if (!alive(roomId, gen)) return
+    if (unityActivity().updating) {
+      // the CLI is being replaced right now (./unityUpdate.ts): wait instead of reporting a failure
+      if (Date.now() - started > cfg.maxWaitSec * 1000 * 4) return
+      await sleep(2000)
+      continue
+    }
     const e = await editorStatus(exe, projectPath)
     if (!alive(roomId, gen)) return
     const step = nextStep(e.state, Date.now() - started, cfg)

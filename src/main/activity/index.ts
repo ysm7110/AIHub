@@ -291,7 +291,7 @@ function wireSources(): void {
       if (cur) setRoomApproval(roomId, cur.label)
       changed()
     }),
-    hubEvents.on('cc:run-end', ({ roomId, engine, stopped, ok }) => {
+    hubEvents.on('cc:run-end', ({ roomId, engine, stopped, ok, quiet }) => {
       for (const q of approvalQueue.get(roomId) ?? []) closeApproval(q.requestId)
       approvalQueue.delete(roomId)
       const key = st.ccKey(roomId, engine)
@@ -300,7 +300,8 @@ function wireSources(): void {
       else stall.remove(key)
       roomEngine.delete(roomId)
       const room = getRoom(roomId)
-      if (stopped || !room || !cur || room.teamId) {
+      // quiet = a keep-alive message the app sent by itself (캐시 만료 전 안내): no "답변 완료" notice
+      if (stopped || quiet || !room || !cur || room.teamId) {
         st.removeTarget(key)
         return changed()
       }

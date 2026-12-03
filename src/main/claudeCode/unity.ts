@@ -40,6 +40,8 @@ import {
   resolveUnityExe,
   type FsProbe
 } from './unityCore'
+import { pipelineOutdated } from './unityUpdateCore'
+import { readUpdState } from './unityUpdateStore'
 
 // ---------- settings ----------
 
@@ -121,7 +123,7 @@ export function detectCwd(cwd: string): CcUnityDetect {
   }
 }
 
-const pipelineOf = (root: string): string => pipelineVersion(readText(join(root, 'Packages', 'manifest.json')))
+export const pipelineOf = (root: string): string => pipelineVersion(readText(join(root, 'Packages', 'manifest.json')))
 
 // ---------- finding the CLI ----------
 
@@ -180,7 +182,7 @@ function addToAppPath(dir: string): void {
 
 // ---------- running ----------
 
-interface ProcResult {
+export interface ProcResult {
   code: number | null
   stdout: string
   stderr: string
@@ -253,8 +255,71 @@ function runProc(
   })
 }
 
-/** `unity <args>`; a .cmd / .bat CLI runs through cmd.exe with every argument checked and quoted. */
-async function runUnity(
+// ---------- 자동 업데이트와 함께 쓰기 (./unityUpdate.ts) ----------
+
+/** true while the updater replaces / rolls back the CLI: other unity commands wait for it (they get an error) */
+let updating = false
+/** unity commands from the app running right now */
+let inflight = 0
+/** a panel action (install / open / setup / upgrade) is running */
+let busy = false
+
+const UPDATING_MSG = 'Unity CLI 를 업데이트하는 중이에요. 잠시 뒤 다시 해 주세요.'
+
+export const unityActivity = (): { helperBusy: boolean; inflight: number; updating: boolean } => ({ helperBusy: busy, inflight, updating })
+
+/** Take the update lock only when nothing of the app uses the CLI (synchronous: no await between check and set). */
+export function tryUpdateLock(): boolean {
+  if (updating || busy || inflight > 0) return false
+  updating = true
+  return true
+}
+
+export function releaseUpdateLock(): void {
+  updating = false
+}
+
+/** A room in a Unity project may not start a run while the CLI is being replaced (its AI would call `unity`).
+ *  '' = fine to start. */
+export function unityStartBlock(cwd: string): string {
+  if (!updating) return ''
+  try {
+    return detectCwd(cwd).isUnity ? 'Unity 도구(CLI)를 업데이트하는 중이에요. 보통 1분 안에 끝나요. 끝난 뒤에 보내 주세요.' : ''
+  } catch {
+    return ''
+  }
+}
+
+/** What uses this project right now ('' = nothing); set by ./unityUpdate.ts (it knows the runs and the checks). */
+let projectBusy: (root: string) => string = () => ''
+export function setProjectBusyProbe(f: (root: string) => string): void {
+  projectBusy = f
+}
+
+/** after an update / rollback: the exe and its version are looked up again */
+export function resetUnityCaches(): void {
+  versionCache.clear()
+  exeCache = null
+}
+
+/** `unity <args>`; a .cmd / .bat CLI runs through cmd.exe with every argument checked and quoted.
+ *  own = the updater itself (runs while the update lock is held). */
+export async function runUnity(
+  exe: string,
+  args: string[],
+  o: { timeoutMs: number; cwd?: string; keepOnTimeout?: boolean },
+  own = false
+): Promise<ProcResult> {
+  if (updating && !own) return { code: null, stdout: '', stderr: '', timedOut: false, startError: UPDATING_MSG }
+  inflight++
+  try {
+    return await runUnityNow(exe, args, o)
+  } finally {
+    inflight--
+  }
+}
+
+async function runUnityNow(
   exe: string,
   args: string[],
   o: { timeoutMs: number; cwd?: string; keepOnTimeout?: boolean }
@@ -271,7 +336,7 @@ async function runUnity(
   return runProc(exe, args, { ...o, env })
 }
 
-const tail = (r: ProcResult, max = 4000): string =>
+export const tail = (r: ProcResult, max = 4000): string =>
   [r.stdout, r.stderr]
     .map((x) => x.replace(ANSI_RE, '').trim())
     .filter(Boolean)
@@ -300,6 +365,7 @@ const PS_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', 
 function argsOf(action: Exclude<CcUnityAction, 'installCli'>, root: string, engine: CcRoom['engine']): string[] {
   const flags = config().extraFlags
   if (action === 'installPipeline') return ['pipeline', 'install', '--project-path', root, ...flags]
+  if (action === 'upgradePipeline') return ['pipeline', 'upgrade', '--project-path', root, ...flags]
   if (action === 'openEditor') return ['open', root, ...flags]
   return ['setup', engine === 'codex' ? 'codex' : 'claude', ...flags]
 }
@@ -308,12 +374,16 @@ const statusArgs = (root: string): string[] => ['status', '--project-path', root
 
 const show = (a: string): string => (/[\s"]/.test(a) || !a ? `"${a}"` : a)
 
+/** the command line [올리기] runs for a project (shown in the confirm box) */
+export const upgradeCommand = (root: string): string => ['unity', ...argsOf('upgradePipeline', root, 'claude')].map(show).join(' ')
+
 function commandsOf(root: string, engine: CcRoom['engine']): Record<CcUnityAction, string> {
   return {
     installCli: `powershell ${PS_ARGS.slice(0, -1).join(' ')} "${PS_SCRIPT}"`,
     installPipeline: ['unity', ...argsOf('installPipeline', root, engine)].map(show).join(' '),
     openEditor: ['unity', ...argsOf('openEditor', root, engine)].map(show).join(' '),
-    setupSkill: ['unity', ...argsOf('setupSkill', root, engine)].map(show).join(' ')
+    setupSkill: ['unity', ...argsOf('setupSkill', root, engine)].map(show).join(' '),
+    upgradePipeline: upgradeCommand(root)
   }
 }
 
@@ -330,6 +400,9 @@ function unityRoom(id: unknown): CcRoom {
 
 export async function editorStatus(exe: string, root: string): Promise<CcUnityEditor> {
   const r = await runUnity(exe, statusArgs(root), { timeoutMs: config().statusTimeoutSec * 1000, cwd: root })
+  if (r.startError === UPDATING_MSG) {
+    return { state: 'unknown', code: '', message: UPDATING_MSG, exitCode: null, compileErrors: [], compileErrorCount: 0 }
+  }
   if (r.startError) {
     return { state: 'error', code: '', message: `unity 를 실행하지 못했어요: ${r.startError}`, exitCode: null, compileErrors: [], compileErrorCount: 0 }
   }
@@ -363,6 +436,7 @@ async function status(room: CcRoom, withEditor: boolean): Promise<CcUnityStatus>
   const exe = await findExe()
   const version = exe ? await versionOf(exe) : ''
   const pv = pipelineOf(root)
+  const latest = readUpdState().pipelineLatest
   const editor: CcUnityEditor =
     exe && withEditor
       ? await editorStatus(exe, root)
@@ -371,7 +445,7 @@ async function status(room: CcRoom, withEditor: boolean): Promise<CcUnityStatus>
   return {
     ...det,
     cli: { installed: !!exe, version },
-    pipeline: { installed: !!pv, version: pv },
+    pipeline: { installed: !!pv, version: pv, latest, outdated: !!pv && pipelineOutdated(pv, latest) },
     editor,
     hintOn: !!room.unityHint,
     commands: commandsOf(root, room.engine),
@@ -379,8 +453,6 @@ async function status(room: CcRoom, withEditor: boolean): Promise<CcUnityStatus>
     optionsFile: userPath()
   }
 }
-
-let busy = false
 
 async function action(room: CcRoom, a: CcUnityAction): Promise<CcUnityActionResult> {
   const det = detectCwd(room.cwd)
@@ -407,6 +479,15 @@ async function action(room: CcRoom, a: CcUnityAction): Promise<CcUnityActionResu
   }
   const exe = await findExe()
   if (!exe) return { ok: false, output: '', error: '먼저 ① Unity CLI 를 설치해 주세요.' }
+  if (a === 'upgradePipeline') {
+    // never by itself: only after the confirm box (it changes the project's Packages/manifest.json)
+    const before = pipelineOf(root)
+    if (!before) return { ok: false, output: '', error: '이 프로젝트에는 아직 연결 패키지가 없어요. ② 에서 먼저 설치해 주세요.' }
+    const using = projectBusy(root)
+    if (using) return { ok: false, output: '', error: `${using} 끝난 뒤에 다시 눌러 주세요. (패키지를 바꾸면 Unity 가 프로젝트를 다시 불러와요)` }
+    const r = await runUnity(exe, argsOf(a, root, room.engine), { timeoutMs: 180_000, cwd: root })
+    return r.code === 0 ? { ok: true, output: tail(r) } : { ok: false, output: tail(r), error: failText(r) }
+  }
   if (a === 'installPipeline') {
     const r = await runUnity(exe, argsOf(a, root, room.engine), { timeoutMs: 180_000, cwd: root })
     const ok = r.code === 0 || !!pipelineOf(root)
@@ -478,6 +559,7 @@ export function registerUnityIpc(): void {
     const room = unityRoom(req?.roomId)
     if (!CC_UNITY_ACTIONS.includes(req?.action)) throw new Error('알 수 없는 작업')
     if (busy) return { ok: false, output: '', error: '다른 Unity 작업이 아직 진행 중이에요. 끝난 뒤 다시 눌러 주세요.' }
+    if (updating) return { ok: false, output: '', error: UPDATING_MSG }
     busy = true
     try {
       return await action(room, req.action)

@@ -8,12 +8,19 @@
     "exeDirs: PATH 에서 unity 명령을 못 찾을 때 더 찾아볼 폴더. %LOCALAPPDATA% 같은 환경 변수를 쓸 수 있어요.",
     "statusTimeoutSec / installTimeoutSec: 기다리는 최대 시간(초).",
     "autoCheck: Unity 프로젝트 방에서 AI 가 스크립트(.cs/.asmdef)를 바꾸고 작업이 잘 끝나면, 앱이 unity status 로 컴파일 오류를 자동 확인해요 (true = 켜기). Unity CLI 가 있고 에디터가 켜져 있을 때만 해요.",
-    "autoCheckFirstDelaySec: 작업이 끝나고 처음 확인할 때까지 기다리는 시간(초). autoCheckPollSec: 에디터가 컴파일 중이면 다시 볼 간격(초). autoCheckMaxWaitSec: 최대로 기다리는 시간(초)."
+    "autoCheckFirstDelaySec: 작업이 끝나고 처음 확인할 때까지 기다리는 시간(초). autoCheckPollSec: 에디터가 컴파일 중이면 다시 볼 간격(초). autoCheckMaxWaitSec: 최대로 기다리는 시간(초).",
+    "autoUpdate: Unity CLI 와 AI 용 Unity 스킬을 앱이 알아서 최신으로 올려요 (true = 켜기). 끄면 새 버전 알림과 [지금 업데이트] 버튼만 보여요. Unity CLI 가 없는 PC 에서는 아무것도 안 해요. 프로젝트의 연결 패키지는 자동으로 올리지 않아요(알림만).",
+    "updateStartDelaySec: 앱을 켜고 첫 확인까지 기다리는 시간(초). updateIntervalHours: 확인 간격(시간). updateRetryBusyMin: Unity 를 쓰는 작업 중이라 미뤘을 때 다시 볼 간격(분). updateTimeoutSec: 업데이트를 기다리는 최대 시간(초)."
   ],
   "autoCheck": true,
   "autoCheckFirstDelaySec": 5,
   "autoCheckPollSec": 10,
   "autoCheckMaxWaitSec": 90,
+  "autoUpdate": true,
+  "updateStartDelaySec": 150,
+  "updateIntervalHours": 24,
+  "updateRetryBusyMin": 15,
+  "updateTimeoutSec": 300,
   "hint": [
     "[Unity 에디터 조종 안내 - AI Hub]",
     "이 작업 폴더는 Unity 프로젝트예요 (프로젝트 폴더: {projectPath}). Unity 에디터는 공식 Unity CLI 의 `unity` 명령으로 조종하세요.",

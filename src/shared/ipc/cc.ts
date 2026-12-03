@@ -156,6 +156,8 @@ export interface CcRoom {
   /** 자동 교차 검토 (Claude Code + Codex rooms; 0020): on = always, off = never, absent = follow the global switch
    *  (settings claudeCode.autoReview, default on) */
   reviewMode?: 'on' | 'off'
+  /** 캐시 만료 전 안내 switched off for this room (Claude Code rooms; 0022; absent = on) */
+  cacheWarnOff?: boolean
 }
 
 // ---------- 자동 교차 검토 (src/main/claudeCode/review.ts) ----------
@@ -294,6 +296,37 @@ export const CC_COMPACT_NOTE_MAX = 500
 /** Engines whose CLI can compact its own conversation (Claude Code: /compact). The others offer
  *  "요약해서 새 방으로 이어가기" (cc:handoff with same = true) instead. */
 export const CC_COMPACT_ENGINES: CcEngine[] = ['claude']
+
+// ---------- 캐시 만료 전 안내 (src/main/claudeCode/cacheWarn.ts; Claude Code rooms only) ----------
+
+/** What the room's banner shows (cc:cacheWarnGet / cc:cacheWarnEvent). null = nothing to show. */
+export interface CcCacheWarn {
+  roomId: string
+  /** warn = the cache goes away soon (or is gone: expiresAt <= now); keeping = [2시간만 유지] is on */
+  phase: 'warn' | 'keeping'
+  /** when the cache is expected to be gone (epoch ms) */
+  expiresAt: number
+  /** tokens the next message would read again (the room's conversation size) */
+  tokens: number
+  /** tokens is only an estimate */
+  approx: boolean
+  /** keeping: when the next keep-alive message goes out (epoch ms) */
+  keepNextAt?: number
+  /** keeping: a keep-alive message is being answered right now */
+  keepSending?: boolean
+  /** keeping: no keep-alive message starts after this (epoch ms) */
+  keepUntil?: number
+  /** one line about what happened last (keep-alive stopped / finished) */
+  note?: string
+  /** [2시간만 유지] is not offered (a keep-alive failed during this break) */
+  keepBlocked?: boolean
+  /** how long [N시간만 유지] keeps sending (minutes; settings keepAliveMaxMin) */
+  keepMaxMin: number
+  /** a keep-alive message goes out this long after the previous one (minutes) */
+  keepIntervalMin: number
+}
+export type CcCacheWarnAction = 'compact' | 'keep' | 'stopKeep' | 'dismiss'
+export const CC_CACHE_WARN_ACTIONS: CcCacheWarnAction[] = ['compact', 'keep', 'stopKeep', 'dismiss']
 
 // ---------- 답변 아래 빠른 버튼 (cc:quickActions) ----------
 
@@ -653,6 +686,8 @@ export interface CcMessage {
   reviewFix?: boolean
   /** role 'system': Unity 컴파일 오류 card (src/main/claudeCode/unityCheck.ts) */
   unityCheck?: CcUnityCheckInfo
+  /** role 'user': sent by the app to keep the prompt cache alive (캐시 만료 전 안내, [2시간만 유지]) */
+  keepAlive?: boolean
   createdAt: number
 }
 
@@ -1174,7 +1209,8 @@ export interface CcUnityEditor {
 
 export interface CcUnityStatus extends CcUnityDetect {
   cli: { installed: boolean; version: string }
-  pipeline: { installed: boolean; version: string }
+  /** latest: newest com.unity.pipeline from the daily check ('' = unknown); outdated: [올리기] is offered */
+  pipeline: { installed: boolean; version: string; latest?: string; outdated?: boolean }
   editor: CcUnityEditor
   /** the room's AI 안내 switch */
   hintOn: boolean
@@ -1186,8 +1222,8 @@ export interface CcUnityStatus extends CcUnityDetect {
   optionsFile: string
 }
 
-export type CcUnityAction = 'installCli' | 'installPipeline' | 'openEditor' | 'setupSkill'
-export const CC_UNITY_ACTIONS: CcUnityAction[] = ['installCli', 'installPipeline', 'openEditor', 'setupSkill']
+export type CcUnityAction = 'installCli' | 'installPipeline' | 'openEditor' | 'setupSkill' | 'upgradePipeline'
+export const CC_UNITY_ACTIONS: CcUnityAction[] = ['installCli', 'installPipeline', 'openEditor', 'setupSkill', 'upgradePipeline']
 
 export interface CcUnityActionResult {
   ok: boolean
@@ -1704,4 +1740,6 @@ export interface CcInvoke {
 export interface CcEvents {
   'cc:event': CcEvent
   'cc:mcpEvent': CcMcpEvent
+  /** 캐시 만료 전 안내 of one room changed (info null = hide) */
+  'cc:cacheWarnEvent': { roomId: string; info: CcCacheWarn | null }
 }

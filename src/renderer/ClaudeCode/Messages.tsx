@@ -29,6 +29,7 @@ import {
   Hourglass,
   Image as ImageIcon,
   Languages,
+  Timer,
   LockKeyhole,
   MessageSquare,
   ScanSearch,
@@ -272,11 +273,17 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
   switch (m.role) {
     case 'user':
       return (
-        <div className={`cc-msg cc-user${m.scheduled ? ' scheduled' : ''}${m.midRun ? ' midrun' : ''}`} data-mid={m.id}>
+        <div className={`cc-msg cc-user${m.scheduled || m.keepAlive ? ' scheduled' : ''}${m.midRun ? ' midrun' : ''}`} data-mid={m.id}>
           {m.scheduled && (
             <span className="cc-sched-tag" title="예약 실행으로 보낸 메시지">
               <Ic icon={AlarmClock} size="xs" />
               예약 실행
+            </span>
+          )}
+          {m.keepAlive && (
+            <span className="cc-sched-tag cc-midrun-tag" title="자리를 비운 동안 캐시가 사라지지 않게 앱이 자동으로 보낸 짧은 메시지 (캐시 만료 전 안내)">
+              <Ic icon={Timer} size="xs" />
+              캐시 유지
             </span>
           )}
           {m.reviewFix && (

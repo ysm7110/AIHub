@@ -65,7 +65,7 @@ import {
 } from './runCore'
 import { summarizeToolInput, summarizeToolResult } from './summarize'
 import { tokenSaverConfig } from './tokenSaver'
-import { unityHintFor } from './unity'
+import { unityHintFor, unityStartBlock } from './unity'
 import { postHelperImages } from '../codex/genImages'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
@@ -83,6 +83,7 @@ const BAD_QUESTION =
 const READ_ONLY_DENY = '읽기 전용 방입니다'
 const SCHEDULED_DENY =
   '예약 실행이라 승인해 줄 사람이 없어 이 도구 사용을 자동으로 거절했어요. 승인 없이 할 수 있는 작업만 하고, 필요한 승인은 답변에 적어 주세요.'
+const KEEP_ALIVE_DENY = '캐시 유지용 확인 메시지예요. 도구는 쓰지 말고 "확인"이라고만 답해 주세요.'
 const STOP_GRACE_MS = 3000
 /** after a result without an 'idle' state message, the input is closed this long after (no more mid-run input) */
 const INPUT_CLOSE_FALLBACK_MS = 5000
@@ -354,6 +355,9 @@ function makeCanUseTool(run: Run): CanUseTool {
       updatedInput: callInput
     })
     // rules, the card, its notes and its "계속 허용" suggestion all use the call as Claude asked for it
+    // keep-alive message (캐시 만료 전 안내): it only asks for a one-word answer, nobody is there for a card. Refused
+    // here instead of with disallowedTools: a different tool list would miss the very cache it keeps alive.
+    if (run.keepAlive) return { behavior: 'deny', message: KEEP_ALIVE_DENY }
     const input = originalInput(run, opts.toolUseID, callInput)
     const room = rooms.getRoom(run.roomId)
     if (!room) return { behavior: 'deny', message: '방이 삭제됐어요.' }
@@ -584,6 +588,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
       }
       // progress log: one entry per block, opened/closed at block boundaries (deltas are never logged)
       if (ev.type === 'message_start') {
+        run.lastCallAt = Date.now() // 캐시 만료 전 안내: the cache hour counts from the last model call
         run.blocks.clear()
         run.livePrefix = ''
       } else if (ev.type === 'content_block_start' && ev.content_block && typeof ev.index === 'number') {
@@ -889,6 +894,8 @@ export interface StartOptions {
   compact?: boolean
   /** sent by [반영해 줘] of a 자동 교차 검토 card: this run is never reviewed again */
   reviewFix?: boolean
+  /** sent by [2시간만 유지] of 캐시 만료 전 안내 (./cacheWarn.ts): tagged message, no tools, no plan mode, quiet end */
+  keepAlive?: boolean
 }
 
 /** text = what the user typed (persisted as is); att = files read by attachments.prepare() */
@@ -920,6 +927,8 @@ export async function startRun(
   // Antigravity off: refuse before anything is saved or looked up (chat, compare, schedules, AI 회의 all land here)
   if (agy && !agyAllowed()) return { ok: false, error: AGY_OFF_MSG }
   if (isReverting(room.cwd)) return { ok: false, error: '파일을 되돌리는 중이에요. 끝난 뒤에 보내 주세요.' }
+  const unityBlock = unityStartBlock(room.cwd)
+  if (unityBlock) return { ok: false, error: unityBlock }
   if (agy && agyArgs(room, prompt, att).prompt.length > AGY_MAX_PROMPT) {
     return {
       ok: false,
@@ -930,7 +939,10 @@ export async function startRun(
   // a person sent this in the room's own chat (cc:send, 이어서 하기): cards can be answered there. A schedule, a
   // compare send (its result window shows no cards) and an AI 회의 participant (opts.override) have nobody.
   run.human = !opts.scheduled && !opts.override && !saved.teamId
-  run.planMode = run.human && !opts.compact && room.engine === 'claude' && !!saved.planFirst && run.permission !== 'read'
+  run.planMode =
+    run.human && !opts.compact && !opts.keepAlive && room.engine === 'claude' && !!saved.planFirst && run.permission !== 'read'
+  // set before 'cc:run-start' so ./cacheWarn.ts can tell its own keep-alive run from a run the user started
+  if (opts.keepAlive) run.keepAlive = true
   runs.set(roomId, run) // reserve synchronously so a double send is rejected
   if (!codex && !agy) {
     // Claude: streaming input from the start, so messages sent during the run can be pushed (steer)
@@ -969,7 +981,8 @@ export async function startRun(
   else {
     const um = persist(roomId, 'user', text, undefined, att?.infos, {
       ...(opts.scheduled ? { scheduled: true } : {}),
-      ...(opts.reviewFix ? { reviewFix: true } : {})
+      ...(opts.reviewFix ? { reviewFix: true } : {}),
+      ...(opts.keepAlive ? { keepAlive: true } : {})
     })
     if (um) run.userMsgId = um.id
   }

@@ -138,6 +138,12 @@ export interface Run {
   // ---- 자동 교차 검토 (./review.ts) ----
   /** id of the user message that started this run (absent = 정리하기 / none saved) */
   userMsgId?: number
+  // ---- 캐시 만료 전 안내 (./cacheWarn.ts) ----
+  /** a keep-alive message the app sent by itself: its end shows no "답변 완료" notice */
+  keepAlive?: boolean
+  /** Claude: when the latest model call of this run started (its stream's message_start). The prompt cache was last
+   *  used then, so its hour counts from here, not from the end of a long answer. */
+  lastCallAt?: number
 }
 
 export const runs = new Map<string, Run>()
@@ -544,7 +550,8 @@ export async function endRun(run: Run): Promise<void> {
     roomId: run.roomId,
     engine: run.engine,
     ok: !!run.ok,
-    stopped: run.stopping
+    stopped: run.stopping,
+    ...(run.keepAlive ? { quiet: true } : {})
   })
   emitRoom(run.roomId)
   for (const fn of afterRuns) {

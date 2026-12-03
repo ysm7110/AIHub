@@ -114,14 +114,17 @@ const ACTION_LABEL: Record<CcUnityAction, string> = {
   installCli: 'Unity CLI 설치',
   installPipeline: '연결 패키지 설치',
   openEditor: '에디터 열기',
-  setupSkill: 'AI 용 Unity 안내서(skill) 설치'
+  setupSkill: 'AI 용 Unity 안내서(skill) 설치',
+  upgradePipeline: '연결 패키지 올리기'
 }
 
 const ACTION_NOTE: Record<CcUnityAction, string> = {
   installCli: 'Unity 공식 설치 스크립트를 인터넷에서 받아 PowerShell 로 실행해요. 몇 분 걸릴 수 있어요.',
   installPipeline: '프로젝트의 Packages/manifest.json 에 com.unity.pipeline 패키지를 추가해요. 에디터를 열기 전에 하는 게 좋아요.',
   openEditor: '이 프로젝트를 맞는 버전의 Unity 에디터로 열어요. 처음 열 땐 오래 걸릴 수 있어요.',
-  setupSkill: 'Unity CLI 가 AI(Claude Code / Codex)용 Unity 사용 안내서를 설치해요. 정확히 어디에 무엇을 쓰는지는 Unity CLI 가 정해요.'
+  setupSkill: 'Unity CLI 가 AI(Claude Code / Codex)용 Unity 사용 안내서를 설치해요. 정확히 어디에 무엇을 쓰는지는 Unity CLI 가 정해요.',
+  upgradePipeline:
+    '프로젝트의 com.unity.pipeline 패키지를 새 버전으로 올려요. 프로젝트 파일(Packages/manifest.json 등)이 바뀌어요. 에디터가 열려 있으면 패키지를 다시 불러와요.'
 }
 
 const POLL_MS = 5000
@@ -339,7 +342,15 @@ export function UnityDialog({
 
           <Step n="②" mark={pipeMark} title="연결 패키지 (com.unity.pipeline)">
             {st?.pipeline.installed ? (
-              <p>프로젝트에 들어 있어요 ({st.pipeline.version}).</p>
+              <>
+                <p>프로젝트에 들어 있어요 ({st.pipeline.version}).</p>
+                {st.pipeline.outdated && st.cli.installed && (
+                  <div className="cc-unity-row">
+                    <span>새 버전 {st.pipeline.latest} 있음</span>
+                    {btn('upgradePipeline', '올리기', false)}
+                  </div>
+                )}
+              </>
             ) : (
               <>
                 <p>에디터가 CLI 의 명령을 받으려면 이 패키지가 프로젝트에 있어야 해요.</p>
@@ -347,6 +358,7 @@ export function UnityDialog({
               </>
             )}
             {resultFor('installPipeline')}
+            {resultFor('upgradePipeline')}
           </Step>
 
           <Step n="③" mark={edMark} title="에디터 상태">

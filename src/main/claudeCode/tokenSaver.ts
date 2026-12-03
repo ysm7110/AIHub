@@ -7,6 +7,7 @@ import { app } from 'electron'
 import defaults from '../../../config/token-saver.default.json'
 import type { CcModelHintConfig, CcSaverHints } from '../../shared/ipc'
 import type { TrimOptions } from './trimOutput'
+import { cleanCacheWarnConfig, type CacheWarnConfig } from './cacheWarnCore'
 
 export interface TokenSaverConfig extends TrimOptions {
   /** appended to the system prompt of rooms with 간결 답변 on */
@@ -92,6 +93,11 @@ export function tokenSaverConfig(): TokenSaverConfig {
     absoluteWarnTokens: int(u.absoluteWarnTokens, d.absoluteWarnTokens, 10_000, 10_000_000),
     modelHint: modelHintOf(d.modelHint, u.modelHint)
   }
+}
+
+/** 캐시 만료 전 안내 (./cacheWarn.ts): "cacheWarn" of the defaults file, each key overridable in the user file */
+export function cacheWarnConfig(): CacheWarnConfig {
+  return cleanCacheWarnConfig((defaults as Raw).cacheWarn, readUser().cacheWarn)
 }
 
 /** cc:saverHints: the parts the input box needs */

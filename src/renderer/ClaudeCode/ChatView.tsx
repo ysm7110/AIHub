@@ -20,6 +20,7 @@ import { AnswerActions, useQuickActions } from './QuickActions'
 import { CompareSetup } from './Compare'
 import { HandoffBanner } from './Handoff'
 import { InterruptedBanner } from './Interrupted'
+import { CacheWarnBanner } from './CacheWarn'
 import { PlanCard, QuestionCard } from './AskCards'
 import { RunBoard } from './Board'
 import { RunChanges } from './Changes'
@@ -393,6 +394,7 @@ export function ChatView({
         />
       )}
       <HandoffBanner room={room} messages={chat.messages} running={chat.running} />
+      {claude && !room.teamId && <CacheWarnBanner room={room} />}
       {chat.running && chat.board && <RunBoard board={chat.board} startedAt={chat.runStartedAt} />}
       <div className="cc-list" ref={listRef} onScroll={onScroll}>
         <div className="cc-col cc-col-list" ref={colRef}>

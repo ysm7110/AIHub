@@ -1,7 +1,7 @@
 // [cc/extras] 방 만들기 템플릿 · 결과물 모아보기 · Unity 작업 후 자동 확인 (cc:* channels; main:
 // src/main/claudeCode/templates.ts, gallery.ts, unityCheck.ts). The renderer only sends ids / plain values:
 // paths are decided in main.
-import type { CcEffort, CcEngine, CcModel, CcPermission, CcReviewMode } from './cc'
+import type { CcCacheWarn, CcCacheWarnAction, CcEffort, CcEngine, CcModel, CcPermission, CcReviewMode, CcRoom } from './cc'
 
 // ---------- 방 만들기 템플릿 (%APPDATA%\ai-hub\room-templates.json) ----------
 
@@ -100,4 +100,10 @@ export interface CcExtrasInvoke {
   /** read; autoCheck given = save it first (unity.user.json) */
   /** autoCheck = all Unity rooms; roomId + roomOn = this room only (roomOn false = this room is skipped) */
   'cc:unityCheckSettings': { req: { autoCheck?: boolean; roomId?: string; roomOn?: boolean } | void; res: CcUnityCheckSettings }
+  /** 캐시 만료 전 안내 (src/main/claudeCode/cacheWarn.ts): the room's banner now (null = none) */
+  'cc:cacheWarnGet': { req: { roomId: string }; res: CcCacheWarn | null }
+  /** a banner button: compact = 정리해 두기, keep = 2시간만 유지, stopKeep = 그만, dismiss = 그냥 두기 */
+  'cc:cacheWarnAct': { req: { roomId: string; action: CcCacheWarnAction }; res: { ok: boolean; error?: string } }
+  /** 방 설정: 캐시 만료 전 안내 on / off for this room (saved at once) */
+  'cc:setCacheWarn': { req: { roomId: string; on: boolean }; res: CcRoom }
 }

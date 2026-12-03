@@ -70,6 +70,8 @@ interface RoomRow {
   unity_hint?: number | null
   /** 0020: 자동 교차 검토 'auto' | 'on' | 'off' */
   review_mode?: string | null
+  /** 0022: 캐시 만료 전 안내 (Claude rooms; 0 = off) */
+  cache_warn?: number | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -288,7 +290,8 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   ...((engine === 'claude' || engine === 'codex') && r.unity_hint === 1 ? { unityHint: true } : {}),
   ...((engine === 'claude' || engine === 'codex') && (r.review_mode === 'on' || r.review_mode === 'off')
     ? { reviewMode: r.review_mode }
-    : {})
+    : {}),
+  ...(claude && r.cache_warn === 0 ? { cacheWarnOff: true } : {})
   }
 }
 
@@ -411,6 +414,11 @@ export function setSaver(id: string, concise: boolean | undefined, trimOutput: b
   const db = getDb()
   if (concise !== undefined) db.prepare('UPDATE cc_rooms SET concise = ? WHERE id = ?').run(concise ? 1 : 0, id)
   if (trimOutput !== undefined) db.prepare('UPDATE cc_rooms SET trim_output = ? WHERE id = ?').run(trimOutput ? 1 : 0, id)
+}
+
+/** 캐시 만료 전 안내 on / off (the caller checked that it is a Claude room). */
+export function setCacheWarn(id: string, on: boolean): void {
+  getDb().prepare('UPDATE cc_rooms SET cache_warn = ? WHERE id = ?').run(on ? 1 : 0, id)
 }
 
 /** Unity 연결 AI 안내 on / off (the caller checked the engine). */
@@ -692,6 +700,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     review?: unknown
     reviewFix?: unknown
     unityCheck?: unknown
+    keepAlive?: unknown
   } = {}
   try {
     c = JSON.parse(r.content)
@@ -714,6 +723,7 @@ const toMessage = (r: MessageRow): CcMessage => {
     ...(r.role === 'system' && c.review ? reviewOf(c.review) : {}),
     ...(r.role === 'user' && c.reviewFix === true ? { reviewFix: true } : {}),
     ...(r.role === 'system' && c.unityCheck ? unityCheckOf(c.unityCheck) : {}),
+    ...(r.role === 'user' && c.keepAlive === true ? { keepAlive: true } : {}),
     createdAt: r.created_at
   }
 }
@@ -760,6 +770,8 @@ export interface MessageExtra {
   reviewFix?: boolean
   /** system: Unity 컴파일 오류 card (./unityCheck.ts) */
   unityCheck?: CcUnityCheckInfo
+  /** user: keep-alive message of 캐시 만료 전 안내 (./cacheWarn.ts) */
+  keepAlive?: boolean
 }
 
 export function listMessages(roomId: string): CcMessage[] {
@@ -787,7 +799,8 @@ export function addMessage(
     ...(extra.undoId && role === 'system' ? { undoId: extra.undoId } : {}),
     ...(extra.review && role === 'system' ? { review: extra.review } : {}),
     ...(extra.reviewFix && role === 'user' ? { reviewFix: true } : {}),
-    ...(extra.unityCheck && role === 'system' ? { unityCheck: extra.unityCheck } : {})
+    ...(extra.unityCheck && role === 'system' ? { unityCheck: extra.unityCheck } : {}),
+    ...(extra.keepAlive && role === 'user' ? { keepAlive: true } : {})
   }
   const content = JSON.stringify({ text, ...(tool ? { tool } : {}), ...(att ? { attachments: att } : {}), ...ex })
   const info = getDb()
