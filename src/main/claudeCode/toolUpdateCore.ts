@@ -299,10 +299,11 @@ export function ageText(at: number | null, now: number): string {
 export function claudeUserPrefs(text: string): { autoUpdatesOff: boolean; installMethod: string } {
   try {
     const j = JSON.parse(text.replace(/^﻿/, '')) as unknown
-    if (!isObj(j)) return { autoUpdatesOff: false, installMethod: '' }
+    // unreadable settings = unknown: stay on the safe side (no automatic install, button only)
+    if (!isObj(j)) return { autoUpdatesOff: true, installMethod: '' }
     return { autoUpdatesOff: j.autoUpdates === false, installMethod: str(j.installMethod, 30) }
   } catch {
-    return { autoUpdatesOff: false, installMethod: '' }
+    return { autoUpdatesOff: true, installMethod: '' }
   }
 }
 

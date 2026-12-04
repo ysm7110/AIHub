@@ -361,17 +361,26 @@ function claudeChannel(c: ToolUpdateConfig): string {
 function claudePrefs(): { autoUpdatesOff: boolean; installMethod: string } {
   const d = process.env.CLAUDE_CONFIG_DIR
   const p = d && isAbsolute(d) ? join(d, '.claude.json') : join(homedir(), '.claude.json')
+  // no file = Claude Code's defaults (updates on). A file we can't read or is huge = unknown -> safe side (off).
+  const unknown = { autoUpdatesOff: true, installMethod: '' }
   try {
-    return existsSync(p) && statSync(p).size < 32 * 1024 * 1024 ? claudeUserPrefs(readFileSync(p, 'utf8')) : { autoUpdatesOff: false, installMethod: '' }
+    if (!existsSync(p)) return { autoUpdatesOff: false, installMethod: '' }
+    return statSync(p).size < 256 * 1024 * 1024 ? claudeUserPrefs(readFileSync(p, 'utf8')) : unknown
   } catch {
-    return { autoUpdatesOff: false, installMethod: '' }
+    return unknown
   }
 }
 
-const AUTO_OFF_NOTE = 'Claude Code 설정에서 자동 업데이트가 꺼져 있어 알림만 해요. [지금 업데이트]로 올릴 수 있어요.'
+const AUTO_OFF_NOTE = 'Claude Code 설정에서 자동 업데이트가 꺼져 있거나 설정을 읽지 못해 알림만 해요. [지금 업데이트]로 올릴 수 있어요.'
+const NON_NATIVE_NOTE =
+  'Claude Code 가 공식 설치판이 아니라 버전을 골라 설치할 수 없어서, 자동 설치는 안 하고 알림만 해요. [지금 업데이트]는 Claude Code 자체 최신 버전을 설치해요.'
 
 function autoBlockedNote(tool: ToolId, c: ToolUpdateConfig): string {
-  return tool === 'claude' && c.respectClaudeAutoUpdates && claudePrefs().autoUpdatesOff ? AUTO_OFF_NOTE : ''
+  if (tool !== 'claude') return ''
+  if (c.respectClaudeAutoUpdates && claudePrefs().autoUpdatesOff) return AUTO_OFF_NOTE
+  // `claude update` can't pin a version, so it could install one we're still waiting on: never automatic
+  if (installable.claude.ok && !installable.claude.native) return NON_NATIVE_NOTE
+  return ''
 }
 
 // ---------- 연결 부품(SDK) ----------
