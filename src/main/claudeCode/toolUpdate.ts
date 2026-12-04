@@ -16,16 +16,18 @@
 //    again by itself that day. While installing, new Claude / Codex runs are refused (./toolGate.ts).
 //  - after a version change: change notes from GitHub (main only, fixed hosts, only on a change) -> a short Korean
 //    summary by the small model (./handoff.ts askSmallModel: no tools, no settings, haiku) -> one toast + news.
+//  - 0.8.8 [SDK 올리기]: no install here. A fixed request (config sdkUpgrade.prompt) goes to a Claude room in the AI Hub
+//    source folder (dev: app folder; installed: sdkUpgrade.projectDir from main's dialog); the room's cards guard it.
 //  - every command: fixed argument arrays, no shell, windowsHide, a time limit. The renderer sends only ids.
 // State: userData/tool-update.json. Settings: config/tool-update.default.json + userData/tool-update.user.json.
 // Pure parts: ./toolUpdateCore.ts
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
-import { app } from 'electron'
+import { dirname, isAbsolute, join, normalize } from 'node:path'
+import { app, dialog } from 'electron'
 import defaults from '../../../config/tool-update.default.json'
-import type { ToolNews, ToolUpdId, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
+import type { CcRoom, ToolNews, ToolSdkPlan, ToolSdkUpgrade, ToolUpdId, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
 import { notifyDone } from '../activity/notify'
 import { agyAllowed, getAgyStatus, resetAgyCache } from '../antigravity/exe'
 import { configuredExePath as codexConfigured, getCodexStatus, resetCodexExeCache } from '../codex/exe'
@@ -37,9 +39,17 @@ import { askSmallModel } from './handoff'
 import { whereAll } from './proc'
 import { activeReviewCount } from './review'
 import * as rooms from './rooms'
-import { runs } from './runCore'
+import { emitRoom, runs } from './runCore'
+import { startRun } from './runner'
 import { releaseToolLock, smallAskCount, tryToolLock } from './toolGate'
 import {
+  SDK_PKG,
+  okProjectDir,
+  pickClaudeSdk,
+  sameDir,
+  sdkBranch,
+  sdkProjectCheck,
+  sdkUpgradePrompt,
   TOOL_IDS,
   TOOL_LABEL,
   addNews,
@@ -403,19 +413,203 @@ function sdkPkg(name: string): { version: string; claudeCodeVersion: string } {
   return r
 }
 
-const SDK_ASK = " 'SDK 올려줘'라고 요청하세요."
-
+/** the lag sentence only; the renderer adds what to do ([SDK 올리기] / [소스 폴더 지정] / why not) */
 function sdkWarn(tool: ToolId, current: string, c: ToolUpdateConfig): string {
   if (tool === 'claude') {
-    const p = sdkPkg('@anthropic-ai/claude-agent-sdk')
-    const w = p.claudeCodeVersion ? claudeSdkLag(p.claudeCodeVersion, p.version, current, c.claudeSdkMaxPatchBehind) : sdkDateLag.claude
-    return w ? `${w}${SDK_ASK}` : ''
+    const p = sdkPkg(SDK_PKG.claude)
+    return p.claudeCodeVersion ? claudeSdkLag(p.claudeCodeVersion, p.version, current, c.claudeSdkMaxPatchBehind) : sdkDateLag.claude
   }
-  if (tool === 'codex') {
-    const w = codexSdkLag(sdkPkg('@openai/codex-sdk').version, current, c.codexSdkMaxMinorBehind)
-    return w ? `${w}${SDK_ASK}` : ''
-  }
+  if (tool === 'codex') return codexSdkLag(sdkPkg(SDK_PKG.codex).version, current, c.codexSdkMaxMinorBehind)
   return ''
+}
+
+// ---------- [SDK 올리기] (0.8.8) ----------
+// The button never upgrades by itself: it sends a fixed request (config sdkUpgrade.prompt, values filled by main) to a
+// Claude room in the AI Hub source folder. The room's own approval cards guard every change. The renderer sends only
+// 'claude' | 'codex'; the folder comes from the app folder (dev) or main's folder dialog (installed app).
+
+const isDirP = (p: string): boolean => {
+  try {
+    return statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function judgeProject(dir: string): { ok: boolean; note: string } {
+  const isDir = isDirP(dir)
+  let pkgText: string | null = null
+  try {
+    const p = join(dir, 'package.json')
+    if (isDir && existsSync(p) && statSync(p).size < 1024 * 1024) pkgText = readFileSync(p, 'utf8')
+  } catch {
+    pkgText = null
+  }
+  return sdkProjectCheck({ isDir, pkgText, hasGit: isDir && existsSync(join(dir, '.git')) })
+}
+
+/** dev run: the repository root above the app path (electron-vite: the app path is the root itself) */
+function devRoot(): string {
+  let d = app.getAppPath()
+  for (let i = 0; i < 4; i++) {
+    if (judgeProject(d).ok) return d
+    const up = dirname(d)
+    if (up === d) break
+    d = up
+  }
+  return app.getAppPath()
+}
+
+function sdkProject(c: ToolUpdateConfig): { dir: string; ok: boolean; needFolder: boolean; note: string } {
+  const dir = app.isPackaged ? c.sdkUpgrade.projectDir : devRoot()
+  if (!dir) return { dir: '', ok: false, needFolder: true, note: 'AI Hub 소스 폴더를 아직 지정하지 않았어요. [소스 폴더 지정]으로 골라 주세요.' }
+  const j = judgeProject(dir)
+  return { dir: normalize(dir), ok: j.ok, needFolder: false, note: j.note }
+}
+
+function sdkRoomOf(dir: string, c: ToolUpdateConfig): CcRoom | null {
+  if (!dir) return null
+  return rooms.listRooms('claude').find((r) => r.name === c.sdkUpgrade.roomName && sameDir(r.cwd, dir)) ?? null
+}
+
+function sdkView(c: ToolUpdateConfig): ToolSdkUpgrade {
+  const p = sdkProject(c)
+  let room: CcRoom | null = null
+  try {
+    room = p.ok ? sdkRoomOf(p.dir, c) : null
+  } catch {
+    /* database not ready */
+  }
+  return {
+    packaged: app.isPackaged,
+    dir: p.dir,
+    ok: p.ok,
+    needFolder: p.needFolder,
+    note: p.note,
+    roomName: c.sdkUpgrade.roomName,
+    roomId: room?.id ?? '',
+    running: !!room && runs.has(room.id)
+  }
+}
+
+/** version of an SDK in the source folder's node_modules (what the room will change), else the app's own */
+function sdkFromIn(dir: string, pkg: string): string {
+  try {
+    const p = join(dir, 'node_modules', ...pkg.split('/'), 'package.json')
+    if (existsSync(p) && statSync(p).size < 1024 * 1024) {
+      const v = (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>).version
+      if (typeof v === 'string' && PLAIN.test(v.trim())) return v.trim()
+    }
+  } catch {
+    /* below */
+  }
+  const own = sdkPkg(pkg).version
+  return PLAIN.test(own) ? own : ''
+}
+
+const planCache: Partial<Record<InstallTool, { at: number; plan: ToolSdkPlan }>> = {}
+
+async function sdkPlan(tool: InstallTool, useCache: boolean): Promise<ToolSdkPlan> {
+  const c = cfg()
+  const proj = sdkProject(c)
+  if (!proj.ok) throw new Error(proj.note)
+  const hit = planCache[tool]
+  if (useCache && hit && Date.now() - hit.at < 10 * 60_000 && sameDir(hit.plan.dir, proj.dir)) return hit.plan
+  const label = TOOL_LABEL[tool]
+  const cur = await readCurrent(tool)
+  if (!cur.found || !PLAIN.test(cur.current)) throw new Error(`${label} 버전을 읽지 못했어요. 설치돼 있는지 확인해 주세요.`)
+  const pkg = SDK_PKG[tool]
+  const from = sdkFromIn(proj.dir, pkg)
+  let to = ''
+  let cc = ''
+  if (tool === 'codex') {
+    const r = await npm(['view', `${pkg}@${cur.current}`, 'version'], 60_000)
+    if (r.startError) throw new Error(r.startError)
+    if ((r.code === 0 ? parseNpmVersion(r.stdout) : '') !== cur.current) {
+      throw new Error(`npm 에서 ${pkg} ${cur.current} 버전을 찾지 못했어요 (아직 안 나왔거나 인터넷 문제). 나중에 다시 눌러 주세요.`)
+    }
+    to = cur.current
+  } else {
+    const r = await npm(['view', `${pkg}@>=${from || '0.0.0'}`, 'version', 'claudeCodeVersion', '--json'], 90_000)
+    if (r.startError) throw new Error(r.startError)
+    const p = r.code === 0 ? pickClaudeSdk(r.stdout, cur.current) : { version: '', claudeCodeVersion: '' }
+    if (!p.version) throw new Error(`Claude Code ${cur.current} 에 맞는 ${pkg} 버전을 npm 에서 찾지 못했어요.`)
+    to = p.version
+    cc = p.claudeCodeVersion
+  }
+  if (from && !isNewer(to, from)) throw new Error(`${pkg} 는 이미 ${from} 이라 올릴 게 없어요 (맞는 버전: ${to}).`)
+  const plan: ToolSdkPlan = {
+    tool,
+    label,
+    sdkPackage: pkg,
+    from,
+    to,
+    cliVersion: cur.current,
+    sdkCcVersion: cc,
+    dir: proj.dir,
+    roomName: c.sdkUpgrade.roomName,
+    roomExists: !!sdkRoomOf(proj.dir, c),
+    branch: sdkBranch(pkg, to)
+  }
+  planCache[tool] = { at: Date.now(), plan }
+  return plan
+}
+
+let sdkStarting = false
+
+async function sdkStart(tool: InstallTool): Promise<{ room: CcRoom }> {
+  if (sdkStarting) throw new Error('이미 시작하는 중이에요.')
+  sdkStarting = true
+  try {
+    if (running[tool] === 'install' || running[tool] === 'rollback') throw new Error(`${TOOL_LABEL[tool]} 를 업데이트하는 중이에요. 끝난 뒤 눌러 주세요.`)
+    const plan = await sdkPlan(tool, true)
+    const c = cfg()
+    const text = sdkUpgradePrompt(c.sdkUpgrade.prompt, {
+      tool,
+      sdkPackage: plan.sdkPackage,
+      sdkFrom: plan.from,
+      sdkVersion: plan.to,
+      cliVersion: plan.cliVersion,
+      sdkCcVersion: plan.sdkCcVersion
+    })
+    if (!text) throw new Error('보낼 요청을 만들지 못했어요 (설정 파일 sdkUpgrade.prompt 를 확인해 주세요).')
+    let room = sdkRoomOf(plan.dir, c)
+    if (room && runs.has(room.id)) throw new Error(`'${room.name}' 방에서 이미 진행 중이에요.`)
+    if (!room) {
+      // the app's usual new-room defaults: 승인 카드 (ask), default model. Never a permission that skips cards.
+      room = rooms.createRoom({ name: c.sdkUpgrade.roomName, cwd: plan.dir, model: 'default', permission: 'ask', engine: 'claude', effort: 'default', modelSlug: '' })
+      emitRoom(room.id)
+    }
+    const r = await startRun(room.id, text)
+    if (!r.ok) throw new Error(r.error ?? '방에 보내지 못했어요.')
+    delete planCache[tool]
+    return { room: rooms.getRoom(room.id) ?? room }
+  } finally {
+    sdkStarting = false
+  }
+}
+
+async function sdkPickFolder(): Promise<void> {
+  if (!app.isPackaged) throw new Error('개발 실행에서는 앱 폴더를 그대로 써요.')
+  const win = getMainWindow()
+  const cur = cfg().sdkUpgrade.projectDir
+  const opts: Electron.OpenDialogOptions = {
+    title: 'AI Hub 소스 폴더 고르기 (package.json 과 .git 이 있는 폴더)',
+    properties: ['openDirectory'],
+    defaultPath: cur && isDirP(cur) ? cur : undefined
+  }
+  const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+  const picked = r.canceled ? '' : okProjectDir(r.filePaths[0] ?? '')
+  if (!picked) return
+  const j = judgeProject(picked)
+  if (!j.ok) throw new Error(j.note)
+  const dir = normalize(picked)
+  saveUser((u) => {
+    const s = u.sdkUpgrade && typeof u.sdkUpgrade === 'object' && !Array.isArray(u.sdkUpgrade) ? (u.sdkUpgrade as Record<string, unknown>) : {}
+    return { ...u, sdkUpgrade: { ...s, projectDir: dir } }
+  })
+  delete planCache.claude
+  delete planCache.codex
 }
 
 // ---------- commands (fixed arguments; a version only when it is a plain x.y.z) ----------
@@ -507,7 +701,8 @@ function view(): ToolUpdView {
     summaryModel: c.summaryModel,
     intervalHours: c.intervalHours,
     nextCheckAt: c.enabled ? nextAt : null,
-    optionsFile: userPath()
+    optionsFile: userPath(),
+    sdkUpgrade: sdkView(c)
   }
 }
 
@@ -1001,6 +1196,16 @@ export function registerToolUpdateIpc(): void {
     const r = recentUpdate(t, at, cfg().recentUpdateHours)
     if (!r) return null
     return { tool, label: TOOL_LABEL[tool], from: r.from, to: r.to, at: r.at, rollbackTo: rollbackInfo(tool, t).to }
+  })
+  const sdkTool = (v: unknown): InstallTool => {
+    if (v === 'claude' || v === 'codex') return v
+    throw new Error('잘못된 도구')
+  }
+  handle('cc:toolUpdSdkPlan', (req) => sdkPlan(sdkTool(req?.tool), false))
+  handle('cc:toolUpdSdkStart', (req) => sdkStart(sdkTool(req?.tool)))
+  handle('cc:toolUpdSdkPickFolder', async () => {
+    await sdkPickFolder()
+    return view()
   })
   handle('cc:toolNewsSummarize', async (req) => {
     const id = typeof req?.id === 'string' ? req.id : ''

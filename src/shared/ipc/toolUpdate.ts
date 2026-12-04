@@ -1,6 +1,7 @@
 // [cc/toolUpdate] AI 도구 자동 업데이트 + 업데이트 소식 (Claude Code, Codex, Antigravity). Owner: claude-code-dev.
 // Main: src/main/claudeCode/toolUpdate.ts. Renderer: src/renderer/ClaudeCode/ToolUpdate.tsx (도구 점검 화면 +
 // 소식 창). The renderer only sends a tool id / switch / news id: every command and URL is decided in main.
+import type { CcRoom } from './cc'
 
 export type ToolUpdId = 'claude' | 'codex' | 'antigravity'
 
@@ -99,6 +100,46 @@ export interface ToolUpdView {
   nextCheckAt: number | null
   /** %APPDATA%\ai-hub\tool-update.user.json */
   optionsFile: string
+  /** [SDK 올리기] (shown next to sdkWarn of Claude Code / Codex) */
+  sdkUpgrade: ToolSdkUpgrade
+}
+
+/** where [SDK 올리기] would work: the AI Hub source folder and its "SDK 올리기" Claude room */
+export interface ToolSdkUpgrade {
+  /** installed app (false = dev run: the app folder is used) */
+  packaged: boolean
+  /** the source folder ('' = not set) */
+  dir: string
+  /** the folder is an AI Hub source folder with .git: the button may be shown */
+  ok: boolean
+  /** installed app without a folder: show [소스 폴더 지정] instead */
+  needFolder: boolean
+  /** Korean: why it can not be used ('' = ok) */
+  note: string
+  roomName: string
+  /** that room exists ('' = it is made on the first click) */
+  roomId: string
+  /** that room is running: the button shows 진행 중 */
+  running: boolean
+}
+
+/** what [SDK 올리기] will do (shown in the confirm box; main works it out again when it starts) */
+export interface ToolSdkPlan {
+  tool: 'claude' | 'codex'
+  label: string
+  sdkPackage: string
+  /** '' = unknown */
+  from: string
+  to: string
+  cliVersion: string
+  /** claude: claudeCodeVersion of the chosen SDK */
+  sdkCcVersion: string
+  dir: string
+  roomName: string
+  /** the room exists already (reused) */
+  roomExists: boolean
+  /** made when the folder is on main */
+  branch: string
 }
 
 export type ToolUpdSettingsReq = { tool: ToolUpdId; auto: boolean } | { summarize: boolean }
@@ -118,6 +159,13 @@ export interface ToolUpdInvoke {
   'cc:toolUpdRecent': { req: { roomId: string; at: number }; res: ToolUpdRecent | null }
   /** make the summary of a news item again (after it failed / was off) */
   'cc:toolNewsSummarize': { req: { id: string }; res: ToolUpdView }
+  /** [SDK 올리기] step 1: what would be done (versions via npm; nothing changes). Only the tool id is sent. */
+  'cc:toolUpdSdkPlan': { req: { tool: 'claude' | 'codex' }; res: ToolSdkPlan }
+  /** [SDK 올리기] step 2 (after the confirm box): find / make the Claude room in the source folder and send the
+   *  request from config. Folder, versions and text are all decided in main. */
+  'cc:toolUpdSdkStart': { req: { tool: 'claude' | 'codex' }; res: { room: CcRoom } }
+  /** [소스 폴더 지정] (installed app): main's folder dialog; saved only when it is an AI Hub source folder */
+  'cc:toolUpdSdkPickFolder': { req: void; res: ToolUpdView }
 }
 
 export interface ToolUpdEvents {

@@ -349,6 +349,106 @@ export function sdkDaysLag(sdkAt: number | null, cliAt: number | null, maxDays: 
   return days > maxDays ? `${what} 연결 부품이 설치된 프로그램보다 ${days}일 오래됐어요.` : ''
 }
 
+// ---------- [SDK 올리기] (0.8.8): a Claude room in the AI Hub source folder upgrades one SDK ----------
+
+/** the only two packages the button may name (the prompt gets nothing else) */
+export const SDK_PKG: Record<InstallTool, string> = { claude: '@anthropic-ai/claude-agent-sdk', codex: '@openai/codex-sdk' }
+
+const PLAIN_RE = /^\d+\.\d+\.\d+$/
+
+/** the AI Hub source folder: package.json named ai-hub and a .git (folder, or file for a worktree) */
+export function sdkProjectCheck(o: { isDir: boolean; pkgText: string | null; hasGit: boolean }): { ok: boolean; note: string } {
+  if (!o.isDir) return { ok: false, note: '소스 폴더가 없어요. 다시 지정해 주세요.' }
+  if (o.pkgText === null) return { ok: false, note: 'package.json 이 없어서 AI Hub 소스 폴더가 아니에요.' }
+  let name = ''
+  try {
+    const j = JSON.parse(o.pkgText.replace(/^﻿/, '')) as unknown
+    name = isObj(j) && typeof j.name === 'string' ? j.name : ''
+  } catch {
+    /* below */
+  }
+  if (name !== 'ai-hub') return { ok: false, note: 'AI Hub 소스 폴더가 아니에요 (package.json 의 이름이 ai-hub 가 아님).' }
+  if (!o.hasGit) return { ok: false, note: 'git 저장소가 아니라서(.git 없음) 쓸 수 없어요.' }
+  return { ok: true, note: '' }
+}
+
+/** a folder typed into tool-update.user.json: an absolute drive path only ('' = not set / refused) */
+export function okProjectDir(v: unknown): string {
+  if (typeof v !== 'string') return ''
+  const s = v.trim()
+  return s.length <= 1024 && /^[A-Za-z]:[\\/]/.test(s) && !/[\0\r\n]/.test(s) ? s : ''
+}
+
+/** `npm view @anthropic-ai/claude-agent-sdk@>=<x> version claudeCodeVersion --json` (an array of {version,
+ *  claudeCodeVersion}, or one object when one version matched): the newest SDK made for a Claude Code that is not
+ *  newer than the installed one. Plain x.y.z only. */
+export function pickClaudeSdk(json: string, cli: string): { version: string; claudeCodeVersion: string } {
+  const none = { version: '', claudeCodeVersion: '' }
+  if (!PLAIN_RE.test(cli)) return none
+  let j: unknown
+  try {
+    j = JSON.parse(json)
+  } catch {
+    return none
+  }
+  const list = Array.isArray(j) ? j : [j]
+  let best = none
+  for (const x of list) {
+    if (!isObj(x)) continue
+    const v = str(x.version, 40)
+    const cc = str(x.claudeCodeVersion, 40)
+    if (!PLAIN_RE.test(v) || !PLAIN_RE.test(cc) || compareVersions(cc, cli) > 0) continue
+    if (!best.version || compareVersions(v, best.version) > 0) best = { version: v, claudeCodeVersion: cc }
+  }
+  return best
+}
+
+/** feature/sdk-<package without scope>-<version> */
+export function sdkBranch(pkg: string, version: string): string {
+  const short = pkg.replace(/^@[^/]+\//, '')
+  return /^[a-z0-9-]{1,60}$/.test(short) && PLAIN_RE.test(version) ? `feature/sdk-${short}-${version}` : ''
+}
+
+export interface SdkPromptValues {
+  tool: InstallTool
+  sdkPackage: string
+  /** the SDK version now ('' = unknown) */
+  sdkFrom: string
+  sdkVersion: string
+  cliVersion: string
+  /** claude: claudeCodeVersion of the chosen SDK ('' for codex) */
+  sdkCcVersion: string
+}
+
+/** fills {tool} {sdkPackage} {sdkFrom} {sdkVersion} {cliVersion} {sdkCcVersion} {branch} in one pass. Every value
+ *  has a fixed shape (one of the two packages, x.y.z versions); anything else gives '' (nothing is sent). */
+export function sdkUpgradePrompt(lines: string[], v: SdkPromptValues): string {
+  if (v.tool !== 'claude' && v.tool !== 'codex') return ''
+  if (v.sdkPackage !== SDK_PKG[v.tool]) return ''
+  if (!PLAIN_RE.test(v.sdkVersion) || !PLAIN_RE.test(v.cliVersion)) return ''
+  if (v.sdkFrom && !PLAIN_RE.test(v.sdkFrom)) return ''
+  if (v.tool === 'claude' ? !PLAIN_RE.test(v.sdkCcVersion) : v.sdkCcVersion !== '') return ''
+  const branch = sdkBranch(v.sdkPackage, v.sdkVersion)
+  if (!branch) return ''
+  const val: Record<string, string> = {
+    tool: TOOL_LABEL[v.tool],
+    sdkPackage: v.sdkPackage,
+    sdkFrom: v.sdkFrom || '(모름)',
+    sdkVersion: v.sdkVersion,
+    cliVersion: v.cliVersion,
+    sdkCcVersion: v.sdkCcVersion || '-',
+    branch
+  }
+  const text = lines.join('\n').replace(/\{(tool|sdkPackage|sdkFrom|sdkVersion|cliVersion|sdkCcVersion|branch)\}/g, (_m, k: string) => val[k])
+  return text.trim() ? text : ''
+}
+
+/** same folder (Windows: case and slashes do not matter) */
+export function sameDir(a: string, b: string): boolean {
+  const n = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return !!a && !!b && n(a) === n(b)
+}
+
 /** a version change seen at a check (an update outside the app, Antigravity updating itself): news only when a
  *  version was recorded before and the new one is higher */
 export function changedVersion(lastSeen: string, current: string): boolean {
@@ -392,7 +492,27 @@ export interface ToolUpdateConfig {
   codexSdkMaxMinorBehind: number
   claudeSdkMaxPatchBehind: number
   claudeSdkMaxDaysBehind: number
+  /** [SDK 올리기] */
+  sdkUpgrade: SdkUpgradeCfg
 }
+
+export interface SdkUpgradeCfg {
+  /** the Claude room reused for it (in the source folder) */
+  roomName: string
+  /** installed app: the AI Hub source folder (set by [소스 폴더 지정]); '' = not set. Dev runs use the app folder. */
+  projectDir: string
+  /** the request sent to that room ({tool} {sdkPackage} {sdkFrom} {sdkVersion} {cliVersion} {sdkCcVersion} {branch}) */
+  prompt: string[]
+}
+
+const DEF_SDK_PROMPT = [
+  'AI Hub 앱 안의 {tool} 연결 부품(SDK, {sdkPackage})을 {sdkFrom} → {sdkVersion} 로 올려 주세요. 설치된 {tool} 는 {cliVersion} 이에요.',
+  '진행 상황과 결과는 쉬운 한국어로 짧게 알려 주세요. npm 은 npm.cmd 로 실행하세요.',
+  '1. 커밋 안 된 변경이 있으면 멈추고 물어보세요. 브랜치가 main 이면 {branch} 브랜치를 만드세요.',
+  '2. npm.cmd i {sdkPackage}@{sdkVersion}, npm.cmd run typecheck. 실패하면 고치지 말고 멈춰서 알려 주세요.',
+  '3. 통과하면 package.json·package-lock.json 만 커밋하고 npm.cmd run dist 로 설치 파일을 만든 뒤, 새 설치 파일 경로와 "앱을 닫고 이 설치 파일을 실행하세요" 를 알려 주세요.',
+  '다른 패키지·코드는 건드리지 마세요.'
+]
 
 /** at most maxChars in total (whole lines) */
 export function capLines(list: string[], maxChars: number): string[] {
@@ -475,7 +595,23 @@ export function mergeToolConfig(defaults: unknown, user: unknown): ToolUpdateCon
     recentUpdateHours: pick('recentUpdateHours', (v, df: number) => int(v, df, 1, 24 * 14), 48),
     codexSdkMaxMinorBehind: pick('codexSdkMaxMinorBehind', (v, df: number) => int(v, df, 0, 100), 5),
     claudeSdkMaxPatchBehind: pick('claudeSdkMaxPatchBehind', (v, df: number) => int(v, df, 0, 500), 20),
-    claudeSdkMaxDaysBehind: pick('claudeSdkMaxDaysBehind', (v, df: number) => int(v, df, 1, 365), 21)
+    claudeSdkMaxDaysBehind: pick('claudeSdkMaxDaysBehind', (v, df: number) => int(v, df, 1, 365), 21),
+    sdkUpgrade: sdkUpgradeOf(d.sdkUpgrade, u.sdkUpgrade)
+  }
+}
+
+function sdkUpgradeOf(dRaw: unknown, uRaw: unknown): SdkUpgradeCfg {
+  const d = isObj(dRaw) ? dRaw : {}
+  const u = isObj(uRaw) ? uRaw : {}
+  const name = (v: unknown, def: string): string => {
+    const s = typeof v === 'string' ? v.trim().slice(0, 60) : ''
+    return s && !/[\0\r\n]/.test(s) ? s : def
+  }
+  return {
+    roomName: name(u.roomName, name(d.roomName, 'SDK 올리기')),
+    // only the user's file (the default file has no folder)
+    projectDir: okProjectDir(u.projectDir),
+    prompt: lines(u.prompt, lines(d.prompt, DEF_SDK_PROMPT))
   }
 }
 

@@ -191,7 +191,16 @@ function SerenaSection({ data, loading, onReload }: { data: HealthSerena | null;
   )
 }
 
-export function HealthDialog({ onClose, onChanged }: { onClose: () => void; onChanged?: () => void }): React.JSX.Element {
+export function HealthDialog({
+  onClose,
+  onChanged,
+  onLeave
+}: {
+  onClose: () => void
+  onChanged?: () => void
+  /** [SDK 올리기] moved to a room: close this window and the one under it */
+  onLeave?: () => void
+}): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
   const [tools, setTools] = useState<HealthTools | null>(null)
   const [serena, setSerena] = useState<HealthSerena | null>(null)
@@ -269,7 +278,7 @@ export function HealthDialog({ onClose, onChanged }: { onClose: () => void; onCh
           <ToolsSection data={tools} loading={loading} />
 
           <h3 className="hc-h">AI 도구 업데이트</h3>
-          <ToolUpdateSection key={`tools-${mcpKey}`} />
+          <ToolUpdateSection key={`tools-${mcpKey}`} onLeave={onLeave ?? onClose} />
 
           <h3 className="hc-h">Unity 도구 업데이트</h3>
           <UnityUpdateSection key={`unity-${mcpKey}`} />

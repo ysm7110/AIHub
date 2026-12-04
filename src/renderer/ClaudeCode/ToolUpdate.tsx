@@ -3,8 +3,10 @@
 // once in AppLayout) opens the same news in a window when a news toast is clicked (cc:toolNewsOpen).
 // Main decides every command and URL (cc:toolUpd*, cc:toolNews*); this file only sends ids and switches.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import type { ToolNews, ToolUpdId, ToolUpdRecent, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
+import type { ToolNews, ToolSdkPlan, ToolSdkUpgrade, ToolUpdId, ToolUpdRecent, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
+import { goToRoom } from './nav'
+import { upsertRoom, useCc } from './store'
 import './health.css'
 
 // loaded only when a summary is shown (the renderer is heavy; ToolNewsHost is mounted at app start)
@@ -185,7 +187,159 @@ export function ToolConfirm({ c, onCancel, onRun }: { c: Confirm; onCancel: () =
   )
 }
 
-export function ToolUpdateSection(): React.JSX.Element {
+// ---------- [SDK 올리기] (0.8.8) ----------
+// Only 'claude' | 'codex' is sent: main picks the folder, the versions and the request (config sdkUpgrade.prompt),
+// makes / reuses the Claude room and starts the run there. This side then shows that room.
+
+function SdkConfirm({ p, onCancel, onRun }: { p: ToolSdkPlan; onCancel: () => void; onRun: () => void }): React.JSX.Element {
+  useOverlay(true) // drawn over the whole app
+  useEffect(() => {
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.stopImmediatePropagation()
+      onCancel()
+    }
+    window.addEventListener('keydown', esc, true)
+    return () => window.removeEventListener('keydown', esc, true)
+  }, [onCancel])
+  return (
+    <div className="cx-backdrop cc-mcp-over hc-over2" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="cx-modal cc-dialog hc-sub" role="alertdialog" aria-label="SDK 올리기 확인">
+        <div className="cx-head">
+          <h2>{p.label} 연결 부품(SDK)을 올릴까요?</h2>
+        </div>
+        <div className="cc-dialog-body">
+          <p className="cx-hint">
+            <b>{p.sdkPackage}</b> {p.from || '(지금 버전 모름)'} → <b>{p.to}</b> (설치된 {p.label} {p.cliVersion}
+            {p.sdkCcVersion ? `, 이 SDK 는 Claude Code ${p.sdkCcVersion} 용` : ''})
+          </p>
+          <p className="cx-hint">
+            '{p.roomName}' Claude 방{p.roomExists ? '' : '(새로 만듦)'}에서 진행돼요. 작업 폴더: {p.dir}
+          </p>
+          <p className="cx-hint">
+            방의 AI 가 브랜치 확인(main 이면 {p.branch} 만들기) → SDK 설치 → 타입 검사·짧은 동작 확인 → 커밋 → 설치 파일 만들기 순서로 하고, 문제가
+            생기면 멈춰서 알려 줘요. 파일을 바꾸거나 명령을 실행할 때마다 방에 승인 카드가 떠요.
+          </p>
+          <p className="cx-hint">Claude 사용량(토큰)을 조금 써요. 설치 파일을 만드는 데 몇 분 걸려요.</p>
+        </div>
+        <div className="cc-dialog-foot">
+          <span style={{ flex: 1 }} />
+          <button className="cx-btn" onClick={onCancel}>
+            취소
+          </button>
+          <button className="cx-btn primary" onClick={onRun}>
+            방에서 시작
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** under the sdkWarn line: [SDK 올리기] / [소스 폴더 지정] / why not */
+function SdkUpgradeRow({
+  tool,
+  sdk,
+  onView,
+  onLeave
+}: {
+  tool: 'claude' | 'codex'
+  sdk: ToolSdkUpgrade
+  onView: (v: ToolUpdView) => void
+  onLeave?: () => void
+}): React.JSX.Element {
+  const cc = useCc()
+  const [busy, setBusy] = useState<'' | 'plan' | 'start' | 'folder'>('')
+  const [plan, setPlan] = useState<ToolSdkPlan | null>(null)
+  const [err, setErr] = useState('')
+  const [startedId, setStartedId] = useState('')
+  const alive = useRef(true)
+  useEffect(
+    () => () => {
+      alive.current = false
+    },
+    []
+  )
+  const cancel = useCallback(() => setPlan(null), [])
+  const roomId = startedId || sdk.roomId
+  const live = roomId ? cc.rooms.find((r) => r.id === roomId) : undefined
+  const running = live ? live.running : sdk.running
+
+  const openPlan = async (): Promise<void> => {
+    setBusy('plan')
+    setErr('')
+    try {
+      const p = await window.hub.invoke('cc:toolUpdSdkPlan', { tool })
+      if (alive.current) setPlan(p)
+    } catch (e) {
+      if (alive.current) setErr(errMsg(e))
+    } finally {
+      if (alive.current) setBusy('')
+    }
+  }
+  const start = async (): Promise<void> => {
+    setPlan(null)
+    setBusy('start')
+    setErr('')
+    try {
+      const { room } = await window.hub.invoke('cc:toolUpdSdkStart', { tool })
+      upsertRoom(room)
+      if (alive.current) setStartedId(room.id)
+      goToRoom(room.id, 'claude')
+      onLeave?.()
+    } catch (e) {
+      if (alive.current) setErr(errMsg(e))
+    } finally {
+      if (alive.current) setBusy('')
+    }
+  }
+  const pickFolder = async (): Promise<void> => {
+    setBusy('folder')
+    setErr('')
+    try {
+      const v = await window.hub.invoke('cc:toolUpdSdkPickFolder')
+      if (alive.current) onView(v)
+    } catch (e) {
+      if (alive.current) setErr(errMsg(e))
+    } finally {
+      if (alive.current) setBusy('')
+    }
+  }
+
+  return (
+    <div className="tu-news-actions">
+      {sdk.ok ? (
+        <>
+          <span className="hc-note">
+            {running ? `'${sdk.roomName}' 방에서 진행 중이에요.` : `[SDK 올리기]를 누르면 '${sdk.roomName}' Claude 방에서 올리고, 진행이 그 방에 보여요.`}
+          </span>
+          {roomId && running && (
+            <button className="cx-btn" onClick={() => (goToRoom(roomId, 'claude'), onLeave?.())}>
+              방 보기
+            </button>
+          )}
+          <button className="cx-btn primary" disabled={!!busy || running} onClick={() => void openPlan()}>
+            {running ? '진행 중' : busy === 'plan' ? '확인 중…' : busy === 'start' ? '시작하는 중…' : 'SDK 올리기'}
+          </button>
+        </>
+      ) : (
+        <>
+          <span className="hc-note">{sdk.note}</span>
+          {sdk.packaged && (
+            <button className="cx-btn" disabled={!!busy} onClick={() => void pickFolder()}>
+              {busy === 'folder' ? '고르는 중…' : sdk.needFolder ? '소스 폴더 지정' : '소스 폴더 다시 지정'}
+            </button>
+          )}
+        </>
+      )}
+      {sdk.ok && sdk.packaged && <span className="hc-note">소스 폴더: {sdk.dir}</span>}
+      {err && <div className="cx-warn">{err}</div>}
+      {plan && <SdkConfirm p={plan} onCancel={cancel} onRun={() => void start()} />}
+    </div>
+  )
+}
+
+export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): React.JSX.Element {
   const { v, setV, load, alive, loadErr } = useToolView()
   const [busy, setBusy] = useState<'' | 'check' | 'install' | 'rollback' | 'settings'>('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -271,6 +425,7 @@ export function ToolUpdateSection(): React.JSX.Element {
               {line && <div className={t.lastResult?.ok ? 'cc-mcp-notice' : 'cx-warn'}>{line}</div>}
               {t.rollbackNote && <div className="hc-note">{t.rollbackNote}</div>}
               {t.sdkWarn && <div className="cx-warn">{t.sdkWarn}</div>}
+              {t.sdkWarn && t.id !== 'antigravity' && <SdkUpgradeRow tool={t.id} sdk={v.sdkUpgrade} onView={setV} onLeave={onLeave} />}
             </div>
             <div className="cc-mcp-actions">
               {t.updateAvailable && t.canInstall && t.command && (
@@ -382,11 +537,13 @@ function NewsWindow({ openId, onClose }: { openId: string; onClose: () => void }
               </button>
             </div>
           ))}
-          {sdk.map((t) => (
-            <p key={t.id} className="cx-warn">
-              {t.sdkWarn}
-            </p>
-          ))}
+          {v &&
+            sdk.map((t) => (
+              <div key={t.id}>
+                <p className="cx-warn">{t.sdkWarn}</p>
+                {t.id !== 'antigravity' && <SdkUpgradeRow tool={t.id} sdk={v.sdkUpgrade} onView={setV} onLeave={onClose} />}
+              </div>
+            ))}
           {msg && <p className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
           {v && <NewsList news={v.news} onChange={setV} openId={openId || undefined} />}
           <p className="hc-note">버전 확인·자동 업데이트 켜고 끄기는 Claude Code 탭의 [연결(MCP)] → [도구 점검]에서 해요.</p>

@@ -354,7 +354,16 @@ export function McpDialog({
         </div>
       )}
 
-      {extra === 'health' && <HealthDialog onClose={() => setExtra(null)} onChanged={() => void load(true)} />}
+      {extra === 'health' && (
+        <HealthDialog
+          onClose={() => setExtra(null)}
+          onChanged={() => void load(true)}
+          onLeave={() => {
+            setExtra(null)
+            onClose()
+          }}
+        />
+      )}
       {extra === 'sync' && <McpSyncDialog onClose={() => setExtra(null)} onChanged={() => void load(true)} />}
 
       {removing && (
