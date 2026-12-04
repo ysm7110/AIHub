@@ -398,7 +398,9 @@ export function pickClaudeSdk(json: string, cli: string): { version: string; cla
     const v = str(x.version, 40)
     const cc = str(x.claudeCodeVersion, 40)
     if (!PLAIN_RE.test(v) || !PLAIN_RE.test(cc) || compareVersions(cc, cli) > 0) continue
-    if (!best.version || compareVersions(v, best.version) > 0) best = { version: v, claudeCodeVersion: cc }
+    // closest Claude Code first (SDK release order may differ), then the newer SDK for the same Claude Code
+    const byCc = best.version ? compareVersions(cc, best.claudeCodeVersion) : 1
+    if (byCc > 0 || (byCc === 0 && compareVersions(v, best.version) > 0)) best = { version: v, claudeCodeVersion: cc }
   }
   return best
 }
@@ -510,7 +512,8 @@ const DEF_SDK_PROMPT = [
   '진행 상황과 결과는 쉬운 한국어로 짧게 알려 주세요. npm 은 npm.cmd 로 실행하세요.',
   '1. 커밋 안 된 변경이 있으면 멈추고 물어보세요. 브랜치가 main 이면 {branch} 브랜치를 만드세요.',
   '2. npm.cmd i {sdkPackage}@{sdkVersion}, npm.cmd run typecheck. 실패하면 고치지 말고 멈춰서 알려 주세요.',
-  '3. 통과하면 package.json·package-lock.json 만 커밋하고 npm.cmd run dist 로 설치 파일을 만든 뒤, 새 설치 파일 경로와 "앱을 닫고 이 설치 파일을 실행하세요" 를 알려 주세요.',
+  '3. 아주 짧은 실제 요청 1번으로 새 SDK 가 답하는지 확인하세요(Codex 는 read-only). 그리고 ELECTRON_RUN_AS_NODE=1 로 node_modules\\.bin\\electron.cmd -e 를 실행해 better-sqlite3 메모리 DB 를 열어 보세요. 하나라도 실패하면 멈춰서 알려 주세요.',
+  '4. 모두 통과하면 package.json·package-lock.json 만 커밋하고 npm.cmd run dist 로 설치 파일을 만든 뒤, 새 설치 파일 경로와 "앱을 닫고 이 설치 파일을 실행하세요" 를 알려 주세요.',
   '다른 패키지·코드는 건드리지 마세요.'
 ]
 

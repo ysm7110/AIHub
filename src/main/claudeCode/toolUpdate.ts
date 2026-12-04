@@ -492,19 +492,25 @@ function sdkView(c: ToolUpdateConfig): ToolSdkUpgrade {
   }
 }
 
-/** version of an SDK in the source folder's node_modules (what the room will change), else the app's own */
+/** version of an SDK in the source folder (what the room will change): its node_modules, else its
+ *  package-lock.json. Never the running app's own copy (it can differ from the source folder). '' = unknown. */
 function sdkFromIn(dir: string, pkg: string): string {
-  try {
-    const p = join(dir, 'node_modules', ...pkg.split('/'), 'package.json')
-    if (existsSync(p) && statSync(p).size < 1024 * 1024) {
-      const v = (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>).version
-      if (typeof v === 'string' && PLAIN.test(v.trim())) return v.trim()
+  const readJson = (p: string, max: number): Record<string, unknown> | null => {
+    try {
+      if (!existsSync(p) || statSync(p).size >= max) return null
+      const j = JSON.parse(readFileSync(p, 'utf8')) as unknown
+      return j && typeof j === 'object' ? (j as Record<string, unknown>) : null
+    } catch {
+      return null
     }
-  } catch {
-    /* below */
   }
-  const own = sdkPkg(pkg).version
-  return PLAIN.test(own) ? own : ''
+  const plain = (v: unknown): string => (typeof v === 'string' && PLAIN.test(v.trim()) ? v.trim() : '')
+  const mod = plain(readJson(join(dir, 'node_modules', ...pkg.split('/'), 'package.json'), 1024 * 1024)?.version)
+  if (mod) return mod
+  const lock = readJson(join(dir, 'package-lock.json'), 64 * 1024 * 1024)
+  const pkgs = lock?.packages
+  const entry = pkgs && typeof pkgs === 'object' ? (pkgs as Record<string, unknown>)[`node_modules/${pkg}`] : null
+  return entry && typeof entry === 'object' ? plain((entry as Record<string, unknown>).version) : ''
 }
 
 const planCache: Partial<Record<InstallTool, { at: number; plan: ToolSdkPlan }>> = {}
