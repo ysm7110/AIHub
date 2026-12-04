@@ -16,6 +16,7 @@ import { exePath } from './exe'
 import * as rooms from './rooms'
 import { emitRoom, persist, send } from './runCore'
 import { assertSafeOptions } from './runner'
+import { beginSmallAsk, endSmallAsk } from './toolGate'
 
 const ENGINE_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
 /** latest messages kept in the no-AI summary */
@@ -74,8 +75,18 @@ function claudeLimitOk(): boolean {
  * never in a work folder. Only the given prompt is sent. null = skipped (Claude's limit nearly used up, CLI not
  * installed) or failed / timed out. Used by the handoff summary and by the approval card's "쉬운 말로 풀어 줘".
  */
-export async function askSmallModel(prompt: string, timeoutMs: number): Promise<string | null> {
+export async function askSmallModel(prompt: string, timeoutMs: number, model = 'haiku'): Promise<string | null> {
   if (!claudeLimitOk() || !(await isInstalled('claude'))) return null
+  // Claude Code is being replaced (./toolUpdate.ts): skip, the caller has its fallback
+  if (!beginSmallAsk()) return null
+  try {
+    return await askSmallModelNow(prompt, timeoutMs, model)
+  } finally {
+    endSmallAsk()
+  }
+}
+
+async function askSmallModelNow(prompt: string, timeoutMs: number, model: string): Promise<string | null> {
   const exe = await exePath()
   if (!exe) return null
   const abort = new AbortController()
@@ -83,7 +94,7 @@ export async function askSmallModel(prompt: string, timeoutMs: number): Promise<
   const options: Options = {
     cwd: tmpdir(), // never the work folder: this call needs no files
     pathToClaudeCodeExecutable: exe,
-    model: 'haiku',
+    model: /^(haiku|claude-haiku-[0-9a-z.-]{1,40})$/.test(model) ? model : 'haiku', // a cheap model only
     maxTurns: 1,
     tools: [],
     settingSources: [],

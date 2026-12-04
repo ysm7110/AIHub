@@ -66,6 +66,7 @@ import { disposeWatch, registerWatchIpc } from './watch'
 import { outsideUsage } from '../usage/ledger'
 import { registerUnityCheckIpc } from './unityCheck'
 import { registerUnityUpdateIpc } from './unityUpdate'
+import { registerToolUpdateIpc } from './toolUpdate'
 import { disposeCacheWarn, forgetCacheWarn, registerCacheWarnIpc } from './cacheWarn'
 
 const MAX_TEXT = 100_000
@@ -116,6 +117,7 @@ export function registerClaudeCodeIpc(): void {
   registerWatchIpc() // cc:watch* (자동 실행 보기: 바깥에서 돌린 Claude Code 기록 읽기 전용, ./watch.ts)
   registerUnityCheckIpc() // cc:unityCheck* (Unity 작업 후 자동 확인, ./unityCheck.ts; after registerReviewIpc)
   registerUnityUpdateIpc() // cc:unityUpd* (Unity CLI·스킬 자동 업데이트, ./unityUpdate.ts)
+  registerToolUpdateIpc() // cc:toolUpd* / cc:toolNews* (AI 도구 자동 업데이트 + 업데이트 소식, ./toolUpdate.ts)
   registerCacheWarnIpc() // cc:cacheWarn* / cc:setCacheWarn (캐시 만료 전 안내, ./cacheWarn.ts)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)

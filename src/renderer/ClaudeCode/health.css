@@ -86,3 +86,35 @@
   overflow: auto;
   white-space: pre-wrap;
 }
+/* AI 도구 업데이트 + 업데이트 소식 (ToolUpdate.tsx) */
+.tu-h {
+  margin: 12px 0 2px;
+  font-size: var(--font-sm, 12px);
+}
+.tu-news {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.tu-news > summary {
+  cursor: pointer;
+}
+.tu-news-body {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tu-summary {
+  max-height: 50vh;
+  overflow: auto;
+}
+.tu-news-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tu-plain {
+  white-space: pre-wrap;
+}

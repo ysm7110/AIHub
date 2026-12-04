@@ -66,6 +66,7 @@ import {
 import { summarizeToolInput, summarizeToolResult } from './summarize'
 import { tokenSaverConfig } from './tokenSaver'
 import { unityHintFor, unityStartBlock } from './unity'
+import { toolStartBlock } from './toolGate'
 import { postHelperImages } from '../codex/genImages'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
@@ -929,6 +930,8 @@ export async function startRun(
   if (isReverting(room.cwd)) return { ok: false, error: '파일을 되돌리는 중이에요. 끝난 뒤에 보내 주세요.' }
   const unityBlock = unityStartBlock(room.cwd)
   if (unityBlock) return { ok: false, error: unityBlock }
+  const toolBlock = toolStartBlock(room.engine) // Claude Code / Codex being updated (./toolUpdate.ts)
+  if (toolBlock) return { ok: false, error: toolBlock }
   if (agy && agyArgs(room, prompt, att).prompt.length > AGY_MAX_PROMPT) {
     return {
       ok: false,

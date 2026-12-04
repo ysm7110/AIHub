@@ -3,6 +3,7 @@ import { useFocusDiag } from './focusDiag'
 import { useActivityShell } from '../Activity/seen'
 import { useActivitySounds } from '../Activity/sound'
 import { BroadcastBar } from '../Broadcast'
+import { ToolNewsHost } from '../ClaudeCode/ToolUpdate'
 import { UsagePanelHost } from '../StatusBar'
 import { CustomRoot, CustomToolbar } from '../Settings'
 import { SplitView } from '../SplitView/SplitView'
@@ -33,6 +34,7 @@ export function AppLayout(): React.JSX.Element {
       <BroadcastBar />
       <UsagePanelHost />
       <CustomRoot />
+      <ToolNewsHost />
     </div>
   )
 }

@@ -9,6 +9,7 @@ import { X } from 'lucide-react'
 import { Ic } from './icons'
 import { McpSyncPanel } from './McpSync'
 import { UnityUpdateSection } from './UnityUpdate'
+import { ToolUpdateSection } from './ToolUpdate'
 import './health.css'
 
 const errMsg = (e: unknown): string =>
@@ -266,6 +267,9 @@ export function HealthDialog({ onClose, onChanged }: { onClose: () => void; onCh
 
           <h3 className="hc-h">프로그램</h3>
           <ToolsSection data={tools} loading={loading} />
+
+          <h3 className="hc-h">AI 도구 업데이트</h3>
+          <ToolUpdateSection key={`tools-${mcpKey}`} />
 
           <h3 className="hc-h">Unity 도구 업데이트</h3>
           <UnityUpdateSection key={`unity-${mcpKey}`} />

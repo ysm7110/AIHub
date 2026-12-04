@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "_help": [
+    "AI 도구(Claude Code, Codex, Antigravity) 자동 업데이트와 업데이트 소식 설정이에요. 고치려면 %APPDATA%\\ai-hub\\tool-update.user.json 에 같은 키를 적으세요 (적은 키만 바뀌어요).",
+    "enabled: 전체 켜기/끄기. 끄면 저절로 확인하지 않아요 (도구 점검 화면의 [지금 확인]은 돼요).",
+    "tools.claude.auto / tools.codex.auto: 새 버전이 있으면 앱이 알아서 올려요 (true = 켜기). 끄면 도구 점검 화면에 알려만 줘요. Codex 는 npm 전역 설치(npm i -g @openai/codex)일 때만 올리고, 설정에 경로를 직접 넣었거나 다른 방법으로 깔았으면 알림만 해요.",
+    "tools.antigravity.auto: Antigravity 는 스스로 업데이트해요. 앱은 설치하지 않고, 버전이 바뀌면 소식만 보여줘요 (설정에서 Antigravity 를 켰을 때만).",
+    "startDelaySec: 앱을 켜고 첫 확인까지 기다리는 시간(초). intervalHours: 확인 간격(시간). retryBusyMin: AI 가 일하는 중이라 미뤘을 때 다시 볼 간격(분, 작업이 끝나면 더 빨리 봐요). installTimeoutSec: 설치를 기다리는 최대 시간(초).",
+    "summarize: 업데이트 내역(영어)을 작은 모델로 쉬운 한국어로 요약해요 (Claude Code 사용량을 조금 써요). 끄거나 실패하면 원문을 그대로 보여줘요. summaryModel: 'haiku' 또는 claude-haiku-... 만 돼요.",
+    "summaryPrompt: 요약을 부탁하는 글 (줄마다 한 줄). {tool} {from} {to} 는 도구 이름과 버전, {notes} 는 변경 내역으로 바뀌어요. summaryMaxInputChars: 요약에 보내는 내역의 최대 글자 수.",
+    "claudeChangelogUrl / codexReleaseUrl: 변경 내역을 가져오는 곳 (raw.githubusercontent.com, api.github.com 의 https 주소만). codexTagPattern: Codex 릴리스 태그 모양 ({v} = 버전). codexMaxReleases: 한 번에 가져오는 Codex 릴리스 수.",
+    "newsKeep: 저장해 두는 소식 개수."
+  ],
+  "enabled": true,
+  "startDelaySec": 180,
+  "intervalHours": 24,
+  "retryBusyMin": 30,
+  "installTimeoutSec": 600,
+  "tools": {
+    "claude": { "auto": true },
+    "codex": { "auto": true },
+    "antigravity": { "auto": true }
+  },
+  "summarize": true,
+  "summaryModel": "haiku",
+  "summaryTimeoutSec": 90,
+  "summaryMaxInputChars": 24000,
+  "summaryPrompt": [
+    "다음은 {tool} 의 {from} → {to} 업데이트 변경 내역(영어 원문)이에요.",
+    "코딩을 잘 모르는 Windows 사용자에게 쉬운 한국어로 알려 주세요. 아래 세 제목을 그대로 쓰고, 각각 짧은 항목(- )으로 쓰세요.",
+    "## 무엇이 새로 생겼나",
+    "중요한 것 3~6개. 전문 용어는 괄호 안에 한 번 풀어서.",
+    "## AI Hub 에서 이렇게 써 보세요",
+    "AI Hub 의 Claude Code / Codex 방에서 바로 해 볼 수 있는 예시 1~2개 (방에 보낼 문장 예시 포함). 해당 없으면 '특별히 없어요'.",
+    "## 주의할 점",
+    "바뀐 동작·없어진 기능·설정 변경 등. 없으면 '특별히 없어요'.",
+    "기업용(Enterprise, Bedrock 등)·macOS/Linux 전용 내용은 빼세요. 변경 내역에 없는 내용은 지어내지 마세요. 요약만 출력하세요.",
+    "",
+    "--- 변경 내역 ---",
+    "{notes}"
+  ],
+  "claudeChangelogUrl": "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md",
+  "codexReleaseUrl": "https://api.github.com/repos/openai/codex/releases/tags/{tag}",
+  "codexTagPattern": "rust-v{v}",
+  "codexMaxReleases": 8,
+  "newsKeep": 8
+}

@@ -38,6 +38,7 @@ import { settings } from '../storage/settings'
 import { codexExePath, codexPathDirs } from '../codex/exe'
 import * as changes from './changes'
 import { exePath } from './exe'
+import { toolStartBlock } from './toolGate'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
 import { emitRoom, persist, runs, send, setAfterRun, type Run } from './runCore'
@@ -345,6 +346,11 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
   const reviewer = reviewerOf(room.engine)
   const name = REVIEWER_NAME[reviewer]
   const ch = run.changes!
+  const toolBlock = toolStartBlock(reviewer) // ./toolUpdate.ts is replacing a CLI
+  if (toolBlock) {
+    line(roomId, `🔍 ${name} 업데이트 중이라 이번 작업은 자동 검토를 건너뛰었어요.`)
+    return
+  }
   const old = active.get(roomId)
   if (old) {
     old.cancelled = 'replaced'
@@ -515,6 +521,10 @@ async function startPlanReview(run: Run, room: CcRoom, requestId: string, plan: 
     line(roomId, '🔍 계획 글이 비어 있어 계획 검토를 건너뛰었어요.')
     return
   }
+  if (toolStartBlock(reviewer)) {
+    line(roomId, '🔍 AI 도구 업데이트 중이라 이번 계획은 Codex 검토를 건너뛰었어요.')
+    return
+  }
   const old = active.get(roomId)
   if (old) {
     // only an earlier plan review (its card is gone) can be here: planSkipReason keeps a running 결과 검토
@@ -627,6 +637,9 @@ function planReviewText(roomId: string, messageId: number): { ok: boolean; text?
 }
 
 // ---------- public ----------
+
+/** reviews going on (./toolUpdate.ts waits for them) */
+export const activeReviewCount = (): number => active.size
 
 export function reviewLive(roomId: string): CcReviewLive | null {
   return active.get(roomId)?.live ?? null
