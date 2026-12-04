@@ -118,3 +118,8 @@
 .tu-plain {
   white-space: pre-wrap;
 }
+.tu-recent {
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}

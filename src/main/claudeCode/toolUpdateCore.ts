@@ -147,14 +147,17 @@ export function capText(s: string, max: number): string {
 
 // ---------- summary ----------
 
-/** fills {tool} {from} {to} {notes} of the prompt lines from config (notes last: a note cannot inject a placeholder) */
-export function summaryPrompt(lines: string[], tool: string, from: string, to: string, notes: string): string {
-  return lines
-    .join('\n')
-    .replace(/\{tool\}/g, tool)
-    .replace(/\{from\}/g, from || '(이전 버전 모름)')
-    .replace(/\{to\}/g, to)
-    .replace(/\{notes\}/g, () => notes)
+/** fills {tool} {from} {to} {features} {notes} of the prompt lines from config in one pass (a filled-in text can not
+ *  bring in another placeholder) */
+export function summaryPrompt(lines: string[], tool: string, from: string, to: string, notes: string, features: string[] = []): string {
+  const val: Record<string, string> = {
+    tool,
+    from: from || '(이전 버전 모름)',
+    to,
+    notes,
+    features: features.length ? features.map((f) => `- ${f}`).join('\n') : '(목록 없음)'
+  }
+  return lines.join('\n').replace(/\{(tool|from|to|notes|features)\}/g, (_m, k: string) => val[k])
 }
 
 /** the model's answer: no code fences around everything, trimmed, capped */
@@ -194,24 +197,155 @@ export function toolBusyReason(b: ToolBusyInput): string {
   return ''
 }
 
-export type ToolDecision = 'upToDate' | 'notify' | 'notifyOnly' | 'install' | 'wait' | 'failedToday'
+export type ToolDecision = 'upToDate' | 'notify' | 'notifyOnly' | 'tooNew' | 'skipped' | 'install' | 'wait' | 'failedToday'
 
 export function decideTool(o: {
   auto: boolean
   /** the app may install this tool (npm global Codex / Claude Code found) */
   canInstall: boolean
+  /** auto install refused by another setting (Claude Code's own autoUpdates:false): show + button only */
+  autoBlocked?: boolean
   current: string
   latest: string
+  /** what an automatic install would put in ('' = nothing old enough / skipped, see targetWhy) */
+  target?: string
+  targetWhy?: '' | 'tooNew' | 'skipped'
   failedDay: string
   today: string
   busy: string
 }): ToolDecision {
   if (!isNewer(o.latest, o.current)) return 'upToDate'
   if (!o.canInstall) return 'notifyOnly'
-  if (!o.auto) return 'notify'
+  if (!o.auto || o.autoBlocked) return 'notify'
+  const target = o.target === undefined ? o.latest : o.target
+  if (!isNewer(target, o.current)) return o.targetWhy === 'skipped' ? 'skipped' : 'tooNew'
   if (o.failedDay && o.failedDay === o.today) return 'failedToday'
   if (o.busy) return 'wait'
   return 'install'
+}
+
+// ---------- 너무 새 버전은 기다리기 (npm `time`) ----------
+
+/** `npm view <pkg> time --json` -> { version: published ms } (created / modified and broken dates dropped) */
+export function publishTimes(json: string): Record<string, number> {
+  let j: unknown
+  try {
+    j = JSON.parse(json)
+  } catch {
+    return {}
+  }
+  const out: Record<string, number> = {}
+  if (!isObj(j)) return out
+  for (const [k, v] of Object.entries(j)) {
+    if (!isVersion(k) || typeof v !== 'string') continue
+    const t = Date.parse(v)
+    if (Number.isFinite(t)) out[k] = t
+  }
+  return out
+}
+
+export interface TargetPick {
+  /** newest plain release ('' = unknown) */
+  latest: string
+  latestAt: number | null
+  /** newest plain release that is old enough, newer than current and above the skipped one ('' = none) */
+  target: string
+  /** why there is no target although latest is newer ('' = there is one / nothing newer) */
+  why: '' | 'tooNew' | 'skipped'
+  /** ms until latest is old enough (0 = already) */
+  waitMs: number
+}
+
+/** Codex: candidates = plain x.y.z releases from npm time. Claude: one candidate (the channel's dist-tag). */
+export function pickTarget(o: {
+  candidates: string[]
+  times: Record<string, number>
+  current: string
+  minAgeDays: number
+  skipVersion: string
+  now: number
+}): TargetPick {
+  const plain = [...new Set(o.candidates.filter((v) => /^\d+\.\d+\.\d+$/.test(v)))].sort((a, b) => compareVersions(b, a))
+  const latest = plain[0] ?? ''
+  const latestAt = latest && o.times[latest] ? o.times[latest] : null
+  const minMs = Math.max(0, o.minAgeDays) * 86_400_000
+  // a version without a known date is treated as old enough only when no waiting is asked for
+  const oldEnough = (v: string): boolean => minMs === 0 || (!!o.times[v] && o.now - o.times[v] >= minMs)
+  const aboveSkip = (v: string): boolean => !isVersion(o.skipVersion) || compareVersions(v, o.skipVersion) > 0
+  const target = plain.find((v) => isNewer(v, o.current) && oldEnough(v) && aboveSkip(v)) ?? ''
+  let why: TargetPick['why'] = ''
+  if (!target && isNewer(latest, o.current)) why = plain.some((v) => isNewer(v, o.current) && oldEnough(v)) ? 'skipped' : 'tooNew'
+  const waitMs = latestAt && minMs ? Math.max(0, latestAt + minMs - o.now) : 0
+  return { latest, latestAt, target, why, waitMs }
+}
+
+/** "3일 뒤" / "5시간 뒤" / "곧" */
+export function waitText(ms: number): string {
+  if (ms <= 0) return '곧'
+  const h = Math.ceil(ms / 3_600_000)
+  return h >= 24 ? `${Math.ceil(h / 24)}일 뒤` : `${h}시간 뒤`
+}
+
+/** "나온 지 5시간" / "나온 지 3일" ('' = unknown) */
+export function ageText(at: number | null, now: number): string {
+  if (!at || at > now) return ''
+  const h = Math.floor((now - at) / 3_600_000)
+  return h >= 48 ? `나온 지 ${Math.floor(h / 24)}일` : `나온 지 ${h}시간`
+}
+
+// ---------- Claude Code's own settings ----------
+
+/** ~/.claude.json: autoUpdates:false (the person turned Claude Code's updates off) and installMethod */
+export function claudeUserPrefs(text: string): { autoUpdatesOff: boolean; installMethod: string } {
+  try {
+    const j = JSON.parse(text.replace(/^﻿/, '')) as unknown
+    if (!isObj(j)) return { autoUpdatesOff: false, installMethod: '' }
+    return { autoUpdatesOff: j.autoUpdates === false, installMethod: str(j.installMethod, 30) }
+  } catch {
+    return { autoUpdatesOff: false, installMethod: '' }
+  }
+}
+
+/** native install (`claude install <version>` works): ~/.claude.json says so, or the exe is ~/.local/bin/claude.exe */
+export function isNativeClaude(exe: string, home: string, installMethod: string): boolean {
+  if (installMethod === 'native') return true
+  if (installMethod) return false
+  const norm = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return !!exe && norm(exe) === norm(`${home}\\.local\\bin\\claude.exe`)
+}
+
+// ---------- 연결 부품(SDK) 뒤처짐 ----------
+
+const parts = (v: string): number[] =>
+  v
+    .replace(/^v/, '')
+    .split(/[-+]/)[0]
+    .split('.')
+    .map((x) => Number.parseInt(x, 10) || 0)
+
+/** Codex SDK and CLI share their numbers: warn when the CLI is more than maxMinor minor versions ahead */
+export function codexSdkLag(sdk: string, cli: string, maxMinor: number): string {
+  if (!isVersion(sdk) || !isVersion(cli) || !isNewer(cli, sdk)) return ''
+  const [sa, sb] = parts(sdk)
+  const [ca, cb] = parts(cli)
+  const behind = ca !== sa ? Infinity : cb - sb
+  return behind > maxMinor ? `앱 안 Codex 연결 부품(${sdk})이 설치된 Codex(${cli})보다 많이 뒤처졌어요.` : ''
+}
+
+/** Claude Agent SDK: compared through its package.json claudeCodeVersion (the CLI it was made with) */
+export function claudeSdkLag(sdkClaudeCode: string, sdk: string, cli: string, maxPatch: number): string {
+  if (!isVersion(sdkClaudeCode) || !isVersion(cli) || !isNewer(cli, sdkClaudeCode)) return ''
+  const [sa, sb, sc] = parts(sdkClaudeCode)
+  const [ca, cb, cc] = parts(cli)
+  const behind = ca !== sa || cb !== sb ? Infinity : cc - sc
+  return behind > maxPatch ? `앱 안 Claude 연결 부품(${sdk}, Claude Code ${sdkClaudeCode} 용)이 설치된 Claude Code(${cli})보다 많이 뒤처졌어요.` : ''
+}
+
+/** fallback when the SDK has no claudeCodeVersion: publish dates (npm time) */
+export function sdkDaysLag(sdkAt: number | null, cliAt: number | null, maxDays: number, what: string): string {
+  if (!sdkAt || !cliAt || cliAt <= sdkAt) return ''
+  const days = Math.floor((cliAt - sdkAt) / 86_400_000)
+  return days > maxDays ? `${what} 연결 부품이 설치된 프로그램보다 ${days}일 오래됐어요.` : ''
 }
 
 /** a version change seen at a check (an update outside the app, Antigravity updating itself): news only when a
@@ -225,6 +359,10 @@ export function changedVersion(lastSeen: string, current: string): boolean {
 export interface ToolCfg {
   /** claude / codex: install by itself; antigravity: record the version and tell when it changed */
   auto: boolean
+  /** an automatic install waits until a release is this many days old ([지금 업데이트] does not wait) */
+  minAgeDays: number
+  /** claude only: 'stable' | 'latest' when ~/.claude/settings.json names none */
+  channel: string
 }
 
 export interface ToolUpdateConfig {
@@ -244,6 +382,29 @@ export interface ToolUpdateConfig {
   codexTagPattern: string
   codexMaxReleases: number
   newsKeep: number
+  /** Claude Code's own autoUpdates:false (~/.claude.json) also stops the app's automatic install */
+  respectClaudeAutoUpdates: boolean
+  /** AI Hub features, one line each (sent with the summary prompt as {features}), total capped at 1500 chars */
+  aihubFeatures: string[]
+  /** the error card mentions an update this many hours old or newer */
+  recentUpdateHours: number
+  codexSdkMaxMinorBehind: number
+  claudeSdkMaxPatchBehind: number
+  claudeSdkMaxDaysBehind: number
+}
+
+/** at most maxChars in total (whole lines) */
+export function capLines(list: string[], maxChars: number): string[] {
+  const out: string[] = []
+  let n = 0
+  for (const l of list) {
+    const t = l.trim().slice(0, 200)
+    if (!t) continue
+    if (n + t.length + 1 > maxChars) break
+    out.push(t)
+    n += t.length + 1
+  }
+  return out
 }
 
 const int = (v: unknown, def: number, min: number, max: number): number =>
@@ -282,7 +443,12 @@ export function mergeToolConfig(defaults: unknown, user: unknown): ToolUpdateCon
   const toolOf = (id: ToolId): ToolCfg => {
     const dt = isObj(d.tools) && isObj(d.tools[id]) ? (d.tools[id] as Record<string, unknown>) : {}
     const ut = isObj(u.tools) && isObj(u.tools[id]) ? (u.tools[id] as Record<string, unknown>) : {}
-    return { auto: bool(ut.auto, bool(dt.auto, true)) }
+    const ch = (v: unknown, def: string): string => (v === 'stable' || v === 'latest' ? v : def)
+    return {
+      auto: bool(ut.auto, bool(dt.auto, true)),
+      minAgeDays: int(ut.minAgeDays, int(dt.minAgeDays, id === 'codex' ? 2 : 0, 0, 60), 0, 60),
+      channel: ch(ut.channel, ch(dt.channel, 'stable'))
+    }
   }
   const model = pick('summaryModel', (v, def: string) => (typeof v === 'string' && okSummaryModel(v.trim()) ? v.trim() : def), 'haiku')
   const url = (k: string, def: string): string => pick(k, (v, df: string) => (typeof v === 'string' && okUrl(v.trim()) ? v.trim() : df), def)
@@ -302,7 +468,13 @@ export function mergeToolConfig(defaults: unknown, user: unknown): ToolUpdateCon
     codexReleaseUrl: url('codexReleaseUrl', 'https://api.github.com/repos/openai/codex/releases/tags/{tag}'),
     codexTagPattern: pick('codexTagPattern', (v, df: string) => (typeof v === 'string' && /^[A-Za-z0-9._-]{0,20}\{v\}[A-Za-z0-9._-]{0,20}$/.test(v) ? v : df), 'rust-v{v}'),
     codexMaxReleases: pick('codexMaxReleases', (v, df: number) => int(v, df, 1, 20), 8),
-    newsKeep: pick('newsKeep', (v, df: number) => int(v, df, 1, 30), 8)
+    newsKeep: pick('newsKeep', (v, df: number) => int(v, df, 1, 30), 8),
+    respectClaudeAutoUpdates: pick('respectClaudeAutoUpdates', bool, true),
+    aihubFeatures: capLines(pick('aihubFeatures', (v, df: string[]) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : df), [] as string[]), 1500),
+    recentUpdateHours: pick('recentUpdateHours', (v, df: number) => int(v, df, 1, 24 * 14), 48),
+    codexSdkMaxMinorBehind: pick('codexSdkMaxMinorBehind', (v, df: number) => int(v, df, 0, 100), 5),
+    claudeSdkMaxPatchBehind: pick('claudeSdkMaxPatchBehind', (v, df: number) => int(v, df, 0, 500), 20),
+    claudeSdkMaxDaysBehind: pick('claudeSdkMaxDaysBehind', (v, df: number) => int(v, df, 1, 365), 21)
   }
 }
 
@@ -310,6 +482,8 @@ export function mergeToolConfig(defaults: unknown, user: unknown): ToolUpdateCon
 
 export interface ToolResult {
   at: number
+  /** update = to a newer version, rollback = back to the version before the last update */
+  kind: 'update' | 'rollback'
   ok: boolean
   manual: boolean
   from: string
@@ -328,6 +502,17 @@ export interface ToolState {
   /** "새 버전 있음" toast already shown for this latest (Codex not from npm) */
   toldLatest: string
   lastResult: ToolResult | null
+  /** newest release the automatic install may use now ('' = none) and why not */
+  target: string
+  targetWhy: '' | 'tooNew' | 'skipped'
+  /** when latest was published (npm time; null = unknown) */
+  latestAt: number | null
+  /** ms until latest is old enough for an automatic install (0 = already / not waiting) */
+  waitMs: number
+  /** the version before the last successful update ([이전 버전으로 되돌리기]); '' = none */
+  prevVersion: string
+  /** a version rolled back from: not installed again by itself (a newer one is) */
+  skipVersion: string
 }
 
 export interface NewsItem {
@@ -362,7 +547,13 @@ export const emptyTool = (): ToolState => ({
   failedDay: '',
   lastSeen: '',
   toldLatest: '',
-  lastResult: null
+  lastResult: null,
+  target: '',
+  targetWhy: '',
+  latestAt: null,
+  waitMs: 0,
+  prevVersion: '',
+  skipVersion: ''
 })
 
 export const emptyToolState = (): ToolUpdateState => ({
@@ -389,9 +580,15 @@ function parseTool(raw: unknown): ToolState {
   s.failedDay = day(raw.failedDay)
   s.lastSeen = ver(raw.lastSeen)
   s.toldLatest = ver(raw.toldLatest)
+  s.target = ver(raw.target)
+  s.targetWhy = raw.targetWhy === 'tooNew' || raw.targetWhy === 'skipped' ? raw.targetWhy : ''
+  s.latestAt = num(raw.latestAt)
+  s.waitMs = typeof raw.waitMs === 'number' && Number.isFinite(raw.waitMs) && raw.waitMs > 0 ? Math.min(raw.waitMs, 365 * 86_400_000) : 0
+  s.prevVersion = ver(raw.prevVersion)
+  s.skipVersion = ver(raw.skipVersion)
   const r = raw.lastResult
   if (isObj(r) && num(r.at) !== null) {
-    s.lastResult = { at: num(r.at)!, ok: r.ok === true, manual: r.manual === true, from: ver(r.from), to: ver(r.to), error: str(r.error, 300) }
+    s.lastResult = { at: num(r.at)!, kind: r.kind === 'rollback' ? 'rollback' : 'update', ok: r.ok === true, manual: r.manual === true, from: ver(r.from), to: ver(r.to), error: str(r.error, 300) }
   }
   return s
 }
@@ -465,7 +662,7 @@ function lastLines(r: ToolProc): string {
 
 /** install -> read the version again. Never throws. from = the version before (read by the caller). */
 export async function toolInstallFlow(d: ToolFlowDeps, from: string, label: string): Promise<ToolResult> {
-  const base: ToolResult = { at: d.now(), ok: false, manual: d.manual, from: isVersion(from) ? from : '', to: '', error: '' }
+  const base: ToolResult = { at: d.now(), kind: 'update', ok: false, manual: d.manual, from: isVersion(from) ? from : '', to: '', error: '' }
   try {
     const r = await d.install()
     const to = await d.readVersionFresh()
@@ -491,4 +688,45 @@ export async function toolInstallFlow(d: ToolFlowDeps, from: string, label: stri
   } catch (e) {
     return { ...base, at: d.now(), error: `업데이트 중 오류: ${String((e as Error)?.message ?? e).slice(0, 200)}` }
   }
+}
+
+/** install an older version (the one before the last update) -> read the version again. ok only when it is exactly
+ *  that version. Never throws. */
+export async function toolRollbackFlow(d: ToolFlowDeps, from: string, target: string, label: string): Promise<ToolResult> {
+  const base: ToolResult = { at: d.now(), kind: 'rollback', ok: false, manual: true, from: isVersion(from) ? from : '', to: '', error: '' }
+  try {
+    const r = await d.install()
+    const to = await d.readVersionFresh()
+    base.to = to
+    base.at = d.now()
+    if (r.startError) return { ...base, error: `되돌리기 명령을 실행하지 못했어요: ${r.startError.slice(0, 200)}` }
+    if (r.timedOut) return { ...base, error: '되돌리기가 시간 안에 끝나지 않았어요.' }
+    if (r.code !== 0) {
+      const tail = lastLines(r)
+      return /EBUSY|EPERM|being used|사용 중|locked/i.test(tail)
+        ? { ...base, error: `${label} 파일이 사용 중이라 바꾸지 못했어요. 켜 둔 ${label} 를 모두 닫고 다시 눌러 주세요.` }
+        : { ...base, error: `되돌리기에 실패했어요 (종료 코드 ${r.code ?? '-'})${tail ? `: ${tail}` : '.'}` }
+    }
+    if (!to) return { ...base, error: `되돌린 뒤 ${label} 버전을 읽지 못했어요.` }
+    if (compareVersions(to, target) !== 0) return { ...base, error: `되돌린 뒤 버전이 ${to} 예요 (바란 버전 ${target}).` }
+    return { ...base, ok: true }
+  } catch (e) {
+    return { ...base, at: d.now(), error: `되돌리는 중 오류: ${String((e as Error)?.message ?? e).slice(0, 200)}` }
+  }
+}
+
+/** [되돌리기] is offered: the last result is a successful update by version, the tool is still on that version */
+export function rollbackTarget(t: ToolState): string {
+  const r = t.lastResult
+  if (!r || !r.ok || r.kind !== 'update' || !isVersion(t.prevVersion) || !isVersion(r.to)) return ''
+  if (t.current && compareVersions(t.current, r.to) !== 0) return ''
+  return compareVersions(t.prevVersion, r.to) < 0 ? t.prevVersion : ''
+}
+
+/** the error card: an update of this tool within the last hours, before the error ('' = none) */
+export function recentUpdate(t: ToolState, errorAt: number, hours: number): ToolResult | null {
+  const r = t.lastResult
+  if (!r || !r.ok || r.kind !== 'update') return null
+  if (errorAt < r.at || errorAt - r.at > hours * 3_600_000) return null
+  return r
 }

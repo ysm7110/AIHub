@@ -3,7 +3,7 @@
 // once in AppLayout) opens the same news in a window when a news toast is clicked (cc:toolNewsOpen).
 // Main decides every command and URL (cc:toolUpd*, cc:toolNews*); this file only sends ids and switches.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import type { ToolNews, ToolUpdId, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
+import type { ToolNews, ToolUpdId, ToolUpdRecent, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import './health.css'
 
@@ -126,14 +126,71 @@ function resultText(t: ToolUpdTool): string {
   const r = t.lastResult
   if (!r) return ''
   const day = new Date(r.at).toLocaleString()
+  if (r.kind === 'rollback') return r.ok ? `${t.label} ${r.from} → ${r.to} 로 되돌림 (${day})` : `${t.label} 되돌리기 실패 (${day}): ${r.error}`
   return r.ok ? `${t.label} ${r.from || '?'} → ${r.to} 업데이트함 (${day})` : `${t.label} 업데이트 실패 (${day}): ${r.error}`
+}
+
+type Confirm = { kind: 'install' | 'rollback'; tool: ToolUpdTool }
+
+/** the confirm box of [지금 업데이트] / [이전 버전으로 되돌리기] (shared by 도구 점검, the news window and the error card) */
+export function ToolConfirm({ c, onCancel, onRun }: { c: Confirm; onCancel: () => void; onRun: () => void }): React.JSX.Element {
+  const t = c.tool
+  useOverlay(true) // drawn over the whole app (also from a chat error card)
+  useEffect(() => {
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.stopImmediatePropagation()
+      onCancel()
+    }
+    window.addEventListener('keydown', esc, true)
+    return () => window.removeEventListener('keydown', esc, true)
+  }, [onCancel])
+  const install = c.kind === 'install'
+  return (
+    <div className="cx-backdrop cc-mcp-over hc-over2" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="cx-modal cc-dialog hc-sub" role="alertdialog" aria-label="확인">
+        <div className="cx-head">
+          <h2>{install ? `${t.label} 를 ${t.latest} 로 올릴까요?` : `${t.label} 를 이전 버전 ${t.rollbackTo} 로 되돌릴까요?`}</h2>
+        </div>
+        <div className="cc-dialog-body">
+          {install && (
+            <p className="cx-hint">
+              {t.latestAge ? `이 버전은 ${t.latestAge} 됐어요. ` : ''}직접 누르면 기다리지 않고 바로 최신을 설치해요.
+              {t.targetNote ? ` (자동 업데이트였다면: ${t.targetNote})` : ''}
+            </p>
+          )}
+          {!install && (
+            <p className="cx-hint">
+              되돌린 버전({t.current})은 자동 업데이트가 다시 깔지 않고, 더 새 버전이 나오면 그때 올려요.
+              {t.id === 'claude' && !t.autoNote && ' Claude Code 자체 자동 업데이트가 켜져 있으면 Claude Code 가 스스로 다시 올릴 수 있어요.'}
+            </p>
+          )}
+          <p className="cx-hint">
+            하는 동안(보통 1~2분) Claude Code·Codex 방의 새 작업은 잠시 기다려요. 터미널에서 {t.label} 를 켜 두었다면 닫는 게 안전해요.
+          </p>
+          <p className="cx-hint">실행할 명령:</p>
+          <pre className="cc-mcp-out">{install ? t.command : t.rollbackCommand}</pre>
+        </div>
+        <div className="cc-dialog-foot">
+          <span style={{ flex: 1 }} />
+          <button className="cx-btn" onClick={onCancel}>
+            취소
+          </button>
+          <button className="cx-btn primary" onClick={onRun}>
+            실행
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export function ToolUpdateSection(): React.JSX.Element {
   const { v, setV, load, alive, loadErr } = useToolView()
-  const [busy, setBusy] = useState<'' | 'check' | 'install' | 'settings'>('')
+  const [busy, setBusy] = useState<'' | 'check' | 'install' | 'rollback' | 'settings'>('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [confirm, setConfirm] = useState<ToolUpdTool | null>(null)
+  const [confirm, setConfirm] = useState<Confirm | null>(null)
+  const cancel = useCallback(() => setConfirm(null), [])
 
   const anyRunning = !!v && v.tools.some((t) => t.running)
   // a scheduled check / update may be going on while the window is open: look again until it ends
@@ -143,18 +200,7 @@ export function ToolUpdateSection(): React.JSX.Element {
     return () => window.clearTimeout(t)
   }, [v, anyRunning, busy, load])
 
-  useEffect(() => {
-    if (!confirm) return
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
-      e.stopImmediatePropagation()
-      setConfirm(null)
-    }
-    window.addEventListener('keydown', esc, true)
-    return () => window.removeEventListener('keydown', esc, true)
-  }, [confirm])
-
-  const call = async (kind: 'check' | 'install' | 'settings', fn: () => Promise<ToolUpdView>, okText?: string): Promise<void> => {
+  const call = async (kind: 'check' | 'install' | 'rollback' | 'settings', fn: () => Promise<ToolUpdView>, okText?: string): Promise<void> => {
     setBusy(kind)
     setMsg(null)
     try {
@@ -189,7 +235,7 @@ export function ToolUpdateSection(): React.JSX.Element {
         const line = resultText(t)
         return (
           <div key={t.id} className="cc-mcp-row">
-            <span className={`cc-mcp-dot ${!t.found ? 'unknown' : t.updateAvailable ? 'needs-login' : 'connected'}`} />
+            <span className={`cc-mcp-dot ${!t.found ? 'unknown' : t.updateAvailable || t.sdkWarn ? 'needs-login' : 'connected'}`} />
             <div className="cc-mcp-main">
               <div className="cc-mcp-name">
                 <b>{t.label}</b>
@@ -204,26 +250,37 @@ export function ToolUpdateSection(): React.JSX.Element {
               {t.id !== 'antigravity' && t.found && (
                 <div className="hc-note">
                   {t.canInstall
-                    ? t.auto
+                    ? t.auto && !t.autoNote
                       ? `새 버전이 있으면 ${t.label} 를 쓰는 작업이 없을 때 알아서 올려요.`
                       : '새 버전이 있으면 여기에 알려만 줘요. [지금 업데이트]를 눌러야 올려요.'
                     : t.installNote}
+                  {t.channel && ` (채널: ${t.channel})`}
                 </div>
               )}
+              {t.autoNote && t.auto && <div className="hc-note">{t.autoNote}</div>}
               {t.id === 'antigravity' && !t.disabled && <div className="hc-note">{t.installNote}</div>}
               <div className="hc-note">마지막 확인: {when(t.lastCheckAt)}</div>
               {t.running === 'install' && <div className="cc-mcp-notice">업데이트하는 중이에요… 끝날 때까지 새 작업은 잠시 기다려요.</div>}
+              {t.running === 'rollback' && <div className="cc-mcp-notice">되돌리는 중이에요… 끝날 때까지 새 작업은 잠시 기다려요.</div>}
               {t.checkError && <div className="cx-warn">{t.checkError}</div>}
+              {t.updateAvailable && t.targetNote && <div className="hc-note">새 버전 {t.latest}: {t.targetNote}</div>}
               {t.waiting && <div className="hc-note">기다리는 중: {t.waiting} 끝나면 올려요.</div>}
               {t.updateAvailable && t.failedToday && t.canInstall && (
                 <div className="cx-warn">오늘 업데이트가 실패해서 오늘은 다시 시도하지 않아요. [지금 업데이트]로 직접 해 볼 수 있어요.</div>
               )}
               {line && <div className={t.lastResult?.ok ? 'cc-mcp-notice' : 'cx-warn'}>{line}</div>}
+              {t.rollbackNote && <div className="hc-note">{t.rollbackNote}</div>}
+              {t.sdkWarn && <div className="cx-warn">{t.sdkWarn}</div>}
             </div>
             <div className="cc-mcp-actions">
-              {t.updateAvailable && t.canInstall && (
-                <button className="cx-btn primary" disabled={running} onClick={() => setConfirm(t)}>
+              {t.updateAvailable && t.canInstall && t.command && (
+                <button className="cx-btn primary" disabled={running} onClick={() => setConfirm({ kind: 'install', tool: t })}>
                   {t.running === 'install' || busy === 'install' ? '업데이트 중…' : '지금 업데이트'}
+                </button>
+              )}
+              {t.rollbackTo && (
+                <button className="cx-btn" disabled={running} title={`업데이트 전 버전 ${t.rollbackTo} 로 돌아가요`} onClick={() => setConfirm({ kind: 'rollback', tool: t })}>
+                  {t.running === 'rollback' || busy === 'rollback' ? '되돌리는 중…' : '이전 버전으로 되돌리기'}
                 </button>
               )}
             </div>
@@ -249,38 +306,16 @@ export function ToolUpdateSection(): React.JSX.Element {
       <div className="hc-note">설정 파일: {v.optionsFile}</div>
 
       {confirm && (
-        <div className="cx-backdrop cc-mcp-over hc-over2" onMouseDown={(e) => e.target === e.currentTarget && setConfirm(null)}>
-          <div className="cx-modal cc-dialog hc-sub" role="alertdialog" aria-label="확인">
-            <div className="cx-head">
-              <h2>
-                {confirm.label} 를 {confirm.latest} 로 올릴까요?
-              </h2>
-            </div>
-            <div className="cc-dialog-body">
-              <p className="cx-hint">
-                업데이트하는 동안(보통 1~2분) Claude Code·Codex 방의 새 작업은 잠시 기다려요. 터미널에서 {confirm.label} 를 켜 두었다면 닫는 게 안전해요.
-              </p>
-              <p className="cx-hint">실행할 명령:</p>
-              <pre className="cc-mcp-out">{confirm.command}</pre>
-            </div>
-            <div className="cc-dialog-foot">
-              <span style={{ flex: 1 }} />
-              <button className="cx-btn" onClick={() => setConfirm(null)}>
-                취소
-              </button>
-              <button
-                className="cx-btn primary"
-                onClick={() => {
-                  const id = confirm.id
-                  setConfirm(null)
-                  void call('install', () => window.hub.invoke('cc:toolUpdInstall', { tool: id }))
-                }}
-              >
-                실행
-              </button>
-            </div>
-          </div>
-        </div>
+        <ToolConfirm
+          c={confirm}
+          onCancel={cancel}
+          onRun={() => {
+            const { kind, tool } = confirm
+            setConfirm(null)
+            if (kind === 'install') void call('install', () => window.hub.invoke('cc:toolUpdInstall', { tool: tool.id }))
+            else void call('rollback', () => window.hub.invoke('cc:toolUpdRollback', { tool: tool.id }), `${tool.label} 를 ${tool.rollbackTo} 로 되돌렸어요.`)
+          }}
+        />
       )}
     </div>
   )
@@ -290,15 +325,36 @@ export function ToolUpdateSection(): React.JSX.Element {
 
 function NewsWindow({ openId, onClose }: { openId: string; onClose: () => void }): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
-  const { v, setV, loadErr } = useToolView()
+  const { v, setV, loadErr, alive } = useToolView()
+  const [confirm, setConfirm] = useState<Confirm | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const cancel = useCallback(() => setConfirm(null), [])
   useEffect(() => {
     const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !document.querySelector('.hc-over2')) onClose()
     }
     window.addEventListener('keydown', esc)
     return () => window.removeEventListener('keydown', esc)
   }, [onClose])
+  const rollback = async (t: ToolUpdTool): Promise<void> => {
+    setBusy(true)
+    setMsg(null)
+    try {
+      const r = await window.hub.invoke('cc:toolUpdRollback', { tool: t.id })
+      if (alive.current) {
+        setV(r)
+        setMsg({ ok: true, text: `${t.label} 를 ${t.rollbackTo} 로 되돌렸어요.` })
+      }
+    } catch (e) {
+      if (alive.current) setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
   const pending = v?.tools.filter((t) => t.updateAvailable) ?? []
+  const backs = v?.tools.filter((t) => t.rollbackTo) ?? []
+  const sdk = v?.tools.filter((t) => t.sdkWarn) ?? []
   return (
     <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="cx-modal cc-dialog hc-dialog" role="dialog" aria-label="AI 도구 업데이트 소식">
@@ -312,13 +368,41 @@ function NewsWindow({ openId, onClose }: { openId: string; onClose: () => void }
           {!v && <p className="cx-hint">{loadErr || '읽는 중이에요…'}</p>}
           {pending.map((t) => (
             <p key={t.id} className="cc-mcp-notice">
-              {t.label} 새 버전 {t.latest} 있음 (지금 {t.current}). {t.canInstall ? '도구 점검 화면에서 [지금 업데이트]로 올릴 수 있어요.' : t.installNote}
+              {t.label} 새 버전 {t.latest} 있음 (지금 {t.current}
+              {t.latestAge ? `, ${t.latestAge}` : ''}). {t.canInstall ? t.targetNote || '도구 점검 화면에서 [지금 업데이트]로 올릴 수 있어요.' : t.installNote}
             </p>
           ))}
+          {backs.map((t) => (
+            <div key={t.id} className="tu-news-actions">
+              <span className="hc-note">
+                {t.label} 업데이트 뒤 문제가 있으면 이전 버전 {t.rollbackTo} 로 돌아갈 수 있어요.
+              </span>
+              <button className="cx-btn" disabled={busy || !!t.running} onClick={() => setConfirm({ kind: 'rollback', tool: t })}>
+                {busy ? '되돌리는 중…' : '이전 버전으로 되돌리기'}
+              </button>
+            </div>
+          ))}
+          {sdk.map((t) => (
+            <p key={t.id} className="cx-warn">
+              {t.sdkWarn}
+            </p>
+          ))}
+          {msg && <p className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
           {v && <NewsList news={v.news} onChange={setV} openId={openId || undefined} />}
           <p className="hc-note">버전 확인·자동 업데이트 켜고 끄기는 Claude Code 탭의 [연결(MCP)] → [도구 점검]에서 해요.</p>
         </div>
       </div>
+      {confirm && (
+        <ToolConfirm
+          c={confirm}
+          onCancel={cancel}
+          onRun={() => {
+            const t = confirm.tool
+            setConfirm(null)
+            void rollback(t)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -329,4 +413,68 @@ export function ToolNewsHost(): React.JSX.Element | null {
   useEffect(() => window.hub.on('cc:toolNewsOpen', ({ id }) => setOpen({ id: typeof id === 'string' ? id : '' })), [])
   const close = useCallback(() => setOpen(null), [])
   return open ? <NewsWindow key={open.id} openId={open.id} onClose={close} /> : null
+}
+
+// ---------- error card: "최근 업데이트 후 생긴 문제일 수 있어요" ----------
+
+/** under the newest error of a Claude Code / Codex room: shown only when main says its tool was updated shortly
+ *  before (cc:toolUpdRecent). [되돌리기] goes through the same confirm box. */
+export function RecentUpdateHint({ roomId, at }: { roomId: string; at: number }): React.JSX.Element | null {
+  const [info, setInfo] = useState<ToolUpdRecent | null>(null)
+  const [confirm, setConfirm] = useState<Confirm | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const cancel = useCallback(() => setConfirm(null), [])
+  useEffect(() => {
+    let live = true
+    window.hub
+      .invoke('cc:toolUpdRecent', { roomId, at })
+      .then((r) => live && setInfo(r))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [roomId, at])
+  if (!info) return null
+  const open = async (): Promise<void> => {
+    // the confirm box needs the tool's commands: read them fresh
+    try {
+      const v = await window.hub.invoke('cc:toolUpdState')
+      const t = v.tools.find((x) => x.id === info.tool && x.rollbackTo)
+      if (t) setConfirm({ kind: 'rollback', tool: t })
+      else setMsg({ ok: false, text: '지금은 되돌릴 수 없어요. 도구 점검 화면에서 확인해 주세요.' })
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    }
+  }
+  const run = async (): Promise<void> => {
+    setConfirm(null)
+    setBusy(true)
+    setMsg(null)
+    try {
+      await window.hub.invoke('cc:toolUpdRollback', { tool: info.tool })
+      setMsg({ ok: true, text: `${info.label} 를 ${info.rollbackTo} 로 되돌렸어요. 다시 보내 보세요.` })
+      setInfo({ ...info, rollbackTo: '' })
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="cc-err-cause tu-recent">
+      <span>
+        최근 {info.label} 업데이트({info.from ? `${info.from} → ` : ''}
+        {info.to}, {new Date(info.at).toLocaleString()}) 후 생긴 문제일 수 있어요.
+        {!info.rollbackTo && !msg?.ok && ' 도구 점검 화면에서 확인해 주세요.'}
+      </span>
+      {info.rollbackTo && (
+        <button className="cx-btn" disabled={busy} onClick={() => void open()}>
+          {busy ? '되돌리는 중…' : `${info.rollbackTo} 로 되돌리기`}
+        </button>
+      )}
+      {msg && <div className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</div>}
+      {confirm && <ToolConfirm c={confirm} onCancel={cancel} onRun={() => void run()} />}
+    </div>
+  )
 }

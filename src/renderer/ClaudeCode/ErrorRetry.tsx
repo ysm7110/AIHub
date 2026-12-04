@@ -8,6 +8,7 @@ import type { CcErrorExplain, CcMessage } from '../../shared/ipc'
 import { matchError, type RetryTarget } from './errorExplain'
 import { Ic } from './icons'
 import { MessageItem } from './Messages'
+import { RecentUpdateHint } from './ToolUpdate'
 
 const REFRESH_MS = 60_000
 let cached: CcErrorExplain[] = []
@@ -86,6 +87,8 @@ export const ErrorItem = memo(function ErrorItem({ m, entries, retry, running, o
           <span>{cause}</span>
         </div>
       )}
+      {/* newest error only: was this room's CLI updated shortly before? (AI 도구 자동 업데이트, ToolUpdate.tsx) */}
+      {retry && <RecentUpdateHint roomId={m.roomId} at={m.createdAt} />}
       {retry && !running && (
         <div className="cc-err-retry">
           {retry.changed && (

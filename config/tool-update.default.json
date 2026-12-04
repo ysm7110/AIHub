@@ -4,12 +4,18 @@
     "AI 도구(Claude Code, Codex, Antigravity) 자동 업데이트와 업데이트 소식 설정이에요. 고치려면 %APPDATA%\\ai-hub\\tool-update.user.json 에 같은 키를 적으세요 (적은 키만 바뀌어요).",
     "enabled: 전체 켜기/끄기. 끄면 저절로 확인하지 않아요 (도구 점검 화면의 [지금 확인]은 돼요).",
     "tools.claude.auto / tools.codex.auto: 새 버전이 있으면 앱이 알아서 올려요 (true = 켜기). 끄면 도구 점검 화면에 알려만 줘요. Codex 는 npm 전역 설치(npm i -g @openai/codex)일 때만 올리고, 설정에 경로를 직접 넣었거나 다른 방법으로 깔았으면 알림만 해요.",
+    "tools.claude.channel: Claude Code 를 올릴 채널. 'stable'(조금 늦지만 검증된 버전, 기본) 또는 'latest'(가장 새 버전). ~/.claude/settings.json 에 autoUpdatesChannel 이 적혀 있으면 그쪽을 따라요.",
+    "tools.<도구>.minAgeDays: 자동 업데이트는 나온 지 이 날짜만큼 지난 버전만 깔아요(너무 새 버전의 문제를 피하려고). Codex 기본 2일, Claude Code 는 stable 채널이 이미 늦게 나와서 기본 0. [지금 업데이트]를 직접 누르면 기다리지 않고 최신을 깔아요.",
+    "respectClaudeAutoUpdates: true 면 Claude Code 설정(~/.claude.json)에서 자동 업데이트를 꺼 둔 경우 앱도 Claude Code 를 저절로 올리지 않고 알려만 줘요. false 로 하면 무시해요.",
+    "되돌리기: 앱이 올린 뒤 문제가 있으면 도구 점검이나 소식 창의 [이전 버전으로 되돌리기]로 돌아가요. 되돌린 버전은 자동으로 다시 깔지 않고, 더 새 버전이 나오면 그때 올려요. recentUpdateHours: 업데이트 뒤 이 시간 안에 방 오류가 나면 오류 아래에 되돌리기 안내를 보여줘요.",
     "tools.antigravity.auto: Antigravity 는 스스로 업데이트해요. 앱은 설치하지 않고, 버전이 바뀌면 소식만 보여줘요 (설정에서 Antigravity 를 켰을 때만).",
     "startDelaySec: 앱을 켜고 첫 확인까지 기다리는 시간(초). intervalHours: 확인 간격(시간). retryBusyMin: AI 가 일하는 중이라 미뤘을 때 다시 볼 간격(분, 작업이 끝나면 더 빨리 봐요). installTimeoutSec: 설치를 기다리는 최대 시간(초).",
     "summarize: 업데이트 내역(영어)을 작은 모델로 쉬운 한국어로 요약해요 (Claude Code 사용량을 조금 써요). 끄거나 실패하면 원문을 그대로 보여줘요. summaryModel: 'haiku' 또는 claude-haiku-... 만 돼요.",
     "summaryPrompt: 요약을 부탁하는 글 (줄마다 한 줄). {tool} {from} {to} 는 도구 이름과 버전, {notes} 는 변경 내역으로 바뀌어요. summaryMaxInputChars: 요약에 보내는 내역의 최대 글자 수.",
     "claudeChangelogUrl / codexReleaseUrl: 변경 내역을 가져오는 곳 (raw.githubusercontent.com, api.github.com 의 https 주소만). codexTagPattern: Codex 릴리스 태그 모양 ({v} = 버전). codexMaxReleases: 한 번에 가져오는 Codex 릴리스 수.",
-    "newsKeep: 저장해 두는 소식 개수."
+    "newsKeep: 저장해 두는 소식 개수.",
+    "aihubFeatures: 요약할 때 함께 보내는 AI Hub 기능 목록 (줄마다 하나, 모두 합쳐 1500자까지). 요약 AI 가 새 기능을 AI Hub 방에서 바로 쓸 수 있는지 판단할 때 써요.",
+    "codexSdkMaxMinorBehind / claudeSdkMaxPatchBehind / claudeSdkMaxDaysBehind: 앱 안 연결 부품(SDK)이 설치된 Codex / Claude Code 보다 이만큼 뒤처지면 도구 점검에 경고해요."
   ],
   "enabled": true,
   "startDelaySec": 180,
@@ -17,9 +23,18 @@
   "retryBusyMin": 30,
   "installTimeoutSec": 600,
   "tools": {
-    "claude": { "auto": true },
-    "codex": { "auto": true },
-    "antigravity": { "auto": true }
+    "claude": {
+      "auto": true,
+      "channel": "stable",
+      "minAgeDays": 0
+    },
+    "codex": {
+      "auto": true,
+      "minAgeDays": 2
+    },
+    "antigravity": {
+      "auto": true
+    }
   },
   "summarize": true,
   "summaryModel": "haiku",
@@ -29,12 +44,18 @@
     "다음은 {tool} 의 {from} → {to} 업데이트 변경 내역(영어 원문)이에요.",
     "코딩을 잘 모르는 Windows 사용자에게 쉬운 한국어로 알려 주세요. 아래 세 제목을 그대로 쓰고, 각각 짧은 항목(- )으로 쓰세요.",
     "## 무엇이 새로 생겼나",
-    "중요한 것 3~6개. 전문 용어는 괄호 안에 한 번 풀어서.",
+    "중요한 것 3~6개. 전문 용어는 괄호 안에 한 번 풀어서. 각 항목 끝에 아래 셋 중 하나를 붙이세요:",
+    "[AI Hub 방에서 바로] = 이 사용자가 AI Hub 의 Claude Code / Codex 방에서 그대로 쓸 수 있음,",
+    "[터미널에서만] = 터미널 화면 전용 기능(단축키, 화면 표시, /명령 메뉴 등)이라 AI Hub 방에서는 안 됨,",
+    "[확실치 않음] = 판단할 근거가 없음. 모르면 반드시 [확실치 않음]으로 쓰고 지어내지 마세요.",
     "## AI Hub 에서 이렇게 써 보세요",
-    "AI Hub 의 Claude Code / Codex 방에서 바로 해 볼 수 있는 예시 1~2개 (방에 보낼 문장 예시 포함). 해당 없으면 '특별히 없어요'.",
+    "[AI Hub 방에서 바로] 인 기능만으로 예시 1~2개 (방에 보낼 문장 예시 포함). 아래 AI Hub 기능 목록과 이어지면 함께 쓰세요. 없으면 '특별히 없어요'.",
     "## 주의할 점",
     "바뀐 동작·없어진 기능·설정 변경 등. 없으면 '특별히 없어요'.",
-    "기업용(Enterprise, Bedrock 등)·macOS/Linux 전용 내용은 빼세요. 변경 내역에 없는 내용은 지어내지 마세요. 요약만 출력하세요.",
+    "기업용(Enterprise, Bedrock 등)·macOS/Linux 전용 내용은 빼세요. 변경 내역과 기능 목록에 없는 내용은 지어내지 마세요. 요약만 출력하세요.",
+    "",
+    "--- AI Hub 기능 목록 (AI Hub 는 Claude Code / Codex 를 SDK 로 실행하는 Windows 앱이에요) ---",
+    "{features}",
     "",
     "--- 변경 내역 ---",
     "{notes}"
@@ -43,5 +64,26 @@
   "codexReleaseUrl": "https://api.github.com/repos/openai/codex/releases/tags/{tag}",
   "codexTagPattern": "rust-v{v}",
   "codexMaxReleases": 8,
-  "newsKeep": 8
+  "newsKeep": 8,
+  "respectClaudeAutoUpdates": true,
+  "recentUpdateHours": 48,
+  "aihubFeatures": [
+    "방: 작업 폴더마다 Claude Code / Codex 와 대화, 승인 카드로 도구 사용 허락, 질문 카드·계획 카드",
+    "방 설정: 모델·추론 강도·권한, 간결 답변, 명령 결과 줄이기, 계획 먼저 받기",
+    "AI 회의(팀): 여러 AI 방이 한 주제로 차례로 의견",
+    "예약 실행: 정해진 시각에 방에 메시지 보내기",
+    "비교 보내기: 같은 질문을 여러 방에 보내 답 비교",
+    "자동 교차 검토: 파일을 바꾼 실행을 다른 AI(Claude↔Codex)가 검토, 계획 검토",
+    "도우미 MCP: Claude 와 Codex 가 서로를 도구(ask_codex/ask_claude)로 부름",
+    "MCP 연결 관리·양쪽 맞추기, 도구 점검(Serena 등)",
+    "Unity 연결: 에디터 상태 칩, 작업 뒤 자동 컴파일 확인, Unity CLI 자동 업데이트",
+    "그림 카드: Codex 가 그린 그림·완성 파일 표시, 프로젝트에 넣기",
+    "바뀐 파일 보기·되돌리기, 대화 검색·내보내기, 다른 AI 로 넘기기",
+    "자동 실행 보기: 앱 밖 claude 실행 기록을 읽기 전용으로 보기",
+    "캐시 만료 전 안내, 토큰 사용량·한도 카드, 작은 모델 제안",
+    "알림: 끝남·승인 대기·오래 멈춤, 휴대폰 알림"
+  ],
+  "codexSdkMaxMinorBehind": 5,
+  "claudeSdkMaxPatchBehind": 20,
+  "claudeSdkMaxDaysBehind": 21
 }

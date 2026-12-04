@@ -6,6 +6,8 @@ export type ToolUpdId = 'claude' | 'codex' | 'antigravity'
 
 export interface ToolUpdResult {
   at: number
+  /** update = to a newer version, rollback = back to the version before the last update */
+  kind: 'update' | 'rollback'
   ok: boolean
   manual: boolean
   from: string
@@ -35,10 +37,37 @@ export interface ToolUpdTool {
   /** Korean: why an available update waits ('' = not waiting) */
   waiting: string
   failedToday: boolean
-  running: '' | 'check' | 'install'
+  running: '' | 'check' | 'install' | 'rollback'
   lastResult: ToolUpdResult | null
-  /** exactly what [지금 업데이트] runs ('' = nothing) */
+  /** exactly what [지금 업데이트] runs (the newest, no waiting) ('' = nothing) */
   command: string
+  /** "나온 지 5시간" of latest ('' = unknown) */
+  latestAge: string
+  /** Korean: what the automatic install does with the newest (waits N days / skipped / only up to x) ('' = nothing to say) */
+  targetNote: string
+  /** Korean: automatic install refused by Claude Code's own setting (autoUpdates:false) ('' = not) */
+  autoNote: string
+  /** claude: channel used ('stable' | 'latest') */
+  channel: string
+  /** [이전 버전으로 되돌리기] goes back to this version ('' = not offered) */
+  rollbackTo: string
+  /** exactly what the rollback runs */
+  rollbackCommand: string
+  /** Korean: why the app can not roll back although there was an update ('' = nothing to say) */
+  rollbackNote: string
+  /** Korean: the app's built-in SDK for this tool is far behind the installed CLI ('' = fine) */
+  sdkWarn: string
+}
+
+/** the error card: this room's tool was updated shortly before the error */
+export interface ToolUpdRecent {
+  tool: 'claude' | 'codex'
+  label: string
+  from: string
+  to: string
+  at: number
+  /** '' = can not roll back from the app */
+  rollbackTo: string
 }
 
 export interface ToolNews {
@@ -83,6 +112,10 @@ export interface ToolUpdInvoke {
   'cc:toolUpdCheck': { req: void; res: ToolUpdView }
   /** install now (after the confirm box) */
   'cc:toolUpdInstall': { req: { tool: ToolUpdId }; res: ToolUpdView }
+  /** back to the version before the last update (after the confirm box) */
+  'cc:toolUpdRollback': { req: { tool: ToolUpdId }; res: ToolUpdView }
+  /** was this room's tool updated shortly before an error at `at`? (error card hint) */
+  'cc:toolUpdRecent': { req: { roomId: string; at: number }; res: ToolUpdRecent | null }
   /** make the summary of a news item again (after it failed / was off) */
   'cc:toolNewsSummarize': { req: { id: string }; res: ToolUpdView }
 }

@@ -1,8 +1,12 @@
 // [cc/toolUpdate] AI 도구 자동 업데이트 + 업데이트 소식 (IPC cc:toolUpd* / cc:toolNews*; 도구 점검 화면 and the
 // 업데이트 소식 window, ../../renderer/ClaudeCode/ToolUpdate.tsx). Modeled on ./unityUpdate.ts.
-//  - Claude Code: `claude --version` (the app's own lookup, ./exe.ts) vs the npm dist-tag of the user's channel
-//    (~/.claude/settings.json autoUpdatesChannel). Install = `<claude.exe> update` (the CLI decides how: native
-//    installer or package manager).
+//  - Claude Code: `claude --version` (the app's own lookup, ./exe.ts) vs the npm dist-tag of the channel
+//    (~/.claude/settings.json autoUpdatesChannel, else config tools.claude.channel = stable). Native install:
+//    `claude install <version>` (exactly the chosen version; rollback adds --force); otherwise `claude update`.
+//    Claude Code's own autoUpdates:false (~/.claude.json) = no automatic install, button only (respectClaudeAutoUpdates).
+//  - 0.8.7: automatic installs wait until a release is minAgeDays old (npm `time`; [지금 업데이트] does not wait),
+//    [이전 버전으로 되돌리기] (version before the last update; the version rolled back from is skipped until a newer
+//    one), SDK lag warning (node_modules package.json of the SDKs vs the CLI), cc:toolUpdRecent for the error card.
 //  - Codex: only an npm global install (exe inside `npm root -g`, no path typed in settings) is installed:
 //    `node <npm-cli.js> i -g @openai/codex@latest`. Anything else: "새 버전 있음" only (toast once per version).
 //  - Antigravity: updates itself. Only while agyAllowed(): its version is recorded, a change becomes news.
@@ -32,13 +36,30 @@ import { getStatus as getClaudeStatus, resetExeCache } from './exe'
 import { askSmallModel } from './handoff'
 import { whereAll } from './proc'
 import { activeReviewCount } from './review'
+import * as rooms from './rooms'
 import { runs } from './runCore'
 import { releaseToolLock, smallAskCount, tryToolLock } from './toolGate'
 import {
   TOOL_IDS,
   TOOL_LABEL,
   addNews,
+  ageText,
   capText,
+  claudeSdkLag,
+  claudeUserPrefs,
+  codexSdkLag,
+  compareVersions,
+  isNativeClaude,
+  isVersion,
+  pickTarget,
+  publishTimes,
+  recentUpdate,
+  rollbackTarget,
+  sdkDaysLag,
+  toolRollbackFlow,
+  waitText,
+  type TargetPick,
+  type ToolState,
   changedVersion,
   changelogSection,
   channelOf,
@@ -160,7 +181,7 @@ function runProc(file: string, args: string[], timeoutMs: number): Promise<ToolP
     let out = ''
     let err = ''
     let done = false
-    const cap = (s: string, add: string): string => (s.length > 200_000 ? s : s + add)
+    const cap = (s: string, add: string): string => (s.length > 8_000_000 ? s : s + add) // npm `time` of Codex is ~400 KB
     const finish = (r: ToolProc): void => {
       if (done) return
       done = true
@@ -293,13 +314,15 @@ async function fetchNotes(tool: ToolId, from: string, to: string, c: ToolUpdateC
 // ---------- in memory ----------
 
 const appStart = Date.now()
-const running: Record<ToolId, '' | 'check' | 'install'> = { claude: '', codex: '', antigravity: '' }
+const running: Record<ToolId, '' | 'check' | 'install' | 'rollback'> = { claude: '', codex: '', antigravity: '' }
 const waiting: Record<ToolId, string> = { claude: '', codex: '', antigravity: '' }
 const found: Record<ToolId, boolean | null> = { claude: null, codex: null, antigravity: null }
-const installable: Record<InstallTool, { ok: boolean; note: string; exe: string }> = {
-  claude: { ok: false, note: '', exe: '' },
-  codex: { ok: false, note: '', exe: '' }
+const installable: Record<InstallTool, { ok: boolean; note: string; exe: string; native: boolean }> = {
+  claude: { ok: false, note: '', exe: '', native: false },
+  codex: { ok: false, note: '', exe: '', native: false }
 }
+/** SDK lag found by publish dates (only when the SDK has no claudeCodeVersion) */
+const sdkDateLag: Record<InstallTool, string> = { claude: '', codex: '' }
 let checking = false
 let timer: NodeJS.Timeout | undefined
 let nextAt: number | null = null
@@ -315,7 +338,107 @@ function busyFor(tool: InstallTool, processes: number): string {
   return toolBusyReason({ runs: n, reviews: activeReviewCount(), smallAsks: smallAskCount(), processes: tool === 'codex' ? processes : 0 })
 }
 
-const COMMAND: Record<InstallTool, string> = { claude: 'claude update', codex: 'npm i -g @openai/codex@latest' }
+const PLAIN = /^\d+\.\d+\.\d+$/
+
+// ---------- Claude Code's own settings ----------
+
+function claudeDir(): string {
+  const d = process.env.CLAUDE_CONFIG_DIR
+  return d && isAbsolute(d) ? d : join(homedir(), '.claude')
+}
+
+function claudeChannel(c: ToolUpdateConfig): string {
+  const p = join(claudeDir(), 'settings.json')
+  try {
+    const own = existsSync(p) && statSync(p).size < 1024 * 1024 ? channelOf(readFileSync(p, 'utf8')) : ''
+    return own || c.tools.claude.channel
+  } catch {
+    return c.tools.claude.channel
+  }
+}
+
+/** ~/.claude.json (or <CLAUDE_CONFIG_DIR>/.claude.json): autoUpdates / installMethod only */
+function claudePrefs(): { autoUpdatesOff: boolean; installMethod: string } {
+  const d = process.env.CLAUDE_CONFIG_DIR
+  const p = d && isAbsolute(d) ? join(d, '.claude.json') : join(homedir(), '.claude.json')
+  try {
+    return existsSync(p) && statSync(p).size < 32 * 1024 * 1024 ? claudeUserPrefs(readFileSync(p, 'utf8')) : { autoUpdatesOff: false, installMethod: '' }
+  } catch {
+    return { autoUpdatesOff: false, installMethod: '' }
+  }
+}
+
+const AUTO_OFF_NOTE = 'Claude Code 설정에서 자동 업데이트가 꺼져 있어 알림만 해요. [지금 업데이트]로 올릴 수 있어요.'
+
+function autoBlockedNote(tool: ToolId, c: ToolUpdateConfig): string {
+  return tool === 'claude' && c.respectClaudeAutoUpdates && claudePrefs().autoUpdatesOff ? AUTO_OFF_NOTE : ''
+}
+
+// ---------- 연결 부품(SDK) ----------
+
+const pkgCache = new Map<string, { version: string; claudeCodeVersion: string }>()
+
+/** the SDK the app runs with: node_modules/<name>/package.json next to the app (inside app.asar when packaged) */
+function sdkPkg(name: string): { version: string; claudeCodeVersion: string } {
+  const hit = pkgCache.get(name)
+  if (hit) return hit
+  let r = { version: '', claudeCodeVersion: '' }
+  try {
+    const j = JSON.parse(readFileSync(join(app.getAppPath(), 'node_modules', ...name.split('/'), 'package.json'), 'utf8')) as Record<string, unknown>
+    const s = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 40) : '')
+    r = { version: s(j.version), claudeCodeVersion: s(j.claudeCodeVersion) }
+  } catch {
+    /* not there: no warning */
+  }
+  pkgCache.set(name, r)
+  return r
+}
+
+const SDK_ASK = " 'SDK 올려줘'라고 요청하세요."
+
+function sdkWarn(tool: ToolId, current: string, c: ToolUpdateConfig): string {
+  if (tool === 'claude') {
+    const p = sdkPkg('@anthropic-ai/claude-agent-sdk')
+    const w = p.claudeCodeVersion ? claudeSdkLag(p.claudeCodeVersion, p.version, current, c.claudeSdkMaxPatchBehind) : sdkDateLag.claude
+    return w ? `${w}${SDK_ASK}` : ''
+  }
+  if (tool === 'codex') {
+    const w = codexSdkLag(sdkPkg('@openai/codex-sdk').version, current, c.codexSdkMaxMinorBehind)
+    return w ? `${w}${SDK_ASK}` : ''
+  }
+  return ''
+}
+
+// ---------- commands (fixed arguments; a version only when it is a plain x.y.z) ----------
+
+function installCmd(tool: InstallTool, version: string, native: boolean, rollback: boolean): { args: string[]; npm: boolean; show: string } | null {
+  if (tool === 'claude') {
+    if (native && PLAIN.test(version)) {
+      const args = ['install', version, ...(rollback ? ['--force'] : [])]
+      return { args, npm: false, show: `claude ${args.join(' ')}` }
+    }
+    return rollback ? null : { args: ['update'], npm: false, show: 'claude update' }
+  }
+  if (!PLAIN.test(version)) return null
+  const args = ['i', '-g', `@openai/codex@${version}`]
+  return { args, npm: true, show: `npm ${args.join(' ')}` }
+}
+
+function rollbackInfo(tool: InstallTool, t: ToolState): { to: string; note: string; command: string } {
+  const to = rollbackTarget(t)
+  if (!to) return { to: '', note: '', command: '' }
+  const inst = installable[tool]
+  if (!inst.ok) return { to: '', note: '', command: '' }
+  const cmd = installCmd(tool, to, inst.native, true)
+  if (!cmd) {
+    return {
+      to: '',
+      note: `Claude Code 가 공식 설치판(native)이 아니라 앱에서 되돌리지 않아요. 필요하면 처음 설치한 방법으로 ${to} 버전을 직접 설치해 주세요.`,
+      command: ''
+    }
+  }
+  return { to, note: '', command: cmd.show }
+}
 
 function newsView(n: NewsItem): ToolNews {
   return { ...n, label: TOOL_LABEL[n.tool] }
@@ -324,12 +447,21 @@ function newsView(n: NewsItem): ToolNews {
 function view(): ToolUpdView {
   const st = readState()
   const c = cfg()
-  const today = localDay(Date.now())
+  const now = Date.now()
+  const today = localDay(now)
   const tools: ToolUpdTool[] = TOOL_IDS.map((id) => {
     const t = st.tools[id]
     const agyOff = id === 'antigravity' && !agyAllowed()
     const inst = id === 'antigravity' ? null : installable[id]
     const avail = id !== 'antigravity' && isNewer(t.latest, t.current)
+    const rb = id === 'antigravity' ? { to: '', note: '', command: '' } : rollbackInfo(id, t)
+    const latestCmd = inst?.ok ? installCmd(id as InstallTool, t.latest, inst.native, false) : null
+    let targetNote = ''
+    if (avail && c.tools[id].auto) {
+      if (t.targetWhy === 'tooNew') targetNote = `나온 지 얼마 안 된 버전이라 ${waitText(t.latestAt ? t.latestAt + c.tools[id].minAgeDays * 86_400_000 - now : t.waitMs)} 자동으로 설치해요.`
+      else if (t.targetWhy === 'skipped') targetNote = `되돌린 버전(${t.skipVersion})이라 자동으로 다시 깔지 않아요. 더 새 버전이 나오면 그때 올려요.`
+      else if (t.target && t.target !== t.latest) targetNote = `자동 설치는 나온 지 ${c.tools[id].minAgeDays}일 지난 ${t.target} 까지만 해요.`
+    }
     return {
       id,
       label: TOOL_LABEL[id],
@@ -347,7 +479,15 @@ function view(): ToolUpdView {
       failedToday: !!t.failedDay && t.failedDay === today,
       running: running[id],
       lastResult: t.lastResult,
-      command: inst?.ok ? COMMAND[id as InstallTool] : ''
+      command: latestCmd?.show ?? '',
+      latestAge: ageText(t.latestAt, now),
+      targetNote,
+      autoNote: autoBlockedNote(id, c),
+      channel: id === 'claude' ? claudeChannel(c) : '',
+      rollbackTo: rb.to,
+      rollbackCommand: rb.command,
+      rollbackNote: rb.note,
+      sdkWarn: t.current ? sdkWarn(id, t.current, c) : ''
     }
   })
   return {
@@ -385,7 +525,7 @@ function toast(key: string, title: string, onClick: () => void): void {
 async function summarize(n: NewsItem, c: ToolUpdateConfig): Promise<{ summary: string; note: string }> {
   if (!n.notes.trim()) return { summary: '', note: '' }
   if (!c.summarize) return { summary: '', note: '요약이 꺼져 있어 원문을 보여줘요.' }
-  const prompt = summaryPrompt(c.summaryPrompt, TOOL_LABEL[n.tool], n.from, n.to, capText(n.notes, c.summaryMaxInputChars))
+  const prompt = summaryPrompt(c.summaryPrompt, TOOL_LABEL[n.tool], n.from, n.to, capText(n.notes, c.summaryMaxInputChars), c.aihubFeatures)
   const out = await askSmallModel(prompt, c.summaryTimeoutSec * 1000, c.summaryModel).catch(() => null)
   return out ? { summary: cleanSummary(out), note: '' } : { summary: '', note: '요약을 만들지 못해 원문을 보여줘요 (Claude Code 가 없거나 사용량 한도 근처일 수 있어요).' }
 }
@@ -430,16 +570,6 @@ function queueNews(tool: ToolId, from: string, to: string, byApp: boolean): void
 
 // ---------- check / install ----------
 
-function claudeChannel(): string {
-  const base = process.env.CLAUDE_CONFIG_DIR && isAbsolute(process.env.CLAUDE_CONFIG_DIR) ? process.env.CLAUDE_CONFIG_DIR : join(homedir(), '.claude')
-  const p = join(base, 'settings.json')
-  try {
-    return existsSync(p) && statSync(p).size < 1024 * 1024 ? channelOf(readFileSync(p, 'utf8')) : ''
-  } catch {
-    return ''
-  }
-}
-
 /** current version (fresh lookup) + whether the app may install it */
 async function readCurrent(tool: ToolId): Promise<{ found: boolean; current: string; exe: string }> {
   if (tool === 'claude') {
@@ -458,32 +588,56 @@ async function readCurrent(tool: ToolId): Promise<{ found: boolean; current: str
   return { found: s.found, current: versionIn(s.version ?? ''), exe: s.path ?? '' }
 }
 
-async function latestOf(tool: InstallTool, c: ToolUpdateConfig): Promise<{ latest: string; error: string }> {
-  if (tool === 'claude') {
-    const r = await npm(['view', '@anthropic-ai/claude-code', 'dist-tags', '--json'], 60_000)
-    const v = r.code === 0 ? pickDistTag(r.stdout, claudeChannel()) : ''
-    if (v) return { latest: v, error: '' }
-    try {
-      const top = newestInChangelog(await claudeChangelog(c))
-      if (top) return { latest: top, error: '' }
-    } catch {
-      /* below */
-    }
-    return { latest: '', error: '최신 버전을 확인하지 못했어요 (인터넷 연결이나 npm 을 확인해 주세요).' }
-  }
-  const r = await npm(['view', '@openai/codex', 'version'], 60_000)
-  const v = r.code === 0 ? parseNpmVersion(r.stdout) : ''
-  return v ? { latest: v, error: '' } : { latest: '', error: r.startError || '최신 버전을 확인하지 못했어요 (인터넷 연결이나 npm 을 확인해 주세요).' }
+async function npmTimes(pkg: string): Promise<Record<string, number>> {
+  const r = await npm(['view', pkg, 'time', '--json'], 90_000)
+  return r.code === 0 ? publishTimes(r.stdout) : {}
 }
 
-async function installNoteOf(tool: InstallTool, exe: string): Promise<{ ok: boolean; note: string }> {
-  if (!exe) return { ok: false, note: `${TOOL_LABEL[tool]} 가 이 PC 에 없어요.` }
-  if (tool === 'claude') return { ok: true, note: '' }
-  if (codexConfigured()) return { ok: false, note: '설정에 codex.exe 경로를 직접 넣어서, 앱은 새 버전이 있다고 알려만 줘요.' }
+/** newest release + what an automatic install may use now (too new ones wait minAgeDays; a rolled-back one is skipped) */
+async function latestOf(tool: InstallTool, c: ToolUpdateConfig, current: string, skipVersion: string): Promise<TargetPick & { error: string }> {
+  const none: TargetPick = { latest: '', latestAt: null, target: '', why: '', waitMs: 0 }
+  const fail = '최신 버전을 확인하지 못했어요 (인터넷 연결이나 npm 을 확인해 주세요).'
+  if (tool === 'claude') {
+    const r = await npm(['view', '@anthropic-ai/claude-code', 'dist-tags', '--json'], 60_000)
+    let latest = r.code === 0 ? pickDistTag(r.stdout, claudeChannel(c)) : ''
+    if (!latest) {
+      try {
+        latest = newestInChangelog(await claudeChangelog(c))
+      } catch {
+        /* below */
+      }
+    }
+    if (!latest) return { ...none, error: fail }
+    const times = await npmTimes('@anthropic-ai/claude-code')
+    // fallback for an SDK without claudeCodeVersion: compare publish dates
+    const p = sdkPkg('@anthropic-ai/claude-agent-sdk')
+    if (!p.claudeCodeVersion && p.version && current) {
+      const sdkTimes = await npmTimes('@anthropic-ai/claude-agent-sdk')
+      sdkDateLag.claude = sdkDaysLag(sdkTimes[p.version] ?? null, times[current] ?? null, c.claudeSdkMaxDaysBehind, '앱 안 Claude')
+    }
+    return { ...pickTarget({ candidates: [latest], times, current, minAgeDays: c.tools.claude.minAgeDays, skipVersion, now: Date.now() }), error: '' }
+  }
+  const times = await npmTimes('@openai/codex')
+  const pick = pickTarget({ candidates: Object.keys(times), times, current, minAgeDays: c.tools.codex.minAgeDays, skipVersion, now: Date.now() })
+  if (pick.latest) return { ...pick, error: '' }
+  const r = await npm(['view', '@openai/codex', 'version'], 60_000)
+  const v = r.code === 0 ? parseNpmVersion(r.stdout) : ''
+  // no publish dates: nothing counts as old enough while waiting is asked for
+  return v
+    ? { ...pickTarget({ candidates: [v], times: {}, current, minAgeDays: c.tools.codex.minAgeDays, skipVersion, now: Date.now() }), error: '' }
+    : { ...none, error: r.startError || fail }
+}
+
+async function installNoteOf(tool: InstallTool, exe: string): Promise<{ ok: boolean; note: string; native: boolean }> {
+  if (!exe) return { ok: false, note: `${TOOL_LABEL[tool]} 가 이 PC 에 없어요.`, native: false }
+  if (tool === 'claude') return { ok: true, note: '', native: isNativeClaude(exe, homedir(), claudePrefs().installMethod) }
+  if (codexConfigured()) return { ok: false, note: '설정에 codex.exe 경로를 직접 넣어서, 앱은 새 버전이 있다고 알려만 줘요.', native: false }
   const root = await npm(['root', '-g'], 30_000)
   const line = root.code === 0 ? root.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '' : ''
-  if (!line) return { ok: false, note: 'npm 을 찾지 못해 앱이 올릴 수 없어요. 새 버전이 있다고 알려만 줘요.' }
-  return isNpmGlobalExe(exe, line) ? { ok: true, note: '' } : { ok: false, note: 'npm 전역 설치가 아니라서 앱이 올리지 않고 알려만 줘요.' }
+  if (!line) return { ok: false, note: 'npm 을 찾지 못해 앱이 올릴 수 없어요. 새 버전이 있다고 알려만 줘요.', native: false }
+  return isNpmGlobalExe(exe, line)
+    ? { ok: true, note: '', native: false }
+    : { ok: false, note: 'npm 전역 설치가 아니라서 앱이 올리지 않고 알려만 줘요.', native: false }
 }
 
 /** a version change seen at a check (outside the app, by itself): record it, news when it went up */
@@ -510,7 +664,7 @@ async function checkTool(tool: ToolId, c: ToolUpdateConfig): Promise<boolean> {
       return false
     }
     if (!cur.found) {
-      installable[tool] = { ok: false, note: `${TOOL_LABEL[tool]} 가 이 PC 에 없어요.`, exe: '' }
+      installable[tool] = { ok: false, note: `${TOOL_LABEL[tool]} 가 이 PC 에 없어요.`, exe: '', native: false }
       waiting[tool] = ''
       writeState((s) => {
         Object.assign(s.tools[tool], { lastCheckAt: Date.now(), checkError: '' })
@@ -520,28 +674,36 @@ async function checkTool(tool: ToolId, c: ToolUpdateConfig): Promise<boolean> {
     noteVersion(tool, cur.current)
     const inst = await installNoteOf(tool, cur.exe)
     installable[tool] = { ...inst, exe: cur.exe }
-    const l = await latestOf(tool, c)
+    const before = readState().tools[tool]
+    const current = cur.current || before.current
+    const l = await latestOf(tool, c, current, before.skipVersion)
     const st = writeState((s) => {
-      Object.assign(s.tools[tool], {
-        lastCheckAt: Date.now(),
-        current: cur.current || s.tools[tool].current,
-        latest: l.latest || s.tools[tool].latest,
-        checkError: l.error
-      })
+      const t = s.tools[tool]
+      t.lastCheckAt = Date.now()
+      t.current = current
+      t.checkError = l.error
+      if (l.latest) Object.assign(t, { latest: l.latest, latestAt: l.latestAt, target: l.target, targetWhy: l.why, waitMs: l.waitMs })
+      // a version rolled back from stops mattering once the tool is past it
+      if (t.skipVersion && isVersion(t.current) && compareVersions(t.current, t.skipVersion) >= 0) t.skipVersion = ''
     }).tools[tool]
-    const newer = isNewer(st.latest, st.current)
-    const busy = newer ? busyFor(tool, tool === 'codex' ? await codexProcesses() : 0) : ''
+    const blocked = autoBlockedNote(tool, c)
+    const wantsInstall = c.tools[tool].auto && !blocked && isNewer(st.target, st.current)
+    const busy = wantsInstall ? busyFor(tool, tool === 'codex' ? await codexProcesses() : 0) : ''
     const d = decideTool({
       auto: c.tools[tool].auto,
       canInstall: inst.ok,
+      autoBlocked: !!blocked,
       current: st.current,
       latest: st.latest,
+      target: st.target,
+      targetWhy: st.targetWhy,
       failedDay: st.failedDay,
       today: localDay(Date.now()),
       busy
     })
     waiting[tool] = d === 'wait' ? busy : ''
-    if (d === 'notifyOnly' && st.toldLatest !== st.latest) {
+    // told once per version: cannot install (Codex not from npm) / Claude Code's own updates are off
+    if ((d === 'notifyOnly' || (d === 'notify' && blocked)) && st.toldLatest !== st.latest) {
       writeState((s) => {
         s.tools[tool].toldLatest = st.latest
       })
@@ -578,7 +740,18 @@ async function check(): Promise<void> {
   for (const t of toInstall) await install(t, false).catch(() => undefined)
 }
 
-/** install now. manual = [지금 업데이트] (also on a day that failed / with auto off). */
+/** take the tool lock (nothing may use it); '' = taken */
+async function lockFor(tool: InstallTool): Promise<string> {
+  const procs = tool === 'codex' ? await codexProcesses() : 0
+  return tryToolLock(tool, () => busyFor(tool, procs))
+}
+
+function runCmd(tool: InstallTool, exe: string, cmd: { args: string[]; npm: boolean }, c: ToolUpdateConfig): Promise<ToolProc> {
+  return cmd.npm ? npm(cmd.args, c.installTimeoutSec * 1000) : runProc(exe, cmd.args, c.installTimeoutSec * 1000)
+}
+
+/** install now. manual = [지금 업데이트]: the newest (no waiting, also on a day that failed / with auto off).
+ *  automatic: the target (old enough, not a rolled-back version). */
 async function install(tool: InstallTool, manual: boolean): Promise<void> {
   const label = TOOL_LABEL[tool]
   const cur = await readCurrent(tool)
@@ -590,8 +763,15 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
     if (manual) throw new Error(inst.note)
     return
   }
-  const procs = tool === 'codex' ? await codexProcesses() : 0
-  const why = tryToolLock(tool, () => busyFor(tool, procs))
+  const before = readState().tools[tool]
+  const version = manual ? before.latest : before.target
+  const cmd = installCmd(tool, version, inst.native, false)
+  if (!cmd || !isNewer(version, cur.current || before.current)) {
+    waiting[tool] = ''
+    if (manual) throw new Error('올릴 새 버전이 없어요. [지금 확인]을 먼저 눌러 주세요.')
+    return
+  }
+  const why = await lockFor(tool)
   if (why) {
     if (manual) throw new Error(`${why} 끝난 뒤 다시 눌러 주세요.`)
     waiting[tool] = why
@@ -600,15 +780,10 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
   waiting[tool] = ''
   running[tool] = 'install'
   const c = cfg()
-  const from = cur.current || readState().tools[tool].current
+  const from = cur.current || before.current
   try {
     const r = await toolInstallFlow(
-      {
-        install: () => (tool === 'claude' ? runProc(cur.exe, ['update'], c.installTimeoutSec * 1000) : npm(['i', '-g', '@openai/codex@latest'], c.installTimeoutSec * 1000)),
-        readVersionFresh: async () => (await readCurrent(tool)).current,
-        now: () => Date.now(),
-        manual
-      },
+      { install: () => runCmd(tool, cur.exe, cmd, c), readVersionFresh: async () => (await readCurrent(tool)).current, now: () => Date.now(), manual },
       from,
       label
     )
@@ -617,7 +792,11 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
       t.lastResult = r
       t.failedDay = r.ok ? '' : localDay(Date.now())
       if (r.to) t.current = r.to
-      if (r.ok) t.lastSeen = r.to
+      if (r.ok) {
+        t.lastSeen = r.to
+        t.prevVersion = r.from
+        if (t.skipVersion && compareVersions(r.to, t.skipVersion) >= 0) t.skipVersion = ''
+      }
     })
     if (r.ok) queueNews(tool, r.from, r.to, true)
     else toast(`tool-fail:${tool}`, `${label} 업데이트 실패 · 도구 점검에서 확인`, () => openNews(''))
@@ -625,6 +804,56 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
     releaseToolLock()
     running[tool] = ''
     // the next run looks the exe up again (path / version)
+    if (tool === 'claude') resetExeCache()
+    else resetCodexExeCache()
+  }
+}
+
+/** [이전 버전으로 되돌리기] (always a button: after a confirm box). The version rolled back from is skipped by the
+ *  automatic install until a newer one comes out. */
+async function rollback(tool: InstallTool): Promise<void> {
+  const label = TOOL_LABEL[tool]
+  const cur = await readCurrent(tool)
+  found[tool] = cur.found
+  const inst = await installNoteOf(tool, cur.exe)
+  installable[tool] = { ...inst, exe: cur.exe }
+  if (!inst.ok) throw new Error(inst.note)
+  const st = readState().tools[tool]
+  if (cur.current) st.current = cur.current
+  const to = rollbackTarget(st)
+  if (!to) throw new Error('되돌릴 이전 버전이 없어요 (앱이 올린 뒤에만 되돌릴 수 있어요).')
+  const cmd = installCmd(tool, to, inst.native, true)
+  if (!cmd) throw new Error(rollbackInfo(tool, st).note || '이 설치 방식은 앱에서 되돌릴 수 없어요.')
+  const why = await lockFor(tool)
+  if (why) throw new Error(`${why} 끝난 뒤 다시 눌러 주세요.`)
+  waiting[tool] = ''
+  running[tool] = 'rollback'
+  const c = cfg()
+  try {
+    const r = await toolRollbackFlow(
+      { install: () => runCmd(tool, cur.exe, cmd, c), readVersionFresh: async () => (await readCurrent(tool)).current, now: () => Date.now(), manual: true },
+      cur.current || st.current,
+      to,
+      label
+    )
+    writeState((s) => {
+      const t = s.tools[tool]
+      if (r.to) {
+        t.current = r.to
+        t.lastSeen = r.to
+      }
+      if (r.ok) {
+        t.lastResult = r
+        t.skipVersion = r.from
+        t.prevVersion = ''
+        t.target = ''
+        t.targetWhy = 'skipped'
+      }
+    })
+    if (!r.ok) throw new Error(r.error)
+  } finally {
+    releaseToolLock()
+    running[tool] = ''
     if (tool === 'claude') resetExeCache()
     else resetCodexExeCache()
   }
@@ -664,7 +893,7 @@ async function tick(): Promise<void> {
     const st = readState()
     const today = localDay(Date.now())
     const retry = (['claude', 'codex'] as InstallTool[]).filter(
-      (t) => waiting[t] && c.tools[t].auto && isNewer(st.tools[t].latest, st.tools[t].current) && st.tools[t].failedDay !== today
+      (t) => waiting[t] && c.tools[t].auto && isNewer(st.tools[t].target, st.tools[t].current) && st.tools[t].failedDay !== today
     )
     if (retry.length) {
       // the check is still fresh: only try the waiting installs again
@@ -741,6 +970,28 @@ export function registerToolUpdateIpc(): void {
       schedule()
     }
     return view()
+  })
+  handle('cc:toolUpdRollback', async (req) => {
+    const tool = checkTool_(req?.tool)
+    if (tool === 'antigravity') throw new Error('Antigravity 는 앱에서 되돌리지 않아요.')
+    if (anyRunning()) throw new Error('이미 확인하거나 업데이트하는 중이에요.')
+    try {
+      await rollback(tool)
+    } finally {
+      schedule()
+    }
+    return view()
+  })
+  handle('cc:toolUpdRecent', (req) => {
+    const roomId = typeof req?.roomId === 'string' && req.roomId.length <= 100 ? req.roomId : ''
+    const at = typeof req?.at === 'number' && Number.isFinite(req.at) ? req.at : 0
+    const room = roomId ? rooms.getRoom(roomId) : null
+    if (!room || (room.engine !== 'claude' && room.engine !== 'codex') || !at) return null
+    const tool: InstallTool = room.engine
+    const t = readState().tools[tool]
+    const r = recentUpdate(t, at, cfg().recentUpdateHours)
+    if (!r) return null
+    return { tool, label: TOOL_LABEL[tool], from: r.from, to: r.to, at: r.at, rollbackTo: rollbackInfo(tool, t).to }
   })
   handle('cc:toolNewsSummarize', async (req) => {
     const id = typeof req?.id === 'string' ? req.id : ''
