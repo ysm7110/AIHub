@@ -679,6 +679,23 @@ export function postedGenImagePaths(roomId: string): Set<string> {
   return out
 }
 
+/** "copy|original" (lowercase) of finished files already shown in this room: the same picture saved to a new place
+ *  is a new card, the same place with the same content is not. */
+export function postedLinkedPairs(roomId: string): Set<string> {
+  const rows = getDb()
+    .prepare("SELECT content FROM cc_messages WHERE room_id = ? AND role = 'assistant' AND content LIKE '%\"orig\"%'")
+    .all(roomId) as { content: string }[]
+  const out = new Set<string>()
+  for (const r of rows) {
+    try {
+      for (const g of parseGenImages(JSON.parse(r.content).images)) if (g.orig) out.add(`${g.path}|${g.orig}`.toLowerCase())
+    } catch {
+      /* corrupt row */
+    }
+  }
+  return out
+}
+
 /** Picture paths shown in any room. Throws when they cannot be read (the caller must then delete nothing). */
 export function allGenImagePaths(): Set<string> {
   const rows = getDb().prepare("SELECT content FROM cc_messages WHERE role = 'assistant' AND content LIKE '%codex-images%'").all() as {

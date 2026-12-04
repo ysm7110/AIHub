@@ -49,6 +49,33 @@ export async function realInRoot(p: string, picture = true): Promise<string | nu
   return (await realIn(imagesRoot(), p, picture)) ?? realIn(composedRoot(), p, picture)
 }
 
+const sha32 = (data: Buffer): string => createHash('sha256').update(data).digest('hex').slice(0, 32)
+
+/** Content keys (first 32 hex of sha256) of pictures this room already shows as copies in codex-images: a copy's file
+ *  name is that key. */
+function postedCopyKeys(roomId: string): Set<string> {
+  const out = new Set<string>()
+  for (const p of rooms.postedGenImagePaths(roomId)) {
+    const m = /[\\/]codex-images[\\/][^\\/]+[\\/]([0-9a-f]{32})\.\w+$/.exec(p)
+    if (m) out.add(m[1])
+  }
+  return out
+}
+
+/** Content key of a drawn picture, read once per app session per file version (path + size + time). A drawn picture
+ *  skipped as a duplicate stays "not posted", so without this it would be read again on every run and room open. */
+const keyCache = new Map<string, string>()
+async function contentKey(path: string, size: number, t: number): Promise<string> {
+  const id = `${path.toLowerCase()}|${size}|${t}`
+  let k = keyCache.get(id)
+  if (!k) {
+    k = sha32(await readFile(path))
+    if (keyCache.size > 500) keyCache.clear()
+    keyCache.set(id, k)
+  }
+  return k
+}
+
 /** one posting at a time per room (run end + room open could otherwise post the same picture twice) */
 const posting = new Map<string, Promise<void>>()
 function serial(roomId: string, fn: () => Promise<void>): Promise<void> {
@@ -99,7 +126,7 @@ export function postLinkedImages(roomId: string, text: string, sinceMs: number):
       const room = rooms.getRoom(roomId)
       const thread = room?.sessionId
       if (!thread || !ID_RE.test(thread) || !room?.cwd) return
-      const origOf = new Map<string, string>()
+      const linked: { real: string; size: number }[] = []
       // newest mentions last; the end of the text holds the final answer
       for (const p of linkedPicturePaths(text.slice(-200_000))) {
         try {
@@ -111,26 +138,34 @@ export function postLinkedImages(roomId: string, text: string, sinceMs: number):
           const ext = copyExt(extname(real))
           const s = await stat(real)
           if (!ext || !s.isFile() || !s.size || s.size > MAX_BYTES || s.mtimeMs < sinceMs - 5_000) continue
-          const data = await readFile(real)
-          const dir = join(composedRoot(), thread)
-          await mkdir(dir, { recursive: true })
-          const copy = join(dir, `${createHash('sha256').update(data).digest('hex').slice(0, 32)}${ext}`)
-          await writeFile(copy, data, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
-            if (e.code !== 'EEXIST') throw e
-          })
-          // same content saved in two places = one card; the latest-mentioned place wins (paths come oldest first)
-          origOf.set(basename(copy).toLowerCase(), real)
+          linked.push({ real, size: s.size })
         } catch {
           /* missing, unreadable: skip this one */
         }
       }
-      if (!origOf.size) return
-      const images = (await newPictures(roomId, [...origOf.keys()].map((n) => join(composedRoot(), thread, n)))).map(
-        ({ path, size }) => {
-          const orig = origOf.get(basename(path).toLowerCase())
-          return { path, name: orig ? basename(orig) : basename(path), size, ...(orig ? { orig } : {}) }
+      // Every file saved (or changed) in this run is a result the user asked for, so it always gets its card, even
+      // when the same picture was shown before (e.g. "save it to the other folder too": [폴더] must open that folder).
+      // Only the same place with the same content is not shown twice. The drawn original of such a copy is skipped
+      // by postCodexImages, which runs after this.
+      const shown = rooms.postedLinkedPairs(roomId)
+      const images: rooms.StoredGenImage[] = []
+      for (const { real, size } of linked) {
+        try {
+          const data = await readFile(real)
+          const dir = join(composedRoot(), thread)
+          const copy = join(dir, `${sha32(data)}${copyExt(extname(real))}`)
+          const pair = `${copy}|${real}`.toLowerCase()
+          if (shown.has(pair)) continue
+          shown.add(pair)
+          await mkdir(dir, { recursive: true })
+          await writeFile(copy, data, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
+            if (e.code !== 'EEXIST') throw e
+          })
+          images.push({ path: copy, name: basename(real), size, orig: real })
+        } catch {
+          /* missing, unreadable: skip this one */
         }
-      )
+      }
       if (!images.length) return
       const text2 = images.length === 1 ? `Codex 가 만든 완성 파일이에요: ${images[0].name}` : `Codex 가 만든 완성 파일 ${images.length}개예요.`
       persist(roomId, 'assistant', text2, undefined, undefined, { images })
@@ -154,10 +189,22 @@ async function postCodexImagesNow(roomId: string, material: boolean): Promise<vo
     } catch {
       return // no pictures in this thread
     }
-    const found = await newPictures(
+    const fresh = await newPictures(
       roomId,
       names.filter((n) => IMAGE_EXT.has(extname(n).toLowerCase())).map((n) => join(dir, n))
     )
+    // the same picture already shown as a finished file (Codex copied it into the work folder and linked it): once
+    // is enough. Checked again on later runs too, since such a picture stays "not posted".
+    const copies = postedCopyKeys(roomId)
+    const found: typeof fresh = []
+    for (const g of fresh) {
+      try {
+        if (copies.size && copies.has(await contentKey(g.path, g.size, g.t))) continue
+      } catch {
+        continue // gone meanwhile
+      }
+      found.push(g)
+    }
     if (!found.length) return
     found.sort((a, b) => a.t - b.t)
     const images = found.slice(0, 20).map(({ path, name, size }) => ({ path, name, size }))
