@@ -7,13 +7,13 @@
 //   antigravityHelper === true (default off). Both are read live: switching either off removes the tool from the next
 //   tools/list and refuses calls at once.
 //   Google's terms allow running the unmodified agy as a tool / subagent of another program; so each call is ONE
-//   whole task in a fresh `agy -p <prompt> --output-format stream-json --mode plan` run (no --conversation, nothing
+//   whole task in a fresh `agy -p <prompt> --output-format stream-json --settings <read-only>` run (no --conversation, nothing
 //   continued) and only its final answer comes back. Never a turn-by-turn model relay (no raw model proxy).
 // Safety:
 //  - children are spawned with shell:false and an argument array; prompts go through stdin (claude / codex)
 //  - executable paths come only from <data>/subagents.runtime.json, written by AI Hub main (the model can't pick one)
 //  - read-only by default: codex --sandbox read-only, claude --permission-mode default + edit/shell tools disallowed.
-//    allowEdits (subagents.json) widens to workspace-write / acceptEdits. agy is ALWAYS --mode plan (read-only,
+//    allowEdits (subagents.json) widens to workspace-write / acceptEdits. agy is ALWAYS read-only (--settings deny write_file/command,
 //    allowEdits does not apply) and its flags pass a whitelist (assertAgyHelperFlags, same mode rule as
 //    src/main/antigravity/flagsCore.ts). No bypass / dangerous flag is ever used.
 //  - recursion: AIHUB_SUBAGENT_DEPTH >= 1 -> no tools. Children get depth+1, claude runs with --strict-mcp-config
@@ -183,12 +183,17 @@ function codexArgs(opts, cwd, lastFile, hasSelfEntry) {
   return a
 }
 
-/** One whole task in a fresh, read-only run: -p <prompt> --output-format stream-json --mode plan [--model m].
+/** Read-only for one run; must equal AGY_READ_ONLY_SETTINGS in src/main/antigravity/flagsCore.ts. Tested on agy
+ *  1.5.25: reads work, file create/edit and shell commands are refused, the answer still comes back. (--mode plan
+ *  was dropped: headless plan runs returned an empty answer.) */
+const AGY_READ_ONLY_SETTINGS = '{"agentMode":"","permissions":{"deny":["write_file(*)","command(*)"]}}'
+
+/** One whole task in a fresh, read-only run: -p <prompt> --output-format stream-json --settings <read-only> [--model m].
  *  allowEdits never applies to Antigravity; no --conversation (nothing is continued). */
 function agyArgs(opts, prompt) {
   // `-p -foo` could be parsed as a flag: a leading space keeps it a value (same as antigravity/runner.ts)
   const p = String(prompt).startsWith('-') ? ` ${prompt}` : String(prompt)
-  const a = ['-p', p, '--output-format', 'stream-json', '--mode', 'plan']
+  const a = ['-p', p, '--output-format', 'stream-json', '--settings', AGY_READ_ONLY_SETTINGS]
   if (opts.antigravityModel && MODEL_RE.test(opts.antigravityModel)) a.push('--model', opts.antigravityModel)
   return a
 }
@@ -198,13 +203,13 @@ const AGY_UNSAFE_RE = /danger|bypass|skip[-_]?permission|yolo|full[-_]?access|ap
 const AGY_HELPER_FLAGS = {
   '-p': null,
   '--output-format': ['json', 'stream-json'],
-  '--mode': ['plan'],
+  '--settings': [AGY_READ_ONLY_SETTINGS],
   '--model': null
 }
 
 /**
  * Whitelist for ask_antigravity: args = [-p, prompt, then flag/value pairs]. Only the flags above, each at most
- * once, --mode must be exactly 'plan' (read-only, so the mode is always pinned: same rule as flagsCore.ts), the
+ * once, --settings must be exactly the read-only settings (so the mode is always pinned: same rule as flagsCore.ts), the
  * model must look like a model slug, nothing but the prompt may look like a permission skip. Throws on anything else.
  */
 function assertAgyHelperFlags(args) {
@@ -221,7 +226,7 @@ function assertAgyHelperFlags(args) {
     if (f === '--model' && !MODEL_RE.test(v)) throw new Error('blocked agy model')
     if (AGY_UNSAFE_RE.test(f) || AGY_UNSAFE_RE.test(v) || v.startsWith('-')) throw new Error(`blocked agy flag ${f}`)
   }
-  if (!seen.has('--mode')) throw new Error('agy mode not pinned')
+  if (!seen.has('--settings')) throw new Error('agy mode not pinned')
 }
 
 /** Every flag (not the prompt) must stay away from permission skipping. */
@@ -299,7 +304,7 @@ function toolDefs(names, opts) {
   const desc = {
     ask_codex: `Ask OpenAI Codex CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
     ask_claude: `Ask Anthropic Claude Code CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
-    ask_antigravity: `Antigravity(Google) 도우미, 읽기 전용. Hand one whole, self-contained task or question to Google Antigravity CLI (a separate Gemini coding agent) and get its final answer. Read-only: it runs in plan mode and cannot change files or run commands. Every call is a fresh run that does not remember earlier calls, so include everything it needs. Takes up to ${opts.timeoutMin} min.`
+    ask_antigravity: `Antigravity(Google) 도우미, 읽기 전용. Hand one whole, self-contained task or question to Google Antigravity CLI (a separate Gemini coding agent) and get its final answer. Read-only: it can read files but cannot change files or run commands. Every call is a fresh run that does not remember earlier calls, so include everything it needs. Takes up to ${opts.timeoutMin} min.`
   }
   const role = { ask_codex: opts.codexRole, ask_claude: opts.claudeRole }
   return names.map((name) => ({

@@ -40,8 +40,8 @@ const LOGIN_HELP =
 
 // ---------- safety guard ----------
 
-import { assertSafeAgyFlags, AGY_DEFAULT_MODE_SETTINGS } from './flagsCore'
-export { assertSafeAgyFlags, AGY_DEFAULT_MODE_SETTINGS }
+import { assertSafeAgyFlags, AGY_READ_ONLY_SETTINGS } from './flagsCore'
+export { assertSafeAgyFlags, AGY_READ_ONLY_SETTINGS }
 
 function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
@@ -301,9 +301,10 @@ export function agyArgs(room: CcRoom, text: string, att: PreparedAttachments | n
   if (room.modelSlug) flags.push('--model', room.modelSlug)
   // agy --effort low|medium|high|xhigh|max ('minimal' is Codex-only and never stored for agy rooms)
   if (room.effort !== 'default' && room.effort !== 'minimal' && room.effort !== 'ultra') flags.push('--effort', room.effort)
-  // always pin the mode: accept-edits for "edit" rooms, otherwise default (ask) — never agy's auto default
+  // always pin the mode (never agy's auto default): accept-edits for "edit" rooms, otherwise read-only
+  // (agentMode "" alone still let headless agy write files — see flagsCore.ts)
   if (room.permission === 'edit') flags.push('--mode', 'accept-edits')
-  else flags.push('--settings', AGY_DEFAULT_MODE_SETTINGS)
+  else flags.push('--settings', AGY_READ_ONLY_SETTINGS)
   for (const d of addDirs(room.cwd, att)) flags.push('--add-dir', d)
   return { prompt, flags }
 }
