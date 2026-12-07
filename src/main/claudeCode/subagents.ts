@@ -16,7 +16,7 @@ import subagentDefaults from '../../../config/subagents.default.json'
 import { handle } from '../ipc/handle'
 import { codexExePath } from '../codex/exe'
 import { exePath } from './exe'
-import { agyAllowed, agySpawn } from '../antigravity/exe'
+import { agyAllowed, agySpawn, getAgyStatus } from '../antigravity/exe'
 import { add, list, remove } from './mcp'
 import { checkMcpEngine } from './mcpCore'
 import {
@@ -108,11 +108,15 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
   await runtimeQuiet() // the screen opened: pick up a newly installed CLI
   const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
   const agyOn = agyAllowed()
-  const targets = await Promise.all((['claude', 'codex'] as CcMcpEngine[]).map((e) => target(e, refresh, agyOn && opts.antigravityHelper)))
+  const [targets, agy] = await Promise.all([
+    Promise.all((['claude', 'codex'] as CcMcpEngine[]).map((e) => target(e, refresh, agyOn && opts.antigravityHelper))),
+    agyOn ? getAgyStatus() : Promise.resolve(null)
+  ])
   return {
     targets,
     antigravityOn: agyOn,
     antigravityHelper: opts.antigravityHelper,
+    antigravity: agy ? { found: agy.found, version: agy.version, ...(agy.error ? { error: agy.error } : {}) } : null,
     allowEdits: opts.allowEdits,
     timeoutMin: opts.timeoutMin,
     roles: { claude: opts.claudeRole, codex: opts.codexRole },

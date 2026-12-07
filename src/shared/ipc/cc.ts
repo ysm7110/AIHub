@@ -1163,6 +1163,9 @@ export interface CcSubagentStatus {
   antigravityOn: boolean
   /** the Antigravity helper switch (subagents.json antigravityHelper, default off) */
   antigravityHelper: boolean
+  /** the agy program as the app found it (null while Antigravity is off: nothing is looked up then). Login is not
+   *  checked here (that would need a model call or reading credentials); the first ask_antigravity shows it. */
+  antigravity: { found: boolean; version: string | null; error?: string } | null
   /** options from config/subagents.default.json + %APPDATA%\ai-hub\subagents.json */
   allowEdits: boolean
   timeoutMin: number

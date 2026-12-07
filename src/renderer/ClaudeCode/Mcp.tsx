@@ -432,6 +432,23 @@ const SUB_STATE: Record<CcSubagentState, { text: string; dot: CcMcpStatus }> = {
   unknown: { text: '확인 못 함', dot: 'unknown' }
 }
 
+/** The Antigravity helper line: usable only when Antigravity is on, the helper switch is on, agy is found and at
+ *  least one of Claude / Codex has the helper connection (ask_antigravity is offered through it). */
+function agyRowState(st: CcSubagentStatus): { text: string; dot: CcMcpStatus; detail?: string } {
+  if (!st.antigravityOn) return { text: '꺼짐', dot: 'disabled', detail: '설정 > 서비스 > Antigravity 에서 켤 수 있어요.' }
+  const a = st.antigravity
+  if (!a?.found) return { text: 'agy 를 못 찾음', dot: 'failed', detail: a?.error || 'Antigravity CLI(agy)가 설치돼 있는지 확인해 주세요.' }
+  const ver = a.version ? ` · agy ${a.version}` : ''
+  if (!st.antigravityHelper) return { text: `도우미 꺼짐${ver}`, dot: 'disabled', detail: '아래 체크 칸을 켜면 쓸 수 있어요.' }
+  const via = st.targets.filter((t) => t.state === 'ok').map((t) => CLI[t.engine])
+  if (!via.length) return { text: `준비됨${ver}`, dot: 'needs-login', detail: '위에서 Claude Code 나 Codex 를 먼저 연결해야 불러 쓸 수 있어요.' }
+  return {
+    text: `연결됨${ver}`,
+    dot: 'connected',
+    detail: `${via.join('·')} 에서 부를 수 있어요. 로그인은 첫 질문 때 확인돼요(로그인이 필요하면 그때 안내가 나와요).`
+  }
+}
+
 /** One helper's 용도: quick picks + free text, saved with the button (not on every key). */
 function RoleField({
   label,
@@ -601,6 +618,22 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
           </div>
         )
       })}
+      {st && (() => {
+        const a = agyRowState(st)
+        return (
+          <div className="cc-mcp-row">
+            <span className={`cc-mcp-dot ${a.dot}`} title={a.text} />
+            <div className="cc-mcp-main">
+              <div className="cc-mcp-name">
+                <b>Antigravity</b>
+                <span className="cc-mcp-tag">Claude·Codex 가 부르는 도우미 (읽기 전용)</span>
+                <span className={`cc-mcp-status ${a.dot}`}>{a.text}</span>
+              </div>
+              {a.detail && <div className="cc-mcp-target">{a.detail}</div>}
+            </div>
+          </div>
+        )
+      })()}
       {st && (
         <label className={`cc-perm-opt cc-saver-opt${st.antigravityOn && st.antigravityHelper ? ' on' : ''}`}>
           <input
@@ -613,7 +646,7 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
             <b>Antigravity(Google) 도우미도 쓰기 · 읽기 전용</b>
             <small>
               {st.antigravityOn
-                ? 'Claude·Codex 가 Antigravity 에게 일을 통째로 맡기고 마지막 답만 받아요. 매번 새로 실행하고(이전 질문을 기억하지 않음), 계획 모드라 파일을 고치거나 명령을 실행하지 않아요. 내 Antigravity 이용 한도를 써요.'
+                ? 'Claude·Codex 가 Antigravity 에게 일을 통째로 맡기고 마지막 답만 받아요. 매번 새로 실행하고(이전 질문을 기억하지 않음), 읽기 전용이라 파일은 읽지만 고치거나 명령을 실행하지 않아요. 내 Antigravity 이용 한도를 써요.'
                 : '먼저 설정 화면에서 Antigravity 를 켜야 쓸 수 있어요. 꺼져 있으면 도우미 목록에서도 빠져요.'}
             </small>
           </span>
