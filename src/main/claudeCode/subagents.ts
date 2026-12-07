@@ -5,10 +5,11 @@
 //    the app's own lookups (agy: only antigravity/exe.ts agySpawn, and only while Antigravity is on in Settings).
 //  - Antigravity 도우미 (ask_antigravity): Google's terms allow the unmodified agy as a tool / subagent of another
 //    program. Offered only while Antigravity is on (agyAllowed) AND subagents.json antigravityHelper is true
-//    (default off); the script checks both live and runs one read-only `agy -p ... --mode plan` per call.
+//    (default off); the script checks both live and runs one read-only `agy -p ... --settings <read-only>` per call.
 //  - Codex: tool_timeout_sec is set on our own table in config.toml (its default 60 s is too short for a helper run)
+import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { CcChannels, type CcMcpEngine, type CcMcpResult, type CcSubagentStatus, type CcSubagentTarget } from '../../shared/ipc'
@@ -17,6 +18,7 @@ import { handle } from '../ipc/handle'
 import { codexExePath } from '../codex/exe'
 import { exePath } from './exe'
 import { agyAllowed, agySpawn, getAgyStatus } from '../antigravity/exe'
+import { AGY_READ_ONLY_SETTINGS, assertSafeAgyFlags } from '../antigravity/flagsCore'
 import { add, list, remove } from './mcp'
 import { checkMcpEngine } from './mcpCore'
 import {
@@ -116,7 +118,9 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
     targets,
     antigravityOn: agyOn,
     antigravityHelper: opts.antigravityHelper,
-    antigravity: agy ? { found: agy.found, version: agy.version, ...(agy.error ? { error: agy.error } : {}) } : null,
+    antigravity: agy
+      ? { found: agy.found, version: agy.version, ...(agy.error ? { error: agy.error } : {}), test: agyTest }
+      : null,
     allowEdits: opts.allowEdits,
     timeoutMin: opts.timeoutMin,
     roles: { claude: opts.claudeRole, codex: opts.codexRole },
@@ -132,6 +136,59 @@ export async function setRole(helper: CcMcpEngine, role: unknown): Promise<CcSub
   const obj: Record<string, unknown> = cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {}
   obj[helper === 'claude' ? 'claudeRole' : 'codexRole'] = text
   writeAtomic(userFile(), `${JSON.stringify(obj, null, 2)}\n`)
+  return status(false)
+}
+
+// ---------- [연결 시험] (Antigravity) ----------
+
+/** last test this app session (login can change outside the app, so it is never stored) */
+let agyTest: { at: number; ok: boolean; text: string } | null = null
+let agyTesting = false
+const AGY_LOGIN_RE = /authentication required|not (?:logged|signed) in|login required|sign in/i
+
+/** One tiny read-only `agy -p` with the same pinned read-only settings as the helper. Never throws for a failed
+ *  run: the result goes into status().antigravity.test. */
+export async function testAgy(): Promise<CcSubagentStatus> {
+  if (!agyAllowed()) throw new Error('먼저 설정 화면에서 Antigravity 를 켜 주세요.')
+  if (agyTesting) throw new Error('이미 시험 중이에요.')
+  const sp = await agySpawn()
+  if (!sp) throw new Error('agy 를 찾지 못했어요.')
+  const flags = ['--output-format', 'json', '--settings', AGY_READ_ONLY_SETTINGS]
+  assertSafeAgyFlags(flags)
+  agyTesting = true
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1' }
+    delete env.CLAUDECODE
+    delete env.CLAUDE_CODE_ENTRYPOINT
+    delete env.CLAUDE_CODE_SSE_PORT
+    const r = await new Promise<{ failed: boolean; stdout: string; stderr: string }>((resolve) => {
+      execFile(
+        sp.command,
+        [...sp.prefix, '-p', 'Reply with exactly: ok', ...flags],
+        { cwd: tmpdir(), env, timeout: 120_000, windowsHide: true, maxBuffer: 1024 * 1024 },
+        (err, stdout, stderr) => resolve({ failed: !!err, stdout: String(stdout), stderr: String(stderr) })
+      )
+    })
+    let success = false
+    try {
+      const j = JSON.parse(r.stdout.trim()) as { status?: unknown }
+      success = j.status === 'SUCCESS'
+    } catch {
+      /* not JSON: failed below */
+    }
+    const errText = `${r.stderr}\n${r.stdout}`
+    agyTest = success
+      ? { at: Date.now(), ok: true, text: '시험 성공: Antigravity 가 답했어요.' }
+      : {
+          at: Date.now(),
+          ok: false,
+          text: AGY_LOGIN_RE.test(errText)
+            ? '로그인이 필요해요. PowerShell 에서 agy 를 한 번 실행해 브라우저로 로그인한 뒤 다시 시험해 주세요.'
+            : `시험 실패: ${errText.trim().split(/\r?\n/).filter(Boolean).slice(0, 2).join(' ').slice(0, 200) || (r.failed ? '실행이 실패했어요.' : '답이 없었어요.')}`
+        }
+  } finally {
+    agyTesting = false
+  }
   return status(false)
 }
 
@@ -190,6 +247,7 @@ export function registerSubagentIpc(): void {
   handle(CcChannels.subagentDisconnect, (req) => safe(() => disconnect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentSetRole, (req) => setRole(checkMcpEngine(req?.helper), req?.role))
   handle(CcChannels.subagentSetAgy, (req) => setAgyHelper(req?.on))
+  handle(CcChannels.subagentTestAgy, () => testAgy())
   // keep the script's paths fresh after start (only if the user ever connected)
   setTimeout(() => {
     if (existsSync(join(app.getPath('userData'), RUNTIME_FILE))) void runtimeQuiet()

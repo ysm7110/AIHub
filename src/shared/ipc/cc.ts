@@ -1165,7 +1165,13 @@ export interface CcSubagentStatus {
   antigravityHelper: boolean
   /** the agy program as the app found it (null while Antigravity is off: nothing is looked up then). Login is not
    *  checked here (that would need a model call or reading credentials); the first ask_antigravity shows it. */
-  antigravity: { found: boolean; version: string | null; error?: string } | null
+  antigravity: {
+    found: boolean
+    version: string | null
+    error?: string
+    /** last [연결 시험] this app session (one tiny read-only agy -p), null = not tested yet */
+    test: { at: number; ok: boolean; text: string } | null
+  } | null
   /** options from config/subagents.default.json + %APPDATA%\ai-hub\subagents.json */
   allowEdits: boolean
   timeoutMin: number
@@ -1441,6 +1447,7 @@ export const CcChannels = {
   subagentDisconnect: 'cc:subagentDisconnect',
   subagentSetRole: 'cc:subagentSetRole',
   subagentSetAgy: 'cc:subagentSetAgy',
+  subagentTestAgy: 'cc:subagentTestAgy',
   explainPermission: 'cc:explainPermission',
   errorExplain: 'cc:errorExplain',
   reviewStop: 'cc:reviewStop',
@@ -1694,6 +1701,8 @@ export interface CcInvoke {
   'cc:subagentSetRole': { req: { helper: CcMcpEngine; role: string }; res: CcSubagentStatus }
   /** Antigravity 도우미 on / off (subagents.json antigravityHelper). On is refused while Antigravity is off. */
   'cc:subagentSetAgy': { req: { on: boolean }; res: CcSubagentStatus }
+  /** [연결 시험]: one tiny read-only `agy -p` (uses a little of the Antigravity quota) to see that login works */
+  'cc:subagentTestAgy': { req: void; res: CcSubagentStatus }
   'cc:stop': { req: { roomId: string }; res: void }
   /** Tool cards: allow / deny / allowAlways. Plan cards: allow = 이대로 진행 (the run leaves plan mode and continues
    *  under the room's own permission level), deny = do not go on. Question cards: only deny (건너뛰기); an answer

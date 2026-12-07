@@ -441,12 +441,19 @@ function agyRowState(st: CcSubagentStatus): { text: string; dot: CcMcpStatus; de
   const ver = a.version ? ` · agy ${a.version}` : ''
   if (!st.antigravityHelper) return { text: `도우미 꺼짐${ver}`, dot: 'disabled', detail: '아래 체크 칸을 켜면 쓸 수 있어요.' }
   const via = st.targets.filter((t) => t.state === 'ok').map((t) => CLI[t.engine])
-  if (!via.length) return { text: `준비됨${ver}`, dot: 'needs-login', detail: '위에서 Claude Code 나 Codex 를 먼저 연결해야 불러 쓸 수 있어요.' }
-  return {
-    text: `연결됨${ver}`,
-    dot: 'connected',
-    detail: `${via.join('·')} 에서 부를 수 있어요. 로그인은 첫 질문 때 확인돼요(로그인이 필요하면 그때 안내가 나와요).`
+  if (!via.length) {
+    // "can't tell" (list failed) is not the same as "not connected"
+    if (st.targets.every((t) => t.state === 'unknown')) {
+      return { text: `확인 못 함${ver}`, dot: 'unknown', detail: 'Claude Code·Codex 쪽 도우미 연결 상태를 읽지 못했어요. [상태 확인]을 다시 눌러 보세요.' }
+    }
+    return { text: `준비됨${ver}`, dot: 'needs-login', detail: '위에서 Claude Code 나 Codex 를 먼저 연결해야 불러 쓸 수 있어요.' }
   }
+  const where = `${via.join('·')} 에서 부를 수 있어요.`
+  const t = a.test
+  // green only after a real answer: being installed + wired up doesn't prove the Antigravity login works
+  if (t?.ok) return { text: `연결됨${ver}`, dot: 'connected', detail: `${where} ${t.text}` }
+  if (t) return { text: `시험 실패${ver}`, dot: 'failed', detail: t.text }
+  return { text: `설정됨 · 로그인 미확인${ver}`, dot: 'pending', detail: `${where} [연결 시험]으로 로그인까지 확인할 수 있어요.` }
 }
 
 /** One helper's 용도: quick picks + free text, saved with the button (not on every key). */
@@ -549,6 +556,20 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
     }
   }
 
+  const [agyTesting, setAgyTesting] = useState(false)
+  const testAgy = async (): Promise<void> => {
+    if (agyTesting) return
+    setAgyTesting(true)
+    setMsg(null)
+    try {
+      setSt(await window.hub.invoke('cc:subagentTestAgy', undefined))
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setAgyTesting(false)
+    }
+  }
+
   const run = async (engine: CcMcpEngine, connect: boolean): Promise<void> => {
     if (busy) return
     setBusy(engine)
@@ -631,6 +652,18 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
               </div>
               {a.detail && <div className="cc-mcp-target">{a.detail}</div>}
             </div>
+            {st.antigravityOn && st.antigravity?.found && (
+              <div className="cc-mcp-actions">
+                <button
+                  className="cx-btn"
+                  disabled={disabled || agyTesting}
+                  title="아주 짧은 읽기 전용 질문을 한 번 보내 봐요 (Antigravity 이용 한도를 조금 써요)"
+                  onClick={() => void testAgy()}
+                >
+                  {agyTesting ? '시험 중…' : '연결 시험'}
+                </button>
+              </div>
+            )}
           </div>
         )
       })()}
