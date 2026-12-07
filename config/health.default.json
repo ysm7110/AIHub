@@ -36,7 +36,8 @@
     "skip": ["codex_app", "cua_repl", "node_repl"],
     "presets": {
       "claude": { "serena": "serena" },
-      "codex": { "serena": "serena-codex" }
+      "codex": { "serena": "serena-codex" },
+      "antigravity": {}
     }
   },
   "serenaHealthCheckSec": 180

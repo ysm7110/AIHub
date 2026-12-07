@@ -294,8 +294,10 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
 // ---------- [cc] Antigravity switch (default off) ----------
 
 const AGY_TERMS =
-  'Google Antigravity / Gemini CLI 약관은 제3자 소프트웨어로 서비스에 접근하는 것을 계정 정지 사유로 들고 있어요. ' +
-  'AI Hub 는 공식 agy 프로그램을 그대로 실행하지만, 약관 위반으로 볼 여지가 있습니다. 켜면 그 책임은 사용자에게 있어요.'
+  'Google Antigravity 약관(추가 약관 6항, 2026-12 확인)은 고치지 않은 agy 를 화면 없이 실행하거나(agy -p) 다른 프로그램이 ' +
+  '도구·도우미로 부르는 것을 허용해요. AI Hub 는 공식 agy 를 그대로 실행하고, Antigravity 로그인 정보는 읽지 않아요. ' +
+  '다만 로그인 정보를 다른 도구에서 쓰기, agy 를 모델 중계기로 쓰기, 계정 공유는 금지예요. 어기면 Antigravity 사용만 정지돼요(Google 계정 전체는 아님). ' +
+  '약관은 바뀔 수 있으니 켜기 전에 antigravity.google/terms 를 확인해 주세요.'
 
 /** While off the app never runs agy and the Antigravity tab / choices are hidden. Turning on asks first. */
 function AntigravitySwitch({ onChanged }: { onChanged: () => void }): React.JSX.Element {

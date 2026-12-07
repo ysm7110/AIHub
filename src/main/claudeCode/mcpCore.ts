@@ -44,7 +44,8 @@ const fail = (msg: string): never => {
 }
 
 export function checkMcpEngine(v: unknown): CcMcpEngine {
-  // Antigravity has no MCP commands and is never run from here
+  // The MCP 연결 screen manages Claude Code / Codex. Antigravity (`agy mcp ...`) is only reached from MCP 양쪽 맞추기
+  // (./mcpSync.ts) while it is on in Settings: see the "Antigravity" section at the end of this file.
   return v === 'claude' || v === 'codex' ? v : fail('MCP 연결은 Claude Code 와 Codex 에서만 쓸 수 있어요.')
 }
 
@@ -585,3 +586,155 @@ export function formatGet(engine: CcMcpEngine, out: string): string {
   }
   return maskText(text).slice(0, 8000)
 }
+
+// ---------- Antigravity (agy mcp ...) ----------
+// Official: `agy mcp list | add | remove | enable | disable`, global config ~/.gemini/config/mcp_config.json
+// ({ mcpServers: { name: { command, args, env, cwd, serverUrl|url, headers, disabled, ... } } }), stdio and
+// Streamable HTTP only (no SSE / httpUrl / sseUrl). The config file is read only (never written): changes go
+// through `agy mcp add / remove`. Credential files next to it (OAuth tokens) are never read.
+
+/** One server from Antigravity's config. env values stay in main (secret ones are never copied). */
+export interface AgyMcpEntry {
+  name: string
+  transport: CcMcpTransport
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  /** names only */
+  headerNames: string[]
+  cwd?: string
+  disabled: boolean
+  /** Korean: why another program can't take it as is ('' / undefined = fine) */
+  unsupported?: string
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** mcp_config.json text -> lower-case name -> entry. '' (an empty file) = no servers; null = not JSON. */
+export function parseAgyConfig(text: string): Map<string, AgyMcpEntry> | null {
+  const map = new Map<string, AgyMcpEntry>()
+  const t = text.replace(/^﻿/, '').trim()
+  if (!t) return map
+  let j: unknown
+  try {
+    j = JSON.parse(t)
+  } catch {
+    return null
+  }
+  if (!isObj(j)) return null
+  const servers = j.mcpServers
+  if (!isObj(servers)) return map
+  for (const [name, raw] of Object.entries(servers).slice(0, 200)) {
+    if (!name || name.length > 128 || !isObj(raw)) continue
+    const o = raw
+    const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+    const smap = (v: unknown): Record<string, string> => {
+      const out: Record<string, string> = {}
+      if (isObj(v)) for (const [k, val] of Object.entries(v)) if (typeof val === 'string') out[k] = val
+      return out
+    }
+    const url = typeof o.serverUrl === 'string' && o.serverUrl ? o.serverUrl : typeof o.url === 'string' && o.url ? o.url : ''
+    const e: AgyMcpEntry = { name, transport: 'unknown', headerNames: [], disabled: o.disabled === true }
+    if (typeof o.cwd === 'string' && o.cwd) e.cwd = o.cwd
+    if (url) {
+      e.transport = 'http'
+      e.url = url
+      e.headerNames = Object.keys(isObj(o.headers) ? o.headers : {})
+    } else if (typeof o.command === 'string' && o.command) {
+      e.transport = 'stdio'
+      e.command = o.command
+      e.args = strs(o.args)
+      e.env = smap(o.env)
+    } else if (typeof o.sseUrl === 'string' || typeof o.httpUrl === 'string') {
+      e.transport = typeof o.sseUrl === 'string' ? 'sse' : 'http'
+      e.unsupported = 'Antigravity 가 쓰지 않는 옛 형식(sseUrl / httpUrl)이에요.'
+    } else e.unsupported = '명령(command)도 주소(serverUrl)도 없어요.'
+    map.set(name.toLowerCase(), e)
+  }
+  return map
+}
+
+/**
+ * `agy mcp list` -> server names, or null when the output is not understood (then the config file is used).
+ * Checked on agy 1.5.25 with no servers: "No MCP servers configured." The listing with servers was not seen yet,
+ * so lines are read conservatively: JSON, or "name: ...", "name (…)", "- name" / "• name" where the name is a
+ * plain server name.
+ */
+export function parseAgyList(out: string): string[] | null {
+  const text = stripAnsi(out).trim()
+  if (!text) return null
+  if (/^No MCP servers configured/im.test(text)) return []
+  if (/^[[{]/.test(text)) {
+    try {
+      const j = JSON.parse(text) as unknown
+      const arr = Array.isArray(j) ? j : isObj(j) && isObj(j.mcpServers) ? Object.keys(j.mcpServers) : isObj(j) && Array.isArray(j.servers) ? j.servers : null
+      if (!arr) return null
+      const names = arr
+        .map((x) => (typeof x === 'string' ? x : isObj(x) && typeof x.name === 'string' ? x.name : ''))
+        .filter((n) => n && n.length <= 128 && !CTRL_RE.test(n))
+      return [...new Set(names)]
+    } catch {
+      return null
+    }
+  }
+  const names: string[] = []
+  const HEAD = /^(configured|mcp|servers?|name|global|workspace|usage|available|no |run |total)\b/i
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd()
+    if (!line.trim() || HEAD.test(line.trim())) continue
+    const m = /^\s*(?:[-*•✓✔✗✘●○]\s+)?([A-Za-z0-9][A-Za-z0-9_.-]{0,63})(?::\s|:$|\s+\(|\s{2,}|\s+[-–—]\s|$)/.exec(line)
+    if (m && !names.includes(m[1])) names.push(m[1])
+  }
+  return names.length ? names : null
+}
+
+/** Shown target (secrets masked). */
+export function agyTarget(e: AgyMcpEntry): string {
+  const t = e.url ? e.url : e.command ? [e.command, ...(e.args ?? [])].map(quote).join(' ') : ''
+  return maskLine(t).slice(0, 400)
+}
+
+/** What `agy mcp add` gets from MCP 양쪽 맞추기 (never headers: tokens are not copied). */
+export interface AgyAddSpec {
+  name: string
+  transport: 'stdio' | 'http'
+  command?: string
+  args?: string[]
+  /** KEY=value, non-secret values only */
+  env?: string[]
+  url?: string
+}
+
+/**
+ * agy mcp add [-t http] [-e K=V]... <name> -- <command> [args...]   (stdio)
+ * agy mcp add -t http <name> <url>                                    (Streamable HTTP)
+ * Flags must come before <name> (agy rejects them after it); `--` keeps a command / args that begin with '-' as
+ * values. The name never starts with '-' (MCP_NAME_RE).
+ */
+export function buildAgyAdd(spec: AgyAddSpec): McpCommand {
+  const s = (spec ?? {}) as Partial<AgyAddSpec>
+  const name = checkMcpName(s.name)
+  const a = new Argv()
+  a.add('mcp').add('add')
+  if (s.transport === 'stdio') {
+    for (const e of checkEnv(s.env)) a.add('-e').secret(`${e.key}=${e.value}`, `${e.key}=${MASK}`, e.value)
+    a.add(name).add('--').user(checkCommand(s.command))
+    for (const arg of checkArgs(s.args)) a.user(arg)
+    return { args: a.args, display: a.display('agy'), secrets: a.secrets, stdio: true, transport: 'stdio' }
+  }
+  if (s.transport !== 'http') return fail('Antigravity 는 웹 주소(HTTP)와 내 PC 프로그램(stdio)만 돼요.')
+  if (s.env?.length) fail('환경 변수는 내 PC 프로그램(stdio) 연결에서만 쓸 수 있어요.')
+  a.add('-t').add('http').add(name).user(checkMcpUrl(s.url))
+  return { args: a.args, display: a.display('agy'), secrets: a.secrets, stdio: false, transport: 'http' }
+}
+
+/** `agy mcp remove <name>`: only a name agy itself listed (known) and never one that starts with '-'. */
+export function buildAgyRemove(name: unknown, known: (name: string) => boolean): string[] {
+  const s = typeof name === 'string' ? name : ''
+  if (!s || s.startsWith('-') || s.length > 128 || CTRL_RE.test(s) || !known(s)) {
+    return fail('목록에 없는 연결이에요. [새로 고침] 뒤 다시 해 주세요.')
+  }
+  return ['mcp', 'remove', s]
+}
+export const AGY_LIST_ARGS = ['mcp', 'list']

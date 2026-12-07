@@ -2,13 +2,20 @@
 // Registered by AI Hub (src/main/claudeCode/subagents.ts) as "aihub-agents" in the user's Claude Code / Codex config:
 //   <AI Hub.exe | electron.exe>  <this file>  --for claude|codex  --data <AI Hub data folder>
 //   env ELECTRON_RUN_AS_NODE=1 (the app's own exe runs this file as plain Node; works in the installed app too)
-// Tools: --for claude -> ask_codex / --for codex -> ask_claude (never itself). Antigravity is not offered.
+// Tools: --for claude -> ask_codex / --for codex -> ask_claude (never itself). Both sides also get ask_antigravity
+//   (Antigravity(Google) 도우미, 읽기 전용) only while AI Hub Settings antigravity.enabled === true AND subagents.json
+//   antigravityHelper === true (default off). Both are read live: switching either off removes the tool from the next
+//   tools/list and refuses calls at once.
+//   Google's terms allow running the unmodified agy as a tool / subagent of another program; so each call is ONE
+//   whole task in a fresh `agy -p <prompt> --output-format stream-json --mode plan` run (no --conversation, nothing
+//   continued) and only its final answer comes back. Never a turn-by-turn model relay (no raw model proxy).
 // Safety:
 //  - children are spawned with shell:false and an argument array; prompts go through stdin (claude / codex)
 //  - executable paths come only from <data>/subagents.runtime.json, written by AI Hub main (the model can't pick one)
-//  - read-only by default: codex --sandbox read-only, claude --permission-mode default + edit/shell tools disallowed,
-//    agy without --mode accept-edits. allowEdits (subagents.json) widens to workspace-write / acceptEdits / accept-edits.
-//    No bypass / dangerous flag is ever used.
+//  - read-only by default: codex --sandbox read-only, claude --permission-mode default + edit/shell tools disallowed.
+//    allowEdits (subagents.json) widens to workspace-write / acceptEdits. agy is ALWAYS --mode plan (read-only,
+//    allowEdits does not apply) and its flags pass a whitelist (assertAgyHelperFlags, same mode rule as
+//    src/main/antigravity/flagsCore.ts). No bypass / dangerous flag is ever used.
 //  - recursion: AIHUB_SUBAGENT_DEPTH >= 1 -> no tools. Children get depth+1, claude runs with --strict-mcp-config
 //    (no MCP at all), codex with mcp_servers.aihub-agents.enabled=false when that entry exists.
 //  - Antigravity: only when AI Hub Settings antigravity.enabled === true (read live from <data>/settings.json)
@@ -26,7 +33,7 @@ const AGY_MAX_PROMPT = 24000 // agy takes the prompt as an argument: Windows com
 const MAX_RUNNING = 2
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
 const AGY_OFF_TEXT =
-  'Antigravity 가 꺼져 있어요. AI Hub 설정에서 Antigravity 를 켜야 해요. (Antigravity is turned off in AI Hub Settings; ask the user to turn it on there.)'
+  'Antigravity 도우미가 꺼져 있어요. AI Hub 설정에서 Antigravity 를 켜고, MCP 화면의 [서로 도우미로 쓰기]에서 Antigravity 도우미도 켜야 해요. (The Antigravity helper is off; ask the user to turn it on in AI Hub.)'
 
 const DEFAULTS = {
   allowEdits: false,
@@ -36,6 +43,8 @@ const DEFAULTS = {
   claudeModel: '',
   codexModel: '',
   antigravityModel: '',
+  /** the Antigravity helper switch (also needs Antigravity on in AI Hub Settings) */
+  antigravityHelper: false,
   /** what the user wants each helper for (free text, '' = general helper). Shown to the caller in the tool
    *  description and given to the helper as its role. */
   claudeRole: '',
@@ -65,12 +74,13 @@ function depthOf(env) {
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
-/** Tools this side gets. Never the caller itself; none at all inside a helper run. */
-function toolNames(side, depth) {
+/** Tools this side gets. Never the caller itself; none at all inside a helper run. agyHelper = Antigravity on in
+ *  Settings AND the Antigravity helper switched on (both read live by the caller). */
+function toolNames(side, depth, agyHelper) {
   if (depth >= 1) return []
-  // Antigravity is not offered as a helper (Google terms: another program driving agy). askAgy stays unreachable.
-  if (side === 'claude') return ['ask_codex']
-  if (side === 'codex') return ['ask_claude']
+  const agy = agyHelper === true ? ['ask_antigravity'] : []
+  if (side === 'claude') return ['ask_codex', ...agy]
+  if (side === 'codex') return ['ask_claude', ...agy]
   return []
 }
 
@@ -82,6 +92,7 @@ function mergeOptions(...layers) {
   for (const l of layers) {
     if (!l || typeof l !== 'object') continue
     if (typeof l.allowEdits === 'boolean') o.allowEdits = l.allowEdits
+    if (typeof l.antigravityHelper === 'boolean') o.antigravityHelper = l.antigravityHelper
     o.timeoutMin = clampInt(l.timeoutMin, 1, 60, o.timeoutMin)
     o.maxAnswerChars = clampInt(l.maxAnswerChars, 1000, 200000, o.maxAnswerChars)
     o.maxPromptChars = clampInt(l.maxPromptChars, 100, 100000, o.maxPromptChars)
@@ -172,11 +183,45 @@ function codexArgs(opts, cwd, lastFile, hasSelfEntry) {
   return a
 }
 
+/** One whole task in a fresh, read-only run: -p <prompt> --output-format stream-json --mode plan [--model m].
+ *  allowEdits never applies to Antigravity; no --conversation (nothing is continued). */
 function agyArgs(opts, prompt) {
-  const a = ['-p', prompt, '--output-format', 'stream-json']
-  if (opts.antigravityModel) a.push('--model', opts.antigravityModel)
-  if (opts.allowEdits) a.push('--mode', 'accept-edits')
+  // `-p -foo` could be parsed as a flag: a leading space keeps it a value (same as antigravity/runner.ts)
+  const p = String(prompt).startsWith('-') ? ` ${prompt}` : String(prompt)
+  const a = ['-p', p, '--output-format', 'stream-json', '--mode', 'plan']
+  if (opts.antigravityModel && MODEL_RE.test(opts.antigravityModel)) a.push('--model', opts.antigravityModel)
   return a
+}
+
+const AGY_UNSAFE_RE = /danger|bypass|skip[-_]?permission|yolo|full[-_]?access|approve-for-me/i
+/** flag -> allowed values (null = any value that passes its own check) */
+const AGY_HELPER_FLAGS = {
+  '-p': null,
+  '--output-format': ['json', 'stream-json'],
+  '--mode': ['plan'],
+  '--model': null
+}
+
+/**
+ * Whitelist for ask_antigravity: args = [-p, prompt, then flag/value pairs]. Only the flags above, each at most
+ * once, --mode must be exactly 'plan' (read-only, so the mode is always pinned: same rule as flagsCore.ts), the
+ * model must look like a model slug, nothing but the prompt may look like a permission skip. Throws on anything else.
+ */
+function assertAgyHelperFlags(args) {
+  if (!Array.isArray(args) || args[0] !== '-p' || typeof args[1] !== 'string') throw new Error('blocked agy args')
+  const seen = new Set(['-p'])
+  for (let i = 2; i < args.length; i += 2) {
+    const f = args[i]
+    const v = args[i + 1]
+    if (typeof f !== 'string' || typeof v !== 'string') throw new Error('blocked agy args')
+    if (!Object.prototype.hasOwnProperty.call(AGY_HELPER_FLAGS, f) || seen.has(f)) throw new Error(`blocked agy flag ${f}`)
+    seen.add(f)
+    const allowed = AGY_HELPER_FLAGS[f]
+    if (allowed && !allowed.includes(v)) throw new Error(`blocked agy value ${f}`)
+    if (f === '--model' && !MODEL_RE.test(v)) throw new Error('blocked agy model')
+    if (AGY_UNSAFE_RE.test(f) || AGY_UNSAFE_RE.test(v) || v.startsWith('-')) throw new Error(`blocked agy flag ${f}`)
+  }
+  if (!seen.has('--mode')) throw new Error('agy mode not pinned')
 }
 
 /** Every flag (not the prompt) must stay away from permission skipping. */
@@ -254,7 +299,7 @@ function toolDefs(names, opts) {
   const desc = {
     ask_codex: `Ask OpenAI Codex CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
     ask_claude: `Ask Anthropic Claude Code CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
-    ask_antigravity: `Ask Google Antigravity CLI (Gemini coding agent) to do a task or answer a question, and get its final answer. ${mode} Only works when the user enabled Antigravity in AI Hub. Takes up to ${opts.timeoutMin} min.`
+    ask_antigravity: `Antigravity(Google) 도우미, 읽기 전용. Hand one whole, self-contained task or question to Google Antigravity CLI (a separate Gemini coding agent) and get its final answer. Read-only: it runs in plan mode and cannot change files or run commands. Every call is a fresh run that does not remember earlier calls, so include everything it needs. Takes up to ${opts.timeoutMin} min.`
   }
   const role = { ask_codex: opts.codexRole, ask_claude: opts.claudeRole }
   return names.map((name) => ({
@@ -275,7 +320,6 @@ function main() {
   const cli = parseArgs(process.argv.slice(2))
   const depth = depthOf(process.env)
   const dataDir = cli.data && path.isAbsolute(cli.data) ? cli.data : ''
-  const names = toolNames(cli.for, depth)
   const running = new Map() // request id -> cancel()
 
   const readJson = (file) => {
@@ -297,6 +341,9 @@ function main() {
     const s = readJson('settings.json')
     return !!(s && s.antigravity && s.antigravity.enabled === true)
   }
+  /** both switches, read live */
+  const agyHelperOn = (opts) => agyOn() && opts.antigravityHelper === true
+  const names = (opts) => toolNames(cli.for, depth, agyHelperOn(opts || options()))
 
   const write = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`)
   const reply = (id, result) => write({ jsonrpc: '2.0', id, result })
@@ -416,14 +463,15 @@ function main() {
   }
 
   async function askAgy(id, input, opts) {
-    if (!agyOn()) return [AGY_OFF_TEXT, true]
+    if (!agyHelperOn(opts)) return [AGY_OFF_TEXT, true]
     const sp = checkAgySpawn(runtime().agy)
     if (!sp) {
       return ['Antigravity(agy)를 찾지 못했어요. AI Hub 의 MCP 화면을 한 번 열면 경로를 다시 찾아요. (agy not found)', true]
     }
     const flags = agyArgs(opts, input.prompt)
     assertSafe(flags, 1)
-    if (!agyOn()) return [AGY_OFF_TEXT, true] // checked again right before the spawn
+    assertAgyHelperFlags(flags)
+    if (!agyHelperOn(options())) return [AGY_OFF_TEXT, true] // checked again right before the spawn
     const r = await runChild(id, sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 })
     const j = parseAgyStream(r.stdout)
     if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
@@ -436,11 +484,12 @@ function main() {
 
   async function callTool(id, params) {
     const name = params && params.name
-    if (!names.includes(name)) {
+    const opts = options()
+    if (!names(opts).includes(name)) {
+      if (name === 'ask_antigravity' && depth < 1) return toolText(id, AGY_OFF_TEXT, true)
       return toolText(id, depth >= 1 ? '도우미 안에서는 다른 도우미를 부를 수 없어요. (nested helper calls are not allowed)' : `unknown tool ${String(name).slice(0, 40)}`, true)
     }
     if (running.size >= MAX_RUNNING) return toolText(id, '도우미가 이미 실행 중이에요. 끝난 뒤 다시 해 주세요. (too many helper runs at once)', true)
-    const opts = options()
     const input = checkInput(params.arguments, opts, fallbackCwd(), name === 'ask_antigravity' ? AGY_MAX_PROMPT : 0)
     if (input.error) return toolText(id, input.error, true)
     running.set(id, () => {}) // reserve before the first await
@@ -450,7 +499,9 @@ function main() {
           ? await askCodex(id, input, opts)
           : name === 'ask_claude'
             ? await askClaude(id, input, opts)
-            : ['이 도우미는 쓸 수 없어요. (not available)', true]
+            : name === 'ask_antigravity'
+              ? await askAgy(id, input, opts)
+              : ['이 도우미는 쓸 수 없어요. (not available)', true]
       toolText(id, text, isError)
     } catch {
       toolText(id, '도우미를 실행하지 못했어요. (internal error)', true)
@@ -473,7 +524,7 @@ function main() {
       case 'ping':
         return isRequest && reply(id, {})
       case 'tools/list':
-        return reply(id, { tools: toolDefs(names, options()) })
+        return reply(id, { tools: toolDefs(names(), options()) })
       case 'tools/call':
         return void callTool(id, params || {})
       case 'notifications/cancelled': {
@@ -530,6 +581,7 @@ module.exports = {
   claudeArgs,
   codexArgs,
   agyArgs,
+  assertAgyHelperFlags,
   assertSafe,
   parseClaudeJson,
   parseAgyStream,

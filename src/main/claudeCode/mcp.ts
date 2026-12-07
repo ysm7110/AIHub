@@ -3,7 +3,9 @@
 //  - every call: spawn with an ARGUMENT ARRAY, shell: false, a hard timeout, CLAUDECODE removed from env
 //  - only user actions from the MCP screen reach these handlers (never model output, never automatic)
 //  - secrets (env / header values) go to the CLI as arguments only: not logged, not stored, masked in results
-//  - Antigravity has no MCP commands: checkMcpEngine refuses it, agy is never run here
+//  - Antigravity: only for MCP 양쪽 맞추기 (./mcpSync.ts) and only while it is on in Settings (agyAllowed, checked
+//    again right before every spawn): `agy mcp list | add | remove` through the app's own agy lookup (agySpawn).
+//    Its config ~/.gemini/config/mcp_config.json is read only; no other file under ~/.gemini is ever read.
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -22,15 +24,25 @@ import {
   type CcMcpScope,
   type CcMcpServer
 } from '../../shared/ipc'
+import { AGY_OFF_MSG } from '../../shared/ipc'
 import presetDefaults from '../../../config/mcp-presets.default.json'
+import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { isOnPath } from './onPath'
+import { agyEntries } from './healthCore'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
 import { codexExePath } from '../codex/exe'
 import { exePath } from './exe'
 import * as rooms from './rooms'
 import {
+  AGY_LIST_ARGS,
   MCP_NAME_RE,
+  buildAgyAdd,
+  buildAgyRemove,
+  parseAgyConfig,
+  parseAgyList,
+  type AgyAddSpec,
+  type AgyMcpEntry,
   MCP_SCOPES,
   buildAdd,
   buildGet,
@@ -53,7 +65,8 @@ const TIMEOUT = { list: 40_000, get: 40_000, change: 20_000, login: 120_000 }
 const CACHE_MS = 30_000
 const MAX_OUT = 256 * 1024
 
-const CLI_NAME: Record<CcMcpEngine, string> = { claude: 'Claude Code', codex: 'Codex' }
+type JobEngine = CcMcpEngine | 'antigravity'
+const CLI_NAME: Record<JobEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
 
 // ---------- running the CLI ----------
 
@@ -307,15 +320,24 @@ export async function get(engine: CcMcpEngine, name: unknown, roomId?: unknown):
 
 // ---------- add / remove / login / logout: one at a time per engine, output streamed, cancellable ----------
 
-const jobs = new Map<CcMcpEngine, () => void>()
+const jobs = new Map<JobEngine, () => void>()
 
 function emit(ev: CcMcpEvent): void {
   const win = getMainWindow()
   if (win && !win.isDestroyed()) win.webContents.send('cc:mcpEvent', ev)
 }
 
+/** What to spawn for an engine. Antigravity: only the app's own agy lookup, only while it is on. */
+async function spawnOf(engine: JobEngine): Promise<{ command: string; prefix: string[] }> {
+  if (engine !== 'antigravity') return { command: await exeOf(engine), prefix: [] }
+  if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
+  const sp = await agySpawn()
+  if (!sp) throw new Error('Antigravity(agy)를 찾지 못했어요. 설정에서 경로를 확인해 주세요.')
+  return sp
+}
+
 async function job(
-  engine: CcMcpEngine,
+  engine: JobEngine,
   op: CcMcpOp,
   name: string,
   args: string[],
@@ -335,9 +357,11 @@ async function job(
   // login prints the sign-in address: its query must stay intact, so only typed secrets are masked there
   const clean = (s: string): string => (op === 'login' ? maskValues(s, secrets) : maskText(maskValues(s, secrets)))
   try {
-    const exe = await exeOf(engine)
+    const sp = await spawnOf(engine)
     if (cancelled) return { ok: false, output: '', cancelled: true }
-    const r = await runCli(exe, args, {
+    // last check right before the spawn: Antigravity may have been switched off meanwhile
+    if (engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
+    const r = await runCli(sp.command, [...sp.prefix, ...args], {
       cwd,
       timeoutMs,
       onLine: (line) => emit({ engine, op, name, text: clean(line).slice(0, 2000) }),
@@ -345,7 +369,8 @@ async function job(
         cancelRun = c
       }
     })
-    forget(engine) // the next list asks the CLI again
+    if (engine === 'antigravity') agyCache = null
+    else forget(engine) // the next list asks the CLI again
     const output = clean(stripAnsi([r.stdout, r.stderr].filter((s) => s.trim()).join('\n')).trim()).slice(0, 8000)
     if (r.cancelled) return { ok: false, output, cancelled: true }
     if (r.timedOut) {
@@ -430,13 +455,91 @@ export async function logout(engine: CcMcpEngine, name: unknown, roomId?: unknow
   return job(engine, 'logout', n, buildLogout(n), cwdFor(engine, roomCwd(roomId)), TIMEOUT.change)
 }
 
-export function cancel(engine: CcMcpEngine): void {
+export function cancel(engine: JobEngine): void {
   jobs.get(engine)?.()
 }
 
 /** App quit: stop a running login / add. */
 export function disposeMcp(): void {
   for (const c of [...jobs.values()]) c()
+}
+
+// ---------- Antigravity (MCP 양쪽 맞추기 only) ----------
+
+const AGY_TIMEOUT = { list: 40_000, change: 40_000 }
+let agyCache: { at: number; res: AgyMcpList } | null = null
+/** names agy listed / its config had in this session: remove accepts only these */
+const agyKnown = new Set<string>()
+
+export interface AgyMcpList {
+  entries: AgyMcpEntry[]
+  error?: string
+}
+
+/** ~/.gemini/config/mcp_config.json (read only). No file = no servers; null = unreadable / not JSON. */
+function readAgyConfig(): Map<string, AgyMcpEntry> | null {
+  const file = join(homedir(), '.gemini', 'config', 'mcp_config.json')
+  try {
+    if (!existsSync(file)) return new Map()
+    if (statSync(file).size > 4 * 1024 * 1024) return null
+    return parseAgyConfig(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/** Antigravity's own MCP list: `agy mcp list` (names) + its config file (details). Nothing runs while it is off. */
+export async function agyMcpList(refresh = false): Promise<AgyMcpList> {
+  if (!agyAllowed()) return { entries: [], error: AGY_OFF_MSG }
+  if (!refresh && agyCache && Date.now() - agyCache.at < CACHE_MS) return agyCache.res
+  let sp: { command: string; prefix: string[] }
+  try {
+    sp = await spawnOf('antigravity')
+  } catch (e) {
+    return { entries: [], error: (e as Error).message }
+  }
+  if (!agyAllowed()) return { entries: [], error: AGY_OFF_MSG }
+  const r = await runCli(sp.command, [...sp.prefix, ...AGY_LIST_ARGS], { cwd: homedir(), timeoutMs: AGY_TIMEOUT.list })
+  const listed = r.timedOut ? null : parseAgyList(r.stdout || r.stderr)
+  const file = readAgyConfig()
+  if (listed === null && file === null) {
+    const why = r.timedOut ? '40초 안에 끝나지 않았어요.' : short(maskText(stripAnsi(r.stderr || r.stdout)))
+    return { entries: [], error: why ? `목록을 읽지 못했어요: ${why}` : '목록을 읽지 못했어요.' }
+  }
+  const res: AgyMcpList = { entries: agyEntries(listed, file) }
+  for (const e of res.entries) agyKnown.add(e.name)
+  agyCache = { at: Date.now(), res }
+  return res
+}
+
+export function agyMcpPreview(spec: AgyAddSpec): CcMcpPreview {
+  const c = buildAgyAdd(spec)
+  const out: CcMcpPreview = {
+    command: c.display,
+    cwd: homedir(),
+    stdio: c.stdio,
+    savedTo: 'Antigravity 설정 파일(내 사용자 폴더의 .gemini\\config\\mcp_config.json)'
+  }
+  const cmd = c.stdio && typeof spec?.command === 'string' ? spec.command.trim() : ''
+  if (cmd && !isOnPath(cmd, process.env, isFile)) {
+    const hint = listPresets().find((p) => p.transport === 'stdio' && p.target === cmd && p.install)?.install ?? ''
+    out.missing = { command: cmd.slice(0, 200), hint }
+  }
+  return out
+}
+
+/** `agy mcp add ...` (after the user confirmed). Validated again here. */
+export async function agyMcpAdd(spec: AgyAddSpec): Promise<CcMcpResult> {
+  const c = buildAgyAdd(spec)
+  const r = await job('antigravity', 'add', spec.name, c.args, homedir(), AGY_TIMEOUT.change, c.secrets)
+  if (r.ok) agyKnown.add(spec.name)
+  return r
+}
+
+/** `agy mcp remove <name>` (after the user confirmed). Only a name Antigravity itself showed. */
+export async function agyMcpRemove(name: unknown): Promise<CcMcpResult> {
+  const args = buildAgyRemove(name, (n) => agyKnown.has(n))
+  return job('antigravity', 'remove', args[2], args, homedir(), AGY_TIMEOUT.change)
 }
 
 // ---------- "자주 쓰는 연결" (prefill only) ----------
@@ -530,6 +633,6 @@ export function registerMcpIpc(): void {
   handle(CcChannels.mcpRemove, (req) => safe(() => remove(checkMcpEngine(req?.engine), req?.name, req?.scope, req?.roomId)))
   handle(CcChannels.mcpLogin, (req) => safe(() => login(checkMcpEngine(req?.engine), req?.name, req?.roomId)))
   handle(CcChannels.mcpLogout, (req) => safe(() => logout(checkMcpEngine(req?.engine), req?.name, req?.roomId)))
-  handle(CcChannels.mcpCancel, (req) => cancel(checkMcpEngine(req?.engine)))
+  handle(CcChannels.mcpCancel, (req) => cancel(req?.engine === 'antigravity' ? 'antigravity' : checkMcpEngine(req?.engine)))
   handle(CcChannels.mcpPresets, () => listPresets())
 }

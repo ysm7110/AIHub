@@ -198,7 +198,7 @@ export function McpDialog({
               ))}
             </div>
             <span style={{ flex: 1 }} />
-            <button className="cx-btn" disabled={isBusy} title="Claude Code 와 Codex 의 연결을 나란히 비교하고, 한쪽에만 있는 연결을 반대쪽에도 추가해요" onClick={() => setExtra('sync')}>
+            <button className="cx-btn" disabled={isBusy} title="Claude Code·Codex(설정에서 켰다면 Antigravity 도)의 연결을 나란히 비교하고, 빠진 쪽에도 추가해요" onClick={() => setExtra('sync')}>
               <Ic icon={ArrowLeftRight} />
               양쪽 비교
             </button>
@@ -512,6 +512,26 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
     void load(false)
   }, [load])
 
+  const [agyBusy, setAgyBusy] = useState(false)
+  const setAgy = async (on: boolean): Promise<void> => {
+    if (agyBusy) return
+    setAgyBusy(true)
+    setMsg(null)
+    try {
+      setSt(await window.hub.invoke('cc:subagentSetAgy', { on }))
+      setMsg({
+        ok: true,
+        text: on
+          ? 'Antigravity 도우미를 켰어요. 새로 시작하는 대화부터 ask_antigravity 를 쓸 수 있어요(먼저 위에서 연결돼 있어야 해요).'
+          : 'Antigravity 도우미를 껐어요. 바로 부를 수 없게 돼요.'
+      })
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setAgyBusy(false)
+    }
+  }
+
   const run = async (engine: CcMcpEngine, connect: boolean): Promise<void> => {
     if (busy) return
     setBusy(engine)
@@ -581,6 +601,24 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
           </div>
         )
       })}
+      {st && (
+        <label className={`cc-perm-opt cc-saver-opt${st.antigravityOn && st.antigravityHelper ? ' on' : ''}`}>
+          <input
+            type="checkbox"
+            checked={st.antigravityOn && st.antigravityHelper}
+            disabled={disabled || agyBusy || (!st.antigravityOn && !st.antigravityHelper)}
+            onChange={(e) => void setAgy(e.target.checked)}
+          />
+          <span>
+            <b>Antigravity(Google) 도우미도 쓰기 · 읽기 전용</b>
+            <small>
+              {st.antigravityOn
+                ? 'Claude·Codex 가 Antigravity 에게 일을 통째로 맡기고 마지막 답만 받아요. 매번 새로 실행하고(이전 질문을 기억하지 않음), 계획 모드라 파일을 고치거나 명령을 실행하지 않아요. 내 Antigravity 이용 한도를 써요.'
+                : '먼저 설정 화면에서 Antigravity 를 켜야 쓸 수 있어요. 꺼져 있으면 도우미 목록에서도 빠져요.'}
+            </small>
+          </span>
+        </label>
+      )}
       {msg && <p className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
       {st && (
         <div className="cc-sub-roles">

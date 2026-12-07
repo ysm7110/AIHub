@@ -1,4 +1,4 @@
-// [cc/health] 도구 건강검진판 + MCP 양쪽 맞추기 (Claude <-> Codex). Owner: claude-code-dev.
+// [cc/health] 도구 건강검진판 + MCP 양쪽 맞추기 (Claude <-> Codex <-> Antigravity when on). Owner: claude-code-dev.
 // Channels use the cc: prefix (already allowed by the preload bridge). Main: src/main/claudeCode/health.ts,
 // mcpSync.ts. The renderer only sends ids / names / indexes: every path, program and argument is decided in main.
 import type { CcMcpEngine, CcMcpPreview, CcMcpResult, CcMcpStatus, CcMcpTransport } from './cc'
@@ -74,6 +74,9 @@ export interface HealthSerenaRun {
 
 // ---------- MCP 양쪽 맞추기 ----------
 
+/** sides of the compare: Antigravity only while it is turned on in Settings (agyAllowed) */
+export type McpSyncEngine = CcMcpEngine | 'antigravity'
+
 export interface McpSyncSide {
   status: CcMcpStatus
   statusText: string
@@ -81,29 +84,40 @@ export interface McpSyncSide {
   target: string
 }
 
-export type McpSyncKind = 'both' | 'claudeOnly' | 'codexOnly' | 'app' | 'builtin'
+/** both = on every compared side, partial = missing on at least one */
+export type McpSyncKind = 'both' | 'partial' | 'app' | 'builtin'
 
 export interface McpSyncRow {
   name: string
   kind: McpSyncKind
   claude?: McpSyncSide
   codex?: McpSyncSide
-  /** where [반대쪽에도 추가] would add it (null = not offered) */
-  copyTo: CcMcpEngine | null
+  antigravity?: McpSyncSide
+  /** sides [OO 에도 추가] is offered for ([] = none) */
+  copyTo: McpSyncEngine[]
+  /** missing sides it can NOT be added to, with the Korean reason (e.g. Antigravity: SSE) */
+  cannot?: Partial<Record<McpSyncEngine, string>>
+  /** [Antigravity 에서 빼기] is offered (agy mcp remove) */
+  agyRemovable?: boolean
   /** Korean: why it cannot be copied / what is special */
   note?: string
 }
 
 export interface McpSyncCompare {
   rows: McpSyncRow[]
+  /** Antigravity is turned on in Settings: its column is shown */
+  agyOn: boolean
   claudeError?: string
   codexError?: string
+  antigravityError?: string
   checkedAt: number
 }
 
 export interface McpSyncPreview {
-  to: CcMcpEngine
+  to: McpSyncEngine
   name: string
+  /** where the settings are copied from */
+  from: McpSyncEngine | null
   preview: CcMcpPreview
   /** preset used instead of a plain copy (label), '' = copied from the other side */
   preset: string
@@ -197,12 +211,14 @@ export interface HealthInvoke {
   'cc:healthSerenaFix': { req: { index: number; after: string }; res: { ok: boolean; message: string } }
   /** `serena project health-check <path>` (up to a few minutes) */
   'cc:healthSerenaRun': { req: { index: number }; res: HealthSerenaRun }
-  /** Claude / Codex MCP servers side by side (user-wide lists) */
+  /** Claude / Codex (/ Antigravity when on) MCP servers side by side (user-wide lists) */
   'cc:mcpSyncCompare': { req: { refresh?: boolean } | void; res: McpSyncCompare }
-  /** exact command that [반대쪽에도 추가] would run (nothing runs) */
-  'cc:mcpSyncPreview': { req: { to: CcMcpEngine; name: string }; res: McpSyncPreview }
+  /** exact command that [OO 에도 추가] would run (nothing runs) */
+  'cc:mcpSyncPreview': { req: { to: McpSyncEngine; name: string }; res: McpSyncPreview }
   /** run it (after the user confirmed). Output lines: cc:mcpEvent */
-  'cc:mcpSyncApply': { req: { to: CcMcpEngine; name: string }; res: CcMcpResult }
+  'cc:mcpSyncApply': { req: { to: McpSyncEngine; name: string }; res: CcMcpResult }
+  /** `agy mcp remove <name>` (after the user confirmed; only names Antigravity itself lists) */
+  'cc:mcpSyncAgyRemove': { req: { name: string }; res: CcMcpResult }
 }
 
 export type HealthEvents = Record<never, never>

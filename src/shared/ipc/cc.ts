@@ -1114,7 +1114,8 @@ export type CcMcpOp = 'add' | 'remove' | 'login' | 'logout'
 
 /** one output line of a running add / remove / login / logout (login may print a sign-in address) */
 export interface CcMcpEvent {
-  engine: CcMcpEngine
+  /** 'antigravity': `agy mcp add/remove` from MCP 양쪽 맞추기 */
+  engine: CcMcpEngine | 'antigravity'
   op: CcMcpOp
   name: string
   text: string
@@ -1137,8 +1138,10 @@ export interface CcMcpPreset {
 
 // ---------- 서로 도우미로 쓰기 (cc:subagent*) ----------
 // AI Hub registers its own small stdio MCP server (resources/aihub-agents-mcp.cjs, name "aihub-agents") in the
-// user's Claude Code / Codex config. Claude gets ask_codex, Codex gets ask_claude
-// (Antigravity is not offered: Google terms). The renderer only says connect / disconnect: every path is decided in main.
+// user's Claude Code / Codex config. Claude gets ask_codex, Codex gets ask_claude; both also get ask_antigravity
+// (read-only, one fresh `agy -p --mode plan` run per call) only while Antigravity is on in Settings AND the user
+// turned the Antigravity helper on (subagents.json antigravityHelper, default off). The renderer only says
+// connect / disconnect / on / off: every path is decided in main.
 
 /** missing = not registered, ok = registered with this app's current paths, stale = registered with old paths
  *  (app moved / updated: connect again), unknown = the CLI list could not be read */
@@ -1156,8 +1159,10 @@ export interface CcSubagentTarget {
 
 export interface CcSubagentStatus {
   targets: CcSubagentTarget[]
-  /** Antigravity is on in Settings (otherwise ask_antigravity only answers how to turn it on) */
+  /** Antigravity is on in Settings (ask_antigravity needs this AND antigravityHelper) */
   antigravityOn: boolean
+  /** the Antigravity helper switch (subagents.json antigravityHelper, default off) */
+  antigravityHelper: boolean
   /** options from config/subagents.default.json + %APPDATA%\ai-hub\subagents.json */
   allowEdits: boolean
   timeoutMin: number
@@ -1432,6 +1437,7 @@ export const CcChannels = {
   subagentConnect: 'cc:subagentConnect',
   subagentDisconnect: 'cc:subagentDisconnect',
   subagentSetRole: 'cc:subagentSetRole',
+  subagentSetAgy: 'cc:subagentSetAgy',
   explainPermission: 'cc:explainPermission',
   errorExplain: 'cc:errorExplain',
   reviewStop: 'cc:reviewStop',
@@ -1666,7 +1672,7 @@ export interface CcInvoke {
   'cc:mcpLogin': { req: { engine: CcMcpEngine; name: string; roomId?: string }; res: CcMcpResult }
   'cc:mcpLogout': { req: { engine: CcMcpEngine; name: string; roomId?: string }; res: CcMcpResult }
   /** stop this engine's running add / remove / login / logout */
-  'cc:mcpCancel': { req: { engine: CcMcpEngine }; res: void }
+  'cc:mcpCancel': { req: { engine: CcMcpEngine | 'antigravity' }; res: void }
   'cc:mcpPresets': { req: void; res: CcMcpPreset[] }
   /** Unity 연결: is the room's work folder a Unity project (files only, no command runs) */
   'cc:unityDetect': { req: { roomId: string }; res: CcUnityDetect }
@@ -1683,6 +1689,8 @@ export interface CcInvoke {
   'cc:subagentDisconnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
   /** Save what a helper is for (helper = the engine that gets CALLED, e.g. 'codex' = ask_codex). '' = general. */
   'cc:subagentSetRole': { req: { helper: CcMcpEngine; role: string }; res: CcSubagentStatus }
+  /** Antigravity 도우미 on / off (subagents.json antigravityHelper). On is refused while Antigravity is off. */
+  'cc:subagentSetAgy': { req: { on: boolean }; res: CcSubagentStatus }
   'cc:stop': { req: { roomId: string }; res: void }
   /** Tool cards: allow / deny / allowAlways. Plan cards: allow = 이대로 진행 (the run leaves plan mode and continues
    *  under the room's own permission level), deny = do not go on. Question cards: only deny (건너뛰기); an answer

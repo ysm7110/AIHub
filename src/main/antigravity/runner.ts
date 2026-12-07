@@ -1,5 +1,6 @@
 // [cc/antigravity] One Antigravity CLI turn for an Antigravity room:
-//   agy -p <prompt> --output-format stream-json [--conversation <id>] [--model <slug>] [--mode accept-edits]
+//   agy -p <prompt> --output-format stream-json [--conversation <id>] [--model <slug>]
+//       (--mode accept-edits | --settings {"agentMode":""})
 //       [--add-dir <folder of an attachment>]...
 // spawned with shell:false, an argument array and cwd = the room's work folder (agy has no cwd flag).
 // stdout is NDJSON ({"event": "init" | "step_update" | "result", ...}); it is mapped into the shared CcMessage /
@@ -34,18 +35,13 @@ const MAX_ADD_DIRS = 10
 const MAX_NOTICES = 30
 /** conversation ids we pass back with --conversation (never something that looks like a flag) */
 const CONV_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
-const UNSAFE_RE = /danger|bypass|skip[-_]?permission|yolo|full[-_]?access/i
 const LOGIN_HELP =
   'Antigravity 로그인이 필요해요. PowerShell 에서 agy 를 한 번 실행해 브라우저로 로그인한 뒤 다시 보내 주세요.'
 
 // ---------- safety guard ----------
 
-/** Throws if any flag (not the prompt text) could skip permissions. */
-export function assertSafeAgyFlags(flags: string[]): void {
-  for (const f of flags) if (UNSAFE_RE.test(f)) throw new Error(`blocked agy flag ${f}`)
-  const mode = flags.indexOf('--mode')
-  if (mode >= 0 && flags[mode + 1] !== 'accept-edits') throw new Error(`blocked agy mode ${flags[mode + 1]}`)
-}
+import { assertSafeAgyFlags, AGY_DEFAULT_MODE_SETTINGS } from './flagsCore'
+export { assertSafeAgyFlags, AGY_DEFAULT_MODE_SETTINGS }
 
 function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
@@ -305,7 +301,9 @@ export function agyArgs(room: CcRoom, text: string, att: PreparedAttachments | n
   if (room.modelSlug) flags.push('--model', room.modelSlug)
   // agy --effort low|medium|high|xhigh|max ('minimal' is Codex-only and never stored for agy rooms)
   if (room.effort !== 'default' && room.effort !== 'minimal' && room.effort !== 'ultra') flags.push('--effort', room.effort)
+  // always pin the mode: accept-edits for "edit" rooms, otherwise default (ask) — never agy's auto default
   if (room.permission === 'edit') flags.push('--mode', 'accept-edits')
+  else flags.push('--settings', AGY_DEFAULT_MODE_SETTINGS)
   for (const d of addDirs(room.cwd, att)) flags.push('--add-dir', d)
   return { prompt, flags }
 }

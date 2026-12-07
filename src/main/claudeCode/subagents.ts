@@ -2,7 +2,10 @@
 // Claude Code / Codex config with one click, through the existing `claude mcp ...` / `codex mcp ...` wrapper.
 //  - the renderer only sends an engine: the exe / script / data paths are decided here
 //  - the script finds claude.exe / codex.exe only through <userData>/subagents.runtime.json, written here from
-//    the app's own lookups. Antigravity is not offered as a helper (Google terms: another program driving agy).
+//    the app's own lookups (agy: only antigravity/exe.ts agySpawn, and only while Antigravity is on in Settings).
+//  - Antigravity 도우미 (ask_antigravity): Google's terms allow the unmodified agy as a tool / subagent of another
+//    program. Offered only while Antigravity is on (agyAllowed) AND subagents.json antigravityHelper is true
+//    (default off); the script checks both live and runs one read-only `agy -p ... --mode plan` per call.
 //  - Codex: tool_timeout_sec is set on our own table in config.toml (its default 60 s is too short for a helper run)
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -13,11 +16,12 @@ import subagentDefaults from '../../../config/subagents.default.json'
 import { handle } from '../ipc/handle'
 import { codexExePath } from '../codex/exe'
 import { exePath } from './exe'
+import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { add, list, remove } from './mcp'
 import { checkMcpEngine } from './mcpCore'
 import {
-  SUBAGENT_HELPERS,
   SUBAGENT_NAME,
+  helpersFor,
   cleanRole,
   mergeSubagentOptions,
   subagentAddSpec,
@@ -53,10 +57,17 @@ function writeAtomic(p: string, text: string): void {
   renameSync(tmp, p)
 }
 
-/** Paths the script may run. Only what the app's own lookups found. Antigravity is never a helper (agy: null). */
+/** Paths the script may run. Only what the app's own lookups found. agy: only while Antigravity is on AND its
+ *  helper switch is on (otherwise null; the script also re-checks both switches before every call). */
 async function writeRuntime(): Promise<void> {
-  const [claudeExe, codexExe] = await Promise.all([exePath().catch(() => null), codexExePath().catch(() => null)])
-  const data = { version: 1, claudeExe, codexExe, agy: null, defaults: subagentDefaults }
+  const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
+  const wantAgy = agyAllowed() && opts.antigravityHelper
+  const [claudeExe, codexExe, agy] = await Promise.all([
+    exePath().catch(() => null),
+    codexExePath().catch(() => null),
+    wantAgy ? agySpawn().catch(() => null) : Promise.resolve(null)
+  ])
+  const data = { version: 1, claudeExe, codexExe, agy: wantAgy && agyAllowed() ? agy : null, defaults: subagentDefaults }
   writeAtomic(join(app.getPath('userData'), RUNTIME_FILE), `${JSON.stringify(data, null, 2)}\n`)
 }
 
@@ -81,8 +92,8 @@ function setCodexToolTimeout(): string | null {
   }
 }
 
-async function target(engine: CcMcpEngine, refresh: boolean): Promise<CcSubagentTarget> {
-  const base = { engine, helpers: SUBAGENT_HELPERS[engine] }
+async function target(engine: CcMcpEngine, refresh: boolean, agyHelper: boolean): Promise<CcSubagentTarget> {
+  const base = { engine, helpers: helpersFor(engine, agyHelper) }
   const l = await list(engine, undefined, refresh)
   if (l.error) {
     const notFound = /찾지 못했어요/.test(l.error)
@@ -95,11 +106,13 @@ async function target(engine: CcMcpEngine, refresh: boolean): Promise<CcSubagent
 
 export async function status(refresh = false): Promise<CcSubagentStatus> {
   await runtimeQuiet() // the screen opened: pick up a newly installed CLI
-  const targets = await Promise.all((['claude', 'codex'] as CcMcpEngine[]).map((e) => target(e, refresh)))
   const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
+  const agyOn = agyAllowed()
+  const targets = await Promise.all((['claude', 'codex'] as CcMcpEngine[]).map((e) => target(e, refresh, agyOn && opts.antigravityHelper)))
   return {
     targets,
-    antigravityOn: false,
+    antigravityOn: agyOn,
+    antigravityHelper: opts.antigravityHelper,
     allowEdits: opts.allowEdits,
     timeoutMin: opts.timeoutMin,
     roles: { claude: opts.claudeRole, codex: opts.codexRole },
@@ -115,6 +128,19 @@ export async function setRole(helper: CcMcpEngine, role: unknown): Promise<CcSub
   const obj: Record<string, unknown> = cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {}
   obj[helper === 'claude' ? 'claudeRole' : 'codexRole'] = text
   writeAtomic(userFile(), `${JSON.stringify(obj, null, 2)}\n`)
+  return status(false)
+}
+
+/** Antigravity 도우미 on / off (subagents.json antigravityHelper, other keys kept). On needs Antigravity on. */
+export async function setAgyHelper(on: unknown): Promise<CcSubagentStatus> {
+  if (typeof on !== 'boolean') throw new Error('켜기 / 끄기 값이 올바르지 않아요.')
+  if (on && !agyAllowed()) throw new Error('먼저 설정 화면에서 Antigravity 를 켜 주세요.')
+  const cur = readJson(userFile())
+  const obj: Record<string, unknown> = cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {}
+  obj.antigravityHelper = on
+  writeAtomic(userFile(), `${JSON.stringify(obj, null, 2)}
+`)
+  await runtimeQuiet() // agy path in (or out of) the runtime file
   return status(false)
 }
 
@@ -159,6 +185,7 @@ export function registerSubagentIpc(): void {
   handle(CcChannels.subagentConnect, (req) => safe(() => connect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentDisconnect, (req) => safe(() => disconnect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentSetRole, (req) => setRole(checkMcpEngine(req?.helper), req?.role))
+  handle(CcChannels.subagentSetAgy, (req) => setAgyHelper(req?.on))
   // keep the script's paths fresh after start (only if the user ever connected)
   setTimeout(() => {
     if (existsSync(join(app.getPath('userData'), RUNTIME_FILE))) void runtimeQuiet()

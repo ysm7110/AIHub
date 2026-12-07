@@ -5,8 +5,10 @@
 // the program it launches (an .exe, or node.exe + a .js script). Unresolvable shims are reported, never run
 // through cmd.exe.
 //
-// GATE: Antigravity is OFF by default (settings antigravity.enabled). Google's terms treat third-party software
-// access as a suspension reason, so while it is off NOTHING here runs: no `where agy`, no `agy --version`,
+// GATE: Antigravity is OFF by default (settings antigravity.enabled); the person opts in after reading the terms
+// note. Google's terms (Additional Terms §6, checked 2026-12) allow running the unmodified agy headless or as a
+// tool/subagent of another program, but forbid using its OAuth tokens elsewhere, raw-model-proxy use and account
+// sharing — so we only spawn agy itself and never read ~/.gemini credentials. While it is off NOTHING here runs: no `where agy`, no `agy --version`,
 // no `agy models`, no turn (antigravity/runner.ts checks agyAllowed() right before its spawn too).
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'

@@ -9,6 +9,12 @@ export const SUBAGENT_HELPERS: Record<CcMcpEngine, string[]> = {
   codex: ['Claude Code']
 }
 
+/** Helpers shown for a side: + Antigravity only when Antigravity is on in Settings AND its helper switch is on. */
+export const helpersFor = (engine: CcMcpEngine, agyHelper: boolean): string[] => [
+  ...SUBAGENT_HELPERS[engine],
+  ...(agyHelper ? ['Antigravity (읽기 전용)'] : [])
+]
+
 export interface SubagentPaths {
   /** AI Hub.exe (installed) or electron.exe (dev): run with ELECTRON_RUN_AS_NODE=1 */
   exe: string
@@ -68,6 +74,8 @@ export function withToolTimeout(toml: string, seconds: number): string | null {
 
 export interface SubagentOptions {
   allowEdits: boolean
+  /** Antigravity 도우미 switch (default off; also needs Antigravity on in Settings) */
+  antigravityHelper: boolean
   timeoutMin: number
   claudeRole: string
   codexRole: string
@@ -82,11 +90,12 @@ export function cleanRole(v: unknown): string | null {
 
 /** Same rules as the script's mergeOptions (only the fields the screen shows). */
 export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
-  const o: SubagentOptions = { allowEdits: false, timeoutMin: 10, claudeRole: '', codexRole: '' }
+  const o: SubagentOptions = { allowEdits: false, antigravityHelper: false, timeoutMin: 10, claudeRole: '', codexRole: '' }
   for (const l of layers) {
     if (!l || typeof l !== 'object') continue
     const r = l as Record<string, unknown>
     if (typeof r.allowEdits === 'boolean') o.allowEdits = r.allowEdits
+    if (typeof r.antigravityHelper === 'boolean') o.antigravityHelper = r.antigravityHelper
     if (Number.isInteger(r.timeoutMin) && (r.timeoutMin as number) >= 1 && (r.timeoutMin as number) <= 60) o.timeoutMin = r.timeoutMin as number
     for (const k of ['claudeRole', 'codexRole'] as const) {
       const v = cleanRole(r[k])

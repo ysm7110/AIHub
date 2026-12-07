@@ -8,5 +8,7 @@
   "codexModel": "",
   "claudeRole": "",
   "codexRole": "",
-  "antigravityModel": ""
+  "antigravityModel": "",
+  "_antigravityHelper": "Antigravity(Google) 도우미(ask_antigravity, 읽기 전용 --mode plan, 매번 새 실행). 설정에서 Antigravity 를 켠 상태에서 이 값도 true 일 때만 보여요. MCP 화면 [서로 도우미로 쓰기]에서 켜고 끌 수 있어요.",
+  "antigravityHelper": false
 }
