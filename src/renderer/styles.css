@@ -33,6 +33,17 @@
   --icon-md: 16px;
   --warn: #e8a93a;
   --ok: #4cc38a;
+  /* 작업실(AI 상태) 색: 일하는 중 / 내 답을 기다림 / 문제 생김 / 대기 중 / 완료.
+     -bg 는 색을 채운 버튼의 바탕, -on 은 그 위의 글자색 */
+  --st-work: #3ddc84;
+  --st-wait: #ffc83d;
+  --st-error: #ff6b78;
+  --st-ready: var(--text-dim);
+  --st-done: #5fae8a;
+  --st-wait-bg: #ffc83d;
+  --st-wait-on: #1b1400;
+  --st-error-bg: #ff6b78;
+  --st-error-on: #1b0508;
   --focus-ring: 0 0 0 2px var(--accent-weak), 0 0 0 1px var(--accent);
   --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.35);
   --ease: 120ms ease;
@@ -42,6 +53,14 @@
   --warn: #b7791f;
   --ok: #1f8a5b;
   --shadow-pop: 0 8px 24px rgba(30, 30, 50, 0.18);
+  --st-work: #15803d;
+  --st-wait: #8a5a00;
+  --st-error: #c2283a;
+  --st-done: #3f7d62;
+  --st-wait-bg: #ffcf4d;
+  --st-wait-on: #2a1e00;
+  --st-error-bg: #d63a4a;
+  --st-error-on: #ffffff;
 }
 
 * {

@@ -145,6 +145,9 @@ function roomSessions(): Map<string, string> {
 
 /** one scan at a time: a second call while one runs gets the same answer */
 let listing: Promise<CcWatchList> | null = null
+/** also read by 작업실 (./workroom.ts: 앱 밖 실행) */
+export const watchList = (): Promise<CcWatchList> => list()
+
 function list(): Promise<CcWatchList> {
   listing ??= scan().finally(() => {
     listing = null

@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>AI 작업실 시험 화면</title>
+<style>
+  :root{--bg:#0d1118;--panel:#151b26;--line:#263043;--text:#e6ebf3;--dim:#8b96a8}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Malgun Gothic","맑은 고딕",sans-serif;font-size:14px}
+  header{padding:14px 20px 0;border-bottom:1px solid var(--line)}
+  h1{margin:0 0 4px;font-size:18px}
+  .sub{color:var(--dim);font-size:12px;margin-bottom:10px}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap}
+  .tabs button{background:transparent;color:var(--dim);border:1px solid var(--line);border-bottom:none;border-radius:8px 8px 0 0;padding:8px 14px;font:inherit;cursor:pointer}
+  .tabs button.on{background:var(--panel);color:var(--text);border-color:#3b4a66}
+  .desc{padding:10px 20px;color:var(--dim);font-size:13px;border-bottom:1px solid var(--line);background:var(--panel)}
+  #stage{padding:20px;max-width:1100px;margin:0 auto}
+
+  .st-work{--c:#3ddc84}.st-wait{--c:#ffc83d}.st-idle{--c:#6b7688}.st-error{--c:#ff5c6c}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);vertical-align:middle;margin-right:6px}
+  .st-work .dot{animation:pulse 1s ease-in-out infinite}
+  .st-wait .dot,.st-error .dot{animation:blink .7s steps(2) infinite}
+  @keyframes pulse{50%{box-shadow:0 0 0 6px transparent;transform:scale(1.25)}0%,100%{box-shadow:0 0 0 0 var(--c)}}
+  @keyframes blink{50%{opacity:.25}}
+  .file{display:inline-block;margin-top:6px;padding:2px 8px;border-radius:10px;background:#1e2738;color:#9fc1ff;font-size:12px}
+  .okb{display:none;margin-top:8px;background:var(--c);color:#111;border:none;border-radius:6px;padding:5px 12px;font:inherit;font-weight:bold;cursor:pointer}
+  .st-wait .okb,.st-error .okb{display:inline-block}
+  .bar{height:6px;background:#1e2738;border-radius:3px;margin-top:8px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--c);transition:width .5s}
+  .stt{color:var(--c);font-size:12px}
+
+  /* 1 지도 */
+  .map{position:relative;height:560px}
+  .map svg{position:absolute;inset:0;width:100%;height:100%}
+  .wire{stroke:#2a3446;stroke-width:2}
+  .wire.st-work{stroke:var(--c);stroke-dasharray:6 6;animation:flow .5s linear infinite}
+  .wire.st-wait,.wire.st-error{stroke:var(--c)}
+  @keyframes flow{to{stroke-dashoffset:-12}}
+  .node{position:absolute;width:210px;transform:translate(-50%,-50%);background:var(--panel);border:2px solid var(--c);border-radius:12px;padding:10px 12px;text-align:center;transition:border-color .3s}
+  .node.st-work{animation:breathe 1.6s ease-in-out infinite}
+  .node.st-idle{opacity:.6}
+  @keyframes breathe{50%{box-shadow:0 0 18px -2px var(--c)}}
+  .node .nm{font-weight:bold}
+  .node .msg{margin-top:4px;font-size:13px}
+
+  /* 2 사무실 */
+  .office{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:18px;padding-top:10px}
+  .desk{text-align:center}
+  .bubble{position:relative;background:#fff;color:#111;border-radius:12px;padding:8px 10px;min-height:52px;display:flex;align-items:center;justify-content:center;font-size:13px;border:3px solid var(--c)}
+  .bubble:after{content:"";position:absolute;bottom:-11px;left:50%;margin-left:-8px;border:8px solid transparent;border-top-color:var(--c);border-bottom:0}
+  .person{margin-top:14px;font-size:54px;line-height:1;position:relative;height:64px}
+  .person .av{display:inline-block}
+  .st-work .av{animation:bob .35s ease-in-out infinite alternate}
+  .st-idle .av{opacity:.4;filter:grayscale(1)}
+  .st-error .av{animation:shake .3s linear infinite}
+  @keyframes bob{to{transform:translateY(-5px)}}
+  @keyframes shake{25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
+  .mark{position:absolute;top:-4px;margin-left:2px;font-size:24px}
+  .st-wait .mark{animation:blink .7s steps(2) infinite}
+  .table{background:#3a2f25;border-radius:6px;height:34px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#e9d9c5;border-bottom:5px solid #241c15}
+  .desk .nm{margin-top:8px;font-weight:bold}
+
+  /* 3 관제 카드 */
+  .sum{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+  .sum div{background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--c);border-radius:10px;padding:10px 14px}
+  .sum b{display:block;font-size:30px;color:var(--c)}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--c);border-radius:10px;padding:12px 14px}
+  .card .top{display:flex;justify-content:space-between;align-items:center}
+  .card .nm{font-weight:bold;font-size:15px}
+  .card .msg{margin-top:8px;min-height:38px}
+  .card .stp{float:right;color:var(--dim);font-size:12px}
+
+  /* 4 노선도 */
+  .lines{display:flex;flex-direction:column;gap:14px}
+  .ln{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 18px}
+  .ln .hd{display:flex;gap:10px;align-items:center;margin-bottom:14px}
+  .ln .nm{font-weight:bold;width:130px}
+  .ln .msg{flex:1}
+  .track{display:flex;align-items:flex-start}
+  .stn{flex:1;text-align:center;position:relative;font-size:12px;color:var(--dim)}
+  .stn:before{content:"";position:absolute;top:8px;left:-50%;width:100%;height:4px;background:#2a3446}
+  .stn:first-child:before{display:none}
+  .stn i{position:relative;display:block;width:20px;height:20px;border-radius:50%;margin:0 auto 6px;background:var(--bg);border:4px solid #2a3446}
+  .stn.done{color:var(--text)}
+  .stn.done:before,.stn.now:before{background:var(--c)}
+  .stn.done i{background:var(--c);border-color:var(--c)}
+  .stn.now{color:var(--c);font-weight:bold}
+  .stn.now i{border-color:var(--c);animation:pulse 1s infinite}
+
+  /* 5 실황 */
+  .head{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;text-align:center}
+  .head small{color:var(--dim)}
+  .head p{font-size:26px;margin:8px 0 0;font-weight:bold}
+  .cols{display:grid;grid-template-columns:1fr 1.4fr;gap:14px;margin-top:14px}
+  .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .box h3{margin:0 0 10px;font-size:14px;color:var(--dim)}
+  .todo{border-left:5px solid var(--c);background:#1b2231;border-radius:8px;padding:10px 12px;margin-bottom:8px}
+  .none{color:var(--dim)}
+  .ev{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid #1e2738}
+  .ev time{color:var(--dim);font-size:12px;width:62px;flex:none}
+  .ev b{width:100px;flex:none}
+  /* 최종안 */
+  .i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-4px}
+  #stage.narrow{max-width:400px}
+  .nar{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:6px;padding:5px 10px;font:inherit;font-size:12px;cursor:pointer;margin-bottom:10px}
+  .now{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .chip{display:inline-flex;gap:5px;align-items:center;border:1px solid var(--c);color:var(--c);border-radius:14px;padding:2px 10px;font-size:13px;font-weight:bold}
+  .nowtxt{flex:1 1 100%;font-size:16px;font-weight:bold}
+  .nowtxt.need{color:#ffc83d}
+  .chev .i{width:14px;height:14px;transition:transform .15s}
+  .room[open] .chev .i{transform:rotate(90deg)}
+  .room summary{list-style:none}
+  .room .stt,.row .stt{font-size:13px}
+  .mine{margin-top:10px}
+  .mine h3{display:flex;gap:6px;align-items:center;color:var(--text)}
+  .rm{color:var(--dim)}
+  .rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:10px;align-items:start}
+  .room{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .room summary{display:flex;flex-wrap:wrap;gap:8px;align-items:center;cursor:pointer;font-size:15px}
+  .room .rc{margin-left:auto}
+  .tree,.tree ul{list-style:none;margin:0;padding:0}
+  .tree ul{padding-left:16px}
+  .tree li{position:relative;padding-top:8px}
+  .tree ul>li:before{content:"";position:absolute;left:-10px;top:0;height:26px;width:7px;border-left:2px solid #3b4a66;border-bottom:2px solid #3b4a66;border-bottom-left-radius:6px}
+  .tree ul>li:after{content:"";position:absolute;left:-5px;top:22px;border:4px solid transparent;border-left-color:#3b4a66;border-right:0}
+  .tree li.flow:before{animation:hand .5s ease 4}
+  @keyframes hand{50%{border-color:#3ddc84}}
+  .row{display:flex;gap:10px;background:#1b2231;border-left:4px solid var(--c);border-radius:8px;padding:8px 10px}
+  .row.st-idle .sico{opacity:.6}
+  .sico{color:var(--c);padding-top:2px}
+  .sico .i{width:22px;height:22px}
+  .row.st-work .sico .i{animation:spin 1.6s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .rb{flex:1;min-width:0}
+  .rt{display:flex;justify-content:space-between;gap:8px}
+  .rt .stt{white-space:nowrap}
+  .f2{display:inline-flex;gap:4px;align-items:center}
+  .f2 .i{width:14px;height:14px}
+  .prog{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:13px;color:var(--dim);margin-top:6px}
+  .prog .bar{flex-basis:100%;margin-top:0}
+  @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+  /* 섞은 안 */
+  .now2{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .who{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:18px}
+  .who b{color:#9fc1ff}
+  .who .do{font-weight:bold}
+  .who small{flex-basis:100%;color:var(--dim);font-size:12px;margin-top:-4px;padding-left:36px}
+  .av2{display:inline-flex;width:28px;height:28px;border-radius:8px;background:#26314a;color:#cfe0ff;align-items:center;justify-content:center;flex:none}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
+  button.chip{background:transparent;font:inherit;font-size:13px;font-weight:bold;cursor:pointer}
+  button.chip:hover{background:#1e2738}
+  .hint{color:var(--dim);font-size:12px}
+  .todo2{margin-top:8px}
+  .mix .rooms{grid-template-columns:1fr}
+  .mix .room.st-idle>summary{color:var(--dim)}
+  .mix .room:not(.st-idle){border-color:#3b4a66}
+  .card2{background:#1b2231;border:1px solid #2a3550;border-left:4px solid var(--c);border-radius:10px;padding:8px 10px;text-align:left}
+  .card2.just{animation:just 1.2s ease 1}
+  @keyframes just{0%{box-shadow:0 0 0 0 var(--c)}40%{box-shadow:0 0 16px 0 var(--c)}100%{box-shadow:0 0 0 0 transparent}}
+  .c-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .c-h b{flex:1;min-width:0}
+  .c-st{display:inline-flex;gap:4px;align-items:center;color:var(--c);font-size:13px;white-space:nowrap}
+  .card2.st-work .c-st .i{animation:spin 1.6s linear infinite}
+  .card2.st-idle .c-st{opacity:.75}
+  .card2 .msg{margin-top:4px}
+  .t2,.t2 ul{list-style:none;margin:0;padding:0}
+  .t2{--tr:#4b5d80;margin-top:8px}
+  .t2 li{position:relative}
+  .t2>li>.ah{display:none}
+  /* 좁을 때: 세로 가지 */
+  .vert ul{padding-left:20px}
+  .vert ul>li{padding-top:8px}
+  .vert ul>li:before{content:"";position:absolute;left:-11px;top:0;bottom:0;border-left:2px solid var(--tr)}
+  .vert ul>li:last-child:before{bottom:auto;height:30px}
+  .vert ul>li:after{content:"";position:absolute;left:-11px;top:28px;width:7px;border-top:2px solid var(--tr)}
+  .vert ul>li>.ah{position:absolute;left:-5px;top:24px;border:5px solid transparent;border-left-color:var(--tr);border-right:0}
+  .vert li.flow:before,.vert li.flow:after{border-color:#3ddc84}
+  .vert li.flow>.ah{border-left-color:#3ddc84}
+  /* 넓을 때: 옆으로 펼친 가지(지도처럼) */
+  .org{display:flex;justify-content:center;overflow-x:auto;padding:4px 0 8px}
+  .org ul{display:flex;justify-content:center;padding-top:22px;position:relative}
+  .org li{display:flex;flex-direction:column;align-items:center;flex:none;padding:22px 8px 0}
+  .org .card2{width:250px}
+  .c-h b{white-space:nowrap}
+  .org li:before,.org li:after{content:"";position:absolute;top:0;right:50%;width:50%;height:22px;border-top:2px solid var(--tr)}
+  .org li:after{right:auto;left:50%;border-left:2px solid var(--tr)}
+  .org li:only-child:before,.org li:only-child:after{display:none}
+  .org li:only-child{padding-top:0}
+  .org li:first-child:before,.org li:last-child:after{border:0 none}
+  .org li:last-child:before{border-right:2px solid var(--tr);border-radius:0 6px 0 0}
+  .org li:first-child:after{border-radius:6px 0 0 0}
+  .org ul:before{content:"";position:absolute;top:0;left:50%;border-left:2px solid var(--tr);height:22px}
+  .org li>.ah{position:absolute;top:17px;left:50%;margin-left:-4px;border:5px solid transparent;border-top-color:var(--tr);border-bottom:0}
+  .org li:only-child>.ah{top:-5px}
+  .org li.flow:before,.org li.flow:after{border-color:#3ddc84}
+  .org li.flow>.ah{border-top-color:#3ddc84}
+  .shot .bar i{transition:none}
+  /* 합의안 */
+  .st-ready{--c:#6b7688}.st-done{--c:#5fae8a}
+  .now3{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .n-who{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:13px}
+  .n-who b{color:#9fc1ff}
+  .n-do{font-size:19px;font-weight:bold;margin:6px 0 10px}
+  .n-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+  .n-all,.n-work{color:var(--dim)}
+  .fbtn{display:inline-flex;align-items:center;gap:4px;border:0;border-radius:14px;padding:4px 8px 4px 12px;font:inherit;font-size:13px;font-weight:bold;cursor:pointer;background:var(--c);color:#111}
+  .fbtn .i{width:14px;height:14px;transition:transform .15s;transform:rotate(90deg)}
+  .fbtn.open .i{transform:rotate(-90deg)}
+  .tl{margin-top:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px}
+  .tl h4{margin:2px 6px 4px;font-size:13px;color:var(--c)}
+  .trow{display:flex;width:100%;align-items:center;gap:8px;text-align:left;background:#1b2231;border:0;border-left:4px solid var(--c);border-radius:8px;padding:6px 10px;margin-top:4px;color:var(--text);font:inherit;cursor:pointer}
+  .trow:hover,.trow:focus-visible{background:#243049;outline:none}
+  .trow small{display:block;color:var(--dim);font-size:12px}
+  .trow .tb{flex:1;min-width:0}
+  .trow .go{color:var(--dim);font-size:18px}
+  .ag .card2{cursor:pointer}
+  .ag .card2:hover,.ag .card2:focus-visible{border-color:#6f8fd0;background:#222c42;outline:none}
+  .nm2{flex:1;min-width:0;display:flex;gap:6px;align-items:center}
+  .c-h .nm2 b{flex:none}
+  .tag,.sel{font-size:11px;border:1px solid #4b5d80;color:#9fc1ff;border-radius:8px;padding:0 6px;font-weight:normal;white-space:nowrap}
+  .by{display:none;color:var(--dim);font-size:12px;margin:2px 0 0 36px}
+  .vert .by{display:block}
+  .ago{color:var(--dim);font-size:12px;margin-left:8px;white-space:nowrap}
+  .ago.quiet{color:var(--text);font-weight:bold}
+  .legend{display:none;color:var(--dim);font-size:12px;margin-top:8px;text-align:center}
+  .legend:has(+ .org){display:block}
+  .av2.cl{background:#4a3324;color:#ffb98a}
+  .av2.cx{background:#1f3a36;color:#8fe0cf}
+  .prog.all .bar{display:none}
+  .prog.all{color:var(--c)}
+  .folded{display:none!important}
+  .foldb{background:transparent;border:1px dashed #4b5d80;color:var(--dim);border-radius:8px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+  .foldb:hover{color:var(--text)}
+  .org ul.allfold>li.foldli:before,.org ul.allfold>li.foldli:after{display:none}
+  .org ul.allfold>li.foldli{padding-top:0}
+  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#26314a;border:1px solid #4b5d80;border-radius:8px;padding:8px 14px;display:none;z-index:9}
+  /* 추천 조합 */
+  .combo{display:grid;grid-template-columns:1fr 250px;gap:14px;margin-top:14px;align-items:start}
+  .map.tall{height:680px}
+  .node.sm{width:165px;padding:8px;font-size:13px}
+  .pill{position:absolute;transform:translate(-50%,-50%);background:#1b2231;border:2px solid var(--c,#3b4a66);border-radius:20px;padding:6px 14px;white-space:nowrap;font-weight:bold}
+  .pill small{font-weight:normal;color:var(--c);margin-left:8px}
+  .head.sm{padding:12px}.head.sm p{font-size:20px}
+  .stp2{font-size:11px;color:var(--dim);margin-top:3px}
+  @media(max-width:760px){.combo{grid-template-columns:1fr}}
+  @media(max-width:760px){.cols{grid-template-columns:1fr}.sum{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>AI 작업실 시험 화면</h1>
+  <div class="sub">가짜 데이터로 움직이는 미리보기예요. 노란색·빨간색일 때 나오는 버튼은 눌러 볼 수 있어요.</div>
+  <div class="tabs" id="tabs"></div>
+</header>
+<div class="desc" id="desc"></div>
+<div id="stage"></div>
+
+<script>
+const LABEL={work:'일하는 중',wait:'내 답을 기다림',idle:'쉼',error:'문제 생김'};
+const svg=p=>`<svg class="i" viewBox="0 0 24 24">${p}</svg>`;
+const ICON={
+ user:svg('<circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/>'),
+ folder:svg('<path d="M3 7h6l2 2h10v10H3z"/>'),
+ work:svg('<path d="M21 12a9 9 0 1 1-6.2-8.6"/>'),
+ chev:svg('<path d="M9 6l6 6-6 6"/>'),
+ wait:svg('<path d="M4 4h16v12H10l-6 5z"/><path d="M9.8 8.5a2.2 2.2 0 1 1 3.4 1.8c-.7.5-1.2.9-1.2 1.6M12 13.9v.1"/>'),
+ idle:svg('<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>'),
+ error:svg('<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 17.9v.1"/>'),
+ file:svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
+ list:svg('<path d="M4 7l2 2 3-3M13 7h7M4 16l2 2 3-3M13 16h7"/>')
+};
+// 역할 아이콘(섞은 안): 이름 옆에 붙는 선 아이콘
+const R_BOT=svg('<rect x="5" y="8" width="14" height="10" rx="2"/><path d="M12 8V5M9.5 12.5v1M14.5 12.5v1"/>');
+const ROLE={
+ hub:svg('<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>'),
+ ui:svg('<path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-2 0-1.4 1-2 2.4-2H18a3 3 0 0 0 3-3c0-5-4-9-9-9z"/><path d="M7.5 11.5v.1M10 7.5v.1M14.5 7.5v.1"/>'),
+ usage:svg('<path d="M5 20V11M12 20V4M19 20v-6"/>'),
+ qa:svg('<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>'),
+ codex:R_BOT,solo:R_BOT
+};
+// 합의안: 쉼을 '대기 중'(아직 안 부름)과 '완료'(끝남)로 나눔 + AI 종류 표시
+ICON.ready=svg('<path d="M6 12v.1M12 12v.1M18 12v.1" stroke-width="3"/>');
+ICON.done=svg('<circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/>');
+const LABEL2={ready:'대기 중',done:'완료'};
+const AI_CLAUDE=svg('<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/>');
+const AI_CODEX=svg('<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><path d="M12 9v6"/>');
+const REG={ui:1,usage:1,qa:1}; // 설정에 아이콘을 등록해 둔 Agent (나머지는 AI 종류 표시)
+const avatar=a=>REG[a.id]?`<span class="av2">${ROLE[a.id]}</span>`
+  :/codex|solo/.test(a.id)?`<span class="av2 cx" title="Codex">${AI_CODEX}</span>`:`<span class="av2 cl" title="Claude">${AI_CLAUDE}</span>`;
+const A=[
+ {id:'hub',name:'총괄',emo:'🧭',parent:null,x:50,y:13,steps:['일 나누기','맡기기','기다리기','모아서 확인','끝'],sc:[
+   ['work','할 일을 나누는 중','',0],['work','화면 담당에게 일을 맡겼어요','',1],['work','결과를 기다리는 중','',2],
+   ['work','결과를 모아 확인하는 중','',3],['idle','다 끝났어요','',4]]},
+ {id:'ui',name:'화면 담당',emo:'🎨',parent:'hub',x:18,y:50,steps:['파일 읽기','원인 찾기','고치기','확인','보고'],sc:[
+   ['work','화면 파일을 읽는 중','ChatView.tsx',0],['work','버튼이 안 눌리는 원인을 찾는 중','ChatView.tsx',1],
+   ['work','버튼 색을 바꾸는 중','styles.css',2],['wait','이 파일을 고쳐도 될까요?','styles.css',2],
+   ['work','고친 것을 확인하는 중','',3],['idle','끝! 총괄에게 알렸어요','',4]]},
+ {id:'usage',name:'사용량 담당',emo:'📊',parent:'hub',x:50,y:50,steps:['기록 읽기','계산','표시','확인'],sc:[
+   ['idle','차례를 기다려요','',-1],['work','사용량 기록을 읽는 중','ledger.ts',0],['work','토큰을 계산하는 중','',1],
+   ['error','기록 파일을 못 읽었어요','',1],['work','다시 해 보는 중','ledger.ts',1],
+   ['work','상태바에 표시하는 중','StatusBar.tsx',2],['idle','끝!','',3]]},
+ {id:'qa',name:'점검 담당',emo:'🔍',parent:'hub',x:82,y:50,steps:['앱 켜기','점검','설치 파일','보고'],sc:[
+   ['idle','쉬는 중','',-1],['idle','아직 차례가 아니에요','',-1],['work','앱을 켜 보는 중','',0],
+   ['work','점검표를 확인하는 중','QUICK_CHECK.md',1],['wait','설치 파일을 만들까요?','',2],['idle','끝!','',3]]},
+ {id:'codex',name:'Codex 도우미',emo:'🤝',parent:'ui',x:18,y:86,steps:['부탁 받기','검토','답하기'],sc:[
+   ['idle','부르면 도와줘요','',-1],['work','화면 담당의 코드를 검토하는 중','styles.css',1],
+   ['work','고칠 점을 알려주는 중','',2],['idle','검토 끝','',2]]}
+];
+// 추천 조합 탭에만 나오는, 다른 방에서 혼자 일하는 AI
+const S=[{id:'solo',name:'Codex',emo:'🎮',parent:null,solo:true,steps:['-'],sc:[
+   ['work','적 캐릭터 그림을 만드는 중','enemy.png',0],['work','게임에 그림을 넣는 중','Enemy.cs',0],
+   ['idle','끝! 다음 일을 기다려요','',0],['work','점수판을 고치는 중','Score.cs',0,40000]]}];
+const ALL=A.concat(S);
+const byId=Object.fromEntries(ALL.map(a=>[a.id,a]));
+byId.hub.todo=true;byId.ui.todo=true; // 할 일 목록을 스스로 세운 AI 만 진행 막대 표시
+ALL.forEach(a=>a.room=a.solo?'게임 방':'AI Hub 방');
+let log=[];
+ALL.forEach((a,k)=>{a.i=0;a.since=Date.now();a.due=Date.now()+1500+k*900});
+const cur=a=>{const s=a.sc[a.i];return{s:s[0],msg:s[1],file:s[2],p:s[3],ds:s[0]!=='idle'?s[0]:s[3]>=0?'done':'ready'}};
+function adv(a){
+  const was=cur(a).s;a.i=(a.i+1)%a.sc.length;const c=cur(a);
+  if(was==='idle'&&c.s==='work')a.flash=Date.now(); // 일을 넘겨받은 순간
+  if(was!==c.s)a.chg=Date.now(); // 상태가 방금 바뀜
+  a.since=Date.now();
+  // 다 끝난 상태는 한동안 유지(끝난 AI 접기를 보여주려고), 장면에 시간이 적혀 있으면 그 시간
+  a.due=Date.now()+(a.sc[a.i][4]||(c.s==='wait'||c.s==='error'?13000:a.i===a.sc.length-1?45000:2500+Math.random()*3000));
+  log.unshift({t:new Date(),a,s:c.s,msg:c.msg});log=log.slice(0,14);
+}
+setInterval(()=>{let ch=false;const n=Date.now();ALL.forEach(a=>{if(n>=a.due){adv(a);ch=true}});if(ch)paint()},400);
+document.addEventListener('click',e=>{const b=e.target.closest('[data-ok]');if(!b)return;
+  const el=b.closest('[data-agent]');if(el){adv(byId[el.dataset.agent]);paint()}});
+
+const okb='<button class="okb" data-ok data-f="ok"></button>';
+const V={
+ map:{t:'① 지도',d:'누가 누구에게 일을 맡겼는지 선으로 보여요. 일이 오가는 선은 점선이 흘러가요.',h(){
+   return '<div class="map"><svg viewBox="0 0 100 100" preserveAspectRatio="none">'+
+     A.filter(a=>a.parent).map(a=>{const p=byId[a.parent];
+       return `<line data-agent="${a.id}" data-base="wire" x1="${p.x}" y1="${p.y}" x2="${a.x}" y2="${a.y}" vector-effect="non-scaling-stroke"/>`}).join('')+
+     '</svg>'+A.map(a=>`<div class="node" data-agent="${a.id}" data-base="node" style="left:${a.x}%;top:${a.y}%">
+       <div class="nm">${a.emo} ${a.name}</div><div class="stt"><span class="dot"></span><span data-f="state"></span></div>
+       <div class="msg" data-f="msg"></div><span class="file" data-f="file"></span>
+       <div class="bar"><i data-f="bar"></i></div>${okb}</div>`).join('')+'</div>'}},
+ office:{t:'② 사무실',d:'AI 한 명 한 명이 책상에 앉아 있어요. 움직이면 일하는 중, 흐리면 쉬는 중, 손을 들면 내 답을 기다리는 거예요.',h(){
+   return '<div class="office">'+A.map(a=>`<div class="desk" data-agent="${a.id}" data-base="desk">
+     <div class="bubble"><span data-f="msg"></span></div>
+     <div class="person"><span class="av">${a.emo}</span><span class="mark" data-f="mark"></span></div>
+     <div class="table">⌨️&nbsp;<span data-f="filetxt"></span></div>
+     <div class="nm">${a.name}</div><div class="stt" data-f="state"></div>${okb}</div>`).join('')+'</div>'}},
+ cards:{t:'③ 관제 카드',d:'보내주신 사진과 가장 비슷한 모습이에요. 위에 전체 숫자, 아래에 AI 별 카드가 있어요.',h(){
+   return '<div class="sum">'+Object.keys(LABEL).map(s=>`<div class="st-${s}">${LABEL[s]}<b data-count="${s}">0</b></div>`).join('')+'</div>'+
+     '<div class="cards">'+A.map(a=>`<div class="card" data-agent="${a.id}" data-base="card">
+       <div class="top"><span class="nm">${a.emo} ${a.name}</span><span class="stt"><span class="dot"></span><span data-f="state"></span></span></div>
+       <div class="msg" data-f="msg"></div><span class="file" data-f="file"></span><span class="stp" data-f="step"></span>
+       <div class="bar"><i data-f="bar"></i></div>${okb}</div>`).join('')+'</div>'}},
+ line:{t:'④ 노선도',d:'지하철 노선도처럼, 각 AI 가 전체 단계 중 어디까지 왔는지 보여요.',h(){
+   return '<div class="lines">'+A.map(a=>`<div class="ln" data-agent="${a.id}" data-base="ln">
+     <div class="hd"><span class="nm">${a.emo} ${a.name}</span><span class="msg" data-f="msg"></span>
+       <span class="stt"><span class="dot"></span><span data-f="state"></span></span>${okb}</div>
+     <div class="track">${a.steps.map((s,k)=>`<div class="stn" data-st="${k}"><i></i>${s}</div>`).join('')}</div></div>`).join('')+'</div>'}},
+ live:{t:'⑤ 실황 중계',d:'그림 없이 큰 글씨 한 줄로 "지금 무슨 일이 일어나는지"만 알려줘요. 내가 해야 할 일은 왼쪽에 따로 모여요.',h(){
+   return `<div class="head"><small>지금</small><p id="headline"></p></div>
+     <div class="cols"><div class="box"><h3>내가 할 일</h3><div id="todo"></div></div>
+     <div class="box"><h3>방금 있었던 일</h3><div id="feed"></div></div></div>`}},
+ combo:{t:'★ 추천 조합',d:'①지도를 바탕으로, 맨 위에 "지금" 한 줄, 오른쪽에 "내가 할 일"을 붙였어요. 나 → 방 → AI 순서로 이어지고, 진행 막대는 할 일 목록을 세운 AI 에게만 나와요.',h(){
+   const P={hub:[33,44],ui:[13,66],usage:[38,66],qa:[60,66],codex:[13,90],solo:[80,48]};
+   const R=[{n:'📁 AI Hub 방',x:33,y:24,ids:'hub,ui,usage,qa,codex',top:'hub'},{n:'📁 게임 방',x:80,y:24,ids:'solo',top:'solo'}];
+   const ln=(attr,a,b)=>`<line ${attr} data-base="wire" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" vector-effect="non-scaling-stroke"/>`;
+   const wires=R.map(r=>ln(`data-room="${r.ids}"`,[50,7],[r.x,r.y])+ln(`data-agent="${r.top}"`,[r.x,r.y],P[r.top])).join('')+
+     ALL.filter(a=>a.parent).map(a=>ln(`data-agent="${a.id}"`,P[a.parent],P[a.id])).join('');
+   const nodes='<div class="pill" style="left:50%;top:7%">🙂 나</div>'+
+     R.map(r=>`<div class="pill" data-room="${r.ids}" data-base="pill" style="left:${r.x}%;top:${r.y}%">${r.n}<small data-rf></small></div>`).join('')+
+     ALL.map(a=>`<div class="node sm" data-agent="${a.id}" data-base="node sm" style="left:${P[a.id][0]}%;top:${P[a.id][1]}%">
+       <div class="nm">${a.emo} ${a.name}</div><div class="stt"><span class="dot"></span><span data-f="state"></span></div>
+       <div class="msg" data-f="msg"></div><span class="file" data-f="file"></span>
+       ${a.todo?'<div class="bar"><i data-f="bar"></i></div><div class="stp2">할 일 목록 <span data-f="step"></span></div>':''}${okb}</div>`).join('');
+   return `<div class="head sm"><small>지금</small><p id="headline"></p></div>
+     <div class="combo"><div class="map tall"><svg viewBox="0 0 100 100" preserveAspectRatio="none">${wires}</svg>${nodes}</div>
+     <div class="box"><h3>내가 할 일</h3><div id="todo"></div></div></div>`}},
+ final:{t:'★★ 최종안',d:'Codex(GPT-6.2-Astra) 의 디자인 의견을 반영했어요. 내가 확인할 일이 있으면 맨 위 첫 줄에 먼저 나오고, 없으면 지금 하는 일이 나와요. 방은 상자로 묶이고(쓰는 방만 펼침), 일을 맡긴 관계는 화살표 달린 가지로 보여요.',h(){
+   const rooms=[['AI Hub 방','hub'],['게임 방','solo']];
+   const ids=r=>ALL.filter(a=>a.room===r).map(a=>a.id).join(',');
+   const kids=id=>{const k=ALL.filter(a=>a.parent===id);return k.length?`<ul>${k.map(row).join('')}</ul>`:''};
+   const row=a=>`<li id="li-${a.id}"><div class="row" data-agent="${a.id}" data-base="row">
+       <span class="sico" data-f="ico"></span>
+       <div class="rb"><div class="rt"><b>${a.name}</b><span class="stt" data-f="state"></span></div>
+       <div class="msg" data-f="msg"></div>
+       ${a.todo?`<div class="prog">${ICON.list}<span data-f="prog"></span><div class="bar"><i></i></div></div>`:''}</div></div>
+     ${kids(a.id)}</li>`;
+   return `<button class="nar" data-narrow>좁은 옆 칸 크기로 보기 ↔ 넓게 보기</button>
+     <div class="now" id="now"></div>
+     <div class="box mine"><h3>${ICON.user} 내가 할 일</h3><div id="todo"></div></div>
+     <div class="rooms">${rooms.map(([r,top],k)=>`<details class="room" ${k?'':'open'}><summary><span class="chev">${ICON.chev}</span>${ICON.folder}<b>${r}</b><span class="rc" data-rc="${ids(r)}"></span></summary>
+       <ul class="tree">${row(byId[top])}</ul></details>`).join('')}</div>`}}
+};
+let todoOpen=false;
+V.mix={t:'★★★ 섞은 안',d:'최종안에 지도의 장점을 섞었어요. 맨 위는 항상 "누가: 무슨 일", 그 아래 "내 답 필요·문제" 건수(누르면 목록). 맡긴 관계는 굵은 가지선으로 이어지고, 넓은 화면에서는 지도처럼 옆으로, 좁은 칸에서는 세로로 펼쳐져요.',h(){
+   const rooms=[['AI Hub 방','hub'],['게임 방','solo']];
+   const ids=r=>ALL.filter(a=>a.room===r).map(a=>a.id).join(',');
+   const kids=id=>{const k=ALL.filter(a=>a.parent===id);return k.length?`<ul>${k.map(node).join('')}</ul>`:''};
+   const node=a=>`<li id="li-${a.id}"><i class="ah"></i><div class="card2" data-agent="${a.id}" data-base="card2">
+       <div class="c-h"><span class="av2">${ROLE[a.id]}</span><b>${a.name}</b><span class="c-st"><span data-f="ico"></span><span data-f="state"></span></span></div>
+       <div class="msg" data-f="msg"></div>
+       ${a.todo?`<div class="prog">${ICON.list}<span data-f="prog"></span><div class="bar"><i></i></div></div>`:''}</div>${kids(a.id)}</li>`;
+   return `<div class="mix"><button class="nar" data-narrow>좁은 옆 칸 크기로 보기 ↔ 넓게 보기</button>
+     <div class="now2" id="now2"></div><div class="todo2" id="todo"></div>
+     <div class="rooms">${rooms.map(([r,top],k)=>`<details class="room" data-room="${ids(r)}" data-base="room" ${k?'':'open'}><summary><span class="chev">${ICON.chev}</span>${ICON.folder}<b>${r}</b><span class="rc" data-rc="${ids(r)}"></span></summary>
+       <ul class="t2">${node(byId[top])}</ul></details>`).join('')}</div></div>`}};
+// ── 합의안: Claude 와 Codex(GPT-6.2-Astra) 가 3차 토의로 합의한 모습 (docs/mockups/debate.md)
+let selRoom='AI Hub 방',headId=null,headI=-1,forceOpen=false;const unfold={};
+function pickHead(){ // 첫 줄: 선택한 방의 진행 중인 일 → 없으면 모든 방 중 가장 최근. 그 일이 끝나거나 방을 바꿀 때만 다시 고름
+  const h=byId[headId];
+  const inSel=x=>x.room===selRoom&&cur(x).s==='work';
+  if(h&&cur(h).s==='work'&&h.i===headI&&(h.room===selRoom||!ALL.some(inSel)))return h; // 보는 방에 일이 생기면 그쪽으로
+  const c=ALL.filter(a=>cur(a).s==='work').sort((x,y)=>y.since-x.since);
+  const a=c.find(x=>x.room===selRoom)||c[0];
+  headId=a?a.id:null;headI=a?a.i:-1;return a;
+}
+V.agreed={t:'✔ 합의안',d:'Claude 와 Codex(GPT-6.2-Astra) 가 세 차례 토의해 합의한 모습이에요. 내 답 필요·문제는 색을 채운 버튼(누르면 목록), 첫 줄은 지금 보는 방의 일, 카드에는 누가 맡겼는지·몇 분째인지, 쉼은 "대기 중"과 "완료"로 나뉘어요.',h(){
+   const rooms=[['AI Hub 방','hub'],['게임 방','solo']];
+   const ids=r=>ALL.filter(a=>a.room===r).map(a=>a.id).join(',');
+   const kids=id=>{const k=ALL.filter(a=>a.parent===id);return k.length?`<ul data-kids="${id}">${k.map(node).join('')}</ul>`:''};
+   const node=a=>`<li id="li-${a.id}"><i class="ah"></i><div class="card2" tabindex="0" data-go data-agent="${a.id}" data-base="card2">
+       <div class="c-h">${avatar(a)}<span class="nm2"><b>${a.name}</b>${a.parent?'':'<span class="tag">주 AI</span>'}</span><span class="c-st"><span data-f="ico2"></span><span data-f="state2"></span></span></div>
+       ${a.parent?`<div class="by">${byId[a.parent].name}이 맡김</div>`:''}
+       <div class="msg"><span data-f="msg"></span><span data-f="ago"></span></div>
+       ${a.todo?`<div class="prog">${ICON.list}<span data-f="prog2"></span><div class="bar"><i></i></div></div>`:''}</div>${kids(a.id)}</li>`;
+   return `<div class="mix ag"><button class="nar" data-narrow>좁은 옆 칸 크기로 보기 ↔ 넓게 보기</button>
+     <div class="now3" id="now3"></div><div id="tl" style="display:none"></div>
+     <div class="rooms">${rooms.map(([r,top],k)=>`<details class="room" data-room="${ids(r)}" data-base="room" ${k?'':'open'}><summary data-selroom="${r}"><span class="chev">${ICON.chev}</span>${ICON.folder}<b>${r}</b><span class="sel" data-seltag="${r}">보는 중</span><span class="rc" data-rc="${ids(r)}"></span></summary>
+       ${ALL.some(a=>a.parent===top)?'<div class="legend">화살표는 일을 맡긴 AI 에서 받은 AI 로 이어져요</div>':''}<ul class="t2">${node(byId[top])}</ul></details>`).join('')}</div>
+     <div class="toast" id="toast"></div></div>`}};
+function toast(t){const el=document.querySelector('#toast');if(!el)return;el.textContent=t;el.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>el.style.display='none',1800)}
+document.addEventListener('click',e=>{
+  if(e.target.closest('[data-narrow]')){document.querySelector('#stage').classList.toggle('narrow');paint()}
+  const t=e.target.closest('[data-todo]');
+  if(t){const k=t.dataset.todo||true;todoOpen=todoOpen===k?false:k;paint()}
+  const s=e.target.closest('[data-selroom]');
+  if(s){selRoom=s.dataset.selroom;headId=null;setTimeout(paint)}
+  const f=e.target.closest('[data-fold]');
+  if(f){unfold[f.dataset.fold]=!unfold[f.dataset.fold];paint();return}
+  if(e.target.closest('.trow'))toast('그 방의 해당 위치로 이동해요 (시험 화면에서는 답한 것으로 넘어가요)');
+  else if(e.target.closest('[data-go]'))toast('그 방에서 이 AI 가 일하는 위치로 이동해요');
+});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('[data-go]'))toast('그 방에서 이 AI 가 일하는 위치로 이동해요')});
+setInterval(()=>{if(view==='agreed')paint()},1000); // 경과 시간 갱신
+addEventListener('resize',()=>paint());
+let view='map';
+const $=s=>document.querySelector(s);
+$('#tabs').innerHTML=Object.keys(V).map(k=>`<button data-v="${k}">${V[k].t}</button>`).join('');
+$('#tabs').addEventListener('click',e=>{const b=e.target.closest('[data-v]');if(b)show(b.dataset.v)});
+function show(v){view=v;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  $('#desc').textContent=V[v].d;$('#stage').innerHTML=V[v].h();paint()}
+
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function paint(){
+  const todo=$('#todo');
+  if(todo){
+    const need=ALL.filter(a=>['wait','error'].includes(cur(a).s));
+    todo.innerHTML=need.length?need.map(a=>`<div class="todo" data-agent="${a.id}" data-base="todo"><small class="rm">${a.room} ›</small> <b>${a.name}</b><div data-f="msg"></div>${okb}</div>`).join('')
+      :'<div class="none">지금은 없어요. 그냥 두셔도 돼요.</div>';
+    const w=log.find(l=>l.s==='work');
+    const hl=$('#headline');if(hl)hl.textContent=w?`${w.a.emo} ${w.a.name}: ${w.msg}`:'곧 시작해요';
+    const fd=$('#feed');if(fd)fd.innerHTML=log.map(l=>`<div class="ev st-${l.s}"><time>${l.t.toLocaleTimeString('ko-KR',{hour12:false})}</time><b>${l.a.name}</b><span><span class="dot"></span>${esc(l.msg)}</span></div>`).join('')
+      ||'<div class="none">아직 없어요.</div>';
+  }
+  const n3=$('#now3');
+  if(n3){ // 합의안 머리: 누가 무슨 일 + "모든 방" 건수 버튼 + 펼친 목록
+    const st=ALL.map(a=>cur(a).s),w=st.filter(s=>s==='work').length,nq=st.filter(s=>s==='wait').length,ne=st.filter(s=>s==='error').length;
+    const a=pickHead();
+    if(forceOpen&&!todoOpen&&st.includes('wait'))todoOpen='wait'; // 캡처용
+    if(todoOpen&&!st.includes(todoOpen))todoOpen=false;
+    n3.innerHTML=(a?`<div class="n-who">${avatar(a)}<span>${a.room}</span>·<b>${a.name}</b></div><div class="n-do">${esc(cur(a).msg)}</div>`
+        :'<div class="n-do">지금은 일하는 AI 가 없어요</div>')+
+      `<div class="n-row"><span class="n-all">모든 방</span>`+
+      (nq?`<button class="fbtn st-wait ${todoOpen==='wait'?'open':''}" data-todo="wait">내 답 필요 ${nq}건 ${ICON.chev}</button>`:'')+
+      (ne?`<button class="fbtn st-error ${todoOpen==='error'?'open':''}" data-todo="error">문제 ${ne}건 ${ICON.chev}</button>`:'')+
+      (nq+ne?'':'<span>지금 확인할 일 없음</span>')+`<span class="n-work">AI ${w}명 작업 중</span></div>`;
+    const tl=$('#tl'),items=ALL.filter(x=>cur(x).s===todoOpen);
+    if(items.length){
+      tl.style.display='';tl.className='tl st-'+todoOpen;
+      tl.innerHTML=`<h4>${todoOpen==='wait'?'내 답 필요':'문제'} ${items.length}건</h4>`+items.map(x=>
+        `<button class="trow" data-ok data-agent="${x.id}" data-base="trow"><span class="tb"><small>${x.room} · ${x.name}</small><span data-f="msg"></span></span><span class="go">›</span></button>`).join('');
+    }else tl.style.display='none';
+    document.querySelectorAll('[data-seltag]').forEach(e=>e.style.display=e.dataset.seltag===selRoom?'':'none');
+    // 하위 작업까지 모두 끝난 보조 AI 가 3명 이상이면 한 줄로 접기
+    const sub=x=>cur(x).ds==='done'&&ALL.filter(y=>y.parent===x.id).every(sub);
+    const cntSub=x=>1+ALL.filter(y=>y.parent===x.id).reduce((s,y)=>s+cntSub(y),0);
+    document.querySelectorAll('ul[data-kids]').forEach(ul=>{
+      const id=ul.dataset.kids,ks=ALL.filter(x=>x.parent===id),can=ks.length>=3&&ks.every(sub),fold=can&&!unfold[id];
+      ks.forEach(x=>document.getElementById('li-'+x.id).classList.toggle('folded',fold));
+      let fl=ul.querySelector(':scope>.foldli');
+      if(can){
+        if(!fl){fl=document.createElement('li');fl.className='foldli';fl.innerHTML=`<button class="foldb" data-fold="${id}"></button>`;ul.appendChild(fl)}
+        fl.firstChild.textContent=fold?`끝난 AI ${ks.reduce((s,x)=>s+cntSub(x),0)}명 ▸ 펼치기`:'끝난 AI 접기 ▴';
+      }else{if(fl)fl.remove();delete unfold[id]}
+      ul.classList.toggle('allfold',fold);
+    });
+  }
+  const cnt={work:0,wait:0,idle:0,error:0};
+  ALL.forEach(a=>{
+    const c=cur(a),n=a.steps.length;if(!a.solo)cnt[c.s]++;
+    document.querySelectorAll(`[data-agent="${a.id}"]`).forEach(el=>{
+      el.setAttribute('class',el.dataset.base+' st-'+(view==='agreed'?c.ds:c.s)+(a.chg&&Date.now()-a.chg<1500?' just':''));
+      el.querySelectorAll('[data-f]').forEach(f=>{
+        switch(f.dataset.f){
+          case 'msg':f.textContent=c.msg;break;
+          case 'state':f.textContent=LABEL[c.s];break;
+          case 'file':f.textContent='📄 '+c.file;f.style.display=c.file?'inline-block':'none';break;
+          case 'filetxt':f.textContent=c.file||'';break;
+          case 'step':f.textContent=`${c.p+1} / ${n} 단계`;break;
+          case 'bar':f.style.width=((c.p+1)/n*100)+'%';break;
+          case 'mark':f.textContent={work:'',wait:'✋',idle:'💤',error:'❗'}[c.s];break;
+          case 'ok':f.textContent=view==='mix'?(c.s==='error'?'문제 보기':'질문 보기'):view==='final'?'방으로 가기':c.s==='error'?'다시 시키기':'허락하기';break;
+          case 'ico':f.innerHTML=ICON[c.s];break;
+          case 'ico2':if(f.dataset.k!==c.ds){f.dataset.k=c.ds;f.innerHTML=ICON[c.ds]}break;
+          case 'state2':f.textContent=LABEL2[c.ds]||LABEL[c.s];break;
+          case 'ago':{ // 시험 화면은 시간을 20배 빠르게 흘림
+            const m=Math.floor((Date.now()-a.since)*20/60000),on=c.s!=='idle',quiet=c.s==='work'&&m>=8;
+            f.className='ago'+(quiet?' quiet':'');f.textContent=!on?'':quiet?`${m}분째 소식 없음`:m<1?'방금':`${m}분째`;break}
+          case 'prog2':{const d=c.s==='idle'&&c.p>=0?c.p+1:Math.max(c.p,0),all=d>=n;
+            f.textContent=all?'모두 완료 ✓':`할 일 ${d}/${n}개 완료`;f.parentElement.classList.toggle('all',all);
+            f.nextElementSibling.firstElementChild.style.width=(d/n*100)+'%';break}
+          case 'file2':f.innerHTML=ICON.file+esc(c.file);f.style.display=c.file?'inline-flex':'none';break;
+          case 'prog':{const d=c.s==='idle'&&c.p>=0?c.p+1:Math.max(c.p,0);f.textContent=`할 일 ${d}/${n}개 완료`;
+            f.nextElementSibling.firstElementChild.style.width=(d/n*100)+'%';break}
+        }});
+      el.querySelectorAll('[data-st]').forEach(s=>{const k=+s.dataset.st;
+        s.setAttribute('class','stn'+(k<c.p||(k===c.p&&c.s==='idle')?' done':k===c.p?' now':''))});
+    });
+    const li=document.getElementById('li-'+a.id);
+    if(li)li.classList.toggle('flow',!!a.flash&&Date.now()-a.flash<2500);
+  });
+  const n2=$('#now2');
+  if(n2){ // 섞은 안: 첫 줄은 항상 "누가: 무슨 일", 그 아래 내 답 필요·문제 건수(누르면 목록)
+    const st=ALL.map(a=>cur(a).s),w=st.filter(s=>s==='work').length,nq=st.filter(s=>s==='wait').length,ne=st.filter(s=>s==='error').length;
+    const hit=log.find(l=>l.s==='work'&&cur(l.a).s==='work'&&cur(l.a).msg===l.msg);
+    const a=hit?hit.a:ALL.find(x=>cur(x).s==='work');
+    n2.innerHTML=(a?`<div class="who"><span class="av2">${ROLE[a.id]}</span><b>${a.name}</b><span class="do">${esc(cur(a).msg)}</span><small>${a.room}</small></div>`
+        :'<div class="who"><span class="do">지금은 모두 쉬고 있어요</span></div>')+
+      `<div class="chips">${nq?`<button class="chip st-wait" data-todo>${ICON.wait} 내 답 필요 ${nq}</button>`:''}`+
+      `${ne?`<button class="chip st-error" data-todo>${ICON.error} 문제 ${ne}</button>`:''}`+
+      `<span class="chip st-work">${ICON.work} AI ${w}명 작업 중</span>`+
+      `${nq+ne?`<span class="hint">${todoOpen?'누르면 접혀요':'누르면 펼쳐져요'}</span>`:'<span class="chip st-idle">지금 확인할 일 없음</span>'}</div>`;
+    $('#todo').style.display=todoOpen&&nq+ne?'':'none';
+  }
+  // 넓으면 가지를 옆으로(지도처럼), 좁으면 세로로
+  const wide=innerWidth>=900&&!$('#stage').classList.contains('narrow');
+  document.querySelectorAll('.t2').forEach(t=>{t.classList.toggle('org',wide);t.classList.toggle('vert',!wide)});
+  const nw=$('#now');
+  if(nw){
+    const all=ALL.map(a=>cur(a).s),w=all.filter(s=>s==='work').length,q=all.filter(s=>s==='wait'||s==='error').length;
+    const l=log.find(x=>x.s==='work');
+    // 내가 확인할 일이 있으면 그것을 첫 줄에, 없으면 지금 하는 일을 첫 줄에
+    const nwait=all.filter(s=>s==='wait').length,nerr=all.filter(s=>s==='error').length;
+    const top=q?[nwait&&`내 답을 기다림 ${nwait}건`,nerr&&`문제 생김 ${nerr}건`].filter(Boolean).join(' · ')
+      :(l?esc(l.a.room+' › '+l.a.name+': '+l.msg):'곧 시작해요');
+    nw.innerHTML=`<div class="nowtxt ${q?'need':''}">${q?ICON.wait+' ':''}${top}</div>`+
+      `<span class="chip st-work">${ICON.work} AI ${w}명 작업 중</span>${q?'':'<span class="chip st-idle">지금 확인할 일 없음</span>'}`;
+    const mine=document.querySelector('.mine');if(mine)mine.style.display=q?'':'none';
+  }
+  document.querySelectorAll('[data-rc]').forEach(el=>{
+    const st=el.dataset.rc.split(',').map(id=>cur(byId[id]).s),num=s=>st.filter(x=>x===s).length;
+    el.innerHTML=['work','wait','error'].filter(num).map(s=>`<span class="st-${s} stt">${LABEL[s]} ${num(s)}</span>`).join(' · ')
+      ||'<span class="st-idle stt">모두 쉼</span>';
+  });
+  document.querySelectorAll('[data-count]').forEach(e=>e.textContent=cnt[e.dataset.count]);
+  // 방 상태 = 그 방 AI 들 중 가장 급한 상태
+  document.querySelectorAll('[data-room]').forEach(el=>{
+    const st=el.dataset.room.split(',').map(id=>cur(byId[id]).s);
+    const s=st.includes('error')?'error':st.includes('wait')?'wait':st.includes('work')?'work':'idle';
+    el.setAttribute('class',el.dataset.base+' st-'+s);
+    const f=el.querySelector('[data-rf]');
+    if(f)f.textContent=s==='work'?st.filter(x=>x==='work').length+'명 일하는 중':LABEL[s];
+  });
+}
+// 캡처용: 주소 끝에 #combo, #final,narrow 처럼 붙이면 그 탭·좁은 크기로 열림
+const hs=location.hash.slice(1).split(',');
+if(hs.includes('todo'))todoOpen=true;
+if(hs.includes('wait'))forceOpen=true;
+if(hs.includes('shot'))document.body.classList.add('shot'); // 캡처용: 막대 늘어나는 움직임 끔
+show(V[hs[0]]?hs[0]:'agreed');
+if(hs.includes('narrow'))$('#stage').classList.add('narrow');
+</script>
+</body>
+</html>

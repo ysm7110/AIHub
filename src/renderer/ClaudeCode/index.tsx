@@ -18,7 +18,8 @@ import { SearchBox } from './Search'
 import { ensureStatus, holdStatus, requestJump, retryStatus, useCc, type StatusCheck } from './store'
 import { UsageCard } from './UsageCard'
 import { WatchDialog } from './Watch'
-import { Eye, Plug, Plus } from 'lucide-react'
+import { useElWidth, useWorkroomPanel, WorkroomPanel } from './Workroom'
+import { Eye, Plug, Plus, Workflow } from 'lucide-react'
 import { Ic } from './icons'
 import { useSidebar } from './useSidebar'
 import { SideResize, useSideWidth } from './SideResize'
@@ -99,7 +100,7 @@ export function ClaudeCodePane({
   const [search, setSearch] = useState('')
   /** MCP 연결 관리 창 (Claude Code / Codex panes only) */
   const [mcpOpen, setMcpOpen] = useState(false)
-  /** 자동 실행 보기 (Claude Code panes only: outside runs of Claude Code, read-only) */
+  /** 자동 실행 보기 (outside runs of Claude Code, read-only): the button is in Claude Code panes; 작업실 opens it from any pane */
   const [watchOpen, setWatchOpen] = useState(false)
   const [period, setPeriod] = useState<UsagePeriod>(() => {
     const v = load(usagePeriodKey(engine)) as UsagePeriod | null
@@ -165,12 +166,16 @@ export function ClaudeCodePane({
     return () => window.removeEventListener('keydown', key)
   }, [])
   const sidePaneRef = side.paneRef // a stable state setter (useSidebar.ts)
+  // 작업실 옆 칸 (Workroom.tsx): next to the chat while the chat stays wide enough, else opened over it
+  const [paneWidthRef, paneW] = useElWidth()
+  const wr = useWorkroomPanel(engine, paneIndex, paneW, side.open && !side.narrow ? sideW : 0)
   const paneRef = useCallback(
     (el: HTMLElement | null): void => {
       paneEl.current = el
       sidePaneRef(el)
+      paneWidthRef(el)
     },
-    [sidePaneRef]
+    [sidePaneRef, paneWidthRef]
   )
   const pickRoom = (id: string): void => {
     setRoomId(id)
@@ -215,6 +220,15 @@ export function ClaudeCodePane({
                   <Ic icon={Eye} size="xs" />
                 </button>
               )}
+              <button
+                className={`cc-icon${wr.shown ? ' on' : ''}`}
+                title={wr.shown ? '작업실 닫기' : '작업실 열기: 모든 방의 AI 가 지금 무엇을 하는지 봐요'}
+                aria-label={wr.shown ? '작업실 닫기' : '작업실 열기'}
+                aria-pressed={wr.shown}
+                onClick={wr.toggle}
+              >
+                <Ic icon={Workflow} size="xs" />
+              </button>
               <button className="cc-icon" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
                 <Ic icon={Plus} size="md" />
               </button>
@@ -254,6 +268,8 @@ export function ClaudeCodePane({
           wide={wide}
           onToggleWide={toggleWide}
           onEdit={() => setDialog({ mode: 'edit', room })}
+          workroomOpen={wr.shown}
+          onToggleWorkroom={wr.toggle}
         />
       ) : (
         <div className="cc-center">
@@ -276,6 +292,9 @@ export function ClaudeCodePane({
         </div>
       )}
 
+      {wr.overlay && <div className="cc-rooms-scrim" aria-hidden onMouseDown={wr.close} />}
+      {wr.shown && <WorkroomPanel panel={wr} selRoomId={room?.id ?? null} onOpenWatch={() => setWatchOpen(true)} />}
+
       {schedFor !== undefined && (
         <ScheduleDialog
           room={schedFor ? (cc.rooms.find((r) => r.id === schedFor.id) ?? null) : null}
@@ -283,7 +302,7 @@ export function ClaudeCodePane({
         />
       )}
       <CompareHost />
-      {watchOpen && engine === 'claude' && <WatchDialog onClose={() => setWatchOpen(false)} />}
+      {watchOpen && <WatchDialog onClose={() => setWatchOpen(false)} />}
       {mcpOpen && engine !== 'antigravity' && <McpDialog engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
       {dialog && (
         <RoomDialog

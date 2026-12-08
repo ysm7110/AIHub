@@ -37,7 +37,7 @@ import { RulesDialog } from './Rules'
 import { SaverChips } from './TokenSaver'
 import { UnityChip, UnityDialog } from './Unity'
 import { GalleryPanel } from './Gallery'
-import { Images } from 'lucide-react'
+import { Images, Workflow } from 'lucide-react'
 import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
 import { Ic } from './icons'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
@@ -51,6 +51,9 @@ interface Props {
   /** full-width column instead of the readable centered one */
   wide: boolean
   onToggleWide: () => void
+  /** 작업실 옆 칸 (Workroom.tsx) is shown / its button */
+  workroomOpen: boolean
+  onToggleWorkroom: () => void
 }
 
 const NEAR_BOTTOM_PX = 80
@@ -110,7 +113,9 @@ export function ChatView({
   onToggleList,
   onEdit,
   wide,
-  onToggleWide
+  onToggleWide,
+  workroomOpen,
+  onToggleWorkroom
 }: Props): React.JSX.Element {
   const [dragging, setDragging] = useState(false)
   /** compare send dialog: text to start with (undefined = closed); onSent clears the composer */
@@ -161,6 +166,14 @@ export function ChatView({
     const seq = jump.seq
     // wait one frame so the freshly loaded list is laid out
     const raf = requestAnimationFrame(() => {
+      // messageId < 0 = the newest end of the chat (작업실: waiting cards, live progress and errors are there)
+      if (jump.messageId < 0) {
+        clearJump(seq)
+        stick.current = true
+        const list = listRef.current
+        if (list) list.scrollTop = list.scrollHeight
+        return
+      }
       const el = listRef.current?.querySelector<HTMLElement>(`[data-mid="${jump.messageId}"]`)
       clearJump(seq)
       if (!el) {
@@ -398,6 +411,21 @@ export function ChatView({
               : []),
             { key: 'saver', node: <SaverChips room={room} onOpenSettings={onEdit} /> },
             ...(!room.teamId ? [{ key: 'unity', node: <UnityChip room={room} onOpen={() => setUnityOpen(true)} /> }] : []),
+            {
+              key: 'workroom',
+              node: (
+                <button
+                  className={`cc-chip cc-chip-btn${workroomOpen ? ' on' : ''}`}
+                  title={workroomOpen ? '작업실 닫기' : '작업실: 모든 방의 AI 가 지금 무엇을 하는지 옆 칸에서 봐요'}
+                  aria-label="작업실"
+                  aria-pressed={workroomOpen}
+                  onClick={onToggleWorkroom}
+                >
+                  <Ic icon={Workflow} size="xs" />
+                  <span className="cc-chip-long">작업실</span>
+                </button>
+              )
+            },
             {
               key: 'gallery',
               node: (

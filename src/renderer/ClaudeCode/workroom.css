@@ -1,0 +1,753 @@
+/* [cc] 작업실 옆 칸 (Workroom.tsx). 대화 오른쪽에 붙는 칸이에요. 모양: docs/mockups/workroom.html "합의안".
+   상태 색은 styles.css 의 :root 변수(--st-work, --st-wait, --st-error, --st-ready, --st-done)를 따라가요.
+   바꾸고 싶으면 styles.css 의 그 줄들만 고치세요 (밝은 테마 값은 :root[data-theme='light'] 쪽).
+   상태는 색만으로 구분하지 않고 아이콘 + 글자 + 색을 함께 보여 줘요.
+   움직임은 세 가지뿐이에요: 일하는 중 아이콘 회전, 상태가 방금 바뀐 카드가 잠깐 빛남, 일을 넘겨받은 가지선이 잠깐 초록.
+   Windows 설정에서 '애니메이션 효과'를 끄면(prefers-reduced-motion) 모두 꺼져요. */
+.cc-workroom {
+  /* 가지 선 색 */
+  --wr-branch: color-mix(in srgb, var(--text-dim) 60%, var(--border));
+  /* 이름 꼬리표("주 AI", "보는 중")·머리 줄 AI 이름 색 */
+  --wr-tag: color-mix(in srgb, var(--accent) 60%, var(--text));
+  /* 옆으로 펼친 가지에서 카드 한 장의 폭 */
+  --wr-org-card: 260px;
+
+  position: relative;
+  width: var(--wr-w, 360px);
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elev);
+  user-select: none;
+}
+/* 대화 칸이 너무 좁아질 때: 대화 위에 겹쳐서 열려요 (바깥을 누르거나 Esc, 방으로 가면 닫힘) */
+.cc-workroom.over {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  z-index: 21;
+  width: min(var(--wr-w, 360px), 92%);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+}
+
+.cc-workroom .st-work {
+  --c: var(--st-work);
+}
+.cc-workroom .st-wait {
+  --c: var(--st-wait);
+  --c-bg: var(--st-wait-bg);
+  --c-on: var(--st-wait-on);
+}
+.cc-workroom .st-error {
+  --c: var(--st-error);
+  --c-bg: var(--st-error-bg);
+  --c-on: var(--st-error-on);
+}
+.cc-workroom .st-ready {
+  --c: var(--st-ready);
+}
+.cc-workroom .st-done {
+  --c: var(--st-done);
+}
+
+/* 폭 조절 손잡이: 왼쪽 가장자리 5px */
+.wr-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 5px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+.wr-resize:hover,
+.wr-resize.on,
+.wr-resize:focus-visible {
+  background: var(--accent-weak);
+  outline: none;
+}
+
+.wr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-md);
+}
+.wr-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.wr-body > * {
+  flex-shrink: 0;
+}
+
+/* 선 아이콘 */
+.wr-i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wr-i.bold {
+  stroke-width: 3;
+}
+
+.wr-none,
+.wr-help {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+}
+.wr-help {
+  margin-top: var(--space-2);
+  font-size: var(--font-xs);
+}
+.wr-dim {
+  color: var(--text-dim);
+}
+
+/* ---------- 이름 왼쪽 네모: AI 종류 그림 / 등록한 아이콘 ---------- */
+.wr-av {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-elev));
+  color: color-mix(in srgb, var(--accent) 45%, var(--text));
+}
+.wr-av .wr-i {
+  width: 18px;
+  height: 18px;
+}
+/* resources/ai-*.png: 네모난 그림이라 여기서 모서리를 둥글게 잘라요 */
+.wr-av.img {
+  background: none;
+}
+.wr-av.img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  display: block;
+}
+/* 그림 파일을 못 읽을 때 쓰는 선 표시 */
+.wr-av.ai-claude {
+  background: color-mix(in srgb, #d97757 28%, var(--bg-elev));
+  color: color-mix(in srgb, #d97757 70%, var(--text));
+}
+.wr-av.ai-codex {
+  background: color-mix(in srgb, #2fb7a0 26%, var(--bg-elev));
+  color: color-mix(in srgb, #2fb7a0 65%, var(--text));
+}
+.wr-av.ai-antigravity {
+  background: color-mix(in srgb, #5b8def 26%, var(--bg-elev));
+  color: color-mix(in srgb, #5b8def 65%, var(--text));
+}
+
+/* ---------- 1·2. 머리: 방 · AI / 지금 하는 일 / 모든 방 [내 답 필요] [문제] ---------- */
+.wr-now {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.wr-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: var(--font-md);
+}
+.wr-who-room,
+.wr-who b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wr-who b {
+  flex-shrink: 0;
+  max-width: 55%;
+  color: var(--wr-tag);
+}
+.wr-do {
+  margin: 6px 0 10px;
+  font-size: 19px;
+  font-weight: bold;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.wr-do.none {
+  margin-top: 0;
+}
+.wr-nrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: var(--font-md);
+}
+/* 색을 채운 버튼: 바탕색(--st-*-bg) 위의 글자색(--st-*-on)은 밝은 테마에서도 읽히게 따로 정해요 */
+.wr-fbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 14px;
+  padding: 4px 8px 4px 12px;
+  font: inherit;
+  font-size: var(--font-md);
+  font-weight: bold;
+  cursor: pointer;
+  background: var(--c-bg);
+  color: var(--c-on);
+}
+.wr-fbtn:hover {
+  filter: brightness(1.08);
+}
+.wr-fbtn .wr-i {
+  width: 14px;
+  height: 14px;
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+.wr-fbtn.open .wr-i {
+  transform: rotate(-90deg);
+}
+
+/* 펼친 목록 */
+.wr-tl {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px;
+}
+.wr-tl h4 {
+  margin: 2px 6px 4px;
+  font-size: var(--font-md);
+  color: var(--c);
+}
+.wr-trow {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 0;
+  border-left: 4px solid var(--c);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wr-trow:hover,
+.wr-trow:focus-visible {
+  background: var(--bg-hover);
+}
+.wr-tb {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wr-tb small {
+  display: block;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+}
+.wr-go {
+  color: var(--text-dim);
+  font-size: 18px;
+}
+
+/* ---------- 3. 방 상자 ---------- */
+.wr-room {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 6px 10px 10px;
+}
+.wr-room:not(.open) {
+  padding-bottom: 6px;
+}
+.wr-room:not(.rest) {
+  border-color: color-mix(in srgb, var(--text-dim) 45%, var(--border));
+}
+.wr-room-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-lg);
+  text-align: left;
+  cursor: pointer;
+}
+.wr-room-head.static {
+  cursor: default;
+}
+.wr-room-head:not(.static):hover {
+  background: var(--bg-hover);
+}
+/* 쉬는 방 제목은 흐리게 */
+.wr-room.rest > .wr-room-head {
+  color: var(--text-dim);
+}
+.wr-room-head b {
+  min-width: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 꺾쇠: 접으면 오른쪽, 펼치면 아래 */
+.wr-caret {
+  display: inline-flex;
+}
+.wr-caret .wr-i {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.15s;
+}
+.wr-room.open > .wr-room-head .wr-caret .wr-i {
+  transform: rotate(90deg);
+}
+.wr-tag {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--wr-tag) 55%, transparent);
+  border-radius: 8px;
+  color: var(--wr-tag);
+  font-size: var(--font-xs);
+  font-weight: normal;
+  white-space: nowrap;
+}
+.wr-rc {
+  margin-left: auto;
+  font-size: var(--font-md);
+}
+.wr-cnt {
+  color: var(--c);
+  white-space: nowrap;
+}
+.wr-sep {
+  color: var(--text-dim);
+}
+.wr-legend {
+  margin-top: 6px;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+  text-align: center;
+}
+
+/* ---------- 5. 카드 ---------- */
+.wr-card {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--c);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wr-card:hover,
+.wr-card:focus-visible {
+  border-color: var(--accent);
+  border-left-color: var(--c);
+  background: var(--bg-hover);
+  outline: none;
+}
+.wr-card:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.wr-ch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.wr-nm {
+  /* 이름이 너무 눌리면 상태 글자가 다음 줄로 내려가요 */
+  flex: 1 1 6.5em;
+  min-width: 6.5em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wr-nm b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wr-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--c);
+  font-size: var(--font-md);
+  white-space: nowrap;
+}
+.wr-card.st-ready .wr-st {
+  opacity: 0.85;
+}
+/* "○○이 맡김": 세로 가지(좁은 칸)에서만. 넓을 때는 가지 위 안내 한 줄이 대신해요 */
+.wr-by {
+  display: none;
+  margin: 2px 0 0 36px;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+}
+.vert .wr-by {
+  display: block;
+}
+.wr-task {
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vert .wr-task {
+  margin-left: 36px;
+}
+.wr-msg {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.wr-ago {
+  margin-left: 8px;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+  white-space: nowrap;
+}
+.wr-ago.first {
+  margin-left: 0;
+}
+/* 오래 소식 없음: 색은 그대로(경고색 아님), 글자만 또렷하게 */
+.wr-ago.quiet {
+  color: var(--text);
+  font-weight: bold;
+}
+/* 7. 진행 표시: 할 일 목록을 세운 AI 만 */
+.wr-prog {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--text-dim);
+  font-size: var(--font-md);
+}
+.wr-prog .wr-i {
+  width: 14px;
+  height: 14px;
+}
+.wr-prog.all {
+  color: var(--c);
+}
+.wr-bar {
+  flex-basis: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.wr-bar i {
+  display: block;
+  height: 100%;
+  background: var(--c);
+  transition: width 0.5s;
+}
+
+/* ---------- 4. 가지 ---------- */
+.wr-t2,
+.wr-t2 ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.wr-t2 {
+  margin-top: 8px;
+}
+.wr-t2 li {
+  position: relative;
+}
+.wr-t2 > li > .wr-ah {
+  display: none;
+}
+
+/* 좁을 때: 세로로 들여 쓴 가지 */
+.vert ul {
+  padding-left: 20px;
+}
+.vert ul > li {
+  padding-top: 8px;
+}
+.vert ul > li::before {
+  content: '';
+  position: absolute;
+  left: -11px;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--wr-branch);
+}
+.vert ul > li:last-child::before {
+  bottom: auto;
+  height: 30px;
+}
+.vert ul > li::after {
+  content: '';
+  position: absolute;
+  left: -11px;
+  top: 28px;
+  width: 7px;
+  border-top: 2px solid var(--wr-branch);
+}
+.vert ul > li > .wr-ah {
+  position: absolute;
+  left: -5px;
+  top: 24px;
+  border: 5px solid transparent;
+  border-left-color: var(--wr-branch);
+  border-right: 0;
+}
+.vert ul > li.wr-foldli::after {
+  top: 22px;
+}
+.vert li.flow::before,
+.vert li.flow::after {
+  animation: wr-hand 0.5s ease 4;
+}
+.vert li.flow > .wr-ah {
+  animation: wr-hand-l 0.5s ease 4;
+}
+
+/* 넓을 때: 옆으로 펼친 가지 (지도처럼). 칸보다 넓어지면 옆으로 밀어 봐요 */
+.org {
+  display: flex;
+  justify-content: safe center;
+  overflow-x: auto;
+  padding: 4px 0 8px;
+}
+.org ul {
+  display: flex;
+  justify-content: center;
+  padding-top: 22px;
+  position: relative;
+}
+.org li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  padding: 22px 8px 0;
+}
+.org > li {
+  padding-top: 0;
+}
+.org .wr-card {
+  width: var(--wr-org-card);
+}
+.org li::before,
+.org li::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 50%;
+  width: 50%;
+  height: 22px;
+  border-top: 2px solid var(--wr-branch);
+}
+.org li::after {
+  right: auto;
+  left: 50%;
+  border-left: 2px solid var(--wr-branch);
+}
+.org > li::before,
+.org > li::after {
+  display: none;
+}
+.org li:only-child::before,
+.org li:only-child::after {
+  display: none;
+}
+.org li:only-child {
+  padding-top: 0;
+}
+.org li:first-child::before,
+.org li:last-child::after {
+  border: 0 none;
+}
+.org li:last-child::before {
+  border-right: 2px solid var(--wr-branch);
+  border-radius: 0 6px 0 0;
+}
+.org li:first-child::after {
+  border-radius: 6px 0 0 0;
+}
+.org ul::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  border-left: 2px solid var(--wr-branch);
+  height: 22px;
+}
+.org li > .wr-ah {
+  position: absolute;
+  top: 17px;
+  left: 50%;
+  margin-left: -4px;
+  border: 5px solid transparent;
+  border-top-color: var(--wr-branch);
+  border-bottom: 0;
+}
+.org li:only-child > .wr-ah {
+  top: -5px;
+}
+.org li.wr-foldli > .wr-ah,
+.org li.wr-foldli:only-child::before,
+.org li.wr-foldli:only-child::after {
+  display: none;
+}
+.org li.flow::before,
+.org li.flow::after {
+  animation: wr-hand 0.5s ease 4;
+}
+.org li.flow > .wr-ah {
+  animation: wr-hand-t 0.5s ease 4;
+}
+
+/* 8. 끝난 AI 접기 */
+.wr-foldb {
+  padding: 6px 12px;
+  border: 1px dashed var(--wr-branch);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--font-md);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wr-foldb:hover {
+  color: var(--text);
+}
+
+.wr-more {
+  align-self: flex-start;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--font-sm);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.wr-more:hover {
+  color: var(--text);
+}
+
+/* 앱 밖 실행 */
+.wr-out {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ---------- 10. 움직임 (세 가지만) ---------- */
+/* (1) 일하는 중 아이콘이 천천히 돎 */
+.wr-card.st-work .wr-st .wr-i {
+  animation: wr-spin 1.6s linear infinite;
+}
+/* (2) 상태가 방금 바뀐 카드가 잠깐 빛남 */
+.wr-card.just {
+  animation: wr-just 1.2s ease 1;
+}
+/* (3) 일을 넘겨받은 순간 그 가지선이 잠깐 초록: 위 .flow 규칙 */
+@keyframes wr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes wr-just {
+  0% {
+    box-shadow: 0 0 0 0 var(--c);
+  }
+  40% {
+    box-shadow: 0 0 16px 0 var(--c);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@keyframes wr-hand {
+  50% {
+    border-color: var(--st-work);
+  }
+}
+@keyframes wr-hand-l {
+  50% {
+    border-left-color: var(--st-work);
+  }
+}
+@keyframes wr-hand-t {
+  50% {
+    border-top-color: var(--st-work);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cc-workroom *,
+  .cc-workroom *::before,
+  .cc-workroom *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

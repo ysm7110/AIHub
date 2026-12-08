@@ -1,0 +1,387 @@
+// 작업실 순수 로직 시험 (앱 없이): node scripts/workroom-core.test.mjs
+// Node 22.18+ / 23.6+ 는 .ts 파일을 바로 읽어요(타입만 지움). 두 파일 모두 실행 시 import 가 없어요.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
+import { agoText, fill, foldOf, josa, panelFit, pickHead, progressView, roomOpen, roomResting } from '../src/shared/workroomView.ts'
+
+const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
+const cfg = mergeConfig(defaults, null)
+const t = (key, vars) => fill(cfg.text[key] ?? '', vars)
+const PLAIN = { Read: '파일 읽기', Edit: '파일 고치기', Bash: '명령 실행', Grep: '글자 찾기' }
+const opts = (extra = {}) => ({ cfg, now: 1_000_000, plain: (x) => PLAIN[x] ?? '', ...extra })
+const T0 = 900_000
+const log = (id, kind, f = {}) => ({ id, at: id * 1000, kind, status: 'running', ...f })
+const run = (f = {}) => ({ startedAt: T0, pending: [], log: [], todos: [], agents: [], ...f })
+const room = (id, f = {}) => ({ id, name: `${id} 방`, engine: 'claude', updatedAt: 1, ...f })
+const C = (f = {}) => ({ work: 0, wait: 0, error: 0, ready: 0, done: 0, ...f })
+let n = 0
+const test = (name, fn) => {
+  fn()
+  n++
+  console.log(`ok - ${name}`)
+}
+
+test('설정: 사용자 값은 적은 키만 바뀌고 범위를 벗어나면 잘라요', () => {
+  assert.equal(cfg.panel.defaultWidth, 360)
+  assert.equal(cfg.panel.wideAt, 720)
+  assert.equal(cfg.foldAt, 3)
+  assert.equal(cfg.text['state.work'], '일하는 중')
+  assert.equal(cfg.agentIcons['qa-packager'], 'search')
+  assert.equal(cfg.agentIcons.explore, 'search') // 이름은 대소문자 구분 없이
+  const c = mergeConfig(defaults, {
+    panel: { defaultWidth: 9999 },
+    pollSeconds: 0,
+    foldAt: 99,
+    maxIdleRooms: 2,
+    outside: { enabled: false },
+    agentIcons: { 'my-agent': 'bot', 'qa-packager': '', bad: '<svg>' },
+    text: { 'state.ready': '쉬는 중', bad: 5 }
+  })
+  assert.equal(c.panel.defaultWidth, c.panel.maxWidth)
+  assert.equal(c.panel.minWidth, 300)
+  assert.equal(c.pollSeconds, 2)
+  assert.equal(c.foldAt, 40)
+  assert.equal(c.maxIdleRooms, 2)
+  assert.equal(c.outside.enabled, false)
+  assert.equal(c.agentIcons['my-agent'], 'bot')
+  assert.equal(c.agentIcons['qa-packager'], undefined)
+  assert.equal(c.agentIcons.bad, undefined)
+  assert.equal(c.text['state.ready'], '쉬는 중')
+  assert.equal(c.text['state.work'], '일하는 중')
+  assert.equal(c.text.bad, undefined)
+  // 깨진 사용자 파일
+  assert.deepEqual(mergeConfig(defaults, 'x').panel, cfg.panel)
+})
+
+test('문구 채우기·조사', () => {
+  assert.equal(fill('할 일 {done}/{total}개 완료', { done: 2, total: 5 }), '할 일 2/5개 완료')
+  assert.equal(fill('{a} {b}', { a: 1 }), '1 {b}')
+  assert.deepEqual(['총괄', '화면 담당', 'Claude', 'Codex 도우미', 'Plan', 'usage-tracker-dev', 'Agent 3'].map(josa), ['이', '이', '가', '가', '이', '가', '이'])
+  assert.equal(t('by', { name: 'Claude', josa: josa('Claude') }), 'Claude가 맡김')
+})
+
+test('도우미 호출 알아보기', () => {
+  assert.equal(helperOf('mcp__aihub-agents__ask_codex'), 'codex')
+  assert.equal(helperOf('mcp', 'aihub-agents.ask_claude'), 'claude')
+  assert.equal(helperOf('mcp', 'serena.find_symbol'), null)
+  assert.equal(helperOf('mcp__serena__ask_codex'), null)
+  assert.equal(helperOf('Read', 'aihub-agents.ask_claude'), null)
+  assert.equal(helperTask('{ "prompt": "이 코드 \\"검토\\"해 줘\\n부탁", "x": 1 }'), '이 코드 "검토"해 줘 부탁')
+  assert.equal(helperTask('그냥 글'), '')
+})
+
+test('쉬는 방: 안 부른 방은 대기 중, 대화가 있는 방은 완료, 진행 막대 없음', () => {
+  const r = buildRoom(room('a'), opts())
+  assert.equal(r.state, 'ready')
+  assert.deepEqual(r.counts, C({ ready: 1 }))
+  assert.equal(r.root.name, 'Claude')
+  assert.equal(r.root.engine, 'claude')
+  assert.equal(r.root.text, '아직 시킨 일이 없어요')
+  assert.equal(r.root.progress, undefined)
+  assert.equal(r.root.children.length, 0)
+  assert.equal(roomResting(r), true)
+  const d = buildRoom(room('a', { hasSession: true }), opts())
+  assert.equal(d.state, 'done')
+  assert.equal(d.root.text, '지난 일을 마치고 쉬고 있어요')
+  assert.equal(agoText(d.root, 1_000_000, t).text, '')
+})
+
+test('일하는 방: 가장 최근의 진행 중 단계를 쉬운 말로, 그 단계가 시작된 때부터 셈', () => {
+  const r = buildRoom(
+    room('a', { run: run({ log: [log(0, 'start', { status: 'ok' }), log(1, 'think', { status: 'ok' }), log(2, 'tool', { tool: 'Read', target: 'src\\renderer\\ChatView.tsx' })] }) }),
+    opts()
+  )
+  assert.equal(r.root.state, 'work')
+  assert.equal(r.root.text, '파일 읽기 중 · ChatView.tsx')
+  assert.equal(r.root.startedAt, T0)
+  assert.equal(r.root.since, T0 + 2000)
+  assert.equal(roomResting(r), false)
+  const b = buildRoom(room('a', { run: run({ log: [log(0, 'tool', { tool: 'Bash', target: '빌드 확인' })] }) }), opts())
+  assert.equal(b.root.text, '명령 실행 중 · 빌드 확인')
+  // Codex 항목 이름, 연결 도구, 모르는 도구, 아무 단계도 없을 때
+  const one = (e) => buildRoom(room('a', { engine: 'codex', run: run({ log: e }) }), opts()).root
+  assert.equal(one([log(0, 'tool', { tool: 'file_change', target: 'a.ts, b.ts' })]).text, '파일 고치기 중 · a.ts, b.ts')
+  assert.equal(one([log(0, 'tool', { tool: 'mcp', target: 'serena.find_symbol' })]).text, '연결 도구(serena) 쓰는 중')
+  assert.equal(one([log(0, 'tool', { tool: 'Mystery' })]).text, '일하는 중')
+  assert.equal(one([]).text, '일하는 중')
+  assert.equal(one([log(0, 'write')]).text, '답을 쓰는 중')
+  assert.equal(one([]).name, 'Codex')
+  // 단계 사이: 마지막으로 한 일부터 셈
+  assert.equal(one([log(3, 'tool', { tool: 'Read', status: 'ok' })]).since, T0 + 3000)
+})
+
+test('진행 막대: 할 일 목록이 있을 때만, 답을 기다려도 비율 유지, 다 끝나면 "모두 완료 ✓"', () => {
+  assert.equal(progressOf([]), undefined)
+  const todos = ['done', 'done', 'active', 'pending', 'pending'].map((status, i) => ({ id: String(i), text: 'x', status }))
+  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 2, total: 5 })
+  assert.equal(buildRoom(room('a', { run: run() }), opts()).root.progress, undefined)
+  const waiting = buildRoom(room('a', { run: run({ todos, pending: [{ requestId: 'p', summary: 'x' }] }) }), opts()).root
+  assert.equal(waiting.state, 'wait')
+  assert.deepEqual(progressView(waiting.progress, t), { all: false, pct: 40, text: '할 일 2/5개 완료' })
+  assert.deepEqual(progressView({ done: 5, total: 5 }, t), { all: true, pct: 100, text: '모두 완료 ✓' })
+  // 끝난 실행도 목록이 있었으면 그대로
+  const ended = buildRoom(room('a', { last: { run: run({ todos: todos.map((x) => ({ ...x, status: 'done' })) }), endedAt: 1 } }), opts()).root
+  assert.equal(ended.state, 'done')
+  assert.equal(progressView(ended.progress, t).all, true)
+})
+
+test('허락·질문·계획을 기다리면 "내 답을 기다림" + 내 답 필요 목록', () => {
+  const r = room('a', {
+    run: run({
+      pending: [
+        { requestId: 'p1', summary: 'styles.css', at: 4000 },
+        { requestId: 'p2', kind: 'question', summary: '' }
+      ],
+      log: [log(0, 'permission', { tool: 'Edit' })]
+    })
+  })
+  const b = buildRoom(r, opts())
+  assert.equal(b.state, 'wait')
+  assert.equal(b.root.text, '허락을 기다려요: styles.css (외 1개)')
+  assert.equal(b.root.since, T0 + 4000)
+  assert.equal(b.root.startedAt, undefined)
+  const w = buildWorkroom([r], opts())
+  assert.deepEqual(w.waits.map((m) => m.text), ['허락을 기다려요: styles.css', '질문에 답해 주기를 기다려요'])
+  assert.equal(w.waits[0].roomName, 'a 방')
+  assert.equal(w.waits[0].who, 'Claude')
+  assert.equal(w.problems.length, 0)
+  assert.equal(w.working, 0)
+  assert.equal(pickHead(null, null, w.rooms, 'a'), null)
+  const plan = buildRoom(room('a', { run: run({ pending: [{ requestId: 'p', kind: 'plan', summary: '' }] }) }), opts())
+  assert.equal(plan.root.text, '세운 계획을 확인해 주기를 기다려요')
+})
+
+test('보조 Agent 가지: 맡긴 AI 아래에, 끝나면 완료, 실패하면 문제 생김(실행이 끝나면 완료로)', () => {
+  const agents = [
+    { id: 't1', name: '화면 고치기', type: 'customization-dev', status: 'running', startedAt: 2000, steps: 3, tool: 'Edit', target: 'styles.css' },
+    { id: 't2', name: '코드 검토', status: 'running', startedAt: 3000, steps: 1, tool: 'mcp__aihub-agents__ask_codex', parentId: 't1' },
+    { id: 't3', name: '점검', type: 'qa', status: 'error', startedAt: 1000, endedAt: 1500, steps: 2 },
+    { id: 't4', name: '생각', status: 'running', startedAt: 4000, steps: 2, tool: 'Grep', target: 'x', idle: true },
+    { id: 't5', name: '조사', type: 'Explore', status: 'ok', startedAt: 500, endedAt: 900, steps: 2 }
+  ]
+  const r = room('a', { run: run({ agents, log: [log(5, 'tool', { tool: 'Agent', target: '화면 고치기' })] }) })
+  const b = buildRoom(r, opts())
+  assert.equal(b.root.text, '보조 Agent 의 결과를 기다리는 중')
+  assert.deepEqual(b.root.children.map((c) => c.id), ['t1', 't3', 't4', 't5'])
+  const [t1, t3, t4, t5] = b.root.children
+  assert.equal(t1.name, 'customization-dev')
+  assert.equal(t1.icon, 'palette')
+  assert.equal(t1.engine, 'claude')
+  assert.equal(t1.task, '화면 고치기')
+  assert.equal(t1.text, '파일 고치기 중 · styles.css')
+  assert.equal(t1.startedAt, T0 + 2000)
+  assert.equal(t1.children[0].id, 't2')
+  assert.equal(t1.children[0].name, '보조 Agent')
+  assert.equal(t1.children[0].icon, undefined)
+  assert.equal(t1.children[0].text, 'Codex 도우미의 답을 기다리는 중')
+  assert.equal(t1.children[0].children[0].name, 'Codex 도우미')
+  assert.equal(t1.children[0].children[0].engine, 'codex')
+  assert.equal(t1.children[0].children[0].state, 'work')
+  assert.equal(t3.state, 'error')
+  assert.equal(t3.text, '맡은 일을 끝내지 못했어요')
+  assert.equal(t4.text, '생각하는 중')
+  assert.equal(t5.state, 'done')
+  assert.equal(t5.icon, 'search')
+  assert.deepEqual(b.counts, C({ work: 5, error: 1, done: 1 }))
+  assert.equal(b.state, 'error')
+  const w = buildWorkroom([r], opts())
+  assert.equal(w.working, 5)
+  assert.deepEqual(w.problems.map((p) => [p.who, p.text]), [['qa', '맡은 일을 끝내지 못했어요']])
+  // 실행이 끝난 뒤: 일하던 것도 실패한 것도 모두 끝난 것으로 남아요 (문제 목록에서 빠짐)
+  const e = buildWorkroom([room('a', { last: { run: run({ agents }), endedAt: 1 } })], opts())
+  assert.deepEqual(e.rooms[0].counts, C({ done: 6 }))
+  assert.equal(e.rooms[0].root.text, '맡은 일을 끝냈어요')
+  assert.equal(e.rooms[0].root.children[0].text, '멈췄어요')
+  assert.equal(e.rooms[0].root.children[0].children.length, 1)
+  assert.equal(e.problems.length, 0)
+  assert.equal(buildRoom(room('a', { last: { run: run(), endedAt: 1, stopped: true } }), opts()).root.text, '멈춰 달라고 해서 멈췄어요')
+})
+
+test('보조 Agent 가 많으면 일하는 것부터 정해진 수만, 나머지는 수만 세요', () => {
+  const agents = Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, name: `일 ${i}`, status: i < 3 ? 'running' : 'ok', startedAt: i * 100, endedAt: i < 3 ? undefined : i * 100 + 50, steps: 1 }))
+  const picked = pickAgents(agents, 5)
+  assert.deepEqual(picked.map((a) => a.id), ['t0', 't1', 't2', 't10', 't11'])
+  const b = buildRoom(room('a', { run: run({ agents, moreAgents: 2 }) }), opts())
+  assert.equal(b.root.children.length, 8)
+  assert.equal(b.moreAgents, 6)
+  // 부모가 목록에서 빠진 가지는 방의 주 AI 아래로
+  const orphan = buildRoom(room('a', { run: run({ agents: [{ id: 'c', name: 'x', status: 'running', startedAt: 1, steps: 0, parentId: 'gone' }] }) }), opts())
+  assert.equal(orphan.root.children[0].id, 'c')
+})
+
+test('방의 주 AI 가 부른 도우미: 진행 중인 호출마다, 없으면 마지막 호출 하나', () => {
+  const r = room('a', {
+    run: run({
+      log: [
+        log(0, 'tool', { tool: 'mcp__aihub-agents__ask_codex', target: '{ "prompt": "첫 부탁" }', status: 'ok' }),
+        log(1, 'tool', { tool: 'mcp__aihub-agents__ask_codex', target: '{ "prompt": "둘째 부탁" }', status: 'error' }),
+        log(2, 'tool', { tool: 'mcp__aihub-agents__ask_antigravity', target: '{ "prompt": "그림 봐 줘" }' })
+      ]
+    })
+  })
+  const b = buildRoom(r, opts())
+  assert.equal(b.root.text, 'Antigravity 도우미의 답을 기다리는 중')
+  assert.deepEqual(b.root.children.map((c) => [c.name, c.engine, c.state, c.text, c.task]), [
+    ['Codex 도우미', 'codex', 'error', '답을 못 받았어요', '둘째 부탁'],
+    ['Antigravity 도우미', 'antigravity', 'work', '부탁받은 일을 하는 중', '그림 봐 줘']
+  ])
+  assert.equal(b.root.children[1].startedAt, T0 + 2000)
+  // Codex 방이 Claude 를 부를 때
+  const c = buildRoom(room('b', { engine: 'codex', run: run({ log: [log(0, 'tool', { tool: 'mcp', target: 'aihub-agents.ask_claude', status: 'ok' })] }) }), opts())
+  assert.deepEqual([c.root.children[0].name, c.root.children[0].state, c.root.children[0].text, c.root.children[0].task], ['Claude 도우미', 'done', '답을 보냈어요', undefined])
+})
+
+test('문제 생김: 지난 실행 실패 / 앱이 꺼져 끊김, 실행 중이면 그쪽이 먼저', () => {
+  const f = buildWorkroom([room('a', { fail: { at: 5, reason: '모델을 쓸 수 없어요\n둘째 줄' } })], opts())
+  assert.equal(f.rooms[0].state, 'error')
+  assert.equal(f.problems[0].text, '지난 일이 오류로 멈췄어요: 모델을 쓸 수 없어요 둘째 줄')
+  assert.equal(f.problems[0].who, 'Claude')
+  assert.equal(f.waits.length, 0)
+  assert.equal(buildRoom(room('a', { fail: { at: 5, reason: '' } }), opts()).root.text, '지난 일이 오류로 멈췄어요')
+  assert.equal(buildRoom(room('a', { interrupted: true }), opts()).root.text, '앱이 꺼지면서 하던 일이 끊겼어요')
+  assert.equal(buildRoom(room('a', { interrupted: true, fail: { at: 1, reason: 'x' }, run: run() }), opts()).state, 'work')
+})
+
+test('전체: 일 있는 방 먼저(새로 시작한 순), 쉬는 방은 정해진 수 + 보는 방', () => {
+  const rooms = [
+    room('idle1', { updatedAt: 10 }),
+    room('idle2', { updatedAt: 30 }),
+    room('idle3', { updatedAt: 20, hasSession: true }),
+    room('work1', { run: run({ startedAt: T0, log: [log(0, 'think')] }) }),
+    room('work2', { engine: 'codex', run: run({ startedAt: T0 + 500, log: [log(0, 'tool', { tool: 'command', target: 'npm test' })] }) }),
+    room('wait1', { run: run({ startedAt: T0 + 200, pending: [{ requestId: 'p', summary: 'rm' }] }) }),
+    room('err1', { fail: { at: 1, reason: '' } })
+  ]
+  const small = mergeConfig(defaults, { maxIdleRooms: 2 })
+  const w = buildWorkroom(rooms, opts({ cfg: small }))
+  assert.deepEqual(w.rooms.map((r) => r.roomId), ['work2', 'wait1', 'work1', 'err1', 'idle2', 'idle3'])
+  assert.equal(w.hiddenIdle, 1)
+  assert.equal(w.working, 2)
+  assert.equal(w.waits.length, 1)
+  assert.equal(w.problems.length, 1)
+  assert.equal(w.ui.text.title, '작업실')
+  assert.equal(w.ui.foldAt, 3)
+  const kept = buildWorkroom(rooms, opts({ cfg: small, keep: 'idle1' }))
+  assert.deepEqual(kept.rooms.map((r) => r.roomId).slice(-3), ['idle2', 'idle3', 'idle1'])
+  assert.equal(kept.hiddenIdle, 0)
+  const all = buildWorkroom(rooms, opts({ cfg: small, allIdle: true }))
+  assert.equal(all.rooms.length, 7)
+  // 방이 없을 때
+  const none = buildWorkroom([], opts())
+  assert.deepEqual([none.rooms.length, none.waits.length, none.problems.length, none.working], [0, 0, 0, 0])
+})
+
+test('머리 줄: 보는 방의 일 → 없으면 모든 방 중 가장 최근, 끝나거나 방을 바꿀 때만 다시 고름', () => {
+  const agent = (id, startedAt, status = 'running') => ({ id, name: id, status, startedAt, steps: 1, tool: 'Read' })
+  const make = (aAgents, bRun = true) =>
+    buildWorkroom(
+      [
+        room('a', { run: run({ startedAt: T0, agents: aAgents, log: [log(0, 'think')] }) }),
+        ...(bRun ? [room('b', { run: run({ startedAt: T0 + 9000, log: [log(0, 'write')] }) })] : [room('b')]),
+        room('c')
+      ],
+      opts()
+    ).rooms
+  let rooms = make([agent('x', 1000), agent('y', 2000)])
+  // 보는 방(a)에서 가장 최근에 시작한 일
+  let h = pickHead(null, null, rooms, 'a')
+  assert.equal(h.key, 'a/y')
+  assert.equal(h.roomName, 'a 방')
+  // 다른 일이 더 늦게 시작해도 표시 중인 일이 진행 중이면 그대로 (글자는 그 AI 의 지금 일을 따라감)
+  rooms = make([agent('x', 1000), agent('y', 2000), agent('z', 3000)])
+  assert.equal(pickHead(h.key, 'a', rooms, 'a').key, 'a/y')
+  // 표시 중인 일이 끝나면 다시 고름
+  rooms = make([agent('x', 1000), agent('y', 2000, 'ok'), agent('z', 3000)])
+  h = pickHead(h.key, 'a', rooms, 'a')
+  assert.equal(h.key, 'a/z')
+  // 방 선택이 바뀌면 다시 고름: 일 없는 방(c)을 보면 모든 방 중 가장 최근(b)
+  h = pickHead(h.key, 'a', rooms, 'c')
+  assert.equal(h.key, 'b/b')
+  assert.equal(h.engine, 'claude')
+  // 그대로 두면 유지
+  assert.equal(pickHead(h.key, 'c', rooms, 'c').key, 'b/b')
+  // 보는 방(c 대신 a 를 보는 중)에 일이 있는데 머리가 다른 방 일이면 보는 방으로
+  assert.equal(pickHead('b/b', 'a', rooms, 'a').key, 'a/z')
+  // 보는 방에 일이 없으면 다른 방 일을 계속 보여 줌, 일하는 AI 가 없으면 없음
+  rooms = make([], true)
+  assert.equal(pickHead('b/b', 'c', rooms, 'c').key, 'b/b')
+  const quiet = buildWorkroom([room('a'), room('b', { hasSession: true })], opts()).rooms
+  assert.equal(pickHead('b/b', 'c', quiet, 'a'), null)
+})
+
+test('방 상자: 처음엔 보는 방과 내 답이 필요한 방만 펼침, 직접 접거나 편 것은 유지', () => {
+  const w = buildWorkroom(
+    [room('see'), room('wait', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) }), room('work', { run: run() }), room('rest')],
+    opts()
+  ).rooms
+  const by = Object.fromEntries(w.map((r) => [r.roomId, r]))
+  assert.equal(roomOpen(by.see, 'see', undefined), true)
+  assert.equal(roomOpen(by.wait, 'see', undefined), true)
+  assert.equal(roomOpen(by.work, 'see', undefined), false)
+  assert.equal(roomOpen(by.rest, 'see', undefined), false)
+  assert.equal(roomOpen(by.see, 'see', false), false)
+  assert.equal(roomOpen(by.rest, 'see', true), true)
+})
+
+test('끝난 AI 접기: 맡긴 AI 가 3명 이상이고 하위까지 모두 완료일 때만', () => {
+  const ok = (id, f = {}) => ({ id, name: id, status: 'ok', startedAt: 1, endedAt: 2, steps: 1, ...f })
+  const tree = (agents, live = true) =>
+    buildRoom(room('a', live ? { run: run({ agents }) } : { last: { run: run({ agents }), endedAt: 1 } }), opts()).root
+  // 3명 모두 끝남 (하위 1명 포함 4명)
+  assert.deepEqual(foldOf(tree([ok('1'), ok('2'), ok('3'), ok('4', { parentId: '1' })]), 3), { can: true, count: 4 })
+  // 2명뿐
+  assert.equal(foldOf(tree([ok('1'), ok('2')]), 3).can, false)
+  // 한 명이 일하는 중 / 하위가 일하는 중 / 실패
+  assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'running', endedAt: undefined })]), 3).can, false)
+  assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3'), ok('4', { parentId: '1', status: 'running' })]), 3).can, false)
+  assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'error' })]), 3).can, false)
+  // 실행이 끝난 뒤에는 모두 끝난 것
+  assert.deepEqual(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'running' })], false), 3), { can: true, count: 3 })
+  // 기준 수는 설정으로
+  assert.equal(foldOf(tree([ok('1'), ok('2')]), 2).can, true)
+})
+
+test('경과 시간: 방금 / N분째 / N시간째, 오래 멈춤 기준에 걸리면 "N분째 소식 없음"', () => {
+  const node = (f) => ({ id: 'n', kind: 'main', engine: 'claude', name: 'x', state: 'work', text: '', children: [], ...f })
+  const now = 10_000_000
+  assert.deepEqual(agoText(node({ since: now - 20_000 }), now, t), { text: '방금', quiet: false })
+  assert.deepEqual(agoText(node({ since: now - 3 * 60_000 - 5 }), now, t), { text: '3분째', quiet: false })
+  assert.deepEqual(agoText(node({ since: now - 125 * 60_000 }), now, t), { text: '2시간째', quiet: false })
+  assert.deepEqual(agoText(node({ since: now - 60_000, quietSince: now - 8 * 60_000 }), now, t), { text: '8분째 소식 없음', quiet: true })
+  assert.deepEqual(agoText(node({ state: 'wait', since: now - 2 * 60_000, quietSince: 1 }), now, t), { text: '2분째', quiet: false })
+  assert.deepEqual(agoText(node({ state: 'error', since: now - 60_000 }), now, t), { text: '1분째', quiet: false })
+  assert.equal(agoText(node({ state: 'done', since: 1 }), now, t).text, '')
+  assert.equal(agoText(node({ state: 'ready' }), now, t).text, '')
+  assert.equal(agoText(node({}), now, t).text, '')
+  // main 이 넘긴 값이 그대로 가지에 실림
+  const r = buildRoom(room('a', { run: run({ quietSince: 5, log: [log(0, 'think')] }) }), opts())
+  assert.equal(r.root.quietSince, 5)
+})
+
+test('옆 칸 폭: 대화 칸 최소 폭을 지키려고 좁아지고, 최소 폭도 안 되면 겹쳐 열기', () => {
+  const p = cfg.panel // 기본 360, 최소 300, 대화 최소 420
+  assert.deepEqual(panelFit(0, 0, 360, p), { fits: true, width: 360 })
+  assert.deepEqual(panelFit(1280, 220, 360, p), { fits: true, width: 360 })
+  assert.deepEqual(panelFit(1280, 220, 900, p), { fits: true, width: 640 })
+  assert.deepEqual(panelFit(960, 220, 360, p), { fits: true, width: 320 })
+  assert.deepEqual(panelFit(900, 220, 360, p), { fits: false, width: 360 })
+  assert.deepEqual(panelFit(640, 0, 360, p), { fits: false, width: 360 })
+  assert.equal(panelFit(3000, 0, 5000, p).width, p.maxWidth)
+})
+
+test('앱 밖 실행: 진행 중·오래 소식 없음만, 앱의 방이 돌린 것은 빼요', () => {
+  const folders = [
+    { key: 'a', name: 'ProjA', state: 'running', hubRoom: false },
+    { key: 'b', name: 'ProjB', state: 'done', hubRoom: false },
+    { key: 'c', name: 'ProjC', state: 'running', hubRoom: true },
+    { key: 'd', name: 'ProjD', state: 'stalled', hubRoom: false }
+  ]
+  assert.deepEqual(outsideRows(folders, cfg), [
+    { key: 'a', name: 'ProjA', quiet: false, text: '앱 밖에서 일하는 중' },
+    { key: 'd', name: 'ProjD', quiet: true, text: '오래 소식이 없어요' }
+  ])
+  assert.deepEqual(outsideRows(folders, mergeConfig(defaults, { outside: { enabled: false } })), [])
+})
+
+console.log(`\n${n}개 시험 통과`)

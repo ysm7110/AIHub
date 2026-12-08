@@ -476,7 +476,7 @@ export function useCc(): State {
 }
 
 let jumpSeq = 0
-/** Ask the chat of `roomId` to scroll to a message (search result). */
+/** Ask the chat of `roomId` to scroll to a message (search result). messageId < 0 = to its newest end (작업실). */
 export function requestJump(roomId: string, messageId: number): void {
   set({ jump: { roomId, messageId, seq: ++jumpSeq } })
 }

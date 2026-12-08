@@ -63,6 +63,7 @@ import { installTeamFake } from './teamFake'
 import { registerTemplateIpc } from './templates'
 import { registerGalleryIpc } from './gallery'
 import { disposeWatch, registerWatchIpc } from './watch'
+import { registerWorkroomIpc } from './workroom'
 import { outsideUsage } from '../usage/ledger'
 import { registerUnityCheckIpc } from './unityCheck'
 import { registerUnityUpdateIpc } from './unityUpdate'
@@ -119,6 +120,7 @@ export function registerClaudeCodeIpc(): void {
   registerUnityUpdateIpc() // cc:unityUpd* (Unity CLI·스킬 자동 업데이트, ./unityUpdate.ts)
   registerToolUpdateIpc() // cc:toolUpd* / cc:toolNews* (AI 도구 자동 업데이트 + 업데이트 소식, ./toolUpdate.ts)
   registerCacheWarnIpc() // cc:cacheWarn* / cc:setCacheWarn (캐시 만료 전 안내, ./cacheWarn.ts)
+  registerWorkroomIpc() // cc:workroom* (작업실 옆 칸: 모든 방의 AI 가 지금 하는 일, ./workroom.ts)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }

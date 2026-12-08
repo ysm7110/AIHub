@@ -166,3 +166,8 @@
 - 입력창 위 다시 읽기 안내: 대화 칸 820px 이하면 "새 방으로"·"그만 보기", 640px 이하면 문구 한 줄 + 버튼 아랫줄.
 - 시험: 순수 로직(planHead 4가지, repeatedLinkIds 4가지, continuedName 5가지) 통과. AIHUB_PROFILE=ccshot(시험 DB 복사본에 방 16개·이어감 안내 3개·간결/출력 줄임) 으로 실제 창 캡처: 1280x672(짧은 글자, 토큰 접힘, 목록 430px), 900x640(⋯ 메뉴), 1920x1032(전부 그대로·토큰 펼침), 배율 90%·125%. 목록 폭 끌기 220→300·두 번 눌러 220, Ctrl+B 접기/펴기 확인(합성 이벤트).
 - 미검증: 사용자 실제 화면(15.5인치 150%), 메뉴 안 모델·정리하기 창 위치를 직접 눌러 보기, Codex 탭 화면.
+
+## 2026-12-09 0.9.1 작업실 옆 칸 (claude-code-dev, 타입 검사·빌드·순수 로직 시험 18개 통과, 미커밋)
+- Claude Code / Codex / Antigravity 탭 오른쪽 옆 칸(기본 꺼짐, 방 머리 [작업실] 칩 또는 방 목록 머리의 아이콘). 모양은 docs/mockups/workroom.html "합의안": 머리(방 · AI + 지금 하는 일) → "모든 방 [내 답 필요 N건 ▾][문제 N건 ▾] AI N명 작업 중" → 방 상자마다 AI 가지(좁으면 세로 .vert, panel.wideAt 720px 이상이면 옆으로 .org). 상태 5가지(일하는 중·내 답을 기다림·문제 생김·대기 중·완료), 끝난 AI 3명 이상 접기, 할 일 목록 있을 때만 진행 막대. 보기만 하는 칸(승인·답변은 방 안 카드), 카드·목록 행을 누르면 그 방의 맨 아래(카드·진행 로그·오류가 있는 곳)로 이동(requestJump(roomId, -1)).
+- 파일: main workroom.ts(cc:workroom / cc:workroomSeen / cc:workroomOutside, 메모리만 읽음·모델 호출 없음, 끝난 실행의 가지는 다음 실행까지 기억) + workroomCore.ts(순수), src/shared/workroomView.ts(순수: 머리 줄 고르기·접기·경과 시간·폭), 렌더러 Workroom.tsx·workroom.css, config/workroom.default.json(폭·문구·agentIcons, 사용자 값은 workroom.user.json), styles.css 에 상태색 변수(--st-*). "N분째 소식 없음"은 activity 의 오래 멈춤 판정(stalled)을 그대로 읽음. AI 종류 그림은 resources/ai-*.png 를 빌드 때 렌더러 묶음에 넣음(없으면 선 그림).
+- 확인: node scripts/workroom-core.test.mjs, npm.cmd run build, 가짜 데이터로 옆 칸만 띄운 캡처(어두운·밝은 테마, 넓게·좁게, 높이 672, 끝난 AI 접힘). 미검증: 실제 앱 창 안에서의 모습·실제 실행 중 갱신·방 이동·폭 끌기·겹쳐 열기, 보조 Agent 가 실제로 도는 동안의 가지.

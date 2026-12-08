@@ -15,6 +15,7 @@ import type { UpdateInvoke, UpdateEvents } from './update'
 import type { HealthInvoke } from './health'
 import type { CcExtrasInvoke } from './ccExtras'
 import type { ToolUpdInvoke, ToolUpdEvents } from './toolUpdate'
+import type { WorkroomInvoke } from './workroom'
 
 export * from './shell'
 export * from './views'
@@ -30,9 +31,10 @@ export * from './update'
 export * from './health'
 export * from './ccExtras'
 export * from './toolUpdate'
+export * from './workroom'
 
 /** renderer -> main request/response channels: { channel: { req, res } } */
-export type InvokeMap = ShellInvoke & ViewsInvoke & UsageInvoke & CustomInvoke & ApiInvoke & CcInvoke & ActivityInvoke & TerminalInvoke & TeamInvoke & QuickInvoke & UpdateInvoke & HealthInvoke & CcExtrasInvoke & ToolUpdInvoke
+export type InvokeMap = ShellInvoke & ViewsInvoke & UsageInvoke & CustomInvoke & ApiInvoke & CcInvoke & ActivityInvoke & TerminalInvoke & TeamInvoke & QuickInvoke & UpdateInvoke & HealthInvoke & CcExtrasInvoke & ToolUpdInvoke & WorkroomInvoke
 export type InvokeChannel = keyof InvokeMap
 export type InvokeReq<K extends InvokeChannel> = InvokeMap[K]['req']
 export type InvokeRes<K extends InvokeChannel> = InvokeMap[K]['res']

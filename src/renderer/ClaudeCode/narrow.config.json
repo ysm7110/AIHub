@@ -13,8 +13,9 @@
       "compact": 6,
       "compare": 7,
       "saver": 8,
-      "gallery": 9,
-      "wide": 10
+      "workroom": 9,
+      "gallery": 10,
+      "wide": 11
     }
   },
   "sidebar": {
