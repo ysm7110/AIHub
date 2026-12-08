@@ -13,7 +13,6 @@ export function UpdateBadge(): React.JSX.Element | null {
 
   const { build } = st
   const hash = build.shortCommit || '알 수 없음'
-  const label = build.packaged ? `v${build.version} · ${hash}` : `개발 모드 · ${hash}`
   const hasNew = st.kind === 'new-commits' || st.kind === 'rebuild-needed'
   const running = st.run.phase === 'running'
   const tip = [
@@ -34,7 +33,11 @@ export function UpdateBadge(): React.JSX.Element | null {
         data-testid="version-badge"
       >
         {build.packaged ? null : <Wrench size={12} strokeWidth={1.75} aria-hidden />}
-        <span className="up-badge-text">{label}</span>
+        <span className="up-badge-text">
+          {build.packaged ? `v${build.version}` : '개발 모드'}
+          {/* the commit part is dropped on a narrow tab bar (styles.css .tabbar.compact) */}
+          <span className="up-badge-hash"> · {hash}</span>
+        </span>
         {running ? (
           <span className="up-new">진행 중</span>
         ) : hasNew ? (

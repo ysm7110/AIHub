@@ -158,7 +158,7 @@ function ZoomRow(): React.JSX.Element {
   )
 }
 
-/** The version chip in the tab bar is hidden on narrow screens: the version and the update panel stay reachable here. */
+/** The version and the update panel, also reachable from Settings (the tab bar chip is shortened on narrow screens). */
 function VersionRow(): React.JSX.Element | null {
   const st = useUpdateStatus()
   const [open, setOpen] = useState(false)
