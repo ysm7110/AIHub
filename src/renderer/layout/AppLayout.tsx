@@ -11,6 +11,7 @@ import { TabBar } from '../TabBar/TabBar'
 import { UpdateBadge } from '../Update/UpdateBadge'
 import { useAnyOverlayOpen } from './overlay'
 import { useShellState } from './useShellState'
+import { useAppZoom } from './zoom'
 
 
 
@@ -21,10 +22,11 @@ export function AppLayout(): React.JSX.Element {
   useActivityShell(shell.layout)
   useActivitySounds()
   useFocusDiag()
+  const { notice } = useAppZoom()
 
   return (
     <div className="app">
-      <TabBar shell={shell} toolbar={
+      <TabBar shell={shell} notice={notice} toolbar={
           <>
             <UpdateBadge />
             <CustomToolbar />

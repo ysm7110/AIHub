@@ -57,7 +57,13 @@ export function ModelChip({ room }: { room: CcRoom }): React.JSX.Element {
     }
   }
 
-  const label = `${modelChip(room)} · 추론 ${EFFORT_SHORT[room.effort]}`
+  // the "· 추론 …" part is dropped first when the header is narrow (.cc-chip-long, HeadOverflow.tsx)
+  const label = (
+    <>
+      {modelChip(room)}
+      <span className="cc-chip-long"> · 추론 {EFFORT_SHORT[room.effort]}</span>
+    </>
+  )
   return (
     <div className="cc-modelchip" ref={box}>
       <button

@@ -11,6 +11,9 @@ import {
   isValidAccelerator,
   jumpAccelerator,
   captureAccelerator,
+  zoomInAccelerator,
+  zoomOutAccelerator,
+  zoomResetAccelerator,
   quickAccelerator
 } from '../custom'
 import { agyAllowed } from '../antigravity/exe'
@@ -36,7 +39,10 @@ function snapshot(): SettingsSnapshot {
     theme: s.get('theme'),
     shortcuts: { toggleWindow: sc.toggleWindow, broadcast: sc.broadcast, jumpNext: jumpAccelerator(),
       quickAsk: quickAccelerator(),
-      quickCapture: captureAccelerator()
+      quickCapture: captureAccelerator(),
+      zoomIn: zoomInAccelerator(),
+      zoomOut: zoomOutAccelerator(),
+      zoomReset: zoomResetAccelerator()
     },
     usage: s.get('usage'),
     api: s.get('api')
@@ -95,7 +101,10 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
       cur.jumpNext = cur.jumpNext || jumpAccelerator()
       cur.quickAsk = cur.quickAsk || quickAccelerator()
       cur.quickCapture = cur.quickCapture || captureAccelerator()
-      for (const name of ['toggleWindow', 'broadcast', 'jumpNext', 'quickAsk', 'quickCapture'] as const) {
+      cur.zoomIn = cur.zoomIn || zoomInAccelerator()
+      cur.zoomOut = cur.zoomOut || zoomOutAccelerator()
+      cur.zoomReset = cur.zoomReset || zoomResetAccelerator()
+      for (const name of ['toggleWindow', 'broadcast', 'jumpNext', 'quickAsk', 'quickCapture', 'zoomIn', 'zoomOut', 'zoomReset'] as const) {
         const v = value[name]
         if (typeof v !== 'string') continue
         if (isValidAccelerator(v)) cur[name] = v

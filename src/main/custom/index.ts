@@ -3,8 +3,17 @@ import { app, BrowserWindow, globalShortcut, Menu, type MenuItemConstructorOptio
 import type { GlobalShortcutStatus, ShortcutAction } from '../../shared/ipc'
 import { jumpNext } from '../activity'
 import { startQuickCapture, toggleQuickAsk } from '../quickAsk'
-import { DEFAULT_CAPTURE_SHORTCUT, DEFAULT_JUMP_SHORTCUT, DEFAULT_QUICK_SHORTCUT, settings } from '../storage/settings'
+import {
+  DEFAULT_CAPTURE_SHORTCUT,
+  DEFAULT_JUMP_SHORTCUT,
+  DEFAULT_QUICK_SHORTCUT,
+  DEFAULT_ZOOM_IN_SHORTCUT,
+  DEFAULT_ZOOM_OUT_SHORTCUT,
+  DEFAULT_ZOOM_RESET_SHORTCUT,
+  settings
+} from '../storage/settings'
 import { toggleMainWindow } from '../windows/mainWindow'
+import { setZoom } from '../windows/monitor'
 
 let mainWin: BrowserWindow | null = null
 let status: GlobalShortcutStatus = { accelerator: '', ok: true }
@@ -39,6 +48,10 @@ export const jumpAccelerator = (): string => settings().get('shortcuts').jumpNex
 /** [quick] 빠른 질문 창 / 화면 캡처 질문 (missing in an older settings.json) */
 export const quickAccelerator = (): string => settings().get('shortcuts').quickAsk || DEFAULT_QUICK_SHORTCUT
 export const captureAccelerator = (): string => settings().get('shortcuts').quickCapture || DEFAULT_CAPTURE_SHORTCUT
+/** [shell] 앱 배율 shortcuts (in-app, work while a web view has focus) */
+export const zoomInAccelerator = (): string => settings().get('shortcuts').zoomIn || DEFAULT_ZOOM_IN_SHORTCUT
+export const zoomOutAccelerator = (): string => settings().get('shortcuts').zoomOut || DEFAULT_ZOOM_OUT_SHORTCUT
+export const zoomResetAccelerator = (): string => settings().get('shortcuts').zoomReset || DEFAULT_ZOOM_RESET_SHORTCUT
 
 /** Duplicate accelerators inside the app (global, broadcast, jumpNext, quick ask, capture, Ctrl+1..9). */
 export function findShortcutConflicts(s: {
@@ -131,6 +144,22 @@ function buildMenu(): void {
       click: () => send({ action: 'tab', index: i })
     }))
   ]
+  // 앱 배율: the chosen key plus the usual alternatives (Ctrl++ , numpad). Duplicates of the chosen key are skipped.
+  const zoomItems: MenuItemConstructorOptions[] = []
+  const seen = new Set<string>()
+  const addZoom = (label: string, accs: string[], run: () => void): void => {
+    for (const acc of accs) {
+      if (!isValidAccelerator(acc) && !/^Control\+(Plus|Shift\+Plus|numadd|numsub|num0)$/.test(acc)) continue
+      const n = normalizeAccelerator(acc)
+      if (seen.has(n)) continue
+      seen.add(n)
+      zoomItems.push({ label, accelerator: acc, click: run })
+    }
+  }
+  addZoom('화면 크게', [zoomInAccelerator(), 'Control+Plus', 'Control+Shift+Plus', 'Control+numadd'], () => setZoom({ step: 1 }))
+  addZoom('화면 작게', [zoomOutAccelerator(), 'Control+numsub'], () => setZoom({ step: -1 }))
+  addZoom('화면 배율 100%', [zoomResetAccelerator(), 'Control+num0'], () => setZoom({ reset: true }))
+  items.push(...zoomItems)
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: '단축키', submenu: items }]))
   if (mainWin && !mainWin.isDestroyed()) {
     mainWin.setAutoHideMenuBar(false) // Alt must not reveal the bar

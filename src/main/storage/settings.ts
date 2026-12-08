@@ -52,8 +52,13 @@ export interface AppSettings {
   chat?: { richHint?: boolean }
   /** [update] sourceDir: git folder the in-app updater uses. '' = the folder baked in at build time (src/main/update) */
   update: { sourceDir: string }
+  /** [shell] 앱 배율 (percent, 67..150) per monitor. Key = "<work area w>x<h>@<Windows scale>" (windows/zoomCore.ts); absent key = 100 */
+  display?: { zoomByMonitor: Record<string, number> }
 }
 
+export const DEFAULT_ZOOM_IN_SHORTCUT = 'Control+='
+export const DEFAULT_ZOOM_OUT_SHORTCUT = 'Control+-'
+export const DEFAULT_ZOOM_RESET_SHORTCUT = 'Control+0'
 export const DEFAULT_JUMP_SHORTCUT = 'Control+Shift+J'
 /** [quick] global shortcuts (may be missing in an older settings.json: read through custom/index.ts) */
 export const DEFAULT_QUICK_SHORTCUT = 'Control+Alt+Q' // not Ctrl+Alt+Space: the Claude desktop app's quick entry already uses it
@@ -116,7 +121,8 @@ const defaults: AppSettings = {
   alerts: DEFAULT_ALERTS,
   quickAsk: { defaultCwd: '', openAfterSend: false, lastRoomId: '' },
   chat: { richHint: true },
-  update: { sourceDir: '' }
+  update: { sourceDir: '' },
+  display: { zoomByMonitor: {} }
 }
 
 let store: Store<AppSettings> | null = null

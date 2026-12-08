@@ -1,0 +1,27 @@
+{
+  "_설명": "좁은 화면(노트북·분할)에서 Claude Code / Codex 탭 배치. 숫자는 화면 픽셀(앱 배율 적용 전 CSS 픽셀). 빌드할 때 들어가요.",
+  "head": {
+    "_설명": "방 머리줄 버튼: 자리가 모자라면 먼저 글자를 줄이고(모델 칩의 '· 추론 …', 권한 칩의 '· 규칙 N' 등), 그래도 모자라면 숫자가 큰 것부터 [⋯] 메뉴로 넘어가요. ⚙(방 설정)·목록 버튼은 항상 보여요. nameMinPx: 방 이름에 남겨 둘 최소 폭, spareMinPx: 이만큼 여유가 없으면 빽빽하지 않게 글자를 줄여요.",
+    "nameMinPx": 150,
+    "spareMinPx": 160,
+    "priority": {
+      "ctx": 1,
+      "model": 2,
+      "perm": 3,
+      "plan": 4,
+      "unity": 5,
+      "compact": 6,
+      "compare": 7,
+      "saver": 8,
+      "gallery": 9,
+      "wide": 10
+    }
+  },
+  "sidebar": {
+    "_설명": "왼쪽 방 목록 폭(오른쪽 가장자리를 끌어서 바꿈, 두 번 누르면 기본값). tokenOpenMinHeight: 왼쪽 목록 높이가 이보다 낮으면 '토큰 사용량'을 한 줄로 접어 두고 시작해요(누르면 펼침, 낮은/높은 화면 따로 기억).",
+    "defaultWidth": 220,
+    "minWidth": 150,
+    "maxWidth": 420,
+    "tokenOpenMinHeight": 720
+  }
+}

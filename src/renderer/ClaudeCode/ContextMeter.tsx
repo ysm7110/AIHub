@@ -126,8 +126,17 @@ export function CompactPanel({ room, running, freshOnly, onClose }: PanelProps):
   )
 }
 
-/** Header: bar + "대화 62%" and the 정리하기 button with its popover. Nothing while there is no conversation yet. */
-export function ContextMeter({ room, running }: { room: CcRoom; running: boolean }): React.JSX.Element | null {
+/** Header: bar + "대화 62%" and the 정리하기 button with its popover. Nothing while there is no conversation yet.
+ *  part: only the meter, or only the button (the room header puts them in separate places when it is narrow). */
+export function ContextMeter({
+  room,
+  running,
+  part
+}: {
+  room: CcRoom
+  running: boolean
+  part?: 'meter' | 'action'
+}): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => setOpen(false), [room.id])
@@ -166,9 +175,10 @@ export function ContextMeter({ room, running }: { room: CcRoom; running: boolean
         .filter(Boolean)
         .join('\n')
   const action = canCompact ? '정리하기' : '새 방으로'
+  if (part === 'meter' && !c) return null
   return (
     <div className="cc-ctx" ref={box}>
-      {c && (
+      {c && part !== 'action' && (
         <span
           className={`cc-ctx-meter ${level}`}
           title={tip}
@@ -187,6 +197,7 @@ export function ContextMeter({ room, running }: { room: CcRoom; running: boolean
           {label}
         </span>
       )}
+      {part !== 'meter' && (
       <button
         className={`cc-chip cc-chip-btn cc-ctx-btn${open ? ' on' : ''}`}
         disabled={running}
@@ -203,7 +214,8 @@ export function ContextMeter({ room, running }: { room: CcRoom; running: boolean
       >
         {action}
       </button>
-      {open && (
+      )}
+      {open && part !== 'meter' && (
         <div className="cc-ctxpop" role="dialog" aria-label={canCompact ? '대화 정리하기' : '요약해서 새 방으로 이어가기'}>
           <CompactPanel room={room} running={running} onClose={() => setOpen(false)} />
         </div>
@@ -308,12 +320,18 @@ export function ContextHint({ room, running }: { room: CcRoom; running: boolean 
             정리하기
           </button>
         )}
-        <button className={`cx-btn${panel === 'fresh' ? ' on' : ''}`} disabled={running} onClick={() => setPanel(panel === 'fresh' ? '' : 'fresh')}>
-          새 방으로 이어가기
+        {/* 좁은 칸에서는 .cc-long 부분이 빠져 "새 방으로" · "그만 보기" 로 줄어요 (claude-code.css) */}
+        <button
+          className={`cx-btn${panel === 'fresh' ? ' on' : ''}`}
+          disabled={running}
+          title="요약해서 새 방으로 이어가기"
+          onClick={() => setPanel(panel === 'fresh' ? '' : 'fresh')}
+        >
+          새 방으로<span className="cc-long"> 이어가기</span>
         </button>
         {!showHot && (
           <button className="cx-btn" title="이 방에서는 대화가 줄어들 때까지 이 안내를 다시 안 보여요" onClick={stopHeavy}>
-            이 방에선 그만 보기
+            <span className="cc-long">이 방에선 </span>그만 보기
           </button>
         )}
         <button

@@ -1,0 +1,4 @@
+{
+  "_comment": "상단 탭 줄 반응형 기준 (CSS px, 탭 줄 자체의 너비). compactBelow 보다 좁으면 줄인 모양, 그 안에서 탭이 넘치면 [더보기] 메뉴.",
+  "compactBelow": 1500
+}

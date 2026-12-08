@@ -15,7 +15,8 @@ import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, permHelp, permLabel } from '
 import { modelTag, modelTip, useModelCatalogs } from './models'
 import { ModelChip } from './ModelChip'
 import { ContextMeter } from './ContextMeter'
-import { HeadTools } from './HeadTools'
+import { HeadOverflow } from './HeadOverflow'
+import { repeatedLinkIds } from './headFit'
 import { AnswerActions, useQuickActions } from './QuickActions'
 import { CompareSetup } from './Compare'
 import { HandoffBanner } from './Handoff'
@@ -115,6 +116,7 @@ export function ChatView({
   /** compare send dialog: text to start with (undefined = closed); onSent clears the composer */
   const [compare, setCompareDlg] = useState<{ text: string; onSent: () => void } | undefined>(undefined)
   const listRef = useRef<HTMLDivElement>(null)
+  const headRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 
   // another room in the same view: start at its newest message before anything is painted (the old room's
@@ -151,7 +153,7 @@ export function ChatView({
   }, [room.id])
 
   // Search result clicked: scroll to the message once this room's messages are loaded, then flash it
-  const { jump, compare: lastCompare } = useCc()
+  const { jump, compare: lastCompare, rooms: allRooms, roomsLoaded } = useCc()
   const hasCompare = !!lastCompare && !!room.compareGroupId && lastCompare.groupId === room.compareGroupId
   const [jumpNote, setJumpNote] = useState('')
   useEffect(() => {
@@ -193,12 +195,19 @@ export function ChatView({
     return undefined
   }
   const planLiveIn = chat.review?.kind === 'plan' && !!chat.review.requestId && openPlans.has(chat.review.requestId)
+  // the same "→ 'X' 방으로 이어갔어요" note several times in a row is shown once (headFit.ts repeatedLinkIds)
+  const linkRepeats = useMemo(() => {
+    const ids = new Set(allRooms.map((r) => r.id))
+    return repeatedLinkIds(chat.messages, (id) => !roomsLoaded || ids.has(id))
+  }, [chat.messages, allRooms, roomsLoaded])
   const shown = useMemo(
     () =>
       visibleMessages(chat.messages, chat.running).filter(
-        (m) => !(m.review?.kind === 'plan' && m.review.requestId && openPlans.has(m.review.requestId))
+        (m) =>
+          !linkRepeats.has(m.id) &&
+          !(m.review?.kind === 'plan' && m.review.requestId && openPlans.has(m.review.requestId))
       ),
-    [chat.messages, chat.running, openPlans]
+    [chat.messages, chat.running, openPlans, linkRepeats]
   )
   /** id of the newest run log that changed files: older runs offer "여기까지 되돌리기" */
   const lastChangedLog = useMemo(() => {
@@ -305,11 +314,12 @@ export function ChatView({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <div className="cc-head">
+      <div className="cc-head" ref={headRef}>
         <button
           className="cc-icon"
-          title={listOpen ? '방 목록 접기' : '방 목록 펴기'}
+          title={`${listOpen ? '방 목록 접기' : '방 목록 펴기'} (Ctrl+B)`}
           aria-label={listOpen ? '방 목록 접기' : '방 목록 펴기'}
+          aria-keyshortcuts="Control+B"
           onClick={onToggleList}
         >
           <Ic icon={listOpen ? PanelLeftClose : PanelLeft} size="md" />
@@ -323,61 +333,101 @@ export function ChatView({
             {room.cwd}
           </div>
         </div>
-        <HeadTools level={ctxLevel} label="모델 · 권한 · 대화 용량">
-          {hasCompare && (
-            <button className="cc-chip cc-chip-btn" title="마지막 비교 결과 다시 보기" onClick={() => setCompareOpen(true)}>
-              <Ic icon={Scale} size="xs" />
-              비교 결과
-            </button>
-          )}
-          <ContextMeter room={room} running={chat.running} />
-          <ModelChip room={room} />
-          {claude ? (
-            <button
-              className={`cc-chip cc-chip-btn perm-${room.permission}`}
-              title={`${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
-              onClick={() => setRulesOpen(true)}
-            >
-              {permLabel(room.engine, room.permission)}
-              {room.rules?.length ? ` · 규칙 ${room.rules.length}` : ''}
-            </button>
-          ) : (
-            <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
-              {permLabel(room.engine, room.permission)}
-            </span>
-          )}
-          {claude && room.permission !== 'read' && !room.teamId && (
-            <button
-              className={`cc-chip cc-chip-btn cc-chip-plan${room.planFirst ? ' on' : ''}`}
-              aria-pressed={!!room.planFirst}
-              disabled={planBusy}
-              title={
-                room.planFirst
-                  ? '계획 먼저 받기: 켜짐. 보낸 요청마다 Claude 가 파일을 바꾸기 전에 계획부터 보여 주고, [이대로 진행]을 눌러야 시작해요. 눌러서 끄기'
-                  : '계획 먼저 받기: 꺼짐. 켜면 보낸 요청마다 계획부터 보여 주고 기다려요 (다음 메시지부터). 눌러서 켜기'
-              }
-              onClick={togglePlan}
-            >
-              <Ic icon={ListChecks} size="xs" />
-              계획 먼저{room.planFirst ? ' 켬' : ''}
-            </button>
-          )}
-          <SaverChips room={room} onOpenSettings={onEdit} />
-          {!room.teamId && <UnityChip room={room} onOpen={() => setUnityOpen(true)} />}
-          <button className="cc-chip cc-chip-btn" title="이 방의 그림과 AI 가 바꾼 파일을 모아 봐요" onClick={() => setGalleryOpen(true)}>
-            <Ic icon={Images} size="xs" />
-            결과물
-          </button>
-        </HeadTools>
-        <button
-          className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
-          title={wide ? '좁게 보기' : '넓게 보기'}
-          aria-label={wide ? '좁게 보기' : '넓게 보기'}
-          aria-pressed={wide}
-          onClick={onToggleWide}
-        >
-          <Ic icon={MoveHorizontal} size="md" />
-        </button>
+        {/* order = left to right; what moves to ⋯ first: narrow.config.json head.priority */}
+        <HeadOverflow
+          headRef={headRef}
+          roomId={room.id}
+          level={ctxLevel}
+          items={[
+            ...(hasCompare
+              ? [
+                  {
+                    key: 'compare',
+                    node: (
+                      <button className="cc-chip cc-chip-btn" title="마지막 비교 결과 다시 보기" onClick={() => setCompareOpen(true)}>
+                        <Ic icon={Scale} size="xs" />
+                        <span className="cc-chip-long">비교 </span>결과
+                      </button>
+                    )
+                  }
+                ]
+              : []),
+            { key: 'ctx', node: <ContextMeter room={room} running={chat.running} part="meter" /> },
+            { key: 'compact', node: <ContextMeter room={room} running={chat.running} part="action" /> },
+            { key: 'model', node: <ModelChip room={room} /> },
+            {
+              key: 'perm',
+              node: claude ? (
+                <button
+                  className={`cc-chip cc-chip-btn perm-${room.permission}`}
+                  title={`${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
+                  onClick={() => setRulesOpen(true)}
+                >
+                  {permLabel(room.engine, room.permission)}
+                  {room.rules?.length ? <span className="cc-chip-long"> · 규칙 {room.rules.length}</span> : null}
+                </button>
+              ) : (
+                <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
+                  {permLabel(room.engine, room.permission)}
+                </span>
+              )
+            },
+            ...(claude && room.permission !== 'read' && !room.teamId
+              ? [
+                  {
+                    key: 'plan',
+                    node: (
+                      <button
+                        className={`cc-chip cc-chip-btn cc-chip-plan${room.planFirst ? ' on' : ''}`}
+                        aria-pressed={!!room.planFirst}
+                        disabled={planBusy}
+                        title={
+                          room.planFirst
+                            ? '계획 먼저 받기: 켜짐. 보낸 요청마다 Claude 가 파일을 바꾸기 전에 계획부터 보여 주고, [이대로 진행]을 눌러야 시작해요. 눌러서 끄기'
+                            : '계획 먼저 받기: 꺼짐. 켜면 보낸 요청마다 계획부터 보여 주고 기다려요 (다음 메시지부터). 눌러서 켜기'
+                        }
+                        onClick={togglePlan}
+                      >
+                        <Ic icon={ListChecks} size="xs" />
+                        계획<span className="cc-chip-long"> 먼저</span>
+                        {room.planFirst ? ' 켬' : ''}
+                      </button>
+                    )
+                  }
+                ]
+              : []),
+            { key: 'saver', node: <SaverChips room={room} onOpenSettings={onEdit} /> },
+            ...(!room.teamId ? [{ key: 'unity', node: <UnityChip room={room} onOpen={() => setUnityOpen(true)} /> }] : []),
+            {
+              key: 'gallery',
+              node: (
+                <button
+                  className="cc-chip cc-chip-btn"
+                  title="결과물: 이 방의 그림과 AI 가 바꾼 파일을 모아 봐요"
+                  aria-label="결과물"
+                  onClick={() => setGalleryOpen(true)}
+                >
+                  <Ic icon={Images} size="xs" />
+                  <span className="cc-chip-long">결과물</span>
+                </button>
+              )
+            },
+            {
+              key: 'wide',
+              node: (
+                <button
+                  className={`cc-icon cc-head-wide${wide ? ' on' : ''}`}
+                  title={wide ? '좁게 보기' : '넓게 보기'}
+                  aria-label={wide ? '좁게 보기' : '넓게 보기'}
+                  aria-pressed={wide}
+                  onClick={onToggleWide}
+                >
+                  <Ic icon={MoveHorizontal} size="md" />
+                </button>
+              )
+            }
+          ]}
+        />
         <button className="cc-icon" title="방 설정" aria-label="방 설정" onClick={onEdit}>
           <Ic icon={Settings} size="md" />
         </button>

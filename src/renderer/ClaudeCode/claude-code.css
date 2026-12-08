@@ -72,7 +72,10 @@
 .cc-rooms {
   /* 사이드바 높이에 맞춰 아래 사용량 카드를 줄이려고 크기를 재요 (아래 @container cc-rooms) */
   container: cc-rooms / size;
-  width: 170px;
+  position: relative;
+  /* 폭: 오른쪽 가장자리를 끌어서 바꿔요 (SideResize.tsx, 기본·최소·최대는 narrow.config.json). 대화 칸의 절반은 넘지 않아요 */
+  width: var(--cc-rooms-w, 170px);
+  max-width: 50%;
   min-height: 0;
   overflow: hidden;
   flex-shrink: 0;
@@ -80,6 +83,23 @@
   flex-direction: column;
   border-right: 1px solid var(--border);
   background: var(--bg-elev);
+}
+/* 폭 조절 손잡이: 목록 오른쪽 가장자리 5px (목록이 overflow: hidden 이라 안쪽에) */
+.cc-side-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 5px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+.cc-side-resize:hover,
+.cc-side-resize.on,
+.cc-side-resize:focus-visible {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: none;
 }
 .cc-rooms-head {
   display: flex;
@@ -160,7 +180,11 @@
   /* 막대 색: 입력 = 강조색, 출력 = 흐린 글자색 (테마를 따라가요) */
   --cc-usage-in: var(--accent);
   --cc-usage-out: var(--text-dim);
-  flex-shrink: 0;
+  /* 목록이 낮으면 카드 안에서 스크롤 (맨 아래가 화면 밖으로 잘리지 않게). 방 목록은 최소 높이를 지켜요 */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   border-top: 1px solid var(--border);
   font-size: var(--font-sm, 12px);
   white-space: nowrap;
@@ -168,6 +192,77 @@
 .cc-usage-title {
   color: var(--text-dim);
   font-weight: 600;
+}
+/* 펼친 카드의 제목 = 접기 버튼 */
+.cc-usage-titlebtn {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm, 4px);
+}
+.cc-usage-titlebtn:hover {
+  color: var(--text);
+}
+/* 접힌 토큰 사용량: "▸ 토큰 오늘 6.4억 · $300" [오늘 한 일][가계부] 한 줄 */
+.cc-usage-fold {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px var(--space-1, 4px) 4px var(--space-2, 8px);
+}
+.cc-usage-foldbtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: var(--btn-h-sm, 24px);
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  padding: 0 2px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm, 4px);
+}
+.cc-usage-foldbtn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cc-usage-foldtext {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.cc-usage-foldtext b {
+  color: var(--text);
+}
+.cc-usage-fold .cc-usage-foldicon {
+  position: relative;
+  height: var(--btn-h-sm, 24px);
+  min-width: 24px;
+  padding: 0 4px;
+}
+/* 어제 활동이 있을 때 "오늘 한 일" 아이콘 위 점 (누르면 어제 한 일) */
+.cc-usage-foldicon.dot::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 .cc-usage-body {
   display: flex;
@@ -279,24 +374,18 @@
   text-overflow: ellipsis;
 }
 
-/* 사이드바가 낮을 때(작은 창, 위아래 분할): 방 목록이 밀려나지 않게 카드의 자세한 줄을 접어요.
-   합계·기간·한도 막대·오늘 한 일은 그대로 보이고, 접힌 숫자는 합계에 마우스를 올리거나 "상세"에서 볼 수 있어요. */
+/* 사이드바가 낮을 때(작은 창, 위아래 분할): AI 회의 탭 카드의 자세한 줄은 접어요.
+   (Claude Code / Codex 탭은 토큰 사용량 전체를 한 줄로 접어요: UsageCard.tsx useTokenFold) */
 @container cc-rooms (max-height: 560px) {
-  .cc-usage-grid,
-  .cc-usage-bar,
-  .cc-usage-cost,
-  .cc-usage-room,
   .team-usage-rows {
     display: none;
   }
 }
 @container cc-rooms (max-height: 400px) {
-  .cc-usage-body > .cc-usage-title,
   .cc-rooms .cc-daily-hint {
     display: none;
   }
 }
-
 /* 빈 상태·불러오는 중 문구 (사이드바·대화상자 공통 모양) */
 .cc-rooms-empty,
 .cc-sch-empty,
@@ -408,12 +497,8 @@
     display: none;
   }
 }
-@container cc-chat (max-width: 700px) {
-  .cc-ctx-bar {
-    display: none;
-  }
-}
-/* 좁은 칸 (2~3칸 분할): 칩은 "⋯" 뒤로 */
+/* 좁은 칸 (2~3칸 분할): 칩은 "⋯" 뒤로 — AI 회의 탭(TeamChat, HeadTools.tsx) 머리줄.
+   Claude Code / Codex 방 머리줄은 아래 "방 머리줄 맞춤" (HeadOverflow.tsx) 을 써요. */
 @container cc-chat (max-width: 560px) {
   .cc-head {
     flex-wrap: wrap;
@@ -435,22 +520,90 @@
     order: 9;
     padding: 2px 0 var(--space-1, 4px);
   }
-  .cc-ctx-bar {
-    display: block;
-  }
   /* 칩에서 여는 창(모델, 대화 정리)은 칸 너비에 맞춰 머리줄 바로 아래에 */
-  .cc-head .cc-modelchip,
-  .cc-head .cc-ctx {
+  .cc-head-tools .cc-modelchip,
+  .cc-head-tools .cc-ctx,
+  .cc-hrow .cc-modelchip,
+  .cc-hrow .cc-ctx {
     position: static;
   }
-  .cc-head .cc-modelpop,
-  .cc-head .cc-ctxpop {
+  .cc-head-tools .cc-modelpop,
+  .cc-head-tools .cc-ctxpop,
+  .cc-hrow .cc-modelpop,
+  .cc-hrow .cc-ctxpop {
     left: var(--space-2, 8px);
     right: var(--space-2, 8px);
     top: 100%;
     width: auto;
     max-width: none;
   }
+}
+
+/* ---------- 방 머리줄 맞춤 (HeadOverflow.tsx) ----------
+   머리줄의 실제 너비를 재서: 다 들어가면 그대로 → 안 들어가면 칩 글자를 줄이고(.compact: .cc-chip-long 숨김,
+   대화 % 막대 숨김) → 그래도 안 들어가면 덜 중요한 칩부터 [⋯] 메뉴로 (순서: narrow.config.json). */
+.cc-hrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+.cc-hitem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.cc-hitem:empty {
+  display: none;
+}
+.cc-head.compact .cc-hrow .cc-chip-long,
+.cc-head.compact .cc-hrow .cc-ctx-bar {
+  display: none;
+}
+.cc-hmore {
+  position: relative;
+  flex: none;
+  display: flex;
+}
+.cc-hmore .cc-hmore-btn {
+  display: inline-flex;
+}
+/* [⋯] 메뉴: 머리줄 바로 아래 오른쪽에, 칩을 한 줄에 하나씩 (글자는 줄이지 않음) */
+.cc-hmenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 150px;
+  max-width: calc(100cqw - 16px);
+  padding: var(--space-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+}
+.cc-hmenu > .cc-hitem {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+/* 메뉴 안 칩에서 여는 창(모델, 대화 정리)은 메뉴 아래 오른쪽에 붙여서 칸 밖으로 안 나가게 */
+.cc-hmenu .cc-modelchip,
+.cc-hmenu .cc-ctx {
+  position: static;
+}
+.cc-hmenu .cc-modelpop,
+.cc-hmenu .cc-ctxpop {
+  top: calc(100% + 4px);
+  right: 0;
+  left: auto;
+  width: min(340px, calc(100cqw - 16px));
+  max-width: none;
 }
 .cc-chip.perm-edit {
   border-color: var(--accent);
@@ -1398,6 +1551,61 @@
   font-size: var(--font-xs, 11px);
   white-space: normal;
 }
+
+/* 사용량 한도는 늘 펼쳐 두되, 목록이 낮으면 납작하게: 5시간·주간 막대를 한 줄에 나란히,
+   초기화 남은 시간은 마우스를 올렸을 때(설명)만, 한도 도우미 체크 줄은 머리줄의 작은 스위치로 */
+.cc-lim-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+}
+.cc-lim-advbtn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  border-radius: var(--radius-sm, 4px);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+.cc-lim-advbtn.on {
+  color: var(--accent);
+  opacity: 1;
+}
+.cc-lim-advbtn:hover {
+  background: var(--bg-hover);
+}
+@container cc-rooms (max-height: 720px) {
+  .cc-rooms .cc-lim {
+    gap: 3px;
+    padding: 4px var(--space-2, 8px);
+  }
+  .cc-lim .cc-lim-rows {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+    column-gap: 8px;
+    row-gap: 3px;
+  }
+  .cc-lim .cc-lim-row {
+    grid-template-columns: auto minmax(14px, 1fr) auto;
+    column-gap: 4px;
+  }
+  .cc-lim .cc-lim-eta,
+  .cc-lim .cc-lim-fc,
+  .cc-lim .cc-lim-adv {
+    display: none;
+  }
+  .cc-lim .cc-lim-advbtn {
+    display: inline-flex;
+  }
+}
+
 
 /* ---------- conversation search (sidebar, above the room list) ---------- */
 .cc-search {
@@ -3651,8 +3859,14 @@
   height: var(--btn-h-xs, 22px);
   font-size: var(--font-xs, 11px);
 }
+/* 다시 읽기 안내 버튼 글자: 칸이 좁으면 짧게 ("새 방으로" · "그만 보기") */
+@container cc-chat (max-width: 820px) {
+  .cc-ctxhint .cc-long {
+    display: none;
+  }
+}
 /* 좁은 칸에서는 두 안내 모두 버튼이 아래 줄로 내려가게 */
-@container cc-chat (max-width: 480px) {
+@container cc-chat (max-width: 640px) {
   .cc-ctxhint-row,
   .cc-composer:has(.cc-ctxhint) .cc-adv,
   .cc-composer:has(.cc-ctxhint) .cc-adv-btns {
@@ -3754,6 +3968,7 @@
   left: 0;
   z-index: 21;
   width: min(230px, 84%);
+  max-width: none;
   box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
 }
 .cc-rooms-scrim {

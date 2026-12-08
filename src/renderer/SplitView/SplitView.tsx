@@ -7,6 +7,7 @@ import type { ShellModel } from '../layout/useShellState'
 import { ClaudeCodePane } from '../ClaudeCode'
 import { TerminalPane } from '../Terminal'
 import { TeamPane } from '../ClaudeCode/Team'
+import { useZoomFactor } from '../layout/zoom'
 import { computeLayout, dragRatios, PANE_HEADER, type Divider } from '../layout/layoutMath'
 
 interface Props {
@@ -26,6 +27,7 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [drag, setDrag] = useState<DragState | null>(null)
+  const zoom = useZoomFactor()
 
   useLayoutEffect(() => {
     const el = containerRef.current
@@ -57,20 +59,21 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
       const serviceId = layout.panes[i]
       if (!serviceId || isInApp(serviceId) || isExternal(serviceId)) return
       // +1 / -2: stay inside the 1px pane border
+      // CSS px -> window px: the app UI may be zoomed (앱 배율), native views are placed in window px
       items.push({
         serviceId,
         bounds: {
-          x: Math.round(origin.left + p.x + 1),
-          y: Math.round(origin.top + p.y + PANE_HEADER + 1),
-          width: Math.max(0, Math.round(p.width - 2)),
-          height: Math.max(0, Math.round(p.height - PANE_HEADER - 2))
+          x: Math.round((origin.left + p.x + 1) * zoom),
+          y: Math.round((origin.top + p.y + PANE_HEADER + 1) * zoom),
+          width: Math.max(0, Math.round((p.width - 2) * zoom)),
+          height: Math.max(0, Math.round((p.height - PANE_HEADER - 2) * zoom))
         }
       })
     })
     void window.hub.invoke('views:setLayout', { visible: !drag && !overlayOpen, items })
     // panes is derived from size + layout
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size, layout, drag, overlayOpen, services])
+  }, [size, layout, drag, overlayOpen, services, zoom])
 
   const onPointerDown = (e: React.PointerEvent, divider: Divider): void => {
     e.preventDefault()

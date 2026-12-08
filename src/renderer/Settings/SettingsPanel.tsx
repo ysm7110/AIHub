@@ -2,8 +2,10 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
-import { isCliKind, type BackupInfo, type LayoutState, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+import { isCliKind, type BackupInfo, type LayoutState, type ZoomInfo, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
+import { UpdatePanel } from '../Update/UpdatePanel'
+import { useUpdateStatus } from '../Update/useUpdate'
 import { AlertsSection } from './AlertsSection'
 import { Modal } from './Modal'
 import { QuickSettings } from './QuickSettings'
@@ -105,6 +107,8 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
         </label>
       </div>
       <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>
+      <ZoomRow />
+      <VersionRow />
       <BackupRow />
       <div className="cx-row">
         <label className="cx-check grow">
@@ -119,6 +123,63 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
         원인을 찾을 때만 켜 두세요. 이 PC의 기록 파일(focus-diag.log)에 프로그램 이름, 창 제목(앞 80자), 화면 요소 이름이 남아요. AI Hub 에 입력한 글은 읽지 않지만, 다른 프로그램의 창 제목에 문서 이름이나 검색어가 들어 있으면 그 부분은 기록돼요.
       </p>
       <QuickSettings />
+    </>
+  )
+}
+
+/** [shell] 앱 배율: remembered per monitor (main: windows/monitor.ts). Ctrl+= / Ctrl+- / Ctrl+0 too. */
+function ZoomRow(): React.JSX.Element {
+  const [z, setZ] = useState<ZoomInfo | null>(null)
+  useEffect(() => {
+    void window.hub.invoke('shell:zoomGet').then(setZ)
+    return window.hub.on('shell:zoom', setZ)
+  }, [])
+  return (
+    <>
+      <div className="cx-row">
+        <span className="grow">
+          화면 배율 (이 모니터){z?.monitorLabel ? <span className="cx-hint"> · 지금 모니터 {z.monitorLabel}</span> : null}
+        </span>
+        <select
+          className="cx-input"
+          value={z?.pct ?? 100}
+          aria-label="화면 배율"
+          onChange={(e) => void window.hub.invoke('shell:zoomSet', { pct: Number(e.target.value) }).then(setZ)}
+        >
+          {(z?.steps ?? [100]).map((p) => (
+            <option key={p} value={p}>
+              {p}%{p === 100 ? ' (기본)' : ''}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="cx-hint">모니터마다 따로 기억해요. 단축키는 단축키 탭에서 바꿀 수 있어요. 웹사이트 화면(Claude·ChatGPT 등)은 포함되지 않아요.</p>
+    </>
+  )
+}
+
+/** The version chip in the tab bar is hidden on narrow screens: the version and the update panel stay reachable here. */
+function VersionRow(): React.JSX.Element | null {
+  const st = useUpdateStatus()
+  const [open, setOpen] = useState(false)
+  if (!st) return null
+  const b = st.build
+  return (
+    <>
+      <div className="cx-row">
+        <span className="grow">
+          앱 버전 · {b.packaged ? `v${b.version}` : '개발 모드'}
+          {b.shortCommit ? ` · ${b.shortCommit}` : ''}
+        </span>
+        <button className="cx-btn" onClick={() => setOpen(true)}>
+          업데이트 확인
+        </button>
+      </div>
+      {open && (
+        <Modal title="앱 업데이트" onClose={() => setOpen(false)}>
+          <UpdatePanel />
+        </Modal>
+      )}
     </>
   )
 }
@@ -480,7 +541,7 @@ function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] 
   }, [cfg.shortcuts.toggleWindow, cfg.shortcuts.jumpNext, cfg.shortcuts.quickAsk, cfg.shortcuts.quickCapture])
 
   // 경고는 해당 단축키 줄 안(입력칸 바로 아래)에 붙인다. 어느 줄 것인지는 경고 문장에 든 이름으로 찾는다.
-  const NAMES = { toggleWindow: '창 호출', broadcast: '한 번에 보내기', jumpNext: '나를 기다리는 곳으로', quickAsk: '빠른 질문 창', quickCapture: '화면 캡처 질문' } as const
+  const NAMES = { toggleWindow: '창 호출', broadcast: '한 번에 보내기', jumpNext: '나를 기다리는 곳으로', quickAsk: '빠른 질문 창', quickCapture: '화면 캡처 질문', zoomIn: '화면 크게', zoomOut: '화면 작게', zoomReset: '화면 배율 100%' } as const
   const fails: Record<string, string> = { toggleWindow: fail, jumpNext: jumpFail, quickAsk: quickFail, quickCapture: capFail }
   const failText = (v: string): string => `단축키를 등록하지 못했어요: ${v} 다른 조합을 눌러 보세요.`
   const rowWarnings = (key: keyof typeof NAMES): string[] => {
@@ -527,6 +588,9 @@ function Shortcuts({ cfg, save, warnings }: SectionProps & { warnings: string[] 
       {field('quickAsk', '빠른 질문 창', '어디서든 작은 입력창을 열어 Claude Code / Codex 방으로 바로 질문해요. 한 번 더 누르면 닫혀요.')}
       {field('quickCapture', '화면 캡처 질문', '화면에서 영역을 골라 캡처한 뒤, 그 이미지를 붙여서 질문해요. 누를 때만 캡처하고 자동으로는 캡처하지 않아요.')}
       {field('broadcast', '한 번에 보내기 열기', '앱 안에서 쓰는 단축키예요.')}
+      {field('zoomIn', '화면 크게', '앱 화면 배율을 한 단계 키워요. Ctrl + 숫자패드 + 도 같이 써요. 모니터마다 따로 기억해요.')}
+      {field('zoomOut', '화면 작게', '앱 화면 배율을 한 단계 줄여요.')}
+      {field('zoomReset', '화면 배율 100%', '배율을 기본(100%)으로 되돌려요.')}
       <div className="cx-row">
         <div className="grow">탭 이동</div>
         <span className="cx-ok">Ctrl + 1 ~ 9 (바꿀 수 없어요)</span>

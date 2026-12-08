@@ -3,6 +3,7 @@ import { ShellChannels, type LayoutState, type ServiceInfo } from '../../shared/
 import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { getMainWindow } from '../windows/mainWindow'
+import { getZoomInfo, setZoom } from '../windows/monitor'
 import { listServices } from '../services'
 import { settings } from '../storage/settings'
 import { handle } from './handle'
@@ -62,7 +63,10 @@ export function registerShellIpc(): void {
     return presets
   })
 
-  handle(ShellChannels.deletePreset, ({ name }) => {
+  handle('shell:zoomGet', () => getZoomInfo())
+  handle('shell:zoomSet', ({ pct }) => setZoom({ pct }))
+
+  handle(ShellChannels.deletePreset,({ name }) => {
     const presets = { ...settings().get('layout.presets') }
     delete presets[name]
     settings().set('layout.presets', presets)

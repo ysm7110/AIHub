@@ -6,7 +6,7 @@ export interface SettingsSnapshot {
   general: { closeToTray: boolean; startup: boolean; focusDiag?: boolean }
   services: { hidden: string[]; order: string[] }
   theme: { mode: 'dark' | 'light' | 'custom'; vars: Record<string, string> }
-  shortcuts: { toggleWindow: string; broadcast: string; jumpNext: string; quickAsk: string; quickCapture: string }
+  shortcuts: { toggleWindow: string; broadcast: string; jumpNext: string; quickAsk: string; quickCapture: string; zoomIn: string; zoomOut: string; zoomReset: string }
   usage: { intervalMin: number; alertPct: number; notify: boolean }
   api: { enabled: boolean; monthlyLimitKrw: number; usdToKrw: number }
 }

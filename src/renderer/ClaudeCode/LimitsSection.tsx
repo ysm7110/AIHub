@@ -114,8 +114,19 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
         >
           상세
         </button>
+        {/* 낮은 목록에서만 보이는 한도 도우미 스위치 (아래 체크 줄 대신, claude-code.css) */}
+        <button
+          className={`cc-lim-advbtn${adv.enabled ? ' on' : ''}`}
+          aria-pressed={adv.enabled}
+          title={`한도 도우미 ${adv.enabled ? '켜짐' : '꺼짐'} (눌러서 ${adv.enabled ? '끄기' : '켜기'})\n한도가 거의 찼을 때 입력창 위에 알려 주고, 가벼운 모델로 바꾸기·초기화 뒤에 보내기를 도와줘요. (자동으로 바꾸지는 않아요)`}
+          aria-label="한도 도우미"
+          onClick={() => void setAdvisorEnabled(!adv.enabled)}
+        >
+          <Ic icon={Timer} size="xs" />
+        </button>
       </div>
 
+      <div className="cc-lim-rows">
       {src && wins.length > 0 ? (
         wins.map((w) => {
           const cls = limitClass(w.usedPct, alertPct)
@@ -151,6 +162,7 @@ ${FORECAST_TIP}` : ''}`
           한도 정보 없음(로그인/CLI 확인)
         </div>
       )}
+      </div>
       {note && <div className="cc-lim-note">{note}</div>}
       <label
         className="cc-lim-adv"

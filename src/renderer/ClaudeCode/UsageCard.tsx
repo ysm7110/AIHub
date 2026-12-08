@@ -1,12 +1,14 @@
 // [cc] "사용량 한도" (LimitsSection) + "토큰 사용량" card pinned to the bottom of the room sidebar (always open): this tab's (engine's) usage only,
 // by period. The chosen period is remembered per engine in localStorage (index.tsx).
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
 import { Daily, localDay } from './Daily'
 import { LimitsSection } from './LimitsSection'
-import { BookOpen, CalendarDays, X } from 'lucide-react'
+import { BookOpen, CalendarDays, ChevronDown, ChevronRight, X } from 'lucide-react'
 import { Ledger } from './Ledger'
 import { Ic } from './icons'
+import { enginePrefix } from './labels'
+import cfg from './narrow.config.json'
 import {
   exact,
   fmtKrw,
@@ -19,6 +21,55 @@ import {
   type UsageData,
   type UsagePeriod
 } from './usage'
+
+/** "$300", "$12.4", "$0.31" (the folded line; the exact value is in the tooltip) */
+const shortUsd = (v: number): string => (v >= 100 ? `$${Math.round(v)}` : v >= 10 ? `$${v.toFixed(1)}` : fmtUsd(v))
+/** "6.4억", "1836만", else as the card shows it */
+const shortTok = (n: number): string =>
+  n >= 1e8 ? `${+(n / 1e8).toFixed(n >= 1e9 ? 0 : 1)}억` : n >= 1e7 ? `${Math.round(n / 1e4)}만` : fmtTok(n)
+
+/**
+ * 토큰 사용량 펼침/접힘. A low sidebar (height < narrow.config.json tokenOpenMinHeight, measured on the sidebar
+ * itself) starts folded, a tall one open; the user's choice is remembered separately for low and tall sidebars,
+ * so folding it on the laptop does not fold it on the big monitor.
+ */
+function useTokenFold(engine: CcEngine, box: RefObject<HTMLElement | null>): { open: boolean; toggle: () => void } {
+  const [tall, setTall] = useState<boolean | null>(null)
+  const key = (t: boolean): string => `${enginePrefix(engine)}.usage.tokOpen.${t ? 'tall' : 'short'}`
+  const read = (t: boolean): boolean => {
+    try {
+      const v = localStorage.getItem(key(t))
+      return v === null ? t : v === '1'
+    } catch {
+      return t
+    }
+  }
+  const [, bump] = useState(0)
+  const side = box.current?.closest<HTMLElement>('.cc-rooms') ?? null
+  useEffect(() => {
+    const el = box.current?.closest<HTMLElement>('.cc-rooms')
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => {
+      const h = e.contentRect.height
+      if (h > 0) setTall(h >= cfg.sidebar.tokenOpenMinHeight) // 0 = hidden tab: keep the last answer
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [box, side])
+  // first paint before the measurement: guess from the window (corrected right after)
+  const t = tall ?? window.innerHeight >= cfg.sidebar.tokenOpenMinHeight + 120
+  const open = read(t)
+  const toggle = useCallback(() => {
+    try {
+      localStorage.setItem(key(t), open ? '0' : '1')
+    } catch {
+      /* ignore */
+    }
+    bump((n) => n + 1)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t, open, engine])
+  return { open, toggle }
+}
 
 interface Props {
   engine: CcEngine
@@ -52,6 +103,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   const [daily, setDaily] = useState<string | null>(null) // open 오늘 한 일 (date to show)
   const [hint, setHint] = useState(false)
   const [ledger, setLedger] = useState(false)
+  const boxRef = useRef<HTMLElement>(null)
   // once per new day: a one-line hint when yesterday had activity (no popup, no notification)
   useEffect(() => {
     const today = localDay(new Date())
@@ -69,11 +121,71 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
     setHint(false)
   }
 
+  const openYesterday = (): void => {
+    const y = new Date()
+    y.setDate(y.getDate() - 1)
+    dismissHint()
+    setDaily(localDay(y))
+  }
+  const fold = useTokenFold(engine, boxRef)
+  const costTip = `API 요금으로 따진 추정 비용이에요 (구독으로 쓰면 실제 청구액과 달라요).
+방: ${fmtUsd(rooms.costUsd)} (Claude Code 가 알려 준 값, 보조 Agent 포함)${
+    outside && outside.sessions > 0 ? `\n앱 밖 실행: ${fmtUsd(outCost)} (토큰 수 × 요금표로 계산)` : ''
+  }${rate > 0 ? `\n환율 1$ = ${rate.toLocaleString('ko-KR')}원` : ''}`
+
+  if (!fold.open) {
+    // 접힌 토큰 사용량: 한 줄 (누르면 펼침) + 오늘 한 일 · 가계부 아이콘. 한도(위)는 항상 그대로 보여요.
+    return (
+      <section className="cc-usage folded" aria-label="토큰 사용량" ref={boxRef}>
+        <LimitsSection engine={engine} />
+        <div className="cc-usage-fold">
+          <button
+            className="cc-usage-foldbtn"
+            aria-expanded={false}
+            title={`토큰 사용량 펼치기\n${PERIOD_LONG[period]}: 입력 ${exact(t.in)} · 출력 ${exact(t.out)} · ${t.runs}회${
+              showCost ? `\n${costTip}` : ''
+            }`}
+            onClick={fold.toggle}
+          >
+            <Ic icon={ChevronRight} size="xs" />
+            <span className="cc-usage-foldtext">
+              토큰 {PERIOD_SHORT[period]} <b>{data.loaded ? shortTok(sum) : '…'}</b>
+              {showCost && data.loaded && <> · {shortUsd(t.costUsd)}</>}
+            </span>
+          </button>
+          <button
+            className={`cc-icon cc-usage-foldicon${hint ? ' dot' : ''}`}
+            title={hint ? '어제 한 일 보기' : '오늘 한 일'}
+            aria-label={hint ? '어제 한 일 보기' : '오늘 한 일'}
+            onClick={() => (hint ? openYesterday() : setDaily(localDay(new Date())))}
+          >
+            <Ic icon={CalendarDays} size="xs" />
+          </button>
+          {showCost && (
+            <button
+              className="cc-icon cc-usage-foldicon"
+              title="가계부: 토큰이 어디에 쓰였는지 보기 (Claude 만)"
+              aria-label="가계부"
+              onClick={() => setLedger(true)}
+            >
+              <Ic icon={BookOpen} size="xs" />
+            </button>
+          )}
+        </div>
+        {ledger && <Ledger onClose={() => setLedger(false)} />}
+        {daily && <Daily initialDate={daily} onClose={() => setDaily(null)} />}
+      </section>
+    )
+  }
+
   return (
-    <section className="cc-usage" aria-label="토큰 사용량">
+    <section className="cc-usage" aria-label="토큰 사용량" ref={boxRef}>
       <LimitsSection engine={engine} />
       <div className="cc-usage-body">
-        <div className="cc-usage-title">토큰 사용량</div>
+        <button className="cc-usage-title cc-usage-titlebtn" aria-expanded title="토큰 사용량 한 줄로 접기" onClick={fold.toggle}>
+          <Ic icon={ChevronDown} size="xs" />
+          토큰 사용량
+        </button>
         <div className="cc-usage-seg" role="tablist" aria-label="기간">
           {USAGE_PERIODS.map((p) => (
             <button
@@ -124,13 +236,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
         </div>
 
         {showCost && (
-          <div
-            className="cc-usage-cost"
-            title={`API 요금으로 따진 추정 비용이에요 (구독으로 쓰면 실제 청구액과 달라요).
-방: ${fmtUsd(rooms.costUsd)} (Claude Code 가 알려 준 값, 보조 Agent 포함)${
-              outside && outside.sessions > 0 ? `\n앱 밖 실행: ${fmtUsd(outCost)} (토큰 수 × 요금표로 계산)` : ''
-            }${rate > 0 ? `\n환율 1$ = ${rate.toLocaleString('ko-KR')}원` : ''}`}
-          >
+          <div className="cc-usage-cost" title={costTip}>
             추정 {fmtUsd(t.costUsd)}
             {rate > 0 && <span> ≈ {fmtKrw(t.costUsd, rate)}</span>}
           </div>
@@ -180,15 +286,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
         {!data.loaded && <div className="cc-usage-room">불러오는 중…</div>}
         {hint && (
           <div className="cc-daily-hint">
-            <button
-              className="cc-daily-hint-go"
-              onClick={() => {
-                const y = new Date()
-                y.setDate(y.getDate() - 1)
-                dismissHint()
-                setDaily(localDay(y))
-              }}
-            >
+            <button className="cc-daily-hint-go" onClick={openYesterday}>
               어제 한 일 보기
             </button>
             <button className="cc-daily-hint-x" aria-label="닫기" title="닫기" onClick={dismissHint}>

@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { BrowserWindow, app, screen, shell } from 'electron'
 import { settings, type WindowBoundsSetting } from '../storage/settings'
 import iconPath from '../../../resources/icon.png?asset'
+import type { Rect } from './fitCore'
+import { initMonitorWatch, restoreFit } from './monitor'
 
 let mainWindow: BrowserWindow | null = null
 let quitting = false
@@ -18,14 +20,9 @@ export const markQuitting = (): void => {
  */
 export const closesToTray = (): boolean => app.isPackaged && settings().get('general.closeToTray')
 
-/** Keep the saved position only if it is still on a connected monitor. */
-function restoreBounds(saved: WindowBoundsSetting): Partial<WindowBoundsSetting> {
-  const { x, y, width, height } = saved
-  if (x === undefined || y === undefined) return { width, height }
-  const visible = screen.getAllDisplays().some(({ workArea: a }) =>
-    x + 100 > a.x && y + 50 > a.y && x + 100 < a.x + a.width && y + 50 < a.y + a.height
-  )
-  return visible ? { x, y, width, height } : { width, height }
+/** Saved size/position, moved and shrunk into the work area of the monitor it lands on (see fitCore.ts). */
+function restoreBounds(saved: WindowBoundsSetting): Rect {
+  return restoreFit(saved, screen.getAllDisplays(), screen.getPrimaryDisplay())
 }
 
 export function createMainWindow(): BrowserWindow {
@@ -48,6 +45,7 @@ export function createMainWindow(): BrowserWindow {
     }
   })
   mainWindow = win
+  initMonitorWatch(win)
 
   win.once('ready-to-show', () => {
     if (saved.maximized) win.maximize()

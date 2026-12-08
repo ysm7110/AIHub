@@ -145,3 +145,24 @@
   - flagsCore.ts(총괄) 의 assertSafeAgyFlags 는 .cjs 에서 못 불러서 같은 규칙을 스크립트에 둠. 시험에서 스크립트가 만든 인자가 flagsCore.assertSafeAgyFlags 도 통과하는지 확인.
 - 시험: 가짜 값 21개 통과(실제 agy 1.5.25 의 빈 목록 출력, 목록 글·JSON 형식, 설정 파일 4종, add/remove 인자·거절·비밀 가림, 3칸 비교(SSE·옛 형식·앱 관리·한쪽 오류), agy 대상 복사 계획, 도우미 도구 목록·옵션·인자·화이트리스트 9가지 거절). 도우미 스크립트를 가짜 데이터 폴더로 실제 stdio 실행해 tools/list(꺼짐: ask_codex 만 / 둘 다 켜짐: +ask_antigravity / 도우미만 꺼짐: ask_codex 만)와 꺼졌을 때 호출 거절 확인(agy 는 실행 안 함). 실제 `agy mcp list` 는 읽기만 실행: "No MCP servers configured.".
 - 미검증: 서버가 있을 때 `agy mcp list` 출력 모양(파서는 보수적으로 읽고 설정 파일로 보완), 집 폴더에서 `agy mcp add` 가 전역 파일에 쓰는지, agy mcp add/remove·`agy -p --mode plan` 실제 실행(약관·사용자 설정 변경 때문에 사용자가 켠 뒤 직접 확인), plan 모드 답이 계획만인지 답변인지, 화면.
+
+## 2026-12-08 0.9.0 모니터 맞춤: 창 맞춤 + 앱 배율 + 반응형 탭 줄 (electron-shell-dev, 타입 검사·빌드·순수 로직 시험·실제 창 캡처 통과, 미커밋)
+- 창 맞춤(버그): windows/fitCore.ts(순수: pickDisplay, fitInto, restoreFit) + windows/monitor.ts. 저장된 창 위치·크기를 그 위치 모니터 작업영역 안으로 줄이고 옮겨서 복원(최소 800x500, 작업영역이 더 작으면 그 크기). 이후 'move/resize' 가 멈춘 뒤(350ms)·display-metrics-changed/removed/added 때, 창이 작업영역보다 크거나 제목줄이 어느 모니터에도 안 걸리면 다시 맞춤. 최대화·전체화면·최소화·숨김은 안 건드림. 150% 배율에서 윈도우가 폭을 1px 올림해서 3px 여유를 둠(안 두면 무한 재맞춤 가능).
+- 앱 배율: windows/zoomCore.ts(단계 67/75/80/90/100/110/125/150, 키 "작업영역WxH@배율" 예 1281x672@1.5), settings.display.zoomByMonitor(없으면 100). 적용은 메인 webContents.setZoomFactor 가 아니라 렌더러 preload 의 webFrame.setZoomFactor(window.hub.setZoomFactor): setZoomFactor 는 같은 페이지를 여는 작은 창(빠른 질문·미니)에도 번질 수 있어서. 메인은 값만 정해 shell:zoom 이벤트로 보냄(shell:zoomGet/zoomSet 채널). 창이 다른 모니터로 가면 그 모니터 값 적용.
+- 단축키: 앱 메뉴 항목(숨은 메뉴, 웹뷰 포커스에서도 동작). 기본 Ctrl+= / Ctrl+- / Ctrl+0, 추가로 Ctrl++ ·숫자패드. settings.shortcuts.zoomIn/zoomOut/zoomReset 로 설정 > 단축키에서 변경 가능.
+- 웹뷰 좌표: 렌더러가 보내는 bounds 는 CSS px 이므로 SplitView 에서 배율을 곱해 창 px 로 보냄(layout/zoom.tsx useZoomFactor). 100/90/150% 에서 실제 view.getBounds() 가 pane-body 위치와 맞는 것 확인.
+- 설정 > 일반: "화면 배율 (이 모니터)" 선택 + 지금 모니터 표시, "앱 버전 · 업데이트 확인"(좁을 때 숨는 버전 칩 대신). 배율이 바뀌면 탭 줄 가운데에 "배율 90% (이 모니터)" 1.8초.
+- 탭 줄 반응형(TabBar.tsx, layout/tabFit.ts, layout/tabbar.config.json compactBelow 1500, styles.css): 줄 자체 너비 기준(ResizeObserver). 좁으면 버전 칩(새 버전·진행 중이면 계속 보임)·외부 링크 아이콘 숨김, 분할 개수·방향·프리셋을 [보기 ▾] 메뉴 하나로, 비활성 탭 이름 120px 말줄임(활성 탭은 전체). 어느 너비든 안 들어가는 탭은 [⋯] 메뉴(숨은 측정 줄로 탭 자연 너비를 재서 fitTabs). 예전의 가장자리 흐림·가로 스크롤은 없앰. 메뉴는 useOverlay(true).
+- 하단 상태바는 이미 없어진 상태(StatusBar 는 훅과 사용량 패널만). 창 맞춤으로 아래가 잘리던 문제가 해결됨.
+- 시험: 가짜 디스플레이 시험(창 맞춤 7·배율 키/단계·탭 맞추기), 실제 창 캡처(포터블 1281x672@150%·27인치 1920x1032, 100/90/125/150%), Ctrl+- 를 실제 키 입력(SendKeys)으로 웹뷰 포커스 상태에서 확인.
+
+## 2026-12-08 Claude Code 탭 좁은 화면 맞춤 (claude-code-dev, 타입 검사·순수 로직 시험·실제 창 캡처 통과, 미커밋)
+- 기준: 모든 판단은 그 영역의 실제 크기(ResizeObserver·container query). 창 너비·앱 배율과 무관. 숫자·우선순위: src/renderer/ClaudeCode/narrow.config.json (빌드 때 들어감).
+- 방 머리줄(HeadOverflow.tsx, headFit.ts planHead): 매번 칩 너비를 긴 글자/짧은 글자 둘 다 재서 ① 그대로 ② 짧게(.cc-head.compact: 모델 '· 추론 …', 권한 '· 규칙 N', '계획 먼저'→'계획', 결과물·비교 아이콘만, 대화 % 막대 숨김) ③ 덜 중요한 칩부터 [⋯] 메뉴(useOverlay(true), 바깥 클릭·Esc·방 바꾸면 닫힘). 우선순위 ctx(대화 %) > model > perm > plan > unity > compact(정리하기) > compare > saver > gallery > wide(↔). ⚙·목록 버튼은 항상. 방 이름 최소 150px, 여유 160px 없으면 짧게(spareMinPx). 대화 용량은 ContextMeter part="meter"/"action" 로 막대와 [정리하기]를 따로 둠. AI 회의 탭은 예전 HeadTools 그대로.
+- 왼쪽 목록: 폭 끌어서 조절(SideResize.tsx, 기본 220·최소 150·최대 420·대화 칸 절반 이하, 엔진별 기억 `<cc|codex|agy>.rooms.width`, 두 번 누르면 기본, ←/→, 드래그 중 useOverlay). Ctrl+B = 포커스가 있는 칸의 방 목록 접기/펴기(기존 저장 방식 그대로). 방 줄 설명 첫 줄에 전체 방 이름.
+- 사용량 한도: 늘 펼침. 목록 높이 720px 이하면 5시간·주간 막대를 한 줄에 나란히, 초기화 시간은 설명으로, 한도 도우미 체크 줄은 머리줄 타이머 스위치로.
+- 토큰 사용량: 목록 높이 < 720px 면 한 줄("▸ 토큰 오늘 1964만 · $12" + 오늘 한 일·가계부 아이콘, 어제 활동이 있으면 달력 아이콘에 점 → 어제 한 일)로 접혀 시작, 누르면 펼침(제목 누르면 다시 접힘). 선택은 낮은/높은 목록 따로 기억(`<prefix>.usage.tokOpen.short|tall`). 카드는 목록이 낮으면 안에서 스크롤(아래 잘림 없음). 예전 높이 560/400 숨김 규칙은 AI 회의 카드용만 남김.
+- "→ 'X' 방으로 이어갔어요" 반복: 사용자 DB 확인 결과 버그 아님 — 같은 방에서 40초 안에 3번 이어가기(앞 2개 방은 나중에 지움). 화면에서 연속된 같은 이름·방향 안내는 1개로(남아 있는 방을 가리키는 최신 것, headFit.ts repeatedLinkIds). main handoff.ts: 같은 방 이어가기가 진행 중이면 두 번째 요청 거절(inFlight), 새 방 이름 "(이어감) (이어감)" 대신 "(이어감 2)", "(이어감 3)"(continuedName).
+- 입력창 위 다시 읽기 안내: 대화 칸 820px 이하면 "새 방으로"·"그만 보기", 640px 이하면 문구 한 줄 + 버튼 아랫줄.
+- 시험: 순수 로직(planHead 4가지, repeatedLinkIds 4가지, continuedName 5가지) 통과. AIHUB_PROFILE=ccshot(시험 DB 복사본에 방 16개·이어감 안내 3개·간결/출력 줄임) 으로 실제 창 캡처: 1280x672(짧은 글자, 토큰 접힘, 목록 430px), 900x640(⋯ 메뉴), 1920x1032(전부 그대로·토큰 펼침), 배율 90%·125%. 목록 폭 끌기 220→300·두 번 눌러 220, Ctrl+B 접기/펴기 확인(합성 이벤트).
+- 미검증: 사용자 실제 화면(15.5인치 150%), 메뉴 안 모델·정리하기 창 위치를 직접 눌러 보기, Codex 탭 화면.

@@ -1,7 +1,7 @@
 // [cc] Claude Code / Codex / Antigravity tab content (rendered inside a split pane by SplitView, engine from the tab kind).
 // Rooms on the left (collapsible, only this engine's rooms), chat on the right. Each pane picks its own room;
 // rooms and chat data are shared through ./store.
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { setPaneRoom } from '../Activity/seen'
 import { onApp, useAppEvent } from '../layout/appBus'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
@@ -21,6 +21,7 @@ import { WatchDialog } from './Watch'
 import { Eye, Plug, Plus } from 'lucide-react'
 import { Ic } from './icons'
 import { useSidebar } from './useSidebar'
+import { SideResize, useSideWidth } from './SideResize'
 import { USAGE_PERIODS, useUsage, type UsagePeriod } from './usage'
 import './claude-code.css'
 
@@ -28,6 +29,8 @@ import './claude-code.css'
 const roomKey = (e: CcEngine, pane: number): string => `${prefix(e)}.pane.${pane}.room`
 const listKey = (e: CcEngine, pane: number): string => `${prefix(e)}.pane.${pane}.list`
 const wideKey = (e: CcEngine, pane: number): string => `${prefix(e)}.pane.${pane}.wide`
+/** room list width (drag the list's right edge), per engine tab */
+const sideWidthKey = (e: CcEngine): string => `${prefix(e)}.rooms.width`
 /** token usage card (always open, pinned to the sidebar bottom): chosen period per engine (shared by every pane) */
 const usagePeriodKey = (e: CcEngine): string => `${prefix(e)}.usage.period`
 const load = (k: string): string | null => {
@@ -144,6 +147,31 @@ export function ClaudeCodePane({
 
   // very narrow pane (4칸 분할): the list is folded for display only and opens over the chat (useSidebar.ts)
   const side = useSidebar(listOpen, toggleList)
+  const [sideW, setSideW] = useSideWidth(sideWidthKey(engine))
+
+  // Ctrl+B: fold / unfold the room list of the pane that has the focus (Korean IME: e.code, not e.key)
+  const paneEl = useRef<HTMLElement | null>(null)
+  const sideToggle = useRef(side.toggle)
+  sideToggle.current = side.toggle
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => {
+      if (e.isComposing || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.code !== 'KeyB') return
+      if (!paneEl.current?.contains(document.activeElement)) return
+      if (document.querySelector('.cx-backdrop')) return // a dialog is open
+      e.preventDefault()
+      sideToggle.current()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  const sidePaneRef = side.paneRef // a stable state setter (useSidebar.ts)
+  const paneRef = useCallback(
+    (el: HTMLElement | null): void => {
+      paneEl.current = el
+      sidePaneRef(el)
+    },
+    [sidePaneRef]
+  )
   const pickRoom = (id: string): void => {
     setRoomId(id)
     side.close()
@@ -159,10 +187,11 @@ export function ClaudeCodePane({
   if (!status.found) return <NotFound status={status} engine={engine} />
 
   return (
-    <div className={`cc-pane${side.narrow ? ' narrow' : ''}`} ref={side.paneRef}>
+    <div className={`cc-pane${side.narrow ? ' narrow' : ''}`} ref={paneRef}>
       {side.overlay && <div className="cc-rooms-scrim" aria-hidden onMouseDown={side.close} />}
       {side.open && (
-        <aside className="cc-rooms">
+        <aside className="cc-rooms" style={{ ['--cc-rooms-w' as string]: `${sideW}px` }}>
+          {!side.narrow && <SideResize width={sideW} onWidth={setSideW} />}
           <div className="cc-rooms-head">
             <span>방</span>
             <span className="cc-rooms-head-actions">

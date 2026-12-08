@@ -113,41 +113,142 @@ select {
   align-items: center;
   gap: var(--space-2);
   height: 40px;
+  position: relative;
+  min-width: 0;
   padding: 0 var(--space-2);
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
+/* 탭 영역: 남는 너비만 쓴다. 안 들어가는 탭은 [⋯] 메뉴로 (TabBar.tsx fitTabs) 라서 줄바꿈·잘림이 없다 */
+.tabs-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+  align-self: stretch;
+}
 .tabs {
   display: flex;
   gap: 2px;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: hidden;
   align-self: stretch;
   align-items: center;
-  scrollbar-width: none;
 }
-.tabs.fade-r {
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+/* 숨은 측정 줄: 모든 탭의 자연 너비를 잰다 (보이지 않고 클릭도 안 됨) */
+.tabs-measure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  gap: 2px;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
 }
-.tabs.fade-l {
-  mask-image: linear-gradient(to right, transparent, #000 24px);
+.more-wrap {
+  position: relative;
+  flex: none;
 }
-.tabs.fade-l.fade-r {
-  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+.more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: var(--btn-h);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
 }
-.tabs::-webkit-scrollbar {
+.more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.popover.more-pop {
+  right: auto;
+  left: 0;
+  width: min(220px, calc(100vw - 16px));
+}
+.more-pop ul {
+  margin-top: 0;
+}
+.more-pop .dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+}
+.view-pop {
+  width: min(280px, calc(100vw - 16px));
+}
+.view-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.view-row > span {
+  flex: none;
+  width: 34px;
+  color: var(--text-dim);
+  font-size: var(--font-sm);
+  white-space: nowrap;
+}
+.view-row .seg {
+  flex: none;
+}
+.zoom-notice {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: var(--font-sm);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* 좁은 탭 줄 (너비 기준은 layout/tabbar.config.json): 버전 칩·외부 링크 아이콘 숨김, 탭 이름 줄임(활성 탭은 전체) */
+.tabbar.compact .up-badge:not(.has-new) {
   display: none;
+}
+.tabbar.compact .tab .ext-mark {
+  display: none;
+}
+.tabbar.compact .tab {
+  padding: 0 8px;
+}
+.tabbar.compact .tab:not(.active) {
+  max-width: 120px;
+}
+.tabbar.compact .tab.active {
+  max-width: none;
 }
 
 .tab {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 180px;
   height: var(--btn-h);
   padding: 0 10px;

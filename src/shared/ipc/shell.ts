@@ -84,9 +84,26 @@ export interface ShellInvoke {
   'shell:focusNote': { req: { what: string }; res: void }
   /** 포커스 진단: show the log file in its folder */
   'shell:focusDiagOpen': { req: void; res: void }
+  /** 앱 배율: current zoom of the monitor the window is on */
+  'shell:zoomGet': { req: void; res: ZoomInfo }
+  /** 앱 배율: set the zoom (percent, snapped to a step) for this monitor */
+  'shell:zoomSet': { req: { pct: number }; res: ZoomInfo }
+}
+
+/** 앱 배율 (whole app UI zoom, remembered per monitor). factor = pct / 100 (CSS px x factor = window px). */
+export interface ZoomInfo {
+  pct: number
+  factor: number
+  steps: number[]
+  /** e.g. "1280x672 · 150%" : which monitor this value belongs to */
+  monitorLabel: string
+  /** true when this update came from a shortcut / monitor change and a short notice should be shown */
+  notify: boolean
 }
 
 export interface ShellEvents {
+  /** Main -> renderer: app zoom changed (shortcut, settings, or the window moved to another monitor) */
+  'shell:zoom': ZoomInfo
   /** Main -> renderer: window became visible again (tray / shortcut). */
   'shell:shown': void
   /** Main -> renderer: service list / visibility / order changed; re-run shell:getState */

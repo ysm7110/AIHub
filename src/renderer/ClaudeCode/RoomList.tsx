@@ -460,7 +460,7 @@ export function RoomList({
       <button
         key={r.id}
         className={`cc-room${r.id === currentId ? ' on' : ''}`}
-        title={`${tipOf ? tipOf(r) : `${r.cwd}\n모델: ${modelTip(r)}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
+        title={`${r.name}\n${tipOf ? tipOf(r) : `${r.cwd}\n모델:${modelTip(r)}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
           actLabel ? `\n${actLabel}` : ''
         }${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
         draggable={canDrag}

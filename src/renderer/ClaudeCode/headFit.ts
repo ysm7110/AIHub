@@ -1,0 +1,89 @@
+// [cc] Pure logic of the room header's "fit or move to ⋯" (HeadOverflow.tsx) and of the merged "이어갔어요" notes.
+// No DOM, no React: tested without the app.
+
+export interface FitItem {
+  key: string
+  /** smaller = more important (stays in the header longer) */
+  prio: number
+  /** width with full labels / short labels (0 = renders nothing) */
+  full: number
+  compact: number
+}
+
+export interface FitResult {
+  /** short labels in the header row */
+  compact: boolean
+  /** keys moved to the ⋯ menu */
+  hidden: string[]
+}
+
+/** width of a row of items with `gap` between the ones that render something */
+export function rowWidth(widths: number[], gap: number): number {
+  const shown = widths.filter((w) => w > 0)
+  return shown.length ? shown.reduce((a, b) => a + b, 0) + gap * (shown.length - 1) : 0
+}
+
+/**
+ * 1) everything with full labels fits `avail` → as is; 2) with short labels → compact;
+ * 3) otherwise short labels and the least important items go to ⋯ until the rest fits `availWithMore`
+ *    (the room left once the ⋯ button itself is there).
+ */
+export function planHead(items: FitItem[], avail: number, availWithMore: number, gap: number): FitResult {
+  if (rowWidth(items.map((i) => i.full), gap) <= avail) return { compact: false, hidden: [] }
+  if (rowWidth(items.map((i) => i.compact), gap) <= avail) return { compact: true, hidden: [] }
+  const keep = [...items]
+  const hidden: string[] = []
+  // least important first; among equals the one further right goes first
+  const order = items
+    .map((it, i) => ({ it, i }))
+    .sort((a, b) => b.it.prio - a.it.prio || b.i - a.i)
+    .map((x) => x.it)
+  for (const it of order) {
+    if (rowWidth(keep.map((i) => i.compact), gap) <= availWithMore) break
+    keep.splice(keep.indexOf(it), 1)
+    if (it.compact > 0 || it.full > 0) hidden.push(it.key)
+  }
+  return { compact: true, hidden }
+}
+
+export const sameFit = (a: FitResult, b: FitResult): boolean =>
+  a.compact === b.compact && a.hidden.length === b.hidden.length && a.hidden.every((k, i) => k === b.hidden[i])
+
+// ---------- "→ 'X' 방으로 이어갔어요" notes ----------
+
+interface LinkLike {
+  id: number
+  role: string
+  link?: { roomId: string; engine: string; dir: 'from' | 'to'; name: string }
+}
+
+/**
+ * Notes with a link to the same-named room (same direction and engine) that follow each other are shown once:
+ * the newest one whose room still exists (else the newest). Returns the ids to hide.
+ * (The same room was handed over several times in a row, e.g. the button pressed again while the summary was made;
+ * the extra rooms were then deleted, leaving identical notes behind.)
+ */
+export function repeatedLinkIds(messages: LinkLike[], roomExists: (id: string) => boolean): Set<number> {
+  const hide = new Set<number>()
+  let run: LinkLike[] = []
+  const flush = (): void => {
+    if (run.length > 1) {
+      const keep = [...run].reverse().find((m) => roomExists(m.link!.roomId)) ?? run[run.length - 1]
+      for (const m of run) if (m !== keep) hide.add(m.id)
+    }
+    run = []
+  }
+  const sameAs = (a: LinkLike, b: LinkLike): boolean =>
+    a.link!.dir === b.link!.dir && a.link!.engine === b.link!.engine && a.link!.name === b.link!.name
+  for (const m of messages) {
+    if (!m.link) {
+      // only other system lines (e.g. a 정리 note) may sit between them; a real message ends the run
+      if (m.role !== 'system') flush()
+      continue
+    }
+    if (run.length && !sameAs(run[0], m)) flush()
+    run.push(m)
+  }
+  flush()
+  return hide
+}

@@ -136,6 +136,17 @@ async function aiSummary(source: CcRoom, msgs: CcMessage[]): Promise<string | nu
   return out ? clip(out, 4000) : null
 }
 
+/** source rooms being handed over right now: a second press while the summary is made is refused
+ *  (it used to make a second room and a second "이어갔어요" note) */
+const inFlight = new Set<string>()
+
+/** "X" → "X (이어감)", "X (이어감)" → "X (이어감 2)", "X (이어감 2)" → "X (이어감 3)" (no "(이어감) (이어감)" pile-up) */
+export function continuedName(name: string): string {
+  const m = /^(.*?) \(이어감(?: (\d{1,3}))?\)(?: \(이어감\))*$/.exec(name)
+  const out = m ? `${m[1]} (이어감 ${m[2] ? Number(m[2]) + 1 : 2})` : `${name} (이어감)`
+  return out.slice(0, 60)
+}
+
 /** sameOk: target may be the source's own engine ("요약해서 새 방으로 이어가기" when the conversation got full):
  *  the new room then keeps the source's model, effort, permission and section. pick (checked by the caller, same
  *  engine only): the new room's model / effort instead ("작은 모델로 새 방", the model suggestion). */
@@ -151,6 +162,21 @@ export async function handoff(
   if (pick && !same) throw new Error('모델은 같은 AI의 새 방에서만 고를 수 있어요.')
   if (same && !sameOk) throw new Error('같은 AI로는 넘길 수 없어요.')
   if (target === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
+  if (inFlight.has(source.id)) throw new Error('이 방은 지금 이어갈 새 방을 만드는 중이에요. 잠시만 기다려 주세요.')
+  inFlight.add(source.id)
+  try {
+    return await handoffNow(source, target, same, pick)
+  } finally {
+    inFlight.delete(source.id)
+  }
+}
+
+async function handoffNow(
+  source: CcRoom,
+  target: CcEngine,
+  same: boolean,
+  pick?: { model: CcModel; modelSlug: string; effort: CcEffort }
+): Promise<{ room: CcRoom; draft: string; summaryBy: 'ai' | 'recent' }> {
   if (!(await isInstalled(target))) throw new Error(`${ENGINE_NAME[target]} 가 설치되어 있지 않아요.`)
 
   const msgs = rooms.allMessages(source.id)
@@ -163,7 +189,7 @@ export async function handoff(
   const section = same ? srcSection : srcSection ? rooms.sectionByName(target, srcSection.name) : null
   if (section && !same) send({ roomId: '', type: 'sections', engine: target, sections: rooms.listSections(target) })
   const created = rooms.createRoom({
-    name: `${source.name} (이어감)`.slice(0, 60),
+    name: continuedName(source.name),
     cwd: source.cwd,
     model: pick ? pick.model : same ? source.model : 'default',
     permission: same ? source.permission : target === 'claude' ? 'ask' : 'read',
