@@ -68,8 +68,10 @@ export function repeatedLinkIds(messages: LinkLike[], roomExists: (id: string) =
   let run: LinkLike[] = []
   const flush = (): void => {
     if (run.length > 1) {
-      const keep = [...run].reverse().find((m) => roomExists(m.link!.roomId)) ?? run[run.length - 1]
-      for (const m of run) if (m !== keep) hide.add(m.id)
+      // a link to a room that still exists is never hidden (two different rooms may share a name);
+      // only notes of deleted rooms go, keeping the newest one when none of the rooms is left
+      const alive = run.filter((m) => roomExists(m.link!.roomId))
+      for (const m of run) if (alive.length ? !alive.includes(m) : m !== run[run.length - 1]) hide.add(m.id)
     }
     run = []
   }

@@ -8,9 +8,11 @@ export const ZOOM_DEFAULT = 100
  * Key that identifies "this monitor" in settings. Display ids change when a monitor is re-plugged,
  * so use the work area size + Windows scale factor instead (same portable monitor = same key).
  */
-export function zoomKey(workArea: { width: number; height: number }, scaleFactor: number): string {
+export function zoomKey(workArea: { width: number; height: number }, scaleFactor: number, label = ''): string {
   const sf = Math.round(scaleFactor * 100) / 100
-  return `${Math.round(workArea.width)}x${Math.round(workArea.height)}@${sf}`
+  // the monitor's name (Electron Display.label) keeps two different monitors with the same size and scale apart
+  const name = label.trim().slice(0, 60).replace(/[|]/g, '')
+  return `${name ? `${name}|` : ''}${Math.round(workArea.width)}x${Math.round(workArea.height)}@${sf}`
 }
 
 /** Nearest allowed step to any number (percent); garbage -> default. */

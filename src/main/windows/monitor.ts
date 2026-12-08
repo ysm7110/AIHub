@@ -29,7 +29,7 @@ function info(d: Display, notify: boolean): ZoomInfo {
   }
 }
 
-const keyOf = (d: Display): string => zoomKey(d.workArea, d.scaleFactor)
+const keyOf = (d: Display): string => zoomKey(d.workArea, d.scaleFactor, d.label ?? '')
 
 function zoomFor(d: Display): number {
   const map = settings().get('display')?.zoomByMonitor ?? {}
@@ -63,19 +63,21 @@ export function setZoom(change: { pct: number } | { step: 1 | -1 } | { reset: tr
 }
 
 /** Shrink / move the window if it no longer fits the display it is on. Maximized / full-screen windows are left alone. */
-function refit(): void {
+function refit(monitorChanged: boolean): void {
   if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen() || win.isMinimized() || !win.isVisible()) return
   const b = win.getBounds()
   const displays = screen.getAllDisplays()
   const d = pickDisplay(b, displays)
   const a = d.workArea
-  // Only act when the window is bigger than its monitor or its title bar is unreachable; a window the user
-  // placed partly off-screen on purpose is left alone.
+  // On a move / resize, only act when the window is bigger than its monitor or its title bar is unreachable; a
+  // window the user placed partly off-screen on purpose is left alone. After a monitor was added / removed /
+  // changed, the window is brought fully onto its monitor (its old spot may now hang off the edge).
   // 3px slack: at 150% scaling Windows rounds the size up by a pixel, which must not retrigger the fit
   const tooBig = b.width > a.width + 3 || b.height > a.height + 3
   const titleBar: Rect = { x: b.x, y: b.y, width: b.width, height: 40 }
   const lost = !displays.some((x) => overlapArea(titleBar, x.workArea) >= 100 * 30)
-  if (!tooBig && !lost) return
+  const sticksOut = b.x < a.x - 3 || b.y < a.y - 3 || b.x + b.width > a.x + a.width + 3 || b.y + b.height > a.y + a.height + 3
+  if (!tooBig && !lost && !(monitorChanged && sticksOut)) return
   const next: Rect = fitInto(b, a)
   if (!sameRect(b, next)) win.setBounds(next)
 }
@@ -84,11 +86,13 @@ export function initMonitorWatch(w: BrowserWindow): void {
   win = w
   let timer: NodeJS.Timeout | undefined
   let lastKey = ''
+  let monitorChanged = false
   const settle = (): void => {
     clearTimeout(timer)
     timer = setTimeout(() => {
       if (!win || win.isDestroyed()) return
-      refit()
+      refit(monitorChanged)
+      monitorChanged = false
       const k = keyOf(displayOf(win))
       if (k !== lastKey) {
         lastKey = k
@@ -106,6 +110,7 @@ export function initMonitorWatch(w: BrowserWindow): void {
   const onMetrics = (): void => {
     // resolution / scale / plug changes: re-measure everything
     lastKey = ''
+    monitorChanged = true
     settle()
   }
   screen.on('display-metrics-changed', onMetrics)
