@@ -14,6 +14,8 @@ import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import * as rooms from './rooms'
 import * as activity from '../activity/state'
+import { getDb } from '../storage/db'
+import { modelErrorHint } from './models'
 import { runs, setAfterRun, type Run } from './runCore'
 import { watchList } from './watch'
 import { toolPlain } from './watchCore'
@@ -36,7 +38,7 @@ const config = (): WrConfig => mergeConfig(defaults, readUser())
 /** rooms whose last run ended with an error and were not visited from the panel since (memory only) */
 const fails = new Map<string, { at: number; reason: string }>()
 /** each room's last ended run of this app session: its finished AIs stay on the picture until the next run */
-const lasts = new Map<string, { run: WrRunIn; endedAt: number; stopped?: boolean }>()
+const lasts = new Map<string, { run: WrRunIn; endedAt: number; stopped?: boolean; failed?: boolean; seen?: boolean }>()
 const LASTS_MAX = 200
 
 /** the same easy words as 자동 실행 보기 (watchCore toolPlain), without the call's input */
@@ -58,6 +60,7 @@ function runIn(run: Run, live: boolean): WrRunIn {
           return {
             requestId: p.request.requestId,
             kind: p.kind ?? 'tool',
+            tool: p.request.toolName,
             summary: p.kind === 'question' || p.kind === 'plan' ? '' : p.request.summary,
             ...(at !== undefined ? { at } : {})
           }
@@ -78,8 +81,40 @@ function runIn(run: Run, live: boolean): WrRunIn {
   }
 }
 
+/** rooms whose conversation ended with an error before this app session (read once; `fails` and `lasts` are memory
+ *  only, so without this a room that failed yesterday would read "지난 일을 마치고 쉬고 있어요") */
+let pastFailed: Set<string> | null = null
+function pastFails(): Set<string> {
+  if (pastFailed) return pastFailed
+  pastFailed = new Set()
+  try {
+    const rows = getDb()
+      .prepare(
+        "SELECT m.room_id AS id FROM cc_messages m JOIN (SELECT MAX(id) AS id FROM cc_messages WHERE role != 'log' GROUP BY room_id) x ON x.id = m.id WHERE m.role = 'error'"
+      )
+      .all() as { id: string }[]
+    for (const r of rows) pastFailed.add(r.id)
+  } catch {
+    /* not known: such rooms read as before */
+  }
+  return pastFailed
+}
+
+/** The reason of a failed run in one line the person can read: the app's own Korean hint when it knows the error,
+ *  the error's first line when that is Korean, else nothing (the full error is in the room). */
+function failReason(error: string): string {
+  const hint = modelErrorHint(error)
+  if (hint) return hint.split(/(?<=요\.)\s/)[0]
+  const first = error.split(/\r?\n/)[0].slice(0, 200)
+  return /[가-힣]/.test(first) ? first : ''
+}
+
 function snapshot(allIdle: boolean, keep: string | undefined): CcWorkroom {
   const agy = agyAllowed()
+  const past = pastFails()
+  // the room the person looks at: its ended run was seen (it leaves the list once they look elsewhere)
+  const looked = keep && !runs.has(keep) ? lasts.get(keep) : undefined
+  if (looked) looked.seen = true
   const input: WrRoomIn[] = []
   for (const r of rooms.listRooms()) {
     // AI 회의 participant rooms are driven by the meeting (hidden from the tabs); Antigravity only while it is on
@@ -95,6 +130,7 @@ function snapshot(allIdle: boolean, keep: string | undefined): CcWorkroom {
       ...(r.sessionId ? { hasSession: true } : {}),
       ...(r.interrupted ? { interrupted: true } : {}),
       ...(fail ? { fail } : {}),
+      ...(!run && !last && past.has(r.id) ? { pastFailed: true } : {}),
       ...(run ? { run: runIn(run, true) } : last ? { last } : {})
     })
   }
@@ -118,7 +154,10 @@ export function registerWorkroomIpc(): void {
   })
   handle('cc:workroomSeen', (req) => {
     const id = (req as { roomId?: unknown } | undefined)?.roomId
-    if (typeof id === 'string' && id.length <= 100) fails.delete(id)
+    if (typeof id !== 'string' || id.length > 100) return
+    fails.delete(id)
+    const last = lasts.get(id)
+    if (last) last.seen = true
   })
   handle('cc:workroomOutside', () => outside())
 
@@ -126,16 +165,17 @@ export function registerWorkroomIpc(): void {
     // a keep-alive message the app sent by itself is not the person's work
     if (run.keepAlive) return
     if (run.ok || run.stopping) fails.delete(run.roomId)
-    else fails.set(run.roomId, { at: Date.now(), reason: (run.error ?? '').split(/\r?\n/)[0].slice(0, 200) })
+    else fails.set(run.roomId, { at: Date.now(), reason: failReason(run.error ?? '') })
     if (fails.size > 500) fails.clear()
     lasts.delete(run.roomId) // newest at the end
-    lasts.set(run.roomId, { run: runIn(run, false), endedAt: Date.now(), ...(run.stopping ? { stopped: true } : {}) })
+    lasts.set(run.roomId, { run: runIn(run, false), endedAt: Date.now(), ...(run.stopping ? { stopped: true } : !run.ok ? { failed: true } : {}) })
     for (const id of lasts.keys()) {
       if (lasts.size <= LASTS_MAX) break
       lasts.delete(id)
     }
   })
   hubEvents.on('cc:run-start', ({ roomId }) => {
+    pastFails().delete(roomId)
     fails.delete(roomId)
   })
 }

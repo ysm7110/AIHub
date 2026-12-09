@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
-import { agoText, fill, foldOf, josa, panelFit, pickHead, progressView, roomOpen, roomResting } from '../src/shared/workroomView.ts'
+import { agoText, fill, foldOf, josa, panelFit, pickHead, progressView, roomOpen, roomResting, treeWide } from '../src/shared/workroomView.ts'
 
 const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
 const cfg = mergeConfig(defaults, null)
@@ -24,7 +24,7 @@ const test = (name, fn) => {
 
 test('설정: 사용자 값은 적은 키만 바뀌고 범위를 벗어나면 잘라요', () => {
   assert.equal(cfg.panel.defaultWidth, 360)
-  assert.equal(cfg.panel.wideAt, 720)
+  assert.equal(cfg.panel.wideAt, 560)
   assert.equal(cfg.foldAt, 3)
   assert.equal(cfg.text['state.work'], '일하는 중')
   assert.equal(cfg.agentIcons['qa-packager'], 'search')
@@ -83,7 +83,7 @@ test('쉬는 방: 안 부른 방은 대기 중, 대화가 있는 방은 완료, 
   assert.equal(roomResting(r), true)
   const d = buildRoom(room('a', { hasSession: true }), opts())
   assert.equal(d.state, 'done')
-  assert.equal(d.root.text, '지난 일을 마치고 쉬고 있어요')
+  assert.equal(d.root.text, '지난 대화가 있어요 · 쉬는 중')
   assert.equal(agoText(d.root, 1_000_000, t).text, '')
 })
 
@@ -188,14 +188,23 @@ test('보조 Agent 가지: 맡긴 AI 아래에, 끝나면 완료, 실패하면 �
   const w = buildWorkroom([r], opts())
   assert.equal(w.working, 5)
   assert.deepEqual(w.problems.map((p) => [p.who, p.text]), [['qa', '맡은 일을 끝내지 못했어요']])
-  // 실행이 끝난 뒤: 일하던 것도 실패한 것도 모두 끝난 것으로 남아요 (문제 목록에서 빠짐)
-  const e = buildWorkroom([room('a', { last: { run: run({ agents }), endedAt: 1 } })], opts())
-  assert.deepEqual(e.rooms[0].counts, C({ done: 6 }))
+  // 실행이 끝난 뒤: 문제 목록에서 빠져요. 일을 마친 것만 완료, 멈췄거나 실패한 것은 대기 중
+  const e = buildWorkroom([room('a', { last: { run: run({ agents }), endedAt: 1 } })], opts({ allIdle: true }))
+  assert.deepEqual(e.rooms[0].counts, C({ done: 2, ready: 4 }))
   assert.equal(e.rooms[0].root.text, '맡은 일을 끝냈어요')
   assert.equal(e.rooms[0].root.children[0].text, '멈췄어요')
   assert.equal(e.rooms[0].root.children[0].children.length, 1)
   assert.equal(e.problems.length, 0)
-  assert.equal(buildRoom(room('a', { last: { run: run(), endedAt: 1, stopped: true } }), opts()).root.text, '멈춰 달라고 해서 멈췄어요')
+  const stopped = buildRoom(room('a', { last: { run: run(), endedAt: 1, stopped: true } }), opts()).root
+  assert.equal(stopped.text, '멈춰 달라고 해서 멈췄어요')
+  assert.equal(stopped.state, 'ready')
+  // 실패한 실행을 보러 간 뒤(fail 이 지워짐): "완료"가 아니라 대기 중 + 끝내지 못했다는 말
+  const seen = buildRoom(room('a', { last: { run: run(), endedAt: 1, failed: true } }), opts()).root
+  assert.equal(seen.state, 'ready')
+  assert.equal(seen.text, '지난 일은 오류로 끝내지 못했어요')
+  // 영어 이름의 기본 Agent 종류는 한국어로
+  const gp = buildRoom(room('a', { run: run({ agents: [{ id: 'g', type: 'general-purpose', name: '조사', status: 'running', startedAt: 0 }] }) }), opts()).root.children[0]
+  assert.equal(gp.name, '보조 Agent')
 })
 
 test('보조 Agent 가 많으면 일하는 것부터 정해진 수만, 나머지는 수만 세요', () => {
@@ -238,7 +247,7 @@ test('문제 생김: 지난 실행 실패 / 앱이 꺼져 끊김, 실행 중이�
   assert.equal(f.problems[0].text, '지난 일이 오류로 멈췄어요: 모델을 쓸 수 없어요 둘째 줄')
   assert.equal(f.problems[0].who, 'Claude')
   assert.equal(f.waits.length, 0)
-  assert.equal(buildRoom(room('a', { fail: { at: 5, reason: '' } }), opts()).root.text, '지난 일이 오류로 멈췄어요')
+  assert.equal(buildRoom(room('a', { fail: { at: 5, reason: '' } }), opts()).root.text, '지난 일이 오류로 멈췄어요 (눌러서 방에서 확인)')
   assert.equal(buildRoom(room('a', { interrupted: true }), opts()).root.text, '앱이 꺼지면서 하던 일이 끊겼어요')
   assert.equal(buildRoom(room('a', { interrupted: true, fail: { at: 1, reason: 'x' }, run: run() }), opts()).state, 'work')
 })
@@ -313,7 +322,7 @@ test('머리 줄: 보는 방의 일 → 없으면 모든 방 중 가장 최근, 
 test('방 상자: 처음엔 보는 방과 내 답이 필요한 방만 펼침, 직접 접거나 편 것은 유지', () => {
   const w = buildWorkroom(
     [room('see'), room('wait', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) }), room('work', { run: run() }), room('rest')],
-    opts()
+    opts({ allIdle: true })
   ).rooms
   const by = Object.fromEntries(w.map((r) => [r.roomId, r]))
   assert.equal(roomOpen(by.see, 'see', undefined), true)
@@ -336,8 +345,9 @@ test('끝난 AI 접기: 맡긴 AI 가 3명 이상이고 하위까지 모두 완�
   assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'running', endedAt: undefined })]), 3).can, false)
   assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3'), ok('4', { parentId: '1', status: 'running' })]), 3).can, false)
   assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'error' })]), 3).can, false)
-  // 실행이 끝난 뒤에는 모두 끝난 것
-  assert.deepEqual(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'running' })], false), 3), { can: true, count: 3 })
+  // 실행이 끝난 뒤: 일을 마친 것만 접어요. 멈춘 것이 있으면 (대기 중으로) 보이게 둬요
+  assert.deepEqual(foldOf(tree([ok('1'), ok('2'), ok('3')], false), 3), { can: true, count: 3 })
+  assert.equal(foldOf(tree([ok('1'), ok('2'), ok('3', { status: 'running' })], false), 3).can, false)
   // 기준 수는 설정으로
   assert.equal(foldOf(tree([ok('1'), ok('2')]), 2).can, true)
 })
@@ -382,6 +392,66 @@ test('앱 밖 실행: 진행 중·오래 소식 없음만, 앱의 방이 돌린 
     { key: 'd', name: 'ProjD', quiet: true, text: '오래 소식이 없어요' }
   ])
   assert.deepEqual(outsideRows(folders, mergeConfig(defaults, { outside: { enabled: false } })), [])
+})
+
+
+test('영어 요약 대신 쉬운 말: 허락 대기 문구, 보조 Agent 가 허락을 기다릴 때는 그 Agent 가 "내 답을 기다림"', () => {
+  const o = { ...opts(), plain: (tool) => ({ Bash: '명령 실행', Write: '파일 쓰기' })[tool] ?? '' }
+  const one = (p) => buildRoom(room('a', { run: run({ pending: [{ requestId: 'r', ...p }] }) }), o).root.text
+  assert.equal(one({ tool: 'Bash', summary: 'Create hello.txt and read it back' }), '허락을 기다려요: 명령 실행')
+  assert.equal(one({ tool: 'Write', summary: 'C:/work/hello.txt' }), '허락을 기다려요: 파일 쓰기 · hello.txt')
+  assert.equal(one({ tool: 'Bash', summary: '파일 수 세기' }), '허락을 기다려요: 파일 수 세기')
+  assert.equal(one({ tool: 'Mystery', summary: 'do something' }), '허락을 기다려요: do something')
+  // 보조 Agent 의 명령이 허락을 기다림: 주 AI 는 일하는 중, 그 Agent 가 내 답을 기다림
+  const agents = [
+    { id: 't1', name: '파일 세기', type: 'general-purpose', status: 'running', startedAt: 1000, steps: 1, tool: 'Bash', target: 'Count all files recursively including hi…' },
+    { id: 't2', name: '다른 일', status: 'running', startedAt: 1000, steps: 1, tool: 'Read', target: 'a.txt' }
+  ]
+  const r = room('a', { run: run({ agents, pending: [{ requestId: 'r', tool: 'Bash', summary: 'Count all files recursively including hidden', at: 3000 }] }) })
+  const w = buildWorkroom([r], o)
+  const root = w.rooms[0].root
+  assert.equal(root.state, 'work')
+  assert.equal(root.children[0].state, 'wait')
+  assert.equal(root.children[0].text, '허락을 기다려요: 명령 실행')
+  assert.equal(root.children[0].since, T0 + 3000)
+  assert.equal(root.children[1].state, 'work')
+  assert.equal(w.rooms[0].state, 'wait')
+  assert.deepEqual(w.waits.map((x) => [x.who, x.text]), [['보조 Agent', '허락을 기다려요: 명령 실행']])
+  assert.equal(w.working, 2)
+})
+
+test('앱을 다시 켠 뒤: 오류로 끝난 대화의 방은 "완료"가 아니라 대기 중', () => {
+  const past = buildRoom(room('a', { hasSession: true, pastFailed: true }), opts()).root
+  assert.equal(past.state, 'ready')
+  assert.equal(past.text, '지난 일은 오류로 끝내지 못했어요')
+})
+
+test('넓은 가지: 옆 칸이 기준보다 넓고 가지가 옆으로 다 들어갈 때만', () => {
+  const kid = (id) => ({ id, name: id, status: 'running', startedAt: 1, steps: 1 })
+  const tree = (n) => buildRoom(room('a', { run: run({ agents: Array.from({ length: n }, (_, i) => kid('k' + i)) }) }), opts()).root
+  assert.equal(treeWide(tree(2), 612, 560, 3), true)
+  assert.equal(treeWide(tree(3), 612, 560, 3), false)
+  assert.equal(treeWide(tree(3), 900, 560, 3), true)
+  assert.equal(treeWide(tree(1), 500, 560, 3), false)
+})
+
+test('쉬는 방은 기본으로 숨김: 일 있는 방 + 방금 끝난 방(안 본 것, 정해진 시간) + 보는 방만', () => {
+  const now = T0 + 60 * 60_000
+  const ended = (min, f = {}) => ({ last: { run: run(), endedAt: now - min * 60_000, ...f } })
+  const rooms = [
+    room('old', { updatedAt: 50, hasSession: true }),
+    room('just', { updatedAt: 10, ...ended(2) }),
+    room('seen', { updatedAt: 20, ...ended(2, { seen: true }) }),
+    room('late', { updatedAt: 30, ...ended(11) }),
+    room('work', { run: run({ log: [log(0, 'think')] }) })
+  ]
+  const o = opts({ now })
+  assert.equal(o.cfg.maxIdleRooms, 0)
+  const w = buildWorkroom(rooms, o)
+  assert.deepEqual(w.rooms.map((r) => r.roomId), ['work', 'just'])
+  assert.equal(w.hiddenIdle, 3)
+  assert.deepEqual(buildWorkroom(rooms, { ...o, keep: 'old' }).rooms.map((r) => r.roomId), ['work', 'just', 'old'])
+  assert.equal(buildWorkroom(rooms, { ...o, allIdle: true }).rooms.length, 5)
 })
 
 console.log(`\n${n}개 시험 통과`)

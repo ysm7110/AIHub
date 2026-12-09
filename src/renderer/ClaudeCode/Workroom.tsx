@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState, CcWrTodo, CcWrUi } from '../../shared/ipc'
-import { agoText, fill, foldOf, josa, panelFit, pickHead, progressView, roomOpen, roomResting } from '../../shared/workroomView'
+import { agoText, fill, foldOf, josa, panelFit, pickHead, progressView, roomOpen, roomResting, treeWide } from '../../shared/workroomView'
 import { useOverlay } from '../layout/overlay'
 import { Ic } from './icons'
 import { enginePrefix } from './labels'
@@ -124,7 +124,7 @@ function Avatar({ node, t }: { node: Pick<CcWrNode, 'engine' | 'icon'>; t: T }):
 
 // ---------- settings the panel needs before main answered ----------
 
-const FALLBACK_PANEL: CcWrUi['panel'] = { defaultWidth: 360, minWidth: 300, maxWidth: 1100, chatMinWidth: 420, wideAt: 720 }
+const FALLBACK_PANEL: CcWrUi['panel'] = { defaultWidth: 360, minWidth: 300, maxWidth: 1100, chatMinWidth: 420, wideAt: 560 }
 /** panel sizes of the last answer (config/workroom.default.json + the person's workroom.user.json) */
 let lastPanel: CcWrUi['panel'] = FALLBACK_PANEL
 
@@ -528,7 +528,7 @@ export function WorkroomPanel({ panel, selRoomId, onOpenWatch }: PanelProps): Re
 
   // wide panel: the branches spread sideways
   const [bodyRef, bodyW] = useElWidth()
-  const wide = bodyW >= (snap?.ui.panel.wideAt ?? FALLBACK_PANEL.wideAt)
+  const wideAt = snap?.ui.panel.wideAt ?? FALLBACK_PANEL.wideAt
 
   // the head keeps the work it shows until that ends or the looked-at room changes (workroomView.ts pickHead)
   const headMemo = useRef<{ key: string | null; sel: string | null }>({ key: null, sel: null })
@@ -687,6 +687,8 @@ export function WorkroomPanel({ panel, selRoomId, onOpenWatch }: PanelProps): Re
             {snap.rooms.length === 0 && <p className="wr-none">{t('roomsNone')}</p>}
             {snap.rooms.map((r) => {
               const open = roomOpen(r, selRoomId, folds[r.roomId])
+              // sideways only when this room's tree fits next to each other (else the downward tree reads better)
+              const wide = treeWide(r.root, bodyW, wideAt, snap.ui.foldAt)
               const ctx: TreeCtx = {
                 room: r,
                 t,

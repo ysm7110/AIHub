@@ -59,6 +59,23 @@ export function pickHead(prevKey: string | null, prevSel: string | null, rooms: 
   return newest(inSel) ?? newest(all)
 }
 
+// ---------- 넓은 가지 ----------
+
+/** one card of the sideways tree + the gap next to it (workroom.css --wr-org-card + .org li padding) */
+const ORG_SLOT = 276
+const ORG_PAD = 40
+
+/** how many cards the sideways tree needs next to each other (a folded "끝난 AI N명" line counts as one) */
+function orgSlots(node: CcWrNode, foldAt: number): number {
+  if (!node.children.length || foldOf(node, foldAt).can) return 1
+  return node.children.reduce((n, c) => n + orgSlots(c, foldAt), 0)
+}
+
+/** Draw this room's tree sideways: the panel is wide enough (wideAt) and the tree fits without sliding sideways. */
+export function treeWide(root: CcWrNode, bodyWidth: number, wideAt: number, foldAt: number): boolean {
+  return bodyWidth >= wideAt && orgSlots(root, foldAt) * ORG_SLOT + ORG_PAD <= bodyWidth
+}
+
 // ---------- 방 상자 ----------
 
 /** Open at first: the looked-at room and rooms that wait for the person. What the person folded / unfolded stays. */

@@ -11,6 +11,8 @@ import type { CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState, CcWrTodo, 
 
 export interface WrConfig extends CcWrUi {
   maxIdleRooms: number
+  /** a room whose work just ended stays listed this long (minutes; until the person looks at it) */
+  recentDoneMinutes: number
   maxAgentsPerRoom: number
   /** agent name (lower case) -> icon key */
   agentIcons: Record<string, string>
@@ -49,11 +51,12 @@ export function mergeConfig(defaults: unknown, user: unknown): WrConfig {
       maxWidth,
       defaultWidth: Math.max(minWidth, Math.min(maxWidth, num(p.defaultWidth, 360, 240, 2400))),
       chatMinWidth: num(p.chatMinWidth, 420, 200, 2000),
-      wideAt: num(p.wideAt, 720, 400, 4000)
+      wideAt: num(p.wideAt, 560, 400, 4000)
     },
     foldAt: one('foldAt', 3, 2, 40),
     pollSeconds: one('pollSeconds', 4, 2, 60),
-    maxIdleRooms: one('maxIdleRooms', 6, 0, 200),
+    maxIdleRooms: one('maxIdleRooms', 0, 0, 200),
+    recentDoneMinutes: one('recentDoneMinutes', 10, 0, 1440),
     maxAgentsPerRoom: one('maxAgentsPerRoom', 8, 1, 40),
     outside: { enabled: o.enabled !== false, pollSeconds: num(o.pollSeconds, 30, 10, 600) },
     agentIcons,
@@ -132,6 +135,8 @@ export interface WrPendingIn {
   requestId: string
   /** absent = a tool approval */
   kind?: 'tool' | 'question' | 'plan'
+  /** the tool that asks (absent = not known) */
+  tool?: string
   summary: string
   /** when the card appeared (ms since the run started; absent = not known) */
   at?: number
@@ -158,11 +163,14 @@ export interface WrRoomIn {
   hasSession?: boolean
   /** the room's last run was cut off by the app closing (its notice is still open) */
   interrupted?: boolean
+  /** before this app session: the room's conversation ends with an error (shown as resting, not as "완료") */
+  pastFailed?: boolean
   /** the room's last run ended with an error and the person has not looked yet */
   fail?: { at: number; reason: string }
   run?: WrRunIn
   /** the room's last run of this app session, once it ended (kept so its finished AIs stay on the picture) */
-  last?: { run: WrRunIn; endedAt: number; stopped?: boolean }
+  /** seen = the person looked at the room since that run ended */
+  last?: { run: WrRunIn; endedAt: number; stopped?: boolean; failed?: boolean; seen?: boolean }
 }
 
 export interface WrOpts {
@@ -184,11 +192,45 @@ export function progressOf(todos: CcTodo[]): { done: number; total: number } | u
   return { done: todos.filter((x) => x.status === 'done').length, total: todos.length }
 }
 
-function waitText(t: Text, p: WrPendingIn): string {
+const hasKo = (s: string): boolean => /[가-힣]/.test(s)
+
+function waitText(t: Text, plain: (tool: string) => string, p: WrPendingIn): string {
   const kind = p.kind ?? 'tool'
+  if (kind === 'question') return t('wait.question')
+  if (kind === 'plan') return t('wait.plan')
   const summary = clip(p.summary, 80)
-  return kind === 'question' ? t('wait.question') : kind === 'plan' ? t('wait.plan') : summary ? t('wait.tool', { summary }) : t('wait.toolPlain')
+  // the AI mostly writes its summary in English: say what the tool does in easy words instead (a file name stays)
+  const label = p.tool ? (ITEM_PLAIN[p.tool] ?? plain(p.tool)) : ''
+  const shown = hasKo(summary) || !label ? summary : summary && !/\s/.test(summary) ? `${label} · ${summary.split(/[\\/]/).pop() ?? summary}` : label
+  return shown ? t('wait.tool', { summary: shown }) : t('wait.toolPlain')
 }
+
+const sameStart = (s: string): string => s.replace(/\s+/g, ' ').trim().replace(/…$/, '').slice(0, 40)
+
+/** The sub-agent whose tool call a waiting approval card belongs to (the card's summary is that call's summary);
+ *  undefined = the room's own AI asks. */
+function pendingAgent(agents: CcSubAgent[], p: WrPendingIn): CcSubAgent | undefined {
+  if ((p.kind ?? 'tool') !== 'tool') return undefined
+  const key = sameStart(p.summary)
+  if (!key) return undefined
+  return agents.find((a) => a.status === 'running' && !a.idle && (!p.tool || !a.tool || a.tool === p.tool) && sameStart(a.target ?? '') === key)
+}
+
+/** approval cards split: the ones a listed sub-agent waits for (by agent id) and the room's own */
+function splitPending(run: WrRunIn, max: number): { byAgent: Map<string, WrPendingIn>; own: WrPendingIn[] } {
+  const shown = pickAgents(run.agents, max)
+  const byAgent = new Map<string, WrPendingIn>()
+  const own: WrPendingIn[] = []
+  for (const p of run.pending) {
+    const a = pendingAgent(shown, p)
+    if (a && !byAgent.has(a.id)) byAgent.set(a.id, p)
+    else own.push(p)
+  }
+  return { byAgent, own }
+}
+
+/** built-in agent types have English names ("general-purpose"): shown in Korean when the settings know them */
+const agentName = (t: Text, a: CcSubAgent): string => clip((a.type && t(`agentType.${a.type.trim().toLowerCase()}`)) || a.type || t('name.agent'), 40)
 
 /** what the room's own AI is doing: its newest step that is still going on (+ when that step began) */
 function mainDoing(t: Text, plain: (tool: string) => string, run: WrRunIn): { text: string; since: number } {
@@ -225,7 +267,8 @@ function helperNodes(t: Text, run: WrRunIn, ended: boolean): CcWrNode[] {
         kind: 'helper',
         engine,
         name: t('name.helper', { name: t(`name.${engine}`) }),
-        state: going ? 'work' : failed && !ended ? 'error' : 'done',
+        // "완료" only for a call that was answered: one that failed or was cut off just rests
+        state: going ? 'work' : failed && !ended ? 'error' : e.status === 'ok' ? 'done' : 'ready',
         text: going ? t('doing.helper') : t(failed ? 'helper.error' : e.status === 'running' ? 'agent.stopped' : 'helper.ok'),
         ...(task ? { task } : {}),
         ...(going ? { startedAt: at, since: at } : failed && !ended ? { since: at } : {}),
@@ -248,7 +291,24 @@ export function pickAgents(agents: CcSubAgent[], max: number): CcSubAgent[] {
   return agents.filter((a) => keep.has(a))
 }
 
-function agentNode(t: Text, o: WrOpts, engine: CcEngine, run: WrRunIn, a: CcSubAgent, ended: boolean): CcWrNode {
+function agentNode(t: Text, o: WrOpts, engine: CcEngine, run: WrRunIn, a: CcSubAgent, ended: boolean, waiting?: WrPendingIn): CcWrNode {
+  if (waiting && !ended) {
+    // its tool call waits for the person's approval (the card is in the room)
+    const icon = a.type ? o.cfg.agentIcons[a.type.trim().toLowerCase()] : undefined
+    return {
+      id: a.id,
+      kind: 'agent',
+      engine,
+      ...(icon ? { icon } : {}),
+      name: agentName(t, a),
+      state: 'wait',
+      text: waitText(t, o.plain, waiting),
+      ...(a.name ? { task: clip(a.name, 100) } : {}),
+      startedAt: run.startedAt + a.startedAt,
+      since: run.startedAt + (waiting.at ?? a.startedAt),
+      children: []
+    }
+  }
   const going = !ended && a.status === 'running'
   const failed = !ended && a.status === 'error'
   const text = going
@@ -267,8 +327,9 @@ function agentNode(t: Text, o: WrOpts, engine: CcEngine, run: WrRunIn, a: CcSubA
     kind: 'agent',
     engine,
     ...(icon ? { icon } : {}),
-    name: clip(a.type || t('name.agent'), 40),
-    state: going ? 'work' : failed ? 'error' : 'done',
+    name: agentName(t, a),
+    // "완료" only when it finished its work: after the run, one that failed or was stopped just rests
+    state: going ? 'work' : failed ? 'error' : a.status === 'ok' ? 'done' : 'ready',
     text,
     ...(a.name ? { task: clip(a.name, 100) } : {}),
     // its steps have no times of their own: "N분째" counts from when it was started
@@ -310,9 +371,9 @@ export const resting = (s: CcWrState): boolean => s === 'done' || s === 'ready'
 
 /** the tree under the room's AI: a sub-agent under the one that started it (under the room's AI when that one is
  *  not listed), then the helpers the room's AI asked */
-function addBranches(t: Text, o: WrOpts, root: CcWrNode, run: WrRunIn, ended: boolean): number {
+function addBranches(t: Text, o: WrOpts, root: CcWrNode, run: WrRunIn, ended: boolean, waiting?: Map<string, WrPendingIn>): number {
   const shown = pickAgents(run.agents, o.cfg.maxAgentsPerRoom)
-  const nodes = new Map(shown.map((a) => [a.id, agentNode(t, o, root.engine, run, a, ended)]))
+  const nodes = new Map(shown.map((a) => [a.id, agentNode(t, o, root.engine, run, a, ended, waiting?.get(a.id))]))
   for (const a of shown) {
     const parent = (a.parentId && a.parentId !== a.id && nodes.get(a.parentId)) || root
     parent.children.push(nodes.get(a.id) as CcWrNode)
@@ -327,10 +388,11 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
   let moreAgents = 0
   const run = r.run
   if (run) {
-    if (run.pending.length) {
-      const p = run.pending[0]
+    const { byAgent, own } = splitPending(run, o.cfg.maxAgentsPerRoom)
+    if (own.length) {
+      const p = own[0]
       root.state = 'wait'
-      root.text = waitText(t, p) + (run.pending.length > 1 ? t('wait.more', { n: run.pending.length - 1 }) : '')
+      root.text = waitText(t, o.plain, p) + (own.length > 1 ? t('wait.more', { n: own.length - 1 }) : '')
       root.since = run.startedAt + (p.at ?? 0)
     } else {
       const d = mainDoing(t, o.plain, run)
@@ -342,7 +404,7 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
     }
     const progress = progressOf(run.todos)
     if (progress) root.progress = progress
-    moreAgents = addBranches(t, o, root, run, false)
+    moreAgents = addBranches(t, o, root, run, false, byAgent)
   } else {
     if (r.fail) {
       root.state = 'error'
@@ -352,9 +414,16 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
     } else if (r.interrupted) {
       root.state = 'error'
       root.text = t('error.interrupted')
+    } else if (r.last?.failed) {
+      // the person already went to look at the failed run: no longer a problem to show, but it did not finish either
+      root.state = 'ready'
+      root.text = t('ready.failedSeen')
     } else if (r.last) {
-      root.state = 'done'
+      root.state = r.last.stopped ? 'ready' : 'done'
       root.text = t(r.last.stopped ? 'done.stopped' : 'done.ok')
+    } else if (r.pastFailed) {
+      root.state = 'ready'
+      root.text = t('ready.failedSeen')
     } else if (r.hasSession) {
       root.state = 'done'
       root.text = t('done.past')
@@ -384,15 +453,19 @@ const TODO_PER_ROOM = 5
 /** "내 답 필요": every waiting card of the room (answered only on the card in the room). */
 export function waitsOf(r: WrRoomIn, room: CcWrRoom, o: WrOpts): CcWrTodo[] {
   const t = texter(o.cfg)
-  return (r.run?.pending ?? []).slice(0, TODO_PER_ROOM).map((p) => ({
-    id: `p:${p.requestId}`,
-    roomId: r.id,
-    engine: r.engine,
-    roomName: r.name,
-    who: room.root.name,
-    state: 'wait' as const,
-    text: waitText(t, p)
-  }))
+  const shown = r.run ? pickAgents(r.run.agents, o.cfg.maxAgentsPerRoom) : []
+  return (r.run?.pending ?? []).slice(0, TODO_PER_ROOM).map((p) => {
+    const agent = pendingAgent(shown, p)
+    return {
+      id: `p:${p.requestId}`,
+      roomId: r.id,
+      engine: r.engine,
+      roomName: r.name,
+      who: agent ? agentName(t, agent) : room.root.name,
+      state: 'wait' as const,
+      text: waitText(t, o.plain, p)
+    }
+  })
 }
 
 /** "문제": every AI of the room in the 문제 생김 state (the room's AI whose last run failed / was cut off, a
@@ -414,16 +487,20 @@ export function buildWorkroom(input: WrRoomIn[], o: WrOpts): CcWorkroom {
   // rooms where something goes on first (newest first; a row does not move when it only changes between working and
   // waiting), then resting rooms by last use
   const at = (r: WrRoomIn): number => r.run?.startedAt ?? r.fail?.at ?? 0
+  // a resting room whose work ended a moment ago and was not looked at yet: stays listed so its end can be seen
+  const recentMs = o.cfg.recentDoneMinutes * 60_000
+  const recent = (r: WrRoomIn): number => (r.last && !r.last.seen && o.now - r.last.endedAt < recentMs ? r.last.endedAt : 0)
   built.sort(
     (a, b) =>
       Number(resting(a.room.state)) - Number(resting(b.room.state)) ||
-      (resting(a.room.state) ? 0 : at(b.r) - at(a.r)) ||
+      (resting(a.room.state) ? recent(b.r) - recent(a.r) : at(b.r) - at(a.r)) ||
       b.r.updatedAt - a.r.updatedAt ||
       (a.r.id < b.r.id ? -1 : 1)
   )
   const busy = built.filter((x) => !resting(x.room.state))
   const idle = built.filter((x) => resting(x.room.state))
-  const idleShown = o.allIdle ? idle : idle.filter((x, i) => i < o.cfg.maxIdleRooms || x.r.id === o.keep)
+  const old = idle.filter((x) => !recent(x.r))
+  const idleShown = o.allIdle ? idle : idle.filter((x) => recent(x.r) > 0 || x.r.id === o.keep || old.indexOf(x) < o.cfg.maxIdleRooms)
   const ui: CcWrUi = { panel: o.cfg.panel, foldAt: o.cfg.foldAt, pollSeconds: o.cfg.pollSeconds, outside: o.cfg.outside, text: o.cfg.text }
   return {
     at: o.now,
