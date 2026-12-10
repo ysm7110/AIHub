@@ -1,4 +1,5 @@
-// [cc/workroom] 작업실: what every AI of every room is doing now, for the side panel (renderer: Workroom.tsx).
+// [cc/workroom] 작업실: what every AI of every room is doing now, for the 작업실 view, the room list marks and the
+// header chip (renderer: wrStore.ts asks, Workroom.tsx / WrAlert.tsx / RoomList.tsx draw).
 // Built from memory only: the running runs (./runCore.ts runs: progress log, 진행판, waiting cards), each room's last
 // ended run of this app session and the room list.
 // No model is called and no conversation text is read. Nothing can be answered through these channels: cards are
@@ -40,6 +41,8 @@ const fails = new Map<string, { at: number; reason: string }>()
 /** each room's last ended run of this app session: its finished AIs stay on the picture until the next run */
 const lasts = new Map<string, { run: WrRunIn; endedAt: number; stopped?: boolean; failed?: boolean; seen?: boolean }>()
 const LASTS_MAX = 200
+/** panes that can show a chat at once (split panes of every engine tab) */
+const LOOKING_MAX = 16
 
 /** the same easy words as 자동 실행 보기 (watchCore toolPlain), without the call's input */
 const plain = (tool: string): string => {
@@ -109,12 +112,14 @@ function failReason(error: string): string {
   return /[가-힣]/.test(first) ? first : ''
 }
 
-function snapshot(allIdle: boolean, keep: string | undefined): CcWorkroom {
+function snapshot(looking: string[]): CcWorkroom {
   const agy = agyAllowed()
   const past = pastFails()
-  // the room the person looks at: its ended run was seen (it leaves the list once they look elsewhere)
-  const looked = keep && !runs.has(keep) ? lasts.get(keep) : undefined
-  if (looked) looked.seen = true
+  // rooms whose chat is on the screen: their ended run was seen (they leave the "방금 끝난" rooms)
+  for (const id of looking) {
+    const last = runs.has(id) ? undefined : lasts.get(id)
+    if (last) last.seen = true
+  }
   const input: WrRoomIn[] = []
   for (const r of rooms.listRooms()) {
     // AI 회의 participant rooms are driven by the meeting (hidden from the tabs); Antigravity only while it is on
@@ -134,7 +139,7 @@ function snapshot(allIdle: boolean, keep: string | undefined): CcWorkroom {
       ...(run ? { run: runIn(run, true) } : last ? { last } : {})
     })
   }
-  return buildWorkroom(input, { cfg: config(), now: Date.now(), allIdle, keep, plain })
+  return buildWorkroom(input, { cfg: config(), now: Date.now(), plain })
 }
 
 async function outside(): Promise<CcWrOutside[]> {
@@ -149,8 +154,9 @@ async function outside(): Promise<CcWrOutside[]> {
 
 export function registerWorkroomIpc(): void {
   handle('cc:workroom', (req) => {
-    const q = (req ?? {}) as { allIdle?: unknown; keep?: unknown }
-    return snapshot(q.allIdle === true, typeof q.keep === 'string' && q.keep.length <= 100 ? q.keep : undefined)
+    const raw = (req as { looking?: unknown } | undefined)?.looking
+    const looking = Array.isArray(raw) ? raw.slice(0, LOOKING_MAX).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 100) : []
+    return snapshot(looking)
   })
   handle('cc:workroomSeen', (req) => {
     const id = (req as { roomId?: unknown } | undefined)?.roomId

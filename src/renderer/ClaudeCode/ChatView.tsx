@@ -40,6 +40,8 @@ import { GalleryPanel } from './Gallery'
 import { Images, Workflow } from 'lucide-react'
 import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
 import { Ic } from './icons'
+import { WrAlertChip } from './WrAlert'
+import { useWrAlerts } from './wrStore'
 import { clearJump, EMPTY_CHAT, openRoom, setCompareOpen, useCc, type RoomChat } from './store'
 
 interface Props {
@@ -51,7 +53,10 @@ interface Props {
   /** full-width column instead of the readable centered one */
   wide: boolean
   onToggleWide: () => void
-  /** 작업실 옆 칸 (Workroom.tsx) is shown / its button */
+  /** 작업실 (Workroom.tsx) is drawn in this chat's place: the chat stays mounted (scroll, drafts, open cards) but is
+   *  not shown */
+  covered?: boolean
+  /** 작업실 is shown / its button */
   workroomOpen: boolean
   onToggleWorkroom: () => void
 }
@@ -114,6 +119,7 @@ export function ChatView({
   onEdit,
   wide,
   onToggleWide,
+  covered = false,
   workroomOpen,
   onToggleWorkroom
 }: Props): React.JSX.Element {
@@ -230,6 +236,8 @@ export function ChatView({
     }
     return -1
   }, [chat.messages])
+  // the chip appears / changes its width with these: draw again so the header chips are fitted again (HeadOverflow)
+  useWrAlerts()
   const [rulesOpen, setRulesOpen] = useState(false)
   const [unityOpen, setUnityOpen] = useState(false)
   const [galleryOpen, setGalleryOpen] = useState(false)
@@ -322,6 +330,7 @@ export function ChatView({
   return (
     <div
       className={`cc-chat${wide ? ' wide' : ''}`}
+      hidden={covered}
       onDragEnter={onDragOver}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -346,6 +355,8 @@ export function ChatView({
             {room.cwd}
           </div>
         </div>
+        {/* 내 답 필요 · 문제 (모든 방): never moved to ⋯ */}
+        <WrAlertChip engine={room.engine} />
         {/* order = left to right; what moves to ⋯ first: narrow.config.json head.priority */}
         <HeadOverflow
           headRef={headRef}
@@ -415,8 +426,8 @@ export function ChatView({
               key: 'workroom',
               node: (
                 <button
-                  className={`cc-chip cc-chip-btn${workroomOpen ? ' on' : ''}`}
-                  title={workroomOpen ? '작업실 닫기' : '작업실: 모든 방의 AI 가 지금 무엇을 하는지 옆 칸에서 봐요'}
+                  className={`cc-chip cc-chip-btn cc-wr-chip${workroomOpen ? ' on' : ''}`}
+                  title={workroomOpen ? '작업실 닫기' : '작업실: 대화 자리에 모든 방의 AI 가 지금 무엇을 하는지 보여 줘요'}
                   aria-label="작업실"
                   aria-pressed={workroomOpen}
                   onClick={onToggleWorkroom}

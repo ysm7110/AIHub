@@ -1,87 +1,81 @@
-/* [cc] 작업실 옆 칸 (Workroom.tsx). 대화 오른쪽에 붙는 칸이에요. 모양: docs/mockups/workroom.html "합의안".
+/* [cc] 작업실 (Workroom.tsx) + '내 답 필요 · 문제' 칩 (WrAlert.tsx) + 방 목록 상태 표시 (RoomList.tsx).
+   작업실은 대화 자리 전체에 열려요 (방 목록은 그대로). 모양: docs/mockups/workroom.html "합의안".
    상태 색은 styles.css 의 :root 변수(--st-work, --st-wait, --st-error, --st-ready, --st-done)를 따라가요.
    바꾸고 싶으면 styles.css 의 그 줄들만 고치세요 (밝은 테마 값은 :root[data-theme='light'] 쪽).
    상태는 색만으로 구분하지 않고 아이콘 + 글자 + 색을 함께 보여 줘요.
    움직임은 세 가지뿐이에요: 일하는 중 아이콘 회전, 상태가 방금 바뀐 카드가 잠깐 빛남, 일을 넘겨받은 가지선이 잠깐 초록.
    Windows 설정에서 '애니메이션 효과'를 끄면(prefers-reduced-motion) 모두 꺼져요. */
-.cc-workroom {
+.cc-workroom,
+.wr-alert-pop {
   /* 가지 선 색 */
   --wr-branch: color-mix(in srgb, var(--text-dim) 60%, var(--border));
   /* 이름 꼬리표("주 AI", "보는 중")·머리 줄 AI 이름 색 */
   --wr-tag: color-mix(in srgb, var(--accent) 60%, var(--text));
   /* 옆으로 펼친 가지에서 카드 한 장의 폭 */
   --wr-org-card: 260px;
-
+}
+.cc-workroom {
+  container: wr-view / inline-size;
   position: relative;
-  width: var(--wr-w, 360px);
-  flex-shrink: 0;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-left: 1px solid var(--border);
   background: var(--bg-elev);
   user-select: none;
 }
-/* 대화 칸이 너무 좁아질 때: 대화 위에 겹쳐서 열려요 (바깥을 누르거나 Esc, 방으로 가면 닫힘) */
-.cc-workroom.over {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 0;
-  z-index: 21;
-  width: min(var(--wr-w, 360px), 92%);
-  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+.cc-workroom:focus {
+  outline: none;
+}
+/* 작업실이 열려 있는 동안 대화는 그대로 두고 가리기만 해요 (스크롤 위치·쓰던 글 유지) */
+.cc-chat[hidden] {
+  display: none;
 }
 
-.cc-workroom .st-work {
+/* 상태 색: 작업실 안, 칩, 칩 목록, 방 목록 표시가 같이 써요 */
+.st-work:where(.cc-workroom *, .cc-room-mark) {
   --c: var(--st-work);
 }
-.cc-workroom .st-wait {
+.st-wait:where(.cc-workroom *, .wr-alert *, .wr-alert-pop *, .cc-room-mark) {
   --c: var(--st-wait);
   --c-bg: var(--st-wait-bg);
   --c-on: var(--st-wait-on);
 }
-.cc-workroom .st-error {
+.st-error:where(.cc-workroom *, .wr-alert *, .wr-alert-pop *, .cc-room-mark) {
   --c: var(--st-error);
   --c-bg: var(--st-error-bg);
   --c-on: var(--st-error-on);
 }
-.cc-workroom .st-ready {
+.st-ready:where(.cc-workroom *) {
   --c: var(--st-ready);
 }
-.cc-workroom .st-done {
+.st-done:where(.cc-workroom *, .cc-room-mark) {
   --c: var(--st-done);
 }
 
-/* 폭 조절 손잡이: 왼쪽 가장자리 5px */
-.wr-resize {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 5px;
-  z-index: 3;
-  cursor: col-resize;
-  touch-action: none;
-}
-.wr-resize:hover,
-.wr-resize.on,
-.wr-resize:focus-visible {
-  background: var(--accent-weak);
-  outline: none;
-}
-
+/* 작업실 머리 줄: [목록] 작업실 … [내 답 필요 · 문제] [닫기] (대화 머리 줄과 같은 높이) */
 .wr-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  height: 44px;
+  gap: 6px;
+  min-height: 44px;
   flex-shrink: 0;
-  padding: 0 var(--space-2) 0 var(--space-3);
+  padding: var(--space-1, 4px) var(--space-2, 8px);
   border-bottom: 1px solid var(--border);
+  background: var(--bg);
   font-size: var(--font-md);
+}
+.wr-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wr-close {
+  gap: 4px;
 }
 .wr-body {
   flex: 1;
@@ -94,6 +88,218 @@
 }
 .wr-body > * {
   flex-shrink: 0;
+}
+/* 방 상자 격자: 열 수는 Workroom.tsx 가 폭을 재서 정해요 (config view.colMinWidth / view.maxCols) */
+.wr-grid {
+  display: grid;
+  gap: 8px;
+  align-items: start;
+}
+.wr-grid:empty {
+  display: none;
+}
+.wr-grid > .wr-room {
+  min-width: 0;
+}
+
+/* ---------- '내 답 필요 · 문제' 칩 (방 머리 줄·작업실 머리 줄·빈 화면) ---------- */
+.wr-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: var(--btn-h-sm, 24px);
+  padding: 0 4px 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--font-xs, 11px);
+  font-weight: bold;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wr-alert:hover,
+.wr-alert.open {
+  border-color: var(--text-dim);
+  color: var(--text);
+}
+.wr-alert:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+/* 색을 채운 조각: 바탕색(--st-*-bg) 위의 글자색(--st-*-on)은 밝은 테마에서도 읽히게 따로 정해요 */
+.wr-alert-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--c-bg);
+  color: var(--c-on);
+}
+.wr-alert .wr-i {
+  width: 13px;
+  height: 13px;
+}
+.wr-alert > .wr-i {
+  transform: rotate(90deg);
+}
+.wr-alert.open > .wr-i {
+  transform: rotate(-90deg);
+}
+/* 머리 줄이 좁으면 '내 답 필요' → '답 필요' */
+.cc-chip-short {
+  display: none;
+}
+/* (머리 줄 맞춤(HeadOverflow)의 .compact 와는 따로, 칸 폭만 보고 정해요: 칩 폭이 그 계산을 흔들지 않게) */
+@container cc-chat (max-width: 700px) {
+  .wr-alert .cc-chip-long {
+    display: none;
+  }
+  .wr-alert .cc-chip-short {
+    display: inline;
+  }
+}
+@container wr-view (max-width: 420px) {
+  .wr-alert .cc-chip-long {
+    display: none;
+  }
+  .wr-alert .cc-chip-short {
+    display: inline;
+  }
+}
+/* 칩 아래로 펴지는 목록 (창 위에 떠요) */
+.wr-alert-pop {
+  position: fixed;
+  z-index: 1000;
+  width: min(340px, calc(100vw - 16px));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: var(--font-md);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+  user-select: none;
+}
+.wr-alert-pop .wr-tl {
+  border: 0;
+  padding: 2px;
+  background: none;
+}
+.wr-alert-pop .wr-tl h4 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wr-alert-pop .wr-trow {
+  background: var(--bg);
+}
+.wr-alert-pop .wr-trow:hover,
+.wr-alert-pop .wr-trow:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.wr-alert-pop .wr-trow:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.wr-alert-pop .wr-av {
+  width: 24px;
+  height: 24px;
+}
+.wr-alert-pop .wr-help {
+  margin: 0 6px 2px;
+}
+/* 방을 고르지 않은 빈 화면: 오른쪽 위 구석에 칩과 작업실 버튼 */
+.cc-noroom {
+  position: relative;
+}
+.cc-noroom-tools {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- 방 목록의 상태 표시 (RoomList.tsx) ---------- */
+.cc-room-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--c);
+  font-size: var(--font-xs, 11px);
+  font-weight: bold;
+  white-space: nowrap;
+}
+.cc-room-mark .wr-i {
+  width: 13px;
+  height: 13px;
+}
+.cc-room-mark.st-work .wr-i {
+  animation: wr-spin 1.6s linear infinite;
+}
+/* [할 일 있는 방만] */
+.cc-todo-row {
+  flex-shrink: 0;
+  padding: 0 var(--space-1, 4px) var(--space-1, 4px) 6px;
+}
+.cc-todo-row[hidden] {
+  display: none;
+}
+.cc-todo-only {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: var(--btn-h-xs, 22px);
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--font-xs, 11px);
+  text-align: left;
+  cursor: pointer;
+}
+.cc-todo-only > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-todo-only .wr-i {
+  width: 13px;
+  height: 13px;
+}
+.cc-todo-only:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+.cc-todo-only:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+.cc-todo-only.on {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--text);
+  font-weight: bold;
+}
+.cc-todo-only:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* 선 아이콘 */
@@ -214,35 +420,7 @@
   align-items: center;
   font-size: var(--font-md);
 }
-/* 색을 채운 버튼: 바탕색(--st-*-bg) 위의 글자색(--st-*-on)은 밝은 테마에서도 읽히게 따로 정해요 */
-.wr-fbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 0;
-  border-radius: 14px;
-  padding: 4px 8px 4px 12px;
-  font: inherit;
-  font-size: var(--font-md);
-  font-weight: bold;
-  cursor: pointer;
-  background: var(--c-bg);
-  color: var(--c-on);
-}
-.wr-fbtn:hover {
-  filter: brightness(1.08);
-}
-.wr-fbtn .wr-i {
-  width: 14px;
-  height: 14px;
-  transform: rotate(90deg);
-  transition: transform 0.15s;
-}
-.wr-fbtn.open .wr-i {
-  transform: rotate(-90deg);
-}
-
-/* 펼친 목록 */
+/* 칩 목록의 묶음과 줄 */
 .wr-tl {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -432,7 +610,7 @@
 .wr-card.st-ready .wr-st {
   opacity: 0.85;
 }
-/* "○○이 맡김": 세로 가지(좁은 칸)에서만. 넓을 때는 가지 위 안내 한 줄이 대신해요 */
+/* "○○이 맡김": 세로 가지(좁은 상자)에서만. 넓을 때는 가지 위 안내 한 줄이 대신해요 */
 .wr-by {
   display: none;
   margin: 2px 0 0 36px;
@@ -520,7 +698,7 @@
   display: none;
 }
 
-/* 좁을 때: 세로로 들여 쓴 가지 */
+/* 방 상자가 좁을 때: 세로로 들여 쓴 가지 */
 .vert ul {
   padding-left: 20px;
 }
@@ -566,7 +744,7 @@
   animation: wr-hand-l 0.5s ease 4;
 }
 
-/* 넓을 때: 옆으로 펼친 가지 (지도처럼). 칸보다 넓어지면 옆으로 밀어 봐요 */
+/* 방 상자가 넓을 때: 옆으로 펼친 가지 (지도처럼). 상자보다 넓어지면 옆으로 밀어 봐요 */
 .org {
   display: flex;
   justify-content: safe center;
@@ -746,7 +924,9 @@
 @media (prefers-reduced-motion: reduce) {
   .cc-workroom *,
   .cc-workroom *::before,
-  .cc-workroom *::after {
+  .cc-workroom *::after,
+  .cc-room-mark *,
+  .wr-alert * {
     animation: none !important;
     transition: none !important;
   }

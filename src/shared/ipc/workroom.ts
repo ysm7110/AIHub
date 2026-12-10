@@ -1,4 +1,5 @@
-// [cc/workroom] 작업실: a side panel that shows what every AI of every room is doing right now. Owner: claude-code-dev.
+// [cc/workroom] 작업실: a view (in the chat's place) that shows what every AI of every room is doing right now, and the
+// one picture the room list marks and the "내 답 필요 · 문제" chip of the room header are made from. Owner: claude-code-dev.
 // Channels use the cc: prefix (already allowed by the preload bridge). Main: src/main/claudeCode/workroom.ts builds
 // the rooms and their AI trees from the running runs (progress log, 진행판, waiting cards) with the pure functions of
 // workroomCore.ts; the renderer draws them and decides what only the screen knows (which room is looked at, what is
@@ -80,7 +81,9 @@ export interface CcWrOutside {
 
 /** values a person may change: config/workroom.default.json + %APPDATA%\ai-hub\workroom.user.json */
 export interface CcWrUi {
-  panel: { defaultWidth: number; minWidth: number; maxWidth: number; chatMinWidth: number; wideAt: number }
+  /** wideAt: a room box this wide (or wider) may draw its AI tree sideways; colMinWidth / maxCols: the room boxes are
+   *  laid out in as many columns as fit with at least colMinWidth each (1..maxCols) */
+  view: { wideAt: number; colMinWidth: number; maxCols: number }
   /** a branch of this many (or more) finished sub-agents is folded into one line */
   foldAt: number
   /** how often the open panel asks again even when nothing told it to (seconds) */
@@ -98,17 +101,21 @@ export interface CcWorkroom {
   waits: CcWrTodo[]
   /** 문제: every AI in the 문제 생김 state */
   problems: CcWrTodo[]
+  /** every room (busy ones first), also the resting ones the 작업실 hides at first (idleHidden) */
   rooms: CcWrRoom[]
-  /** resting rooms left out (asked again with allIdle to see them) */
-  hiddenIdle: number
+  /** resting rooms the 작업실 leaves out until [쉬는 방 N개 보기] (the room a pane looks at is drawn in any case) */
+  idleHidden: string[]
+  /** resting rooms whose work ended a moment ago and that were not looked at since */
+  recentDone: string[]
   ui: CcWrUi
 }
 
 export interface WorkroomInvoke {
-  /** the whole picture, made from memory only (no conversation is read, no model is called). keep = a resting room
-   *  that is listed in any case (the one the person looks at) */
-  'cc:workroom': { req: { allIdle?: boolean; keep?: string } | void; res: CcWorkroom }
-  /** the person went to that room from the panel: its "문제 생김" (last run failed) note is cleared */
+  /** the whole picture, made from memory only (no conversation is read, no model is called). looking = the rooms
+   *  whose chat is on the screen now (their ended run counts as seen) */
+  'cc:workroom': { req: { looking?: string[] } | void; res: CcWorkroom }
+  /** the person went to that room (작업실 card, chip list row, room list row): its "문제 생김" (last run failed) note
+   *  is cleared */
   'cc:workroomSeen': { req: { roomId: string }; res: void }
   /** runs started outside the app that are going on now (reads the 자동 실행 보기 list; [] when switched off) */
   'cc:workroomOutside': { req: void; res: CcWrOutside[] }

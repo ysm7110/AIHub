@@ -2,6 +2,11 @@
 // activity date. Rooms move between sections by drag & drop (own MIME type, never 'Files') or the right-click menu.
 // Also used by the AI 회의 tab (engine 'team'): meetings are passed as room-shaped rows (Team.tsx teamAsRoom) and the
 // engine-only menu items (handoff, schedules) are hidden.
+// Engine tabs: each row shows the room's state from the shared 작업실 picture (wrStore.ts; the same source as the
+// 작업실 view and the "내 답 필요 · 문제" chip): icon + colour, with words only for "답 필요" and "문제" (the other
+// states are in the tooltip). The order of the rooms never changes because of it. [할 일 있는 방만] above the list
+// shows only the rooms that wait for the person or have a problem (also the ones in folded groups); it switches
+// itself off when no such room is left. The AI 회의 tab keeps its activity dots and has no such button.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { actClass, STATE_LABEL, useActivity } from '../Activity/useActivity'
@@ -15,7 +20,10 @@ import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
 import { setSectionCollapsed, useCc } from './store'
 import { exact, fmtTok, periodStart } from './usage'
 import { AlarmClock, Check, ChevronDown, ChevronRight, Ellipsis, Plus, TriangleAlert } from 'lucide-react'
+import { groupMark, markTodo, todoFilterOn, type WrListMark } from '../../shared/workroomView'
 import { Ic } from './icons'
+import { WrIcon } from './wrParts'
+import { useWrMarks, useWrText } from './wrStore'
 
 type View = 'sections' | 'folder' | 'date'
 const VIEWS: View[] = ['sections', 'folder', 'date']
@@ -226,6 +234,31 @@ export function RoomList({
   const team = engine === 'team'
   useModelCatalogs(engine === 'team' ? [] : [engine]) // exact model names in the room tooltips
   const activity = useActivity()
+  // engine tabs: the shared 작업실 picture (the AI 회의 tab has no rooms in it)
+  const allMarks = useWrMarks()
+  const wt = useWrText()
+  const markOf = (r: CcRoom): WrListMark | undefined => (team ? undefined : allMarks[r.id])
+  const todoCount = team ? 0 : rooms.reduce((n, r) => n + Number(markTodo(allMarks[r.id])), 0)
+  /** [할 일 있는 방만]: not remembered; off by itself when no room has anything to do */
+  const [todoWanted, setTodoWanted] = useState(false)
+  useEffect(() => {
+    if (todoWanted && todoCount === 0) setTodoWanted(false)
+  }, [todoWanted, todoCount])
+  const todoOnly = todoFilterOn(todoWanted, todoCount)
+  const MARK_WORD: Record<NonNullable<WrListMark['mark']>, string> = {
+    wait: wt('state.wait', '내 답을 기다림'),
+    error: wt('state.error', '문제 생김'),
+    work: wt('state.work', '일하는 중'),
+    done: `${wt('list.recentDone', '방금 끝남')} · ${wt('state.done', '완료')}`
+  }
+  const markEl = (mark: WrListMark['mark'], withWord: boolean): React.JSX.Element | null =>
+    mark ? (
+      <span className={`cc-room-mark st-${mark}`} data-mark={mark} role="img" aria-label={MARK_WORD[mark]}>
+        <WrIcon name={mark} />
+        {withWord && mark === 'wait' && <span>{wt('list.wait', '답 필요')}</span>}
+        {withWord && mark === 'error' && <span>{wt('list.error', '문제')}</span>}
+      </span>
+    ) : null
   const sections = useMemo(() => cc.sections.filter((s) => s.engine === engine), [cc.sections, engine])
   const [view, setViewState] = useState<View>(() => {
     const v = load(viewKey(engine)) as View | null
@@ -448,10 +481,12 @@ export function RoomList({
 
   // ---- rendering ----
   const roomRow = (r: CcRoom): React.JSX.Element => {
-    const act = stateOf(r)
+    const wm = markOf(r)
+    const act = team ? stateOf(r) : undefined
     // ended with an error: red dot + "오류로 멈춤" instead of the green "답변 완료"
     const failed = act === 'done' && !!activity.targets.find((t) => t.roomId === r.id)?.failed
-    const actLabel = failed ? '오류로 멈춤' : act ? STATE_LABEL[act] : ''
+    const actLabel = wm ? (wm.mark ? MARK_WORD[wm.mark] : wt(`state.${wm.state}`, '')) : failed ? '오류로 멈춤' : act ? STATE_LABEL[act] : ''
+    const todo = markTodo(wm)
     const u = allByRoom[r.id]
     const tok = u ? u.in + u.out : 0
     const sec = r.sectionId ? sections.find((s) => s.id === r.sectionId) : undefined
@@ -478,10 +513,12 @@ export function RoomList({
           setMenu({ kind: 'room', x: e.clientX, y: e.clientY, bounds: paneBounds(e.currentTarget), room: r })
         }}
       >
-        {(r.running || act === 'done') && (
+        {team && (r.running || act === 'done') && (
           <span className={`cc-dot${actClass(act, failed)}`} aria-label={actLabel || '답변 중'} />
         )}
+        {!todo && markEl(wm?.mark ?? null, false)}
         <span className="cc-room-name">{r.name}</span>
+        {todo && markEl(wm?.mark ?? null, true)}
         {r.interrupted && !r.running && (
           <span className="cc-room-cut" title="지난번 작업이 앱이 꺼지면서 중간에 멈췄어요. 방을 열면 이어서 할 수 있어요.">
             <Ic icon={TriangleAlert} size="xs" />
@@ -500,14 +537,17 @@ export function RoomList({
             <Ic icon={AlarmClock} size="xs" />
           </span>
         )}
-        {u && tok > 0 && <span className="cc-room-tok">{fmtTok(tok)}</span>}
+        {/* a row that says "답 필요" / "문제" leaves the token count to the tooltip (the name keeps its room) */}
+        {u && tok > 0 && !todo && <span className="cc-room-tok">{fmtTok(tok)}</span>}
       </button>
     )
   }
 
   const groupBlock = (g: Group): React.JSX.Element => {
-    const collapsed = isCollapsed(g)
-    const st = groupState(g, collapsed)
+    // [할 일 있는 방만]: folded groups show their rooms too
+    const collapsed = !todoOnly && isCollapsed(g)
+    const st = team ? groupState(g, collapsed) : undefined
+    const gm = team ? null : groupMark(g.rooms.map(markOf), collapsed)
     const renaming = !!g.section && editing?.key === g.section.id
     const hasOn = collapsed && g.rooms.some((r) => r.id === currentId)
     const openSectionMenu = (e: React.MouseEvent, el: Element): void => {
@@ -523,7 +563,7 @@ export function RoomList({
           role="button"
           tabIndex={0}
           aria-expanded={!collapsed}
-          title={`${g.tip}${st ? `\n${STATE_LABEL[st]}` : ''}`}
+          title={`${g.tip}${st ? `\n${STATE_LABEL[st]}` : gm ? `\n${MARK_WORD[gm]}` : ''}`}
           onClick={() => !renaming && toggle(g)}
           onKeyDown={(e) => {
             if (renaming) return
@@ -544,6 +584,7 @@ export function RoomList({
           </span>
           {renaming ? nameBox('섹션 이름') : <span className="cc-group-name">{g.title}</span>}
           {st && <span className={`cc-dot${actClass(st)}`} aria-label={STATE_LABEL[st]} />}
+          {markEl(gm, false)}
           <span className="cc-group-count">{g.rooms.length}</span>
           {g.section && !renaming && (
             <button
@@ -565,6 +606,13 @@ export function RoomList({
       </div>
     )
   }
+
+  // [할 일 있는 방만]: only rooms that wait for the person or have a problem, in their usual order and groups
+  const shownRoomsList = todoOnly ? rooms.filter((r) => markTodo(allMarks[r.id])) : rooms
+  const shownGroups =
+    groups && todoOnly
+      ? groups.map((g) => ({ ...g, rooms: g.rooms.filter((r) => markTodo(allMarks[r.id])) })).filter((g) => g.rooms.length)
+      : groups
 
   const menuEl = menu && (
     <PopMenu x={menu.x} y={menu.y} bounds={menu.bounds} onClose={closeMenu}>
@@ -771,7 +819,21 @@ export function RoomList({
           <Ic icon={AlarmClock} size="md" />
         </button>}
       </div>
-      <div className="cc-rooms-list" hidden={hidden}>
+      {!team && (
+        <div className="cc-todo-row" hidden={hidden}>
+          <button
+            className={`cc-todo-only${todoOnly ? ' on' : ''}`}
+            aria-pressed={todoOnly}
+            disabled={todoCount === 0}
+            title={todoCount === 0 ? wt('list.todoNone', '지금은 내 답이 필요하거나 문제가 생긴 방이 없어요.') : wt('list.todoOnlyTip', '내 답이 필요하거나 문제가 생긴 방만 보여요. 다시 누르면 모든 방이 보여요.')}
+            onClick={() => setTodoWanted(!todoOnly)}
+          >
+            <WrIcon name="todo" />
+            <span>{wt('list.todoOnly', '할 일 있는 방만')}</span>
+          </button>
+        </div>
+      )}
+      <div className={`cc-rooms-list${todoOnly ? ' todo-only' : ''}`} hidden={hidden}>
         {editing?.key === 'new' && (
           <div className="cc-group-head new">
             <span className="cc-group-caret">
@@ -780,7 +842,7 @@ export function RoomList({
             {nameBox('새 섹션 이름')}
           </div>
         )}
-        {groups ? groups.map(groupBlock) : rooms.map(roomRow)}
+        {shownGroups ? shownGroups.map(groupBlock) : shownRoomsList.map(roomRow)}
         {roomsLoaded && rooms.length === 0 && (
           <div className="cc-rooms-empty">{team ? '아직 회의방이 없어요' : '아직 방이 없어요'}</div>
         )}
