@@ -1,0 +1,40 @@
+# 올릴 때마다 GitHub 가 대신 돌려 주는 자동 검사예요.
+# 하는 일: 타입 검사(코드가 서로 맞는지) + 앱 없이 도는 순수 시험.
+# 앱 화면은 못 봐요. 화면 점검은 qa-checker 가 실제 앱으로 해요.
+name: check
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '.claude/**'
+      - '**/*.md'
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # 설치 스크립트(네이티브 모듈 빌드)는 건너뛰어요. 타입 검사와 순수 시험에는 필요 없어요.
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - name: 순수 시험
+        run: |
+          for f in scripts/*.test.mjs; do
+            echo "== $f"
+            node "$f"
+          done
