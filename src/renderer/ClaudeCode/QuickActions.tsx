@@ -6,6 +6,7 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from
 import type { CcEngine, CcMessage, CcQuickAction } from '../../shared/ipc'
 import { Copy } from 'lucide-react'
 import { Ic } from './icons'
+import { ANSWER_COST_TIP, answerCostText } from './labels'
 
 /** re-read at most this often (picks up edits of quick-actions.user.json without a restart) */
 const RELOAD_MS = 30_000
@@ -58,11 +59,14 @@ interface Props {
   /** the room's newest answer ("방금 답" in the prompts means this one) */
   last: boolean
   running: boolean
+  /** estimated cost of the run that made this answer (Claude rooms, the newest answer only): small dim text at the
+   *  end of the row; undefined = nothing */
+  costUsd?: number
   /** called right before a send (scroll to the bottom) */
   onSend: () => void
 }
 
-export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, last, running, onSend }: Props): React.JSX.Element {
+export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, last, running, costUsd, onSend }: Props): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -129,6 +133,12 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
       {note && (
         <span className={`cc-qa-note${note.err ? ' err' : ''}`} role="status">
           {note.text}
+        </span>
+      )}
+      {/* takes only what is left of the line and goes away first when the row is tight (claude-code.css .cc-qa-cost) */}
+      {costUsd !== undefined && (
+        <span className="cc-qa-cost">
+          <span title={ANSWER_COST_TIP}>{answerCostText(costUsd)}</span>
         </span>
       )}
     </div>

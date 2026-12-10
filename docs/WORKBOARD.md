@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-11 | 총괄 방(작업실·개편) | Claude Code 탭 화면 정리 1차(#6·#13·#2) | RoomDialog.tsx, Composer.tsx, QuickActions.tsx, src/renderer/ClaudeCode/index.tsx(목록 머리), claude-code.css |

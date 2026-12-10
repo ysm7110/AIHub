@@ -10,16 +10,28 @@ import {
   type CcRoom
 } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { ENGINE_NAME, ENGINE_SPEAKER, permHelp, permOption } from './labels'
+import {
+  ENGINE_NAME,
+  ENGINE_SPEAKER,
+  FOLD_CLOSE,
+  FOLD_OPEN,
+  permHelp,
+  permOption,
+  RULES_FOLD_TIP,
+  rulesFoldLabel,
+  WEIGHT_FOLD_TIP,
+  weightFoldLabel,
+  weightFoldOver
+} from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
 import { ReviewOptions } from './Review'
 import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
 import { UnityCheckOption } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
-import { InstructionWeightView, SaverOptions } from './TokenSaver'
+import { InstructionWeightView, SaverOptions, useInstructionWeight } from './TokenSaver'
 import { CacheWarnOption } from './CacheWarn'
-import { X } from 'lucide-react'
+import { ChevronDown, ChevronRight, X } from 'lucide-react'
 import { Ic } from './icons'
 import { useCc } from './store'
 import '../Settings/settings.css'
@@ -34,6 +46,52 @@ interface Props {
 }
 
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? ''
+
+/** A group kept as one line ("승인 규칙 3개"); a click (or Enter / Space) opens it in place. Starts folded. */
+function Fold({
+  id,
+  label,
+  warn,
+  tip,
+  startOpen,
+  children
+}: {
+  id: string
+  label: string
+  /** shown after the label in the warning colour */
+  warn?: string
+  tip: string
+  /** open until the user folds it (the weight group when it is over the limit: the head chip sends the user here) */
+  startOpen?: boolean
+  children: React.ReactNode
+}): React.JSX.Element {
+  // null = the user has not touched it yet, so it follows startOpen (which can arrive late, after the weight is read)
+  const [picked, setPicked] = useState<boolean | null>(null)
+  const open = picked ?? !!startOpen
+  return (
+    <div className="cc-fold">
+      <button
+        type="button"
+        className="cc-fold-head"
+        aria-expanded={open}
+        aria-controls={id}
+        title={tip}
+        onClick={() => setPicked(!open)}
+      >
+        <Ic icon={open ? ChevronDown : ChevronRight} size="xs" />
+        <span className="cc-fold-label">
+          {label}
+          {warn && <b className="cc-weight-over"> · {warn}</b>}
+        </span>
+        <span className="cc-fold-more">{open ? FOLD_CLOSE : FOLD_OPEN}</span>
+      </button>
+      {/* kept mounted while folded: a half-typed rule must survive folding */}
+      <div id={id} className="cc-fold-body" hidden={!open}>
+        {children}
+      </div>
+    </div>
+  )
+}
 
 export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSaved, onDeleted }: Props): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
@@ -53,7 +111,12 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   // 토큰 절약: off for a new room until the user turns it on
   const [concise, setConcise] = useState<boolean>(!!room?.concise)
   const [trimOutput, setTrimOutput] = useState<boolean>(!!room?.trimOutput)
-  const sections = useCc().sections.filter((s) => s.engine === engine)
+  const cc = useCc()
+  const sections = cc.sections.filter((s) => s.engine === engine)
+  // the folded lines' numbers: the room in the store follows main (a rule saved from an approval card), the
+  // weight is the same reading InstructionWeightView shows once opened
+  const ruleCount = (cc.rooms.find((r) => r.id === room?.id) ?? room)?.rules?.length ?? 0
+  const weight = useInstructionWeight(room && engine === 'claude' ? room.id : undefined, room?.cwd)
   const [sectionId, setSectionId] = useState<string>(room?.sectionId ?? '')
   // the chosen section was deleted meanwhile
   const sectionOk = !sectionId || sections.some((s) => s.id === sectionId)
@@ -262,10 +325,25 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
           {/* 자동 교차 검토: saved at once (not with the 저장 button) */}
           {room && !room.teamId && <ReviewOptions room={room} />}
           {room && !room.teamId && <UnityCheckOption room={room} />}
-          {room && engine === 'claude' && <InstructionWeightView room={room} cwdChanged={cwd !== room.cwd} />}
+          {/* 지침 파일 무게 · 승인 규칙: one line each, opened in place (the permission chip opens the rules too) */}
+          {room && weight && (
+            <Fold
+              id="cc-fold-weight"
+              label={weightFoldLabel(weight.totalTokens)}
+              warn={weight.over ? weightFoldOver(weight.warnTokens) : undefined}
+              tip={WEIGHT_FOLD_TIP}
+              startOpen={weight.over}
+            >
+              <InstructionWeightView room={room} cwdChanged={cwd !== room.cwd} />
+            </Fold>
+          )}
 
           {/* 승인 규칙: saved at once (not with the 저장 button); only Claude rooms have approval cards */}
-          {room && engine === 'claude' && <RulesEditor room={room} />}
+          {room && engine === 'claude' && (
+            <Fold id="cc-fold-rules" label={rulesFoldLabel(ruleCount)} tip={RULES_FOLD_TIP}>
+              <RulesEditor room={room} />
+            </Fold>
+          )}
 
           {error && <p className="cx-warn">{error}</p>}
           {exported && <p className="cx-hint">Markdown 파일로 저장했어요: {exported}</p>}

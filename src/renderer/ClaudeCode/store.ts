@@ -190,6 +190,8 @@ function onEvent(ev: CcEvent): void {
       return patchChat(id, (c) => ({
         ...c,
         running: true,
+        // the last run's cost must not show under this run's answer while its own cost is still on the way
+        lastCostUsd: undefined,
         live: '',
         runId: ev.runId,
         runStartedAt: ev.startedAt,

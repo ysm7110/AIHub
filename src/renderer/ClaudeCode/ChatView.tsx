@@ -520,6 +520,8 @@ export function ChatView({
                     actions={quick}
                     last={m.id === lastAnswerId}
                     running={chat.running}
+                    // the last run's cost belongs to the newest answer, once that run is over
+                    costUsd={m.id === lastAnswerId && !chat.running ? chat.lastCostUsd : undefined}
                     onSend={stickToBottom}
                   />
                 </div>
@@ -600,7 +602,6 @@ export function ChatView({
         running={chat.running}
         pendingCount={chat.pending.length}
         pendingKind={chat.pending[0]?.kind}
-        lastCostUsd={chat.lastCostUsd}
         onSend={() => (stick.current = true)}
         onCompare={(text, onSent) => setCompareDlg({ text, onSent })}
       />

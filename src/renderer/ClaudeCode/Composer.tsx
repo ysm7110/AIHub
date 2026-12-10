@@ -44,7 +44,6 @@ interface Props {
   pendingCount: number
   /** kind of the first open card (question / plan cards take a sent message as the answer / as what to change) */
   pendingKind?: CcCardKind
-  lastCostUsd?: number
   /** called right before a send (e.g. scroll to bottom) */
   onSend: () => void
   /** 기능 A: open the compare send dialog with this text; onSent clears the input */
@@ -118,7 +117,7 @@ const firstLine = (s: string): string => {
 /** one row of the / popup */
 type Entry = { kind: 'cmd'; cmd: CcCommand } | { kind: 'prompt'; prompt: PromptItem }
 
-export function Composer({ room, running, pendingCount, pendingKind, lastCostUsd, onSend, onCompare }: Props): React.JSX.Element {
+export function Composer({ room, running, pendingCount, pendingKind, onSend, onCompare }: Props): React.JSX.Element {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -640,11 +639,6 @@ export function Composer({ room, running, pendingCount, pendingKind, lastCostUsd
             </button>
           )}
         </div>
-        {lastCostUsd !== undefined && (
-          <div className="cc-cost" title="구독 사용 시 실제 청구액이 아니라 참고용 추정치예요">
-            지난 답변 추정 비용 ${lastCostUsd.toFixed(4)}
-          </div>
-        )}
       </div>
     </div>
   )

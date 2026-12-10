@@ -84,6 +84,21 @@ export const permOption = (engine: CcEngine, p: CcPermission): string =>
 export const permHelp = (engine: CcEngine, p: CcPermission): string =>
   pick(engine, p, CODEX_PERM_HELP, AGY_PERM_HELP, PERM_HELP)
 
+// ---------- 방 설정 창의 접힌 줄 (RoomDialog.tsx) ----------
+
+export const FOLD_OPEN = '펼치기'
+export const FOLD_CLOSE = '접기'
+export const rulesFoldLabel = (n: number): string => (n > 0 ? `승인 규칙 ${n}개` : '승인 규칙 없음')
+export const RULES_FOLD_TIP = '도구를 쓸 때 허용할지, 물어볼지, 거절할지 정해 둔 규칙이에요. 눌러서 보고 고쳐요'
+export const weightFoldLabel = (tokens: number): string => `지침 파일 약 ${tokens.toLocaleString()} 토큰 (추정)`
+export const weightFoldOver = (warnTokens: number): string => `기준 ${warnTokens.toLocaleString()} 넘음`
+export const WEIGHT_FOLD_TIP = '요청마다 함께 읽히는 지침 파일(CLAUDE.md·메모리)의 크기예요. 눌러서 파일 목록을 봐요'
+
+// ---------- 답변 아래 빠른 버튼 줄 끝의 비용 (QuickActions.tsx) ----------
+
+export const answerCostText = (usd: number): string => `추정 비용 $${usd.toFixed(4)}`
+export const ANSWER_COST_TIP = '이 답변을 만드는 데 든 추정 비용이에요. 구독으로 쓰면 실제 청구액이 아니라 참고용이에요'
+
 const CLI_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'agy' }
 
 export const EFFORT_LABEL: Record<CcEffort, string> = {

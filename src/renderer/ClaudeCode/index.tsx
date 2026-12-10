@@ -236,15 +236,6 @@ export function ClaudeCodePane({
                   <Ic icon={Eye} size="xs" />
                 </button>
               )}
-              <button
-                className={`cc-icon cc-wr-open${wrOpen ? ' on' : ''}`}
-                title={wrOpen ? '작업실 닫기 (대화로 돌아가기)' : '작업실 열기: 대화 자리에 모든 방의 AI 가 지금 무엇을 하는지 보여 줘요'}
-                aria-label={wrOpen ? '작업실 닫기' : '작업실 열기'}
-                aria-pressed={wrOpen}
-                onClick={toggleWorkroom}
-              >
-                <Ic icon={Workflow} size="xs" />
-              </button>
               <button className="cc-icon" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
                 <Ic icon={Plus} size="md" />
               </button>
@@ -345,6 +336,7 @@ export function ClaudeCodePane({
       {mcpOpen && engine !== 'antigravity' && <McpDialog engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
       {dialog && (
         <RoomDialog
+          key={dialog.mode === 'edit' ? dialog.room.id : 'new'}
           engine={engine}
           room={dialog.mode === 'edit' ? dialog.room : undefined}
           onClose={() => setDialog(null)}
