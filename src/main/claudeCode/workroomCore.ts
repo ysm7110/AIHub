@@ -1,6 +1,6 @@
 // [cc/workroom] 작업실, pure parts (no electron, no fs, no runtime imports: tested with plain node, see
 // scripts/workroom-core.test.mjs). Turns what main already knows about each room (its running run's progress log,
-// 진행판 and waiting cards, its last ended run, a failed / cut-off last run) into the picture the side panel draws:
+// 진행판 and waiting cards, its last ended run, a failed / cut-off last run) into the picture the 작업실 view, the room list marks and the header chip draw:
 // one AI tree per room, how many AIs are in each of the five states, the "내 답 필요" and "문제" lists. Nothing here
 // is guessed: a progress bar exists only when the AI wrote a to-do list, and a sub-agent shows only what the CLI
 // reported about it. What only the screen knows (the "지금" line, folding) is in src/shared/workroomView.ts.
@@ -29,10 +29,10 @@ export function mergeConfig(defaults: unknown, user: unknown): WrConfig {
   const d = obj(defaults)
   const u = obj(user)
   const pick = (key: string): Obj => ({ ...obj(d[key]), ...obj(u[key]) })
-  const p = pick('panel')
+  const v = pick('view')
   const o = pick('outside')
-  const minWidth = num(p.minWidth, 300, 240, 600)
-  const maxWidth = Math.max(minWidth, num(p.maxWidth, 1100, 240, 2400))
+  // workroom.user.json written for the old side panel: its panel.wideAt still counts
+  const oldWide = obj(u.panel).wideAt
   const text: Record<string, string> = {}
   for (const src of [obj(d.text), obj(u.text)]) {
     for (const [k, v] of Object.entries(src)) if (typeof v === 'string' && k.length <= 60) text[k] = v.slice(0, TEXT_MAX)
@@ -46,12 +46,10 @@ export function mergeConfig(defaults: unknown, user: unknown): WrConfig {
     }
   }
   return {
-    panel: {
-      minWidth,
-      maxWidth,
-      defaultWidth: Math.max(minWidth, Math.min(maxWidth, num(p.defaultWidth, 360, 240, 2400))),
-      chatMinWidth: num(p.chatMinWidth, 420, 200, 2000),
-      wideAt: num(p.wideAt, 560, 400, 4000)
+    view: {
+      wideAt: num(obj(u.view).wideAt ?? oldWide ?? v.wideAt, 560, 400, 4000),
+      colMinWidth: num(v.colMinWidth, 340, 260, 1200),
+      maxCols: num(v.maxCols, 3, 1, 6)
     },
     foldAt: one('foldAt', 3, 2, 40),
     pollSeconds: one('pollSeconds', 4, 2, 60),
@@ -176,10 +174,6 @@ export interface WrRoomIn {
 export interface WrOpts {
   cfg: WrConfig
   now: number
-  /** also list every resting room */
-  allIdle?: boolean
-  /** a resting room that is always listed (the one the person looks at) */
-  keep?: string
   /** tool name -> easy Korean for what it does ("파일 읽기"); '' = unknown */
   plain: (tool: string) => string
 }
@@ -500,15 +494,17 @@ export function buildWorkroom(input: WrRoomIn[], o: WrOpts): CcWorkroom {
   const busy = built.filter((x) => !resting(x.room.state))
   const idle = built.filter((x) => resting(x.room.state))
   const old = idle.filter((x) => !recent(x.r))
-  const idleShown = o.allIdle ? idle : idle.filter((x) => recent(x.r) > 0 || x.r.id === o.keep || old.indexOf(x) < o.cfg.maxIdleRooms)
-  const ui: CcWrUi = { panel: o.cfg.panel, foldAt: o.cfg.foldAt, pollSeconds: o.cfg.pollSeconds, outside: o.cfg.outside, text: o.cfg.text }
+  // which resting rooms are drawn is the screen's choice (src/shared/workroomView.ts shownRooms): every room is
+  // sent, with the ids of the ones hidden at first
+  const ui: CcWrUi = { view: o.cfg.view, foldAt: o.cfg.foldAt, pollSeconds: o.cfg.pollSeconds, outside: o.cfg.outside, text: o.cfg.text }
   return {
     at: o.now,
     working: busy.reduce((n, x) => n + x.room.counts.work, 0),
     waits: busy.flatMap((x) => waitsOf(x.r, x.room, o)),
     problems: busy.flatMap((x) => problemsOf(x.room)),
-    rooms: [...busy, ...idleShown].map((x) => x.room),
-    hiddenIdle: idle.length - idleShown.length,
+    rooms: [...busy, ...idle].map((x) => x.room),
+    idleHidden: old.filter((x, i) => i >= o.cfg.maxIdleRooms).map((x) => x.r.id),
+    recentDone: idle.filter((x) => recent(x.r) > 0).map((x) => x.r.id),
     ui
   }
 }

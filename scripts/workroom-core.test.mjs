@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
-import { agoText, fill, foldOf, josa, panelFit, pickHead, progressView, roomOpen, roomResting, treeWide } from '../src/shared/workroomView.ts'
+import { agoText, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
 
 const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
 const cfg = mergeConfig(defaults, null)
@@ -23,14 +23,15 @@ const test = (name, fn) => {
 }
 
 test('설정: 사용자 값은 적은 키만 바뀌고 범위를 벗어나면 잘라요', () => {
-  assert.equal(cfg.panel.defaultWidth, 360)
-  assert.equal(cfg.panel.wideAt, 560)
+  assert.deepEqual(cfg.view, { wideAt: 560, colMinWidth: 340, maxCols: 3 })
+  assert.equal(cfg.panel, undefined) // 옆 칸 폭 설정은 없어졌어요
   assert.equal(cfg.foldAt, 3)
   assert.equal(cfg.text['state.work'], '일하는 중')
   assert.equal(cfg.agentIcons['qa-packager'], 'search')
   assert.equal(cfg.agentIcons.explore, 'search') // 이름은 대소문자 구분 없이
   const c = mergeConfig(defaults, {
-    panel: { defaultWidth: 9999 },
+    view: { maxCols: 99, colMinWidth: 10 },
+    panel: { wideAt: 700 }, // 예전 옆 칸 설정 파일의 wideAt 은 그대로 인정
     pollSeconds: 0,
     foldAt: 99,
     maxIdleRooms: 2,
@@ -38,8 +39,8 @@ test('설정: 사용자 값은 적은 키만 바뀌고 범위를 벗어나면 �
     agentIcons: { 'my-agent': 'bot', 'qa-packager': '', bad: '<svg>' },
     text: { 'state.ready': '쉬는 중', bad: 5 }
   })
-  assert.equal(c.panel.defaultWidth, c.panel.maxWidth)
-  assert.equal(c.panel.minWidth, 300)
+  assert.deepEqual(c.view, { wideAt: 700, colMinWidth: 260, maxCols: 6 })
+  assert.equal(mergeConfig(defaults, { view: { wideAt: 800 }, panel: { wideAt: 700 } }).view.wideAt, 800)
   assert.equal(c.pollSeconds, 2)
   assert.equal(c.foldAt, 40)
   assert.equal(c.maxIdleRooms, 2)
@@ -51,7 +52,7 @@ test('설정: 사용자 값은 적은 키만 바뀌고 범위를 벗어나면 �
   assert.equal(c.text['state.work'], '일하는 중')
   assert.equal(c.text.bad, undefined)
   // 깨진 사용자 파일
-  assert.deepEqual(mergeConfig(defaults, 'x').panel, cfg.panel)
+  assert.deepEqual(mergeConfig(defaults, 'x').view, cfg.view)
 })
 
 test('문구 채우기·조사', () => {
@@ -264,18 +265,22 @@ test('전체: 일 있는 방 먼저(새로 시작한 순), 쉬는 방은 정해�
   ]
   const small = mergeConfig(defaults, { maxIdleRooms: 2 })
   const w = buildWorkroom(rooms, opts({ cfg: small }))
-  assert.deepEqual(w.rooms.map((r) => r.roomId), ['work2', 'wait1', 'work1', 'err1', 'idle2', 'idle3'])
-  assert.equal(w.hiddenIdle, 1)
+  // 그림에는 모든 방이 들어 있고(목록 표시용), 작업실 화면이 숨길 쉬는 방은 idleHidden 으로 알려 줘요
+  assert.deepEqual(w.rooms.map((r) => r.roomId), ['work2', 'wait1', 'work1', 'err1', 'idle2', 'idle3', 'idle1'])
+  assert.deepEqual(w.idleHidden, ['idle1'])
+  const shown = shownRooms(w, false, null)
+  assert.deepEqual(shown.rooms.map((r) => r.roomId), ['work2', 'wait1', 'work1', 'err1', 'idle2', 'idle3'])
+  assert.equal(shown.hiddenIdle, 1)
   assert.equal(w.working, 2)
   assert.equal(w.waits.length, 1)
   assert.equal(w.problems.length, 1)
   assert.equal(w.ui.text.title, '작업실')
   assert.equal(w.ui.foldAt, 3)
-  const kept = buildWorkroom(rooms, opts({ cfg: small, keep: 'idle1' }))
+  const kept = shownRooms(w, false, 'idle1')
   assert.deepEqual(kept.rooms.map((r) => r.roomId).slice(-3), ['idle2', 'idle3', 'idle1'])
   assert.equal(kept.hiddenIdle, 0)
-  const all = buildWorkroom(rooms, opts({ cfg: small, allIdle: true }))
-  assert.equal(all.rooms.length, 7)
+  const all = shownRooms(w, true, null)
+  assert.deepEqual([all.rooms.length, all.hiddenIdle], [7, 0])
   // 방이 없을 때
   const none = buildWorkroom([], opts())
   assert.deepEqual([none.rooms.length, none.waits.length, none.problems.length, none.working], [0, 0, 0, 0])
@@ -319,15 +324,16 @@ test('머리 줄: 보는 방의 일 → 없으면 모든 방 중 가장 최근, 
   assert.equal(pickHead('b/b', 'c', quiet, 'a'), null)
 })
 
-test('방 상자: 처음엔 보는 방과 내 답이 필요한 방만 펼침, 직접 접거나 편 것은 유지', () => {
+test('방 상자: 처음엔 보는 방과 일이 있는 방(일하는 중·내 답 필요·문제)을 펼침, 직접 접거나 편 것은 유지', () => {
   const w = buildWorkroom(
-    [room('see'), room('wait', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) }), room('work', { run: run() }), room('rest')],
-    opts({ allIdle: true })
+    [room('see'), room('wait', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) }), room('work', { run: run() }), room('err', { fail: { at: 1, reason: '' } }), room('rest')],
+    opts()
   ).rooms
   const by = Object.fromEntries(w.map((r) => [r.roomId, r]))
   assert.equal(roomOpen(by.see, 'see', undefined), true)
   assert.equal(roomOpen(by.wait, 'see', undefined), true)
-  assert.equal(roomOpen(by.work, 'see', undefined), false)
+  assert.equal(roomOpen(by.work, 'see', undefined), true)
+  assert.equal(roomOpen(by.err, 'see', undefined), true)
   assert.equal(roomOpen(by.rest, 'see', undefined), false)
   assert.equal(roomOpen(by.see, 'see', false), false)
   assert.equal(roomOpen(by.rest, 'see', true), true)
@@ -369,15 +375,20 @@ test('경과 시간: 방금 / N분째 / N시간째, 오래 멈춤 기준에 걸�
   assert.equal(r.root.quietSince, 5)
 })
 
-test('옆 칸 폭: 대화 칸 최소 폭을 지키려고 좁아지고, 최소 폭도 안 되면 겹쳐 열기', () => {
-  const p = cfg.panel // 기본 360, 최소 300, 대화 최소 420
-  assert.deepEqual(panelFit(0, 0, 360, p), { fits: true, width: 360 })
-  assert.deepEqual(panelFit(1280, 220, 360, p), { fits: true, width: 360 })
-  assert.deepEqual(panelFit(1280, 220, 900, p), { fits: true, width: 640 })
-  assert.deepEqual(panelFit(960, 220, 360, p), { fits: true, width: 320 })
-  assert.deepEqual(panelFit(900, 220, 360, p), { fits: false, width: 360 })
-  assert.deepEqual(panelFit(640, 0, 360, p), { fits: false, width: 360 })
-  assert.equal(panelFit(3000, 0, 5000, p).width, p.maxWidth)
+test('방 상자 격자: 폭에 맞춰 1~3열, 상자 수보다 많이 나누지 않고, 상자 안쪽 폭으로 가지 방향을 정해요', () => {
+  const v = cfg.view // 상자 최소 340, 최대 3열
+  assert.deepEqual(gridFit(0, 5, v), { cols: 1, inner: 0 }) // 아직 폭을 못 잼
+  assert.equal(gridFit(339, 5, v).cols, 1)
+  assert.equal(gridFit(687, 5, v).cols, 1)
+  assert.equal(gridFit(688, 5, v).cols, 2) // 340 + 8 + 340
+  assert.equal(gridFit(1044, 5, v).cols, 3) // 1280 화면 - 방 목록 220 - 여백
+  assert.equal(gridFit(3000, 9, v).cols, 3)
+  assert.equal(gridFit(1044, 2, v).cols, 2)
+  assert.equal(gridFit(1044, 1, v).cols, 1)
+  assert.equal(gridFit(1044, 0, v).cols, 1)
+  assert.equal(gridFit(1044, 1, v).inner, 1022)
+  assert.equal(gridFit(1044, 3, v).inner, 320)
+  assert.equal(gridFit(1044, 9, { ...v, maxCols: 1 }).cols, 1)
 })
 
 test('앱 밖 실행: 진행 중·오래 소식 없음만, 앱의 방이 돌린 것은 빼요', () => {
@@ -426,7 +437,7 @@ test('앱을 다시 켠 뒤: 오류로 끝난 대화의 방은 "완료"가 아�
   assert.equal(past.text, '지난 일은 오류로 끝내지 못했어요')
 })
 
-test('넓은 가지: 옆 칸이 기준보다 넓고 가지가 옆으로 다 들어갈 때만', () => {
+test('넓은 가지: 방 상자가 기준보다 넓고 가지가 옆으로 다 들어갈 때만', () => {
   const kid = (id) => ({ id, name: id, status: 'running', startedAt: 1, steps: 1 })
   const tree = (n) => buildRoom(room('a', { run: run({ agents: Array.from({ length: n }, (_, i) => kid('k' + i)) }) }), opts()).root
   assert.equal(treeWide(tree(2), 612, 560, 3), true)
@@ -448,10 +459,64 @@ test('쉬는 방은 기본으로 숨김: 일 있는 방 + 방금 끝난 방(안 
   const o = opts({ now })
   assert.equal(o.cfg.maxIdleRooms, 0)
   const w = buildWorkroom(rooms, o)
-  assert.deepEqual(w.rooms.map((r) => r.roomId), ['work', 'just'])
-  assert.equal(w.hiddenIdle, 3)
-  assert.deepEqual(buildWorkroom(rooms, { ...o, keep: 'old' }).rooms.map((r) => r.roomId), ['work', 'just', 'old'])
-  assert.equal(buildWorkroom(rooms, { ...o, allIdle: true }).rooms.length, 5)
+  assert.equal(w.rooms.length, 5)
+  assert.deepEqual(w.recentDone, ['just'])
+  assert.deepEqual([...w.idleHidden].sort(), ['late', 'old', 'seen'])
+  const shown = shownRooms(w, false, null)
+  assert.deepEqual(shown.rooms.map((r) => r.roomId), ['work', 'just'])
+  assert.equal(shown.hiddenIdle, 3)
+  assert.deepEqual(shownRooms(w, false, 'old').rooms.map((r) => r.roomId), ['work', 'just', 'old'])
+  assert.equal(shownRooms(w, true, null).rooms.length, 5)
+})
+
+test('방 목록 표시: 작업실과 같은 그림에서, 답 필요·문제만 글자, 방금 끝난 방만 완료 표시', () => {
+  const now = T0 + 60 * 60_000
+  const kid = (id, f = {}) => ({ id, name: id, status: 'running', startedAt: 1, steps: 1, ...f })
+  const rooms = [
+    room('work', { run: run({ log: [log(0, 'think')] }) }),
+    room('wait', { run: run({ pending: [{ requestId: 'p', kind: 'question', summary: '비밀' }] }) }),
+    // 보조 Agent 하나가 실패했어도 내 답을 기다리는 방은 "답 필요"
+    room('both', { run: run({ pending: [{ requestId: 'q', summary: 'rm' }], agents: [kid('k', { status: 'error', endedAt: 5 })] }) }),
+    room('err', { fail: { at: 1, reason: '' } }),
+    room('cut', { interrupted: true }),
+    room('just', { last: { run: run(), endedAt: now - 60_000 } }),
+    room('old', { hasSession: true }),
+    room('new')
+  ]
+  const w = buildWorkroom(rooms, opts({ now }))
+  const m = listMarks(w)
+  assert.equal(Object.keys(m).length, 8) // 작업실이 숨기는 쉬는 방도 표시는 있어요
+  assert.deepEqual(m.work, { state: 'work', mark: 'work' })
+  assert.deepEqual(m.wait, { state: 'wait', mark: 'wait' })
+  assert.deepEqual(m.both, { state: 'wait', mark: 'wait' })
+  assert.deepEqual(m.err, { state: 'error', mark: 'error' })
+  assert.deepEqual(m.cut, { state: 'error', mark: 'error' })
+  assert.deepEqual(m.just, { state: 'done', mark: 'done' })
+  assert.deepEqual(m.old, { state: 'done', mark: null })
+  assert.deepEqual(m.new, { state: 'ready', mark: null })
+  assert.deepEqual(listMark(w.rooms.find((r) => r.roomId === 'old'), true), { state: 'done', mark: 'done' })
+  // 칩의 숫자와 목록의 "할 일 있는 방"은 같은 그림에서 나와요
+  const todo = Object.keys(m).filter((id) => markTodo(m[id])).sort()
+  assert.deepEqual(todo, ['both', 'cut', 'err', 'wait'])
+  assert.deepEqual([...new Set([...w.waits, ...w.problems].map((x) => x.roomId))].sort(), todo)
+  assert.equal(w.waits.length, 2)
+  assert.equal(w.problems.length, 3) // err, cut, both 의 실패한 보조 Agent
+  // 질문 카드 내용은 방 밖으로 나가지 않아요
+  assert.equal(JSON.stringify(w).includes('비밀'), false)
+  assert.equal(markTodo(undefined), false)
+  // 섹션 머리: 답 필요 > 문제 > 일하는 중, 방금 끝남은 접혀 있을 때만
+  assert.equal(groupMark([m.work, m.err, m.wait], false), 'wait')
+  assert.equal(groupMark([m.work, m.err, undefined], false), 'error')
+  assert.equal(groupMark([m.work, m.just], false), 'work')
+  assert.equal(groupMark([m.just, m.old], false), null)
+  assert.equal(groupMark([m.just, m.old], true), 'done')
+  assert.equal(groupMark([], true), null)
+})
+
+test('[할 일 있는 방만]: 해당 방이 없으면 저절로 꺼짐', () => {
+  assert.equal(todoFilterOn(true, 2), true)
+  assert.equal(todoFilterOn(true, 0), false)
+  assert.equal(todoFilterOn(false, 2), false)
 })
 
 console.log(`\n${n}개 시험 통과`)

@@ -18,7 +18,9 @@ import { SearchBox } from './Search'
 import { ensureStatus, holdStatus, requestJump, retryStatus, useCc, type StatusCheck } from './store'
 import { UsageCard } from './UsageCard'
 import { WatchDialog } from './Watch'
-import { useElWidth, useWorkroomPanel, WorkroomPanel } from './Workroom'
+import { WorkroomView } from './Workroom'
+import { WrAlertChip } from './WrAlert'
+import { markRoomSeen, refreshWorkroom, useWorkroomLooking } from './wrStore'
 import { Eye, Plug, Plus, Workflow } from 'lucide-react'
 import { Ic } from './icons'
 import { useSidebar } from './useSidebar'
@@ -91,7 +93,10 @@ export function ClaudeCodePane({
     if (sid && sid !== serviceId) return // a jump to the other CLI tab
     pendingRoom.delete(sid ?? ANY)
     setRoomId(id)
+    setWrOpen(false) // a jump to a room shows that room's chat
   })
+  /** 작업실 (Workroom.tsx) takes the chat's place in this pane; not remembered (the app starts with the chat) */
+  const [wrOpen, setWrOpen] = useState(false)
   const [listOpen, setListOpen] = useState(() => load(listKey(engine, paneIndex)) !== '0')
   const [wide, setWide] = useState(() => load(wideKey(engine, paneIndex)) === '1')
   const [dialog, setDialog] = useState<Dialog>(null)
@@ -130,9 +135,10 @@ export function ClaudeCodePane({
   // [activity] report the open room so "답변 완료" clears once it is seen
   const openRoomId = room?.id ?? null
   useEffect(() => {
-    setPaneRoom(paneIndex, openRoomId)
+    // not while the 작업실 covers the chat: the answer was not seen yet
+    setPaneRoom(paneIndex, wrOpen ? null : openRoomId)
     return () => setPaneRoom(paneIndex, null)
-  }, [paneIndex, openRoomId])
+  }, [paneIndex, openRoomId, wrOpen])
 
   const toggleList = (): void =>
     setListOpen((v) => {
@@ -166,21 +172,31 @@ export function ClaudeCodePane({
     return () => window.removeEventListener('keydown', key)
   }, [])
   const sidePaneRef = side.paneRef // a stable state setter (useSidebar.ts)
-  // 작업실 옆 칸 (Workroom.tsx): next to the chat while the chat stays wide enough, else opened over it
-  const [paneWidthRef, paneW] = useElWidth()
-  const wr = useWorkroomPanel(engine, paneIndex, paneW, side.open && !side.narrow ? sideW : 0)
   const paneRef = useCallback(
     (el: HTMLElement | null): void => {
       paneEl.current = el
       sidePaneRef(el)
-      paneWidthRef(el)
     },
-    [sidePaneRef, paneWidthRef]
+    [sidePaneRef]
   )
   const pickRoom = (id: string): void => {
     setRoomId(id)
+    setWrOpen(false) // a room picked in the list shows its chat
+    markRoomSeen(id) // its "문제" mark of a failed last run is cleared once the person goes to look
     side.close()
   }
+  const toggleWorkroom = (): void => {
+    setWrOpen((v) => !v)
+    side.close()
+  }
+  const closeWorkroom = useCallback(() => setWrOpen(false), [])
+  // 작업실 picture (wrStore.ts): the room whose chat this pane shows now counts as looked at (not while the 작업실
+  // covers it or this tab is hidden)
+  const lookRef = useRef<string | null>(null)
+  lookRef.current = wrOpen ? null : openRoomId
+  const looking = useCallback((): string | null => (paneEl.current && paneEl.current.clientWidth > 0 ? lookRef.current : null), [])
+  useWorkroomLooking(looking)
+  useEffect(() => refreshWorkroom(), [wrOpen, openRoomId])
 
   const pickPeriod = (p: UsagePeriod): void => {
     save(usagePeriodKey(engine), p)
@@ -221,11 +237,11 @@ export function ClaudeCodePane({
                 </button>
               )}
               <button
-                className={`cc-icon${wr.shown ? ' on' : ''}`}
-                title={wr.shown ? '작업실 닫기' : '작업실 열기: 모든 방의 AI 가 지금 무엇을 하는지 봐요'}
-                aria-label={wr.shown ? '작업실 닫기' : '작업실 열기'}
-                aria-pressed={wr.shown}
-                onClick={wr.toggle}
+                className={`cc-icon cc-wr-open${wrOpen ? ' on' : ''}`}
+                title={wrOpen ? '작업실 닫기 (대화로 돌아가기)' : '작업실 열기: 대화 자리에 모든 방의 AI 가 지금 무엇을 하는지 보여 줘요'}
+                aria-label={wrOpen ? '작업실 닫기' : '작업실 열기'}
+                aria-pressed={wrOpen}
+                onClick={toggleWorkroom}
               >
                 <Ic icon={Workflow} size="xs" />
               </button>
@@ -259,6 +275,16 @@ export function ClaudeCodePane({
         </aside>
       )}
 
+      {wrOpen && (
+        <WorkroomView
+          engine={engine}
+          selRoomId={room?.id ?? null}
+          listOpen={side.open}
+          onToggleList={side.toggle}
+          onClose={closeWorkroom}
+          onOpenWatch={() => setWatchOpen(true)}
+        />
+      )}
       {room ? (
         <ChatView
           room={room}
@@ -268,32 +294,45 @@ export function ClaudeCodePane({
           wide={wide}
           onToggleWide={toggleWide}
           onEdit={() => setDialog({ mode: 'edit', room })}
-          workroomOpen={wr.shown}
-          onToggleWorkroom={wr.toggle}
+          covered={wrOpen}
+          workroomOpen={wrOpen}
+          onToggleWorkroom={toggleWorkroom}
         />
       ) : (
-        <div className="cc-center">
-          <div className="cc-welcome">
-            <h3>{engineName}</h3>
-            <p>
-              내 컴퓨터의 {engineName} 를 여기서 채팅으로 써요.
-              <br />
-              먼저 <b>방</b>을 만들어 일할 폴더를 정해 주세요.
-            </p>
-            <button className="cx-btn primary" onClick={() => setDialog({ mode: 'create' })}>
-              <Ic icon={Plus} />새 방 만들기
-            </button>
-            {status.version && (
-              <small>
-                {engineName} {status.version}
-              </small>
-            )}
+        !wrOpen && (
+          <div className="cc-center cc-noroom">
+            {/* no room header here: the chip and the 작업실 button sit in the corner */}
+            <div className="cc-noroom-tools">
+              <WrAlertChip engine={engine} />
+              <button
+                className="cc-chip cc-chip-btn cc-wr-chip"
+                title="작업실: 대화 자리에 모든 방의 AI 가 지금 무엇을 하는지 보여 줘요"
+                aria-pressed={false}
+                onClick={toggleWorkroom}
+              >
+                <Ic icon={Workflow} size="xs" />
+                작업실
+              </button>
+            </div>
+            <div className="cc-welcome">
+              <h3>{engineName}</h3>
+              <p>
+                내 컴퓨터의 {engineName} 를 여기서 채팅으로 써요.
+                <br />
+                먼저 <b>방</b>을 만들어 일할 폴더를 정해 주세요.
+              </p>
+              <button className="cx-btn primary" onClick={() => setDialog({ mode: 'create' })}>
+                <Ic icon={Plus} />새 방 만들기
+              </button>
+              {status.version && (
+                <small>
+                  {engineName} {status.version}
+                </small>
+              )}
+            </div>
           </div>
-        </div>
+        )
       )}
-
-      {wr.overlay && <div className="cc-rooms-scrim" aria-hidden onMouseDown={wr.close} />}
-      {wr.shown && <WorkroomPanel panel={wr} selRoomId={room?.id ?? null} onOpenWatch={() => setWatchOpen(true)} />}
 
       {schedFor !== undefined && (
         <ScheduleDialog

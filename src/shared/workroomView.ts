@@ -2,7 +2,7 @@
 // tested with plain node, scripts/workroom-core.test.mjs). The rooms and AI trees themselves are built in main
 // (src/main/claudeCode/workroomCore.ts).
 import type { CcEngine } from './ipc/cc'
-import type { CcWrNode, CcWrRoom, CcWrUi } from './ipc/workroom'
+import type { CcWorkroom, CcWrNode, CcWrRoom, CcWrState, CcWrUi } from './ipc/workroom'
 
 /** "{name} 도우미" + { name: 'Codex' } -> "Codex 도우미" (unknown places stay as they are) */
 export function fill(tpl: string, vars: Record<string, string | number> = {}): string {
@@ -71,19 +71,84 @@ function orgSlots(node: CcWrNode, foldAt: number): number {
   return node.children.reduce((n, c) => n + orgSlots(c, foldAt), 0)
 }
 
-/** Draw this room's tree sideways: the panel is wide enough (wideAt) and the tree fits without sliding sideways. */
+/** Draw this room's tree sideways: its box is wide enough (wideAt) and the tree fits without sliding sideways. */
 export function treeWide(root: CcWrNode, bodyWidth: number, wideAt: number, foldAt: number): boolean {
   return bodyWidth >= wideAt && orgSlots(root, foldAt) * ORG_SLOT + ORG_PAD <= bodyWidth
 }
 
 // ---------- 방 상자 ----------
 
-/** Open at first: the looked-at room and rooms that wait for the person. What the person folded / unfolded stays. */
-export const roomOpen = (room: CcWrRoom, sel: string | null, manual: boolean | undefined): boolean =>
-  manual ?? (room.roomId === sel || room.counts.wait > 0)
-
 /** nobody of the room works, waits or has a problem (its title is dimmed, "모두 쉼") */
 export const roomResting = (room: CcWrRoom): boolean => !room.counts.work && !room.counts.wait && !room.counts.error
+
+/** Open at first: the looked-at room and every room where something goes on (the view has the whole chat's place).
+ *  What the person folded / unfolded stays. */
+export const roomOpen = (room: CcWrRoom, sel: string | null, manual: boolean | undefined): boolean =>
+  manual ?? (room.roomId === sel || !roomResting(room))
+
+/** The room boxes one 작업실 view draws: resting rooms hidden at first are left out, except the room the pane looks
+ *  at (keep) and after [쉬는 방 N개 보기] (allIdle). The order of the picture is kept. */
+export function shownRooms(snap: Pick<CcWorkroom, 'rooms' | 'idleHidden'>, allIdle: boolean, keep: string | null): { rooms: CcWrRoom[]; hiddenIdle: number } {
+  if (allIdle) return { rooms: snap.rooms, hiddenIdle: 0 }
+  const hidden = new Set(snap.idleHidden)
+  const rooms = snap.rooms.filter((r) => !hidden.has(r.roomId) || r.roomId === keep)
+  return { rooms, hiddenIdle: snap.rooms.length - rooms.length }
+}
+
+// ---------- 방 상자 격자 ----------
+
+/** gap between two room boxes (workroom.css .wr-grid gap) and the box's own left + right padding and border */
+const GRID_GAP = 8
+const BOX_PAD = 22
+
+/**
+ * Room boxes next to each other: as many columns as fit with at least colMinWidth each, 1..maxCols, never more than
+ * there are boxes. inner = the width a box has for its AI tree (what treeWide is asked with).
+ */
+export function gridFit(bodyWidth: number, boxes: number, v: CcWrUi['view']): { cols: number; inner: number } {
+  const byWidth = Math.floor((bodyWidth + GRID_GAP) / (v.colMinWidth + GRID_GAP))
+  const cols = Math.max(1, Math.min(v.maxCols, byWidth, Math.max(1, boxes)))
+  const box = (bodyWidth - GRID_GAP * (cols - 1)) / cols
+  return { cols, inner: Math.max(0, Math.floor(box - BOX_PAD)) }
+}
+
+// ---------- 방 목록 표시 · 알림 칩 ----------
+
+export interface WrListMark {
+  /** what the row's tooltip says */
+  state: CcWrState
+  /** the icon drawn on the row: 답 필요 / 문제 / 일하는 중 / 방금 끝남; null = nothing (resting) */
+  mark: 'wait' | 'error' | 'work' | 'done' | null
+}
+
+/** One room's mark in the room list, from the same picture as the 작업실. A room that waits for the person says so
+ *  even when one of its AIs also has a problem (the answer is what the person has to do first). */
+export function listMark(room: CcWrRoom, recentDone: boolean): WrListMark {
+  if (room.counts.wait > 0) return { state: 'wait', mark: 'wait' }
+  if (room.counts.error > 0) return { state: 'error', mark: 'error' }
+  if (room.counts.work > 0) return { state: 'work', mark: 'work' }
+  return { state: room.state, mark: room.state === 'done' && recentDone ? 'done' : null }
+}
+
+/** room id -> mark, for every room of the picture */
+export function listMarks(snap: Pick<CcWorkroom, 'rooms' | 'recentDone'>): Record<string, WrListMark> {
+  const recent = new Set(snap.recentDone)
+  const out: Record<string, WrListMark> = {}
+  for (const r of snap.rooms) out[r.roomId] = listMark(r, recent.has(r.roomId))
+  return out
+}
+
+/** the room has something for the person to do ([할 일 있는 방만]) */
+export const markTodo = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error'
+
+/** the strongest mark of a group of rooms (section head): 답 필요 > 문제 > 일하는 중 (> 방금 끝남 when asked) */
+export function groupMark(marks: (WrListMark | undefined)[], withDone: boolean): WrListMark['mark'] {
+  const has = (k: WrListMark['mark']): boolean => marks.some((m) => m?.mark === k)
+  return has('wait') ? 'wait' : has('error') ? 'error' : has('work') ? 'work' : withDone && has('done') ? 'done' : null
+}
+
+/** [할 일 있는 방만] stays on only while a room has something to do (the list is never left empty by it). */
+export const todoFilterOn = (wanted: boolean, todoRooms: number): boolean => wanted && todoRooms > 0
 
 // ---------- 끝난 AI 접기 ----------
 
@@ -121,19 +186,4 @@ export function progressView(p: { done: number; total: number }, t: Text): { all
   const done = Math.max(0, Math.min(total, p.done))
   const all = done >= total
   return { all, pct: Math.round((done / total) * 100), text: all ? t('progressAll') : t('progress', { done, total }) }
-}
-
-// ---------- 옆 칸 폭 ----------
-
-/**
- * Width the panel gets next to the chat. paneWidth = the tab's width (0 = not measured / hidden: as wanted),
- * sideWidth = the room list's width when it is drawn next to the chat. The panel shrinks (down to minWidth) so the
- * chat keeps chatMinWidth; when even minWidth does not fit, it is not drawn next to the chat (fits = false: the
- * button opens it over the chat instead).
- */
-export function panelFit(paneWidth: number, sideWidth: number, want: number, p: CcWrUi['panel']): { fits: boolean; width: number } {
-  const w = Math.round(Math.max(p.minWidth, Math.min(p.maxWidth, want)))
-  if (paneWidth <= 0) return { fits: true, width: w }
-  const room = paneWidth - sideWidth - p.chatMinWidth
-  return room >= p.minWidth ? { fits: true, width: Math.min(w, Math.floor(room)) } : { fits: false, width: w }
 }
