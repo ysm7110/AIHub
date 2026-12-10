@@ -1275,6 +1275,8 @@ export interface CcWatchFolder {
   state: CcWatchState
   /** the newest session was run by an AI Hub room */
   hubRoom: boolean
+  /** where the newest session was started: entrypoint of the record (cli = terminal, claude-vscode, sdk-ts, …); '' = unknown */
+  via?: string
   /** that room's name */
   roomName?: string
   /** 소식 받기 (watch.user.json folders[].notify) */

@@ -131,7 +131,14 @@
     "helper.ok": "답을 보냈어요",
     "helper.error": "답을 못 받았어요",
 
-    "outside.work": "앱 밖에서 일하는 중",
-    "outside.stalled": "오래 소식이 없어요"
+    "outside.work": "일하는 중",
+    "outside.stalled": "오래 소식이 없어요",
+    "outside.folder": "{folder} 폴더",
+    "place.terminal": "터미널",
+    "place.vscode": "VS Code",
+    "place.jetbrains": "JetBrains",
+    "place.desktop": "Claude 데스크톱 앱",
+    "place.sdk": "다른 프로그램(자동 실행)",
+    "place.unknown": "앱 밖"
   }
 }

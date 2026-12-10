@@ -740,18 +740,27 @@ export function WorkroomPanel({ panel, selRoomId, onOpenWatch }: PanelProps): Re
                 </div>
                 <div className="wr-out">
                   {outside.map((o) => (
-                    <button key={o.key} className="wr-card st-work" title={t('outsideOpen')} onClick={onOpenWatch}>
+                    <button
+                      key={o.key}
+                      className="wr-card st-work"
+                      title={[o.folder, t('outsideOpen')].filter(Boolean).join('\n')}
+                      onClick={onOpenWatch}
+                    >
                       <span className="wr-ch">
                         <Avatar node={{ engine: 'claude' }} t={t} />
                         <span className="wr-nm">
-                          <b title={o.name}>{o.name}</b>
+                          <b>{t('name.claude')}</b>
+                          <span className="wr-tag">{o.place}</span>
                         </span>
                         <span className="wr-st">
                           <WrIcon name="work" />
                           {t('state.work')}
                         </span>
                       </span>
-                      <span className="wr-msg">{o.quiet ? <span className="wr-ago quiet first">{o.text}</span> : o.text}</span>
+                      <span className="wr-msg">
+                        {t('outside.folder', { folder: o.name })} ·{' '}
+                        {o.quiet ? <span className="wr-ago quiet first">{o.text}</span> : o.text}
+                      </span>
                     </button>
                   ))}
                 </div>

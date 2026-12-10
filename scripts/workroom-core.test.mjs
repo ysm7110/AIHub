@@ -382,14 +382,14 @@ test('옆 칸 폭: 대화 칸 최소 폭을 지키려고 좁아지고, 최소 �
 
 test('앱 밖 실행: 진행 중·오래 소식 없음만, 앱의 방이 돌린 것은 빼요', () => {
   const folders = [
-    { key: 'a', name: 'ProjA', state: 'running', hubRoom: false },
+    { key: 'a', name: 'ProjA', state: 'running', hubRoom: false, folder: 'C:\\w\\ProjA', via: 'cli' },
     { key: 'b', name: 'ProjB', state: 'done', hubRoom: false },
     { key: 'c', name: 'ProjC', state: 'running', hubRoom: true },
-    { key: 'd', name: 'ProjD', state: 'stalled', hubRoom: false }
+    { key: 'd', name: 'ProjD', state: 'stalled', hubRoom: false, via: 'sdk-ts' }
   ]
   assert.deepEqual(outsideRows(folders, cfg), [
-    { key: 'a', name: 'ProjA', quiet: false, text: '앱 밖에서 일하는 중' },
-    { key: 'd', name: 'ProjD', quiet: true, text: '오래 소식이 없어요' }
+    { key: 'a', name: 'ProjA', place: '터미널', folder: 'C:\\w\\ProjA', quiet: false, text: '일하는 중' },
+    { key: 'd', name: 'ProjD', place: '다른 프로그램(자동 실행)', folder: '', quiet: true, text: '오래 소식이 없어요' }
   ])
   assert.deepEqual(outsideRows(folders, mergeConfig(defaults, { outside: { enabled: false } })), [])
 })

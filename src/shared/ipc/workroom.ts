@@ -65,7 +65,12 @@ export interface CcWrTodo {
 /** a Claude Code run started outside the app (자동 실행 보기 data): read-only, only that it runs */
 export interface CcWrOutside {
   key: string
+  /** last part of the work folder */
   name: string
+  /** where it runs: 터미널 / VS Code / 다른 프로그램 … (config text place.*) */
+  place: string
+  /** full work folder path ('' = unknown) */
+  folder: string
   /** quiet = running but its record did not grow for long */
   quiet: boolean
   text: string

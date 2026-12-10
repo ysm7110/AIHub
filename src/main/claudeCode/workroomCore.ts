@@ -521,6 +521,21 @@ export interface WrOutsideIn {
   state: 'running' | 'done' | 'stalled'
   /** the newest session was run by a room of the app (already listed as that room) */
   hubRoom: boolean
+  /** real work folder ('' = unknown) */
+  folder?: string
+  /** entrypoint of the record ('' = unknown) */
+  via?: string
+}
+
+/** entrypoint -> text key of the place it runs in */
+export function placeKey(via: string | undefined): string {
+  const v = (via ?? '').toLowerCase()
+  if (v === 'cli') return 'place.terminal'
+  if (v.includes('vscode')) return 'place.vscode'
+  if (v.includes('jetbrains') || v.includes('intellij')) return 'place.jetbrains'
+  if (v.includes('desktop')) return 'place.desktop'
+  if (v.startsWith('sdk')) return 'place.sdk'
+  return 'place.unknown'
 }
 
 const OUTSIDE_MAX = 8
@@ -535,6 +550,8 @@ export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig): CcWrOutside[
     .map((f) => ({
       key: f.key,
       name: clip(f.name, 60),
+      place: t(placeKey(f.via)) || t('place.unknown'),
+      folder: clip(f.folder ?? '', 300),
       quiet: f.state === 'stalled',
       text: t(f.state === 'running' ? 'outside.work' : 'outside.stalled')
     }))

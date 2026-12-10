@@ -405,6 +405,13 @@ export function lineCwd(line: string): string | null {
   return typeof c === 'string' && c.trim() && c.length <= 400 ? c : null
 }
 
+/** where the run was started (entrypoint field: cli, claude-vscode, sdk-ts, …), null = none */
+export function lineEntry(line: string): string | null {
+  if (!line.includes('"entrypoint"')) return null
+  const e = parse(line)?.entrypoint
+  return typeof e === 'string' && /^[\w.-]{1,40}$/.test(e) ? e : null
+}
+
 // ---------- 진행 중 / 끝남 / 오래 멈춤 ----------
 
 /**
@@ -424,6 +431,10 @@ export function lineTail(line: string): Exclude<Tail, 'none'> | null {
   const content = msg.content
   if (o.type === 'user') {
     const text = typeof content === 'string' ? content : Array.isArray(content) ? resultText(content) : ''
+    // a command run by Claude Code itself (/login, /model, …): no model call follows. Its output line ends it;
+    // the caveat line before it says nothing. (A prompt-type slash command has no output line: it stays open.)
+    if (/^\s*<local-command-(stdout|stderr)\b/.test(text)) return 'done'
+    if (/^\s*<local-command-caveat\b/.test(text)) return null
     return /^\s*\[Request interrupted by user/.test(text) ? 'done' : 'open'
   }
   if (o.isApiErrorMessage === true) return 'done'

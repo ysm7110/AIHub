@@ -7,7 +7,7 @@ import { closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, st
 import { readdir, stat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { CcWatchDoc, CcWatchItem } from '../../shared/ipc'
-import { isInside, isKey, isSessionId, isTextName, lineCwd, lineToItems, safeRelParts, splitLines, tailOf, type Tail } from './watchCore'
+import { isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, safeRelParts, splitLines, tailOf, type Tail } from './watchCore'
 
 const WIN = process.platform === 'win32'
 const inside = (root: string, target: string): boolean => isInside(root, target, sep, WIN)
@@ -153,6 +153,16 @@ export function readCwd(s: SessionFile): string {
   for (const l of splitLines(buf, 0).lines) {
     const c = lineCwd(l.text)
     if (c) return c
+  }
+  return ''
+}
+
+/** where the session was started (entrypoint of its first lines), '' = not written */
+export function readEntry(s: SessionFile): string {
+  const buf = readRange(s.path, 0, Math.min(HEAD_BYTES, s.size))
+  for (const l of splitLines(buf, 0).lines) {
+    const e = lineEntry(l.text)
+    if (e) return e
   }
   return ''
 }

@@ -34,7 +34,7 @@ import {
   type WatchFolderCfg,
   type WatchKind
 } from './watchCore'
-import { grewWithText, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readItems, readTail, realRoot, resolveDoc, type SessionFile } from './watchFs'
+import { grewWithText, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTail, realRoot, resolveDoc, type SessionFile } from './watchFs'
 
 const FOLDERS_MAX = 200
 const USER_FILE_MAX = 1024 * 1024
@@ -126,6 +126,23 @@ function tailOfFile(s: SessionFile): Tail {
   return tail
 }
 
+/** session file path -> entrypoint (cli, claude-vscode, sdk-ts, …); written once at the start, so never re-read */
+const entryCache = new Map<string, string>()
+
+function entryOf(s: SessionFile): string {
+  const hit = entryCache.get(s.path)
+  if (hit !== undefined) return hit
+  let e = ''
+  try {
+    e = readEntry(s)
+  } catch {
+    return '' // unreadable right now: try again next time
+  }
+  if (entryCache.size > 2000) entryCache.clear()
+  if (e) entryCache.set(s.path, e) // not found yet (file just started): look again later
+  return e
+}
+
 /** session id -> room name, for sessions run by an AI Hub room */
 function roomSessions(): Map<string, string> {
   const out = new Map<string, string>()
@@ -179,6 +196,7 @@ async function scan(): Promise<CcWatchList> {
       lastAt: latest.mtimeMs,
       state: judge(tailOfFile(latest), now - latest.mtimeMs, cfg),
       hubRoom: roomName !== undefined,
+      via: entryOf(latest),
       ...(roomName !== undefined ? { roomName } : {}),
       notify: !!f?.notify,
       hasStatus: !!docs.status,
