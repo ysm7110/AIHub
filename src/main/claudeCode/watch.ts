@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import defaults from '../../../config/watch.default.json'
-import { CC_WATCH_SESSIONS_MAX, type CcWatchFolder, type CcWatchList, type CcWatchRead, type CcWatchStatus } from '../../shared/ipc'
+import { CC_WATCH_SESSIONS_MAX, type CcWatchAgent, type CcWatchFolder, type CcWatchList, type CcWatchRead, type CcWatchStatus } from '../../shared/ipc'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { getDb } from '../storage/db'
@@ -24,6 +24,7 @@ import {
   isKey,
   isSessionId,
   judge,
+  parseAgentMeta,
   statusFields,
   mergeConfig,
   step,
@@ -34,7 +35,7 @@ import {
   type WatchFolderCfg,
   type WatchKind
 } from './watchCore'
-import { grewWithText, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTail, realRoot, resolveDoc, type SessionFile } from './watchFs'
+import { grewWithText, listAgentFiles, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTail, realRoot, resolveDoc, type SessionFile } from './watchFs'
 
 const FOLDERS_MAX = 200
 const USER_FILE_MAX = 1024 * 1024
@@ -143,6 +144,20 @@ function entryOf(s: SessionFile): string {
   return e
 }
 
+const AGENTS_MAX = 30
+
+/** sub-agents of one session, newest first: finished by its own mark, else judged like a session by its record */
+async function agentsOf(dir: string, sessionId: string, now: number, cfg: WatchConfig): Promise<CcWatchAgent[]> {
+  const out: CcWatchAgent[] = []
+  for (const f of await listAgentFiles(dir, sessionId, AGENTS_MAX)) {
+    const meta = parseAgentMeta(f.meta) ?? { type: '', desc: '', finished: false }
+    const age = now - f.log.mtimeMs
+    const state = meta.finished ? 'done' : judge(f.log.path ? tailOfFile(f.log) : 'none', age, cfg)
+    out.push({ id: f.id, type: meta.type, desc: meta.desc, state, lastAt: f.log.mtimeMs })
+  }
+  return out
+}
+
 /** session id -> room name, for sessions run by an AI Hub room */
 function roomSessions(): Map<string, string> {
   const out = new Map<string, string>()
@@ -188,6 +203,9 @@ async function scan(): Promise<CcWatchList> {
     const f = folderCfgFor(cfg, key, cwd)
     const docs = docsFor(cfg, key, cwd)
     const roomName = byRoom.get(latest.id)
+    // sub-agents: only for runs outside the app touched in the last hours (a room's own agents are shown by its room)
+    const agents =
+      roomName === undefined && now - latest.mtimeMs < cfg.giveUpHours * 3_600_000 ? await agentsOf(join(r as string, key), latest.id, now, cfg) : []
     folders.push({
       key,
       folder: cwd,
@@ -197,6 +215,7 @@ async function scan(): Promise<CcWatchList> {
       state: judge(tailOfFile(latest), now - latest.mtimeMs, cfg),
       hubRoom: roomName !== undefined,
       via: entryOf(latest),
+      ...(agents.length ? { agents } : {}),
       ...(roomName !== undefined ? { roomName } : {}),
       notify: !!f?.notify,
       hasStatus: !!docs.status,

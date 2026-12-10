@@ -7,7 +7,7 @@ import { closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, st
 import { readdir, stat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { CcWatchDoc, CcWatchItem } from '../../shared/ipc'
-import { isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, safeRelParts, splitLines, tailOf, type Tail } from './watchCore'
+import { agentIdOf, isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, safeRelParts, splitLines, tailOf, type Tail } from './watchCore'
 
 const WIN = process.platform === 'win32'
 const inside = (root: string, target: string): boolean => isInside(root, target, sep, WIN)
@@ -155,6 +155,68 @@ export function readCwd(s: SessionFile): string {
     if (c) return c
   }
   return ''
+}
+
+export interface AgentFile {
+  id: string
+  /** agent-<id>.meta.json text (small) */
+  meta: string
+  /** its record agent-<id>.jsonl ('' path = none yet) */
+  log: SessionFile
+}
+
+const AGENT_META_MAX = 64 * 1024
+
+/**
+ * Sub-agents of one session: <projectDir>/<sessionId>/subagents/agent-*.meta.json (+ the .jsonl next to it), newest
+ * record first, at most `max`. Plain files and folders only (links are skipped), nothing is written.
+ */
+export async function listAgentFiles(dir: string, sessionId: string, max: number): Promise<AgentFile[]> {
+  if (!isSessionId(sessionId)) return []
+  const sub = join(dir, sessionId, 'subagents')
+  try {
+    if (!lstatSync(join(dir, sessionId)).isDirectory() || !lstatSync(sub).isDirectory()) return []
+  } catch {
+    return []
+  }
+  let names: string[]
+  try {
+    names = (await readdir(sub, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name).slice(0, FILES_MAX)
+  } catch {
+    return []
+  }
+  const found: AgentFile[] = []
+  for (const name of names) {
+    const id = agentIdOf(name)
+    if (!id) continue
+    const metaPath = join(sub, name)
+    const logPath = join(sub, `agent-${id}.jsonl`)
+    try {
+      const ms = await stat(metaPath)
+      if (ms.size > AGENT_META_MAX) continue
+      let log: SessionFile = { id, path: '', size: 0, mtimeMs: ms.mtimeMs }
+      try {
+        const ls = lstatSync(logPath)
+        if (ls.isFile()) log = { id, path: logPath, size: ls.size, mtimeMs: ls.mtimeMs }
+      } catch {
+        /* no record yet */
+      }
+      found.push({ id, meta: '', log })
+    } catch {
+      /* removed meanwhile */
+    }
+  }
+  found.sort((a, b) => b.log.mtimeMs - a.log.mtimeMs)
+  const top = found.slice(0, max)
+  for (const f of top) {
+    try {
+      const p = join(sub, `agent-${f.id}.meta.json`)
+      f.meta = readRange(p, 0, Math.min(AGENT_META_MAX, statSync(p).size)).toString('utf8')
+    } catch {
+      /* unreadable right now: shown without type / task */
+    }
+  }
+  return top
 }
 
 /** where the session was started (entrypoint of its first lines), '' = not written */

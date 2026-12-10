@@ -387,11 +387,44 @@ test('앱 밖 실행: 진행 중·오래 소식 없음만, 앱의 방이 돌린 
     { key: 'c', name: 'ProjC', state: 'running', hubRoom: true },
     { key: 'd', name: 'ProjD', state: 'stalled', hubRoom: false, via: 'sdk-ts' }
   ]
-  assert.deepEqual(outsideRows(folders, cfg), [
-    { key: 'a', name: 'ProjA', place: '터미널', folder: 'C:\\w\\ProjA', quiet: false, text: '일하는 중' },
-    { key: 'd', name: 'ProjD', place: '다른 프로그램(자동 실행)', folder: '', quiet: true, text: '오래 소식이 없어요' }
-  ])
+  assert.deepEqual(
+    outsideRows(folders, cfg).map(({ tree, ...o }) => o),
+    [
+      { key: 'a', name: 'ProjA', place: '터미널', folder: 'C:\\w\\ProjA', quiet: false, text: '일하는 중' },
+      { key: 'd', name: 'ProjD', place: '다른 프로그램(자동 실행)', folder: '', quiet: true, text: '오래 소식이 없어요' }
+    ]
+  )
+  const a = outsideRows(folders, cfg)[0].tree.root
+  assert.equal(a.name, 'Claude · 터미널')
+  assert.equal(a.text, 'ProjA 폴더 · 일하는 중')
+  assert.equal(a.children.length, 0)
   assert.deepEqual(outsideRows(folders, mergeConfig(defaults, { outside: { enabled: false } })), [])
+})
+
+test('앱 밖 실행의 보조 Agent: 일하는 것은 늘, 끝난 것은 정해진 시간만 가지로. 주 AI 가 끝나도 Agent 가 일하면 남아요', () => {
+  const now = 10_000_000
+  const agents = [
+    { id: 'x1', type: 'claude-code-dev', desc: 'Claude Code 탭 고치기', state: 'running', lastAt: now - 5_000 },
+    { id: 'x2', type: 'Explore', desc: '코드 찾기', state: 'done', lastAt: now - 60_000 },
+    { id: 'x3', type: 'general-purpose', desc: '옛날 일', state: 'done', lastAt: now - 3 * 3_600_000 }
+  ]
+  const rows = outsideRows([{ key: 'k', name: 'AIHub', state: 'done', hubRoom: false, via: 'sdk-ts', agents }], cfg, now)
+  assert.equal(rows.length, 1)
+  const root = rows[0].tree.root
+  assert.equal(root.state, 'ready')
+  assert.equal(root.text, 'AIHub 폴더 · 보조 Agent 가 일을 마치길 기다려요')
+  assert.deepEqual(
+    root.children.map((c) => [c.id, c.state, c.task]),
+    [
+      ['x1', 'work', 'Claude Code 탭 고치기'],
+      ['x2', 'done', '코드 찾기']
+    ]
+  )
+  assert.equal(root.children[1].name, '살펴보는 Agent')
+  assert.equal(rows[0].tree.counts.work, 1)
+  // nothing works any more: the run leaves the list
+  const idle = agents.map((a) => ({ ...a, state: 'done' }))
+  assert.equal(outsideRows([{ key: 'k', name: 'AIHub', state: 'done', hubRoom: false, agents: idle }], cfg, now).length, 0)
 })
 
 

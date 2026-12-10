@@ -74,6 +74,8 @@ export interface CcWrOutside {
   /** quiet = running but its record did not grow for long */
   quiet: boolean
   text: string
+  /** the same tree a room shows: its own Claude + the sub-agents it started (roomId "out:<key>", not a real room) */
+  tree: CcWrRoom
 }
 
 /** values a person may change: config/workroom.default.json + %APPDATA%\ai-hub\workroom.user.json */

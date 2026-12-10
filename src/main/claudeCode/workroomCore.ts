@@ -14,6 +14,8 @@ export interface WrConfig extends CcWrUi {
   /** a room whose work just ended stays listed this long (minutes; until the person looks at it) */
   recentDoneMinutes: number
   maxAgentsPerRoom: number
+  /** 앱 밖 실행: a sub-agent that ended stays on its run's tree this long (minutes) */
+  outsideDoneAgentMinutes: number
   /** agent name (lower case) -> icon key */
   agentIcons: Record<string, string>
 }
@@ -58,6 +60,7 @@ export function mergeConfig(defaults: unknown, user: unknown): WrConfig {
     maxIdleRooms: one('maxIdleRooms', 0, 0, 200),
     recentDoneMinutes: one('recentDoneMinutes', 10, 0, 1440),
     maxAgentsPerRoom: one('maxAgentsPerRoom', 8, 1, 40),
+    outsideDoneAgentMinutes: one('outsideDoneAgentMinutes', 30, 0, 1440),
     outside: { enabled: o.enabled !== false, pollSeconds: num(o.pollSeconds, 30, 10, 600) },
     agentIcons,
     text
@@ -525,6 +528,18 @@ export interface WrOutsideIn {
   folder?: string
   /** entrypoint of the record ('' = unknown) */
   via?: string
+  /** last write of the newest session (epoch ms) */
+  lastAt?: number
+  /** its sub-agents (자동 실행 보기 data) */
+  agents?: WrOutsideAgent[]
+}
+
+export interface WrOutsideAgent {
+  id: string
+  type: string
+  desc: string
+  state: 'running' | 'done' | 'stalled'
+  lastAt: number
 }
 
 /** entrypoint -> text key of the place it runs in */
@@ -540,20 +555,75 @@ export function placeKey(via: string | undefined): string {
 
 const OUTSIDE_MAX = 8
 
-/** Runs outside the app that are going on (or quiet for long) now. Only that they run: what they do is not read. */
-export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig): CcWrOutside[] {
+const OUTSIDE_AGENTS_MAX = 8
+const busy = (s: WrOutsideAgent['state']): boolean => s !== 'done'
+
+/** the outside run's tree: its own Claude + the sub-agents working now (and those that ended a short while ago) */
+function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: { place: string; text: string }): CcWrRoom {
+  const working = (f.agents ?? []).filter((a) => busy(a.state))
+  const ended = (f.agents ?? []).filter((a) => !busy(a.state) && now - a.lastAt < cfg.outsideDoneAgentMinutes * 60_000)
+  const kids: CcWrNode[] = [...working, ...ended].slice(0, OUTSIDE_AGENTS_MAX).map((a) => {
+    const icon = a.type ? cfg.agentIcons[a.type.trim().toLowerCase()] : undefined
+    return {
+      id: a.id,
+      kind: 'agent',
+      engine: 'claude',
+      ...(icon ? { icon } : {}),
+      name: agentName(t, { type: a.type } as CcSubAgent),
+      state: busy(a.state) ? 'work' : 'done',
+      text: t(a.state === 'running' ? 'outside.work' : a.state === 'stalled' ? 'outside.stalled' : 'agent.ok'),
+      ...(a.desc ? { task: clip(a.desc, 100) } : {}),
+      ...(a.state === 'stalled' ? { quietSince: a.lastAt } : {}),
+      children: []
+    }
+  })
+  const mainBusy = f.state !== 'done'
+  const root: CcWrNode = {
+    id: `out:${f.key}`,
+    kind: 'main',
+    engine: 'claude',
+    name: `${t('name.claude')} · ${head.place}`,
+    // its own turn ended but it handed work to sub-agents that still run: it waits for them (not for the person)
+    state: mainBusy ? 'work' : 'ready',
+    text: head.text,
+    ...(f.state === 'stalled' && f.lastAt ? { quietSince: f.lastAt } : {}),
+    children: kids
+  }
+  const counts: Record<CcWrState, number> = { work: 0, wait: 0, error: 0, ready: 0, done: 0 }
+  for (const n of [root, ...kids]) counts[n.state]++
+  const more = working.length + ended.length - kids.length
+  return {
+    roomId: root.id,
+    engine: 'claude',
+    name: clip(f.name, 60),
+    counts,
+    state: counts.work ? 'work' : 'ready',
+    root,
+    ...(more > 0 ? { moreAgents: more } : {})
+  }
+}
+
+/** Runs outside the app that are going on (or quiet for long) now, or whose sub-agents still work. Only that they
+ *  run and what each sub-agent was asked: what they do is not read. */
+export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig, now = Date.now()): CcWrOutside[] {
   if (!cfg.outside.enabled) return []
   const t = texter(cfg)
   return folders
-    .filter((f) => !f.hubRoom && f.state !== 'done')
+    .filter((f) => !f.hubRoom && (f.state !== 'done' || (f.agents ?? []).some((a) => busy(a.state))))
     .slice(0, OUTSIDE_MAX)
-    .map((f) => ({
-      key: f.key,
-      name: clip(f.name, 60),
-      place: t(placeKey(f.via)) || t('place.unknown'),
-      // whole path for the hover text (the record's cwd is already at most 400 characters: watchCore lineCwd)
-      folder: f.folder ?? '',
-      quiet: f.state === 'stalled',
-      text: t(f.state === 'running' ? 'outside.work' : 'outside.stalled')
-    }))
+    .map((f) => {
+      const place = t(placeKey(f.via)) || t('place.unknown')
+      const text = t(f.state === 'running' ? 'outside.work' : f.state === 'stalled' ? 'outside.stalled' : 'outside.waitAgents')
+      const name = clip(f.name, 60)
+      return {
+        key: f.key,
+        name,
+        place,
+        // whole path for the hover text (the record's cwd is already at most 400 characters: watchCore lineCwd)
+        folder: f.folder ?? '',
+        quiet: f.state === 'stalled',
+        text,
+        tree: outsideTree(f, cfg, t, now, { place, text: `${t('outside.folder', { folder: name })} · ${text}` })
+      }
+    })
 }

@@ -403,6 +403,8 @@ interface TreeCtx {
   unfold: Record<string, boolean>
   onFold: (key: string, open: boolean) => void
   onGo: (room: CcWrRoom) => void
+  /** hover text of the cards (default: "누르면 그 방으로 가요") */
+  cardTitle?: string
 }
 
 function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; ctx: TreeCtx }): React.JSX.Element {
@@ -415,7 +417,7 @@ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; 
       className={`wr-card st-${node.state}${ctx.just.has(`${room.roomId}/${node.id}`) ? ' just' : ''}`}
       role="button"
       tabIndex={0}
-      title={t('cardTitle')}
+      title={ctx.cardTitle ?? t('cardTitle')}
       onClick={go}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return
@@ -739,30 +741,29 @@ export function WorkroomPanel({ panel, selRoomId, onOpenWatch }: PanelProps): Re
                   <b>{t('outsideTitle')}</b>
                 </div>
                 <div className="wr-out">
-                  {outside.map((o) => (
-                    <button
-                      key={o.key}
-                      className="wr-card st-work"
-                      title={[o.folder, t('outsideOpen')].filter(Boolean).join('\n')}
-                      onClick={onOpenWatch}
-                    >
-                      <span className="wr-ch">
-                        <Avatar node={{ engine: 'claude' }} t={t} />
-                        <span className="wr-nm">
-                          <b>{t('name.claude')}</b>
-                          <span className="wr-tag">{o.place}</span>
-                        </span>
-                        <span className="wr-st">
-                          <WrIcon name="work" />
-                          {t('state.work')}
-                        </span>
-                      </span>
-                      <span className="wr-msg">
-                        {t('outside.folder', { folder: o.name })} ·{' '}
-                        {o.quiet ? <span className="wr-ago quiet first">{o.text}</span> : o.text}
-                      </span>
-                    </button>
-                  ))}
+                  {/* the same tree a room shows: its own Claude + the sub-agents it started; a click opens 자동 실행 보기 */}
+                  {outside.map((o) => {
+                    const ctx: TreeCtx = {
+                      room: o.tree,
+                      t,
+                      now,
+                      foldAt: snap.ui.foldAt,
+                      flow,
+                      just,
+                      unfold,
+                      onFold: (key, v) => setUnfold((u) => ({ ...u, [key]: v })),
+                      onGo: onOpenWatch,
+                      cardTitle: [o.folder, t('outsideOpen')].filter(Boolean).join('\n')
+                    }
+                    return (
+                      <div key={o.key}>
+                        <ul className="wr-t2 vert">
+                          <Branch node={o.tree.root} parent={null} ctx={ctx} />
+                        </ul>
+                        {!!o.tree.moreAgents && <p className="wr-help">{t('moreAgents', { n: o.tree.moreAgents })}</p>}
+                      </div>
+                    )
+                  })}
                 </div>
               </section>
             )}

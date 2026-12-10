@@ -412,6 +412,20 @@ export function lineEntry(line: string): string | null {
   return typeof e === 'string' && /^[\w.-]{1,40}$/.test(e) ? e : null
 }
 
+/** <session>/subagents/agent-<id>.meta.json -> what the person sees; null = not such a file */
+export function parseAgentMeta(text: string): { type: string; desc: string; finished: boolean } | null {
+  const o = parse(text.replace(/^﻿/, '').trim())
+  if (!o) return null
+  const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
+  return { type: str(o.agentType, 60), desc: str(o.description, 200), finished: o.finished === true }
+}
+
+/** agent-<id>.meta.json -> id, '' = another file */
+export function agentIdOf(fileName: string): string {
+  const m = /^agent-([A-Za-z0-9_-]{1,64})\.meta\.json$/.exec(fileName)
+  return m ? m[1] : ''
+}
+
 // ---------- 진행 중 / 끝남 / 오래 멈춤 ----------
 
 /**

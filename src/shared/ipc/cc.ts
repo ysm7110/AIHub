@@ -1277,6 +1277,8 @@ export interface CcWatchFolder {
   hubRoom: boolean
   /** where the newest session was started: entrypoint of the record (cli = terminal, claude-vscode, sdk-ts, …); '' = unknown */
   via?: string
+  /** sub-agents of the newest session (its subagents folder), newest first; only for runs of the last hours */
+  agents?: CcWatchAgent[]
   /** that room's name */
   roomName?: string
   /** 소식 받기 (watch.user.json folders[].notify) */
@@ -1286,6 +1288,18 @@ export interface CcWatchFolder {
   hasJournal: boolean
   /** recent sessions, newest first (at most CC_WATCH_SESSIONS_MAX) */
   sessions: CcWatchSession[]
+}
+
+/** one sub-agent of a run outside the app (read from <session>/subagents/agent-*.meta.json + its record) */
+export interface CcWatchAgent {
+  id: string
+  /** agent type (general-purpose, Explore, claude-code-dev, …) */
+  type: string
+  /** the short task description the main AI wrote */
+  desc: string
+  state: CcWatchState
+  /** last write of its record (epoch ms) */
+  lastAt: number
 }
 
 export interface CcWatchList {
