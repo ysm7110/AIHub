@@ -11,6 +11,7 @@ on:
       - '.claude/**'
       - '**/*.md'
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: check-${{ github.ref }}
