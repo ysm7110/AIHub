@@ -144,18 +144,31 @@ function entryOf(s: SessionFile): string {
   return e
 }
 
+/** agents handed to the screen (working ones first) */
 const AGENTS_MAX = 30
+/** agent files looked at per session (their small meta files are read before choosing, so a working agent whose
+ *  record is older than many finished ones is not dropped) */
+const AGENT_SCAN_MAX = 300
+/** newest sessions of a folder whose agents are looked at (a new session in the same folder must not hide the
+ *  agents an earlier one still runs) */
+const AGENT_SESSIONS = 3
 
-/** sub-agents of one session, newest first: finished by its own mark, else judged like a session by its record */
-async function agentsOf(dir: string, sessionId: string, now: number, cfg: WatchConfig): Promise<CcWatchAgent[]> {
+/** sub-agents of a folder's recent sessions outside the app: finished by their own mark, else judged like a session
+ *  by their record. Working (or quiet) ones first, then the newest. */
+async function agentsOf(dir: string, sessions: SessionFile[], skip: Map<string, string>, now: number, cfg: WatchConfig): Promise<CcWatchAgent[]> {
   const out: CcWatchAgent[] = []
-  for (const f of await listAgentFiles(dir, sessionId, AGENTS_MAX)) {
-    const meta = parseAgentMeta(f.meta) ?? { type: '', desc: '', finished: false }
-    const age = now - f.log.mtimeMs
-    const state = meta.finished ? 'done' : judge(f.log.path ? tailOfFile(f.log) : 'none', age, cfg)
-    out.push({ id: f.id, type: meta.type, desc: meta.desc, state, lastAt: f.log.mtimeMs })
+  for (const s of sessions.slice(0, AGENT_SESSIONS)) {
+    if (skip.has(s.id)) continue // a room of the app runs it: its room shows its agents
+    for (const f of await listAgentFiles(dir, s.id, AGENT_SCAN_MAX)) {
+      const meta = parseAgentMeta(f.meta) ?? { type: '', desc: '', finished: false }
+      const age = now - f.log.mtimeMs
+      // judged by its own record, whatever the time of the session's main record
+      const state = meta.finished ? 'done' : judge(f.log.path ? tailOfFile(f.log) : 'none', age, cfg)
+      out.push({ id: f.id, type: meta.type, desc: meta.desc, state, lastAt: f.log.mtimeMs })
+    }
   }
-  return out
+  const rank = (a: CcWatchAgent): number => (a.state === 'done' ? 1 : 0)
+  return out.sort((a, b) => rank(a) - rank(b) || b.lastAt - a.lastAt).slice(0, AGENTS_MAX)
 }
 
 /** session id -> room name, for sessions run by an AI Hub room */
@@ -203,9 +216,8 @@ async function scan(): Promise<CcWatchList> {
     const f = folderCfgFor(cfg, key, cwd)
     const docs = docsFor(cfg, key, cwd)
     const roomName = byRoom.get(latest.id)
-    // sub-agents: only for runs outside the app touched in the last hours (a room's own agents are shown by its room)
-    const agents =
-      roomName === undefined && now - latest.mtimeMs < cfg.giveUpHours * 3_600_000 ? await agentsOf(join(r as string, key), latest.id, now, cfg) : []
+    // sub-agents of the recent sessions run outside the app (a room's own agents are shown by its room)
+    const agents = await agentsOf(join(r as string, key), sessions, byRoom, now, cfg)
     folders.push({
       key,
       folder: cwd,

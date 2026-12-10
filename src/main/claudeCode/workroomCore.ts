@@ -556,7 +556,11 @@ export function placeKey(via: string | undefined): string {
 const OUTSIDE_MAX = 8
 
 const OUTSIDE_AGENTS_MAX = 8
+/** shown on the tree as working (a quiet one too, with "오래 소식이 없어요") */
 const busy = (s: WrOutsideAgent['state']): boolean => s !== 'done'
+/** keeps a run whose own Claude ended on the list: only an agent that really still writes (a quiet one may have
+ *  been killed without its end mark) */
+const keepsRun = (a: WrOutsideAgent): boolean => a.state === 'running'
 
 /** the outside run's tree: its own Claude + the sub-agents working now (and those that ended a short while ago) */
 function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: { place: string; text: string }): CcWrRoom {
@@ -577,14 +581,16 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: 
       children: []
     }
   })
-  const mainBusy = f.state !== 'done'
+  // (the folder's newest session may be a room of the app: then only agents of an earlier outside session are shown)
+  const mainBusy = !f.hubRoom && f.state !== 'done'
   const root: CcWrNode = {
     id: `out:${f.key}`,
     kind: 'main',
     engine: 'claude',
     name: `${t('name.claude')} · ${head.place}`,
-    // its own turn ended but it handed work to sub-agents that still run: it waits for them (not for the person)
-    state: mainBusy ? 'work' : 'ready',
+    // its own turn ended but it handed work to sub-agents that still run: it waits for them (not for the person);
+    // everything ended a short while ago: done
+    state: mainBusy ? 'work' : working.some(keepsRun) ? 'ready' : 'done',
     text: head.text,
     ...(f.state === 'stalled' && f.lastAt ? { quietSince: f.lastAt } : {}),
     children: kids
@@ -597,7 +603,7 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: 
     engine: 'claude',
     name: clip(f.name, 60),
     counts,
-    state: counts.work ? 'work' : 'ready',
+    state: counts.work ? 'work' : counts.ready ? 'ready' : 'done',
     root,
     ...(more > 0 ? { moreAgents: more } : {})
   }
@@ -608,12 +614,25 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: 
 export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig, now = Date.now()): CcWrOutside[] {
   if (!cfg.outside.enabled) return []
   const t = texter(cfg)
+  const doneMs = cfg.outsideDoneAgentMinutes * 60_000
+  // a run whose sub-agents ended a short while ago stays (outsideDoneAgentMinutes), so their "완료" can be seen even
+  // after everything ended; a run without such agents leaves at once (자동 실행 보기 lists it)
+  const endedRecently = (f: WrOutsideIn): boolean => (f.agents ?? []).some((a) => a.lastAt > now - doneMs)
   return folders
-    .filter((f) => !f.hubRoom && (f.state !== 'done' || (f.agents ?? []).some((a) => busy(a.state))))
+    .filter((f) => (!f.hubRoom && f.state !== 'done') || (f.agents ?? []).some(keepsRun) || endedRecently(f))
     .slice(0, OUTSIDE_MAX)
     .map((f) => {
       const place = t(placeKey(f.via)) || t('place.unknown')
-      const text = t(f.state === 'running' ? 'outside.work' : f.state === 'stalled' ? 'outside.stalled' : 'outside.waitAgents')
+      const mainBusy = !f.hubRoom && f.state !== 'done'
+      const text = t(
+        mainBusy
+          ? f.state === 'running'
+            ? 'outside.work'
+            : 'outside.stalled'
+          : (f.agents ?? []).some(keepsRun)
+            ? 'outside.waitAgents'
+            : 'outside.done'
+      )
       const name = clip(f.name, 60)
       return {
         key: f.key,

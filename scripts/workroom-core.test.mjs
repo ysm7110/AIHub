@@ -422,9 +422,22 @@ test('앱 밖 실행의 보조 Agent: 일하는 것은 늘, 끝난 것은 정해
   )
   assert.equal(root.children[1].name, '살펴보는 Agent')
   assert.equal(rows[0].tree.counts.work, 1)
-  // nothing works any more: the run leaves the list
+  // everything ended: stays while an agent ended within outsideDoneAgentMinutes (30), shown as 완료
   const idle = agents.map((a) => ({ ...a, state: 'done' }))
-  assert.equal(outsideRows([{ key: 'k', name: 'AIHub', state: 'done', hubRoom: false, agents: idle }], cfg, now).length, 0)
+  const ended = outsideRows([{ key: 'k', name: 'AIHub', state: 'done', hubRoom: false, agents: idle }], cfg, now)
+  assert.equal(ended.length, 1)
+  assert.equal(ended[0].tree.root.state, 'done')
+  assert.equal(ended[0].tree.root.text, 'AIHub 폴더 · 일을 마쳤어요')
+  assert.deepEqual(ended[0].tree.root.children.map((c) => c.id), ['x1', 'x2'])
+  // ...and leaves after that
+  assert.equal(outsideRows([{ key: 'k', name: 'AIHub', state: 'done', hubRoom: false, agents: idle }], cfg, now + 40 * 60_000).length, 0)
+  // a quiet agent (maybe killed without its end mark) does not keep a finished run waiting
+  const quiet = [{ id: 'q', type: '', desc: '', state: 'stalled', lastAt: now - 3 * 3_600_000 }]
+  assert.equal(outsideRows([{ key: 'k', name: 'AIHub', state: 'done', hubRoom: false, agents: quiet }], cfg, now).length, 0)
+  // a new session of the app's room in the same folder does not hide an earlier outside session's working agent
+  const hub = outsideRows([{ key: 'k', name: 'AIHub', state: 'running', hubRoom: true, agents: [agents[0]] }], cfg, now)
+  assert.equal(hub.length, 1)
+  assert.equal(hub[0].tree.root.state, 'ready')
 })
 
 

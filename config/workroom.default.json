@@ -136,6 +136,7 @@
     "outside.work": "일하는 중",
     "outside.stalled": "오래 소식이 없어요",
     "outside.waitAgents": "보조 Agent 가 일을 마치길 기다려요",
+    "outside.done": "일을 마쳤어요",
     "outside.folder": "{folder} 폴더",
     "place.terminal": "터미널",
     "place.vscode": "VS Code",

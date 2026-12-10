@@ -163,6 +163,8 @@ export interface AgentFile {
   meta: string
   /** its record agent-<id>.jsonl ('' path = none yet) */
   log: SessionFile
+  metaMtime: number
+  metaSize: number
 }
 
 const AGENT_META_MAX = 64 * 1024
@@ -201,7 +203,7 @@ export async function listAgentFiles(dir: string, sessionId: string, max: number
       } catch {
         /* no record yet */
       }
-      found.push({ id, meta: '', log })
+      found.push({ id, meta: '', log, metaMtime: ms.mtimeMs, metaSize: ms.size })
     } catch {
       /* removed meanwhile */
     }
@@ -209,15 +211,25 @@ export async function listAgentFiles(dir: string, sessionId: string, max: number
   found.sort((a, b) => b.log.mtimeMs - a.log.mtimeMs)
   const top = found.slice(0, max)
   for (const f of top) {
+    const p = join(sub, `agent-${f.id}.meta.json`)
+    const hit = metaCache.get(p)
+    if (hit && hit.mtime === f.metaMtime && hit.size === f.metaSize) {
+      f.meta = hit.text
+      continue
+    }
     try {
-      const p = join(sub, `agent-${f.id}.meta.json`)
-      f.meta = readRange(p, 0, Math.min(AGENT_META_MAX, statSync(p).size)).toString('utf8')
+      f.meta = readRange(p, 0, Math.min(AGENT_META_MAX, f.metaSize)).toString('utf8')
+      if (metaCache.size > 5000) metaCache.clear()
+      metaCache.set(p, { mtime: f.metaMtime, size: f.metaSize, text: f.meta })
     } catch {
       /* unreadable right now: shown without type / task */
     }
   }
   return top
 }
+
+/** meta file path -> its text for that time + size (a finished agent's file never changes again) */
+const metaCache = new Map<string, { mtime: number; size: number; text: string }>()
 
 /** where the session was started (entrypoint of its first lines), '' = not written */
 export function readEntry(s: SessionFile): string {
