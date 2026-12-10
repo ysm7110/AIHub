@@ -551,7 +551,8 @@ export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig): CcWrOutside[
       key: f.key,
       name: clip(f.name, 60),
       place: t(placeKey(f.via)) || t('place.unknown'),
-      folder: clip(f.folder ?? '', 300),
+      // whole path for the hover text (the record's cwd is already at most 400 characters: watchCore lineCwd)
+      folder: f.folder ?? '',
       quiet: f.state === 'stalled',
       text: t(f.state === 'running' ? 'outside.work' : 'outside.stalled')
     }))

@@ -433,8 +433,12 @@ export function lineTail(line: string): Exclude<Tail, 'none'> | null {
     const text = typeof content === 'string' ? content : Array.isArray(content) ? resultText(content) : ''
     // a command run by Claude Code itself (/login, /model, …): no model call follows. Its output line ends it;
     // the caveat line before it says nothing. (A prompt-type slash command has no output line: it stays open.)
-    if (/^\s*<local-command-(stdout|stderr)\b/.test(text)) return 'done'
-    if (/^\s*<local-command-caveat\b/.test(text)) return null
+    // Only lines Claude Code wrote itself: no promptId (a message the person sent has one) and the whole text is
+    // one such block — so a pasted log that starts with the same tag still counts as a question.
+    if (o.promptId === undefined) {
+      if (/^\s*<local-command-(stdout|stderr)>[\s\S]*<\/local-command-\1>\s*$/.test(text)) return 'done'
+      if (/^\s*<local-command-caveat>[\s\S]*<\/local-command-caveat>\s*$/.test(text)) return null
+    }
     return /^\s*\[Request interrupted by user/.test(text) ? 'done' : 'open'
   }
   if (o.isApiErrorMessage === true) return 'done'
