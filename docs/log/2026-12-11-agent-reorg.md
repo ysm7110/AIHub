@@ -24,3 +24,10 @@
 ## 못 본 것
 - 새 Agent 6명은 Claude Code 를 다시 시작해야 Agent 목록에 나타남(이 방에서는 아직 옛 이름만 보임). 실제로 불러 본 적 없음.
 - tools-dev 는 예전 claude-code-dev(큰 모델)에서 갈라져 sonnet 으로 내려감. 품질이 떨어지면 model 줄을 inherit 로.
+
+## 덧붙임 (같은 날)
+- git-sync Skill 추가(여러 방·PC 에서 내려받기·작업 표·커밋·충돌 순서).
+- GitHub 자동 검사 추가: .github/workflows/check.yml (올릴 때 타입 검사 + scripts/*.test.mjs).
+  같은 명령은 이 PC 에서 통과(타입 검사, 순수 시험 25개).
+  못 본 것: GitHub 에서 실제로 도는 것. 워크플로는 등록(active)됐지만 실행이 한 번도 생기지 않았고,
+  손으로 돌리기(gh workflow run)는 GitHub 가 HTTP 500 을 돌려줌. GitHub 저장소의 Actions 탭에서 확인 필요.
