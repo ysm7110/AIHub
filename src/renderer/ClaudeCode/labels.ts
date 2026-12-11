@@ -99,6 +99,26 @@ export const WEIGHT_FOLD_TIP = '요청마다 함께 읽히는 지침 파일(CLAU
 export const answerCostText = (usd: number): string => `추정 비용 $${usd.toFixed(4)}`
 export const ANSWER_COST_TIP = '이 답변을 만드는 데 든 추정 비용이에요. 구독으로 쓰면 실제 청구액이 아니라 참고용이에요'
 
+// ---------- 입력창 위 한도 안내 줄의 "다른 AI로 넘기기" (LimitAdvisor.tsx) ----------
+
+export const handoffLimitText = (engine: CcEngine, pct: number): string => `${ENGINE_NAME[engine]} 한도가 ${pct}%예요.`
+export const HANDOFF_ERROR_TEXT = '사용량 한도에 닿아 실행이 멈춘 것 같아요.'
+export const handoffAsk = (to: CcEngine): string => `이 대화를 ${ENGINE_NAME[to]}로 넘길까요?`
+export const handoffBtn = (to: CcEngine): string => `${ENGINE_NAME[to]}로 넘기기`
+export const HANDOFF_BTN_TIP = '지금까지의 대화를 요약해서 그 AI의 새 방 입력창에 넣어요. 보내기 전에 고칠 수 있고, 이 방은 그대로 남아요'
+export const HANDOFF_BUSY = '맥락 정리 중…'
+export const HANDOFF_PICK = '넘길 AI 고르기'
+export const HANDOFF_FAIL = '넘기지 못했어요.'
+export const HANDOFF_CLOSE_TIP = '한도가 초기화될 때까지 이 방에서는 다시 묻지 않아요'
+
+// ---------- 방 머리의 "대화 N%" 칩 (ContextMeter.tsx) ----------
+
+export const CTX_CHIP_COMPACT = '정리하기'
+export const CTX_CHIP_FRESH = '새 방으로'
+export const ctxChipTip = (canCompact: boolean): string =>
+  canCompact ? '눌러서 대화를 정리해요' : '눌러서 요약해 새 방으로 이어가요 (이 AI 는 대화를 스스로 정리하는 기능이 없어요)'
+export const CTX_CHIP_HEAVY_TIP = '대화가 커서 보낼 때마다 다시 읽는 양이 많아요. 정리하면 줄어요.'
+
 const CLI_NAME: Record<CcEngine, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'agy' }
 
 export const EFFORT_LABEL: Record<CcEffort, string> = {

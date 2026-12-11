@@ -1,12 +1,33 @@
-// [usage] 한도 도우미 banner above the chat input. It only SUGGESTS (never switches a model by itself):
+// [usage] 한도 안내: the ONE line above the chat input about usage limits. It only SUGGESTS (never switches a model or
+// hands the chat over by itself). Two parts share the line and its [닫기]:
+//  A) 한도 도우미 (can be switched off: advisor.ts useAdvisorPrefs)
 //  - near the cap (>= settings usage.alertPct, or the forecast says < 30 min left): lighter model / lower effort / close
 //  - cap reached: "초기화 뒤에 보내기" schedules the typed text as a one-time run at reset + 2 min (existing schedules)
-// Dismissed per room, per window, per reset period (localStorage). Forecast numbers are estimates (see advisor.ts).
-import { useEffect, useMemo, useState } from 'react'
+//    Dismissed per room, per window, per reset period, per level (localStorage). Forecast numbers are estimates.
+//  B) "다른 AI로 넘기기" (Handoff.tsx useHandoffOffer: not running, limit % reached or the last run ended with a limit
+//     error, another AI is installed). Works with the 한도 도우미 switched off too: then the line is only this offer.
+//     Dismissed per room until the fullest window resets.
+// [닫기] writes BOTH memories, so neither part brings the line back for what was just closed. While part A shows
+// the line, the handoff button is in it whenever it applies (also when B alone was closed earlier).
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { ccCompareVersion, ccModelFields, ccModelValue, ccParseModelId } from '../../shared/ccModels'
-import type { CcEffort, CcModelInfo, CcRoom, LimitWindow } from '../../shared/ipc'
+import type { CcEffort, CcEngine, CcMessage, CcModelInfo, CcRoom, LimitWindow } from '../../shared/ipc'
 import { useLimits } from '../StatusBar'
 import { clock, fmtSpan, useAdvisorPrefs } from './advisor'
+import { startHandoff, useHandoffOffer } from './Handoff'
+import { Ic } from './icons'
+import {
+  HANDOFF_BTN_TIP,
+  HANDOFF_BUSY,
+  HANDOFF_CLOSE_TIP,
+  HANDOFF_ERROR_TEXT,
+  HANDOFF_FAIL,
+  HANDOFF_PICK,
+  handoffAsk,
+  handoffBtn,
+  handoffLimitText
+} from './labels'
 import { useAlertPct } from './LimitsSection'
 import { modelDisplay, useModelCatalogs } from './models'
 
@@ -74,6 +95,9 @@ interface Props {
   hasAttach: boolean
   /** the draft was handed to a schedule: clear the input */
   onScheduled: () => void
+  /** for "다른 AI로 넘기기": the room's messages (limit error at the end?) and whether a run is going */
+  messages: CcMessage[]
+  running: boolean
 }
 
 /** The window this banner is about: full (cap reached) first, then near the cap (>= alertPct or soon used up). */
@@ -113,7 +137,7 @@ export function useLimitTight(room: CcRoom): boolean {
   return !!limitPick(limits[room.engine]?.windows, family, alertPct, now)
 }
 
-export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): React.JSX.Element | null {
+export function LimitAdvisor({ room, text, hasAttach, onScheduled, messages, running }: Props): React.JSX.Element | null {
   const engine = room.engine
   const limits = useLimits()
   const adv = useAdvisorPrefs()
@@ -124,6 +148,11 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): Rea
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const offer = useHandoffOffer(room, messages, running)
+  const [target, setTarget] = useState<CcEngine | null>(null)
+  const [pickOpen, setPickOpen] = useState(false)
+  const [handing, setHanding] = useState(false)
+  const pickBtn = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -132,7 +161,22 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): Rea
   useEffect(() => {
     setMsg('')
     setErr('')
+    setPickOpen(false)
   }, [room.id])
+  useEffect(() => {
+    if (!pickOpen) return
+    const key = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        setPickOpen(false)
+        pickBtn.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [pickOpen])
+  useEffect(() => {
+    if (!offer.due) setPickOpen(false) // a run started: the menu must not come back open when it ends
+  }, [offer.due])
 
   const shown = modelDisplay(room)
   const family = shown.entry?.family ?? ccParseModelId(shown.id)?.family ?? ''
@@ -143,19 +187,107 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): Rea
     [limits, engine, family, alertPct, now]
   )
 
-  if (!adv.enabled || !pick) return null
-  const { w, level } = pick
-  const dKey = keyOf(room.id, w, level)
-  if (isDismissed(dKey)) return null
+  // A) 한도 도우미 part: on, a window is near / at the cap, and that notice was not closed
+  const dKey = pick ? keyOf(room.id, pick.w, pick.level) : ''
+  const advShown = adv.enabled && !!pick && !isDismissed(dKey)
+  // B) the handoff offer alone brings the line up only while it was not closed
+  if (!advShown && !(offer.due && !offer.snoozed)) return null
 
+  /** [닫기]: both memories, so the other part does not bring the same notice back */
   const dismiss = (): void => {
-    try {
-      localStorage.setItem(dKey, '1')
-    } catch {
-      /* ignore */
+    if (dKey) {
+      try {
+        localStorage.setItem(dKey, '1')
+      } catch {
+        /* ignore */
+      }
     }
+    // only when the offer was part of this notice: closing a plain "near the cap" notice must not hide a later offer
+    if (offer.due) offer.snooze()
+    setPickOpen(false)
     bump((n) => n + 1)
   }
+
+  const to = offer.due ? (target && offer.targets.includes(target) ? target : offer.targets[0]) : null
+  const handTo = async (engine: CcEngine): Promise<void> => {
+    setPickOpen(false)
+    setHanding(true)
+    setErr('')
+    const r = await startHandoff(room, engine)
+    setHanding(false)
+    if (!r.ok) setErr(r.error ?? HANDOFF_FAIL)
+  }
+  const handoffBtns = to && (
+    <>
+      <button className={`cx-btn${advShown ? '' : ' primary'}`} disabled={handing || busy} title={HANDOFF_BTN_TIP} onClick={() => void handTo(to)}>
+        {handing ? HANDOFF_BUSY : handoffBtn(to)}
+      </button>
+      {offer.targets.length > 1 && (
+        <span className="cc-adv-pick">
+          <button
+            className="cx-btn"
+            title={HANDOFF_PICK}
+            aria-label={HANDOFF_PICK}
+            aria-haspopup="menu"
+            aria-expanded={pickOpen}
+            ref={pickBtn}
+            disabled={handing || busy}
+            onClick={() => setPickOpen((m) => !m)}
+          >
+            <Ic icon={ChevronDown} />
+          </button>
+          {pickOpen && (
+            <div
+              className="cc-adv-menu"
+              role="menu"
+              onKeyDown={(ev) => {
+                if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return
+                ev.preventDefault()
+                const items = [...ev.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+                const i = items.indexOf(document.activeElement as HTMLButtonElement)
+                items[(i + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
+              }}
+            >
+              {offer.targets.map((e, i) => (
+                <button
+                  key={e}
+                  autoFocus={i === 0}
+                  role="menuitem"
+                  className={`cc-menu-item${e === to ? ' on' : ''}`}
+                  onClick={() => {
+                    setTarget(e)
+                    void handTo(e)
+                  }}
+                >
+                  {handoffBtn(e)}
+                </button>
+              ))}
+            </div>
+          )}
+        </span>
+      )}
+    </>
+  )
+
+  // 한도 도우미 off (or its notice closed earlier): a short line with the handoff only
+  if (!advShown || !pick) {
+    if (!to) return null
+    return (
+      <div className="cc-adv warn handoff" role="status">
+        <div className="cc-adv-text">
+          {offer.byError || offer.pct === null ? HANDOFF_ERROR_TEXT : handoffLimitText(room.engine, offer.pct)} {handoffAsk(to)}
+        </div>
+        <div className="cc-adv-btns">
+          {handoffBtns}
+          <button className="cx-btn" disabled={handing} title={HANDOFF_CLOSE_TIP} onClick={dismiss}>
+            닫기
+          </button>
+        </div>
+        {err && <div className="cc-adv-note err">{err}</div>}
+      </div>
+    )
+  }
+  const { w, level } = pick
 
   const pct = Math.round(w.usedPct)
   const label = w.label.includes('한도') ? w.label : `${w.label} 한도`
@@ -259,7 +391,8 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled }: Props): Rea
             추론 낮추기
           </button>
         )}
-        <button className="cx-btn" onClick={dismiss} title="이 초기화 주기 동안은 이 방에서 다시 안 보여요">
+        {handoffBtns}
+        <button className="cx-btn" disabled={handing} onClick={dismiss} title="이 초기화 주기 동안은 이 방에서 다시 안 보여요">
           닫기
         </button>
       </div>

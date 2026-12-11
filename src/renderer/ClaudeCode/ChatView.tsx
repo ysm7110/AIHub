@@ -2,8 +2,6 @@
 // Files dropped anywhere on the pane are attached.
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  CC_CONTEXT_DANGER_PCT,
-  CC_CONTEXT_WARN_PCT,
   CC_STEER_ENGINES,
   type CcAiExplain,
   type CcDecision,
@@ -14,12 +12,11 @@ import {
 import { EFFORT_SHORT, ENGINE_NAME, ENGINE_SPEAKER, permHelp, permLabel } from './labels'
 import { modelTag, modelTip, useModelCatalogs } from './models'
 import { ModelChip } from './ModelChip'
-import { ContextMeter } from './ContextMeter'
+import { ContextMeter, useCtxLevel } from './ContextMeter'
 import { HeadOverflow } from './HeadOverflow'
 import { repeatedLinkIds } from './headFit'
 import { AnswerActions, useQuickActions } from './QuickActions'
 import { CompareSetup } from './Compare'
-import { HandoffBanner } from './Handoff'
 import { InterruptedBanner } from './Interrupted'
 import { CacheWarnBanner } from './CacheWarn'
 import { PlanCard, QuestionCard } from './AskCards'
@@ -243,8 +240,7 @@ export function ChatView({
   const [galleryOpen, setGalleryOpen] = useState(false)
   const claude = room.engine === 'claude'
   // narrow pane: the header chips fold behind "⋯"; keep a 대화 용량 warning visible there as a dot
-  const ctxPct = room.context?.pct ?? null
-  const ctxLevel = ctxPct === null ? '' : ctxPct >= CC_CONTEXT_DANGER_PCT ? 'danger' : ctxPct >= CC_CONTEXT_WARN_PCT ? 'warn' : ''
+  const ctxLevel = useCtxLevel(room)
   // 답변 아래 빠른 버튼: always under the newest answer, on hover under older ones
   const quick = useQuickActions(room.engine, room.id)
   const lastAnswerId = useMemo(() => {
@@ -376,8 +372,8 @@ export function ChatView({
                   }
                 ]
               : []),
-            { key: 'ctx', node: <ContextMeter room={room} running={chat.running} part="meter" /> },
-            { key: 'compact', node: <ContextMeter room={room} running={chat.running} part="action" /> },
+            // 대화 N%: press it for 정리하기 / 새 방으로 이어가기
+            { key: 'ctx', node: <ContextMeter room={room} running={chat.running} /> },
             { key: 'model', node: <ModelChip room={room} /> },
             {
               key: 'perm',
@@ -482,7 +478,6 @@ export function ChatView({
           onShowChanges={showRunChanges}
         />
       )}
-      <HandoffBanner room={room} messages={chat.messages} running={chat.running} />
       {claude && !room.teamId && <CacheWarnBanner room={room} />}
       {chat.running && chat.board && <RunBoard board={chat.board} startedAt={chat.runStartedAt} />}
       <div className="cc-list" ref={listRef} onScroll={onScroll}>
@@ -600,6 +595,7 @@ export function ChatView({
       <Composer
         room={room}
         running={chat.running}
+        messages={chat.messages}
         pendingCount={chat.pending.length}
         pendingKind={chat.pending[0]?.kind}
         onSend={() => (stick.current = true)}

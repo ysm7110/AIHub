@@ -1,5 +1,5 @@
-// [cc] 대화 용량: header meter ("대화 62%"), 정리하기 / 새 방으로 이어가기 panel, and the "거의 찼어요" line above
-// the input. Numbers come with the room row (CcRoom.context, measured in main at the end of each run).
+// [cc] 대화 용량: header chip ("대화 62%", press it for the 정리하기 / 새 방으로 이어가기 panel), and the "거의 찼어요"
+// line above the input. Numbers come with the room row (CcRoom.context, measured in main at the end of each run).
 // Claude Code rooms: 정리하기 runs the CLI's own /compact (cc:compact). Other engines have no such command, so they
 // offer "요약해서 새 방으로 이어가기" (cc:handoff with same = true). Popups are plain DOM inside the chat pane (like
 // the model chip), so no useOverlay is needed.
@@ -12,7 +12,9 @@ import {
   type CcContext,
   type CcRoom
 } from '../../shared/ipc'
+import { useCacheWarnShown } from './CacheWarn'
 import { startHandoff } from './Handoff'
+import { CTX_CHIP_COMPACT, CTX_CHIP_FRESH, CTX_CHIP_HEAVY_TIP, ctxChipTip } from './labels'
 import { useSaverHints } from './TokenSaver'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
@@ -22,6 +24,16 @@ const errText = (e: unknown): string => String((e as Error)?.message ?? e).repla
 
 const levelOf = (c: CcContext | null | undefined): '' | 'warn' | 'danger' =>
   !c || c.pct === null ? '' : c.pct >= CC_CONTEXT_DANGER_PCT ? 'danger' : c.pct >= CC_CONTEXT_WARN_PCT ? 'warn' : ''
+
+/** How much the header chip (and the dot on "⋯") should stand out: the % levels, and 'warn' as well once the
+ *  conversation holds config absoluteWarnTokens (token-saver) whatever the % (every send re-reads all of it). */
+export function useCtxLevel(room: CcRoom): '' | 'warn' | 'danger' {
+  const cfg = useSaverHints()
+  const c = room.context ?? null
+  const byPct = levelOf(c)
+  if (byPct) return byPct
+  return c && cfg && c.usedTokens >= cfg.absoluteWarnTokens ? 'warn' : ''
+}
 
 const COMPACT_HELP = '앞 대화를 요약으로 바꿔 공간을 비워요. 세부 내용은 일부 사라질 수 있어요.'
 const FRESH_HELP =
@@ -126,19 +138,12 @@ export function CompactPanel({ room, running, freshOnly, onClose }: PanelProps):
   )
 }
 
-/** Header: bar + "대화 62%" and the 정리하기 button with its popover. Nothing while there is no conversation yet.
- *  part: only the meter, or only the button (the room header puts them in separate places when it is narrow). */
-export function ContextMeter({
-  room,
-  running,
-  part
-}: {
-  room: CcRoom
-  running: boolean
-  part?: 'meter' | 'action'
-}): React.JSX.Element | null {
+/** Header chip: bar + "대화 62%". Pressing it opens 정리하기 / 새 방으로 이어가기. It takes the warning colour (and
+ *  names the action) once the conversation needs tidying. Nothing while there is no conversation yet. */
+export function ContextMeter({ room, running }: { room: CcRoom; running: boolean }): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const level = useCtxLevel(room)
   useEffect(() => setOpen(false), [room.id])
   useEffect(() => {
     if (!open) return
@@ -160,62 +165,43 @@ export function ContextMeter({
   // Antigravity reports no usable numbers: nothing is shown for it
   if (!c && (!room.sessionId || room.engine === 'antigravity')) return null
   const canCompact = CC_COMPACT_ENGINES.includes(room.engine)
-  const level = levelOf(c)
-  const label = !c ? '' : c.pct !== null ? `대화 ${c.pct}%` : `대화 ${c.approx ? '약 ' : ''}${fmtTok(c.usedTokens)} 토큰`
-  const tip = !c
-    ? ''
-    : [
-        c.windowTokens
-          ? `사용 ${c.usedTokens.toLocaleString()} 토큰 / 모델 한도 ${c.windowTokens.toLocaleString()} 토큰`
-          : `사용 ${c.approx ? '약 ' : ''}${c.usedTokens.toLocaleString()} 토큰 (이 모델의 한도는 알 수 없어요)`,
-        '가득 차면 AI가 앞부분을 잊거나 자동으로 정리해요.',
-        c.approx ? '정확한 값을 읽지 못해 어림한 숫자예요.' : '',
-        running ? '답변이 끝나면 다시 계산해요.' : ''
-      ]
-        .filter(Boolean)
-        .join('\n')
-  const action = canCompact ? '정리하기' : '새 방으로'
-  if (part === 'meter' && !c) return null
+  const action = canCompact ? CTX_CHIP_COMPACT : CTX_CHIP_FRESH
+  const label = !c ? action : c.pct !== null ? `대화 ${c.pct}%` : `대화 ${c.approx ? '약 ' : ''}${fmtTok(c.usedTokens)} 토큰`
+  const tip = [
+    ...(c
+      ? [
+          c.windowTokens
+            ? `사용 ${c.usedTokens.toLocaleString()} 토큰 / 모델 한도 ${c.windowTokens.toLocaleString()} 토큰`
+            : `사용 ${c.approx ? '약 ' : ''}${c.usedTokens.toLocaleString()} 토큰 (이 모델의 한도는 알 수 없어요)`,
+          '가득 차면 AI가 앞부분을 잊거나 자동으로 정리해요.',
+          level && levelOf(c) === '' ? CTX_CHIP_HEAVY_TIP : '',
+          c.approx ? '정확한 값을 읽지 못해 어림한 숫자예요.' : '',
+          running ? '답변이 끝나면 다시 계산해요.' : ''
+        ]
+      : []),
+    ctxChipTip(canCompact)
+  ]
+    .filter(Boolean)
+    .join('\n')
   return (
     <div className="cc-ctx" ref={box}>
-      {c && part !== 'action' && (
-        <span
-          className={`cc-ctx-meter ${level}`}
-          title={tip}
-          role="meter"
-          aria-label="대화 용량"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={c.pct ?? undefined}
-          aria-valuetext={label}
-        >
-          {c.pct !== null && (
-            <span className="cc-ctx-bar" aria-hidden>
-              <i style={{ width: `${Math.max(2, c.pct)}%` }} />
-            </span>
-          )}
-          {label}
-        </span>
-      )}
-      {part !== 'meter' && (
       <button
-        className={`cc-chip cc-chip-btn cc-ctx-btn${open ? ' on' : ''}`}
-        disabled={running}
-        title={
-          running
-            ? '답변이 끝난 뒤에 할 수 있어요'
-            : canCompact
-              ? `대화 정리하기: ${COMPACT_HELP}`
-              : '요약해서 새 방으로 이어가기 (이 AI 는 대화를 스스로 정리하는 기능이 없어요)'
-        }
+        className={`cc-chip cc-chip-btn cc-ctx-meter${level ? ` ${level}` : ''}${open ? ' on' : ''}`}
+        title={tip}
+        aria-label={c ? `${label} · ${action}` : label}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
-        {action}
+        {c && c.pct !== null && (
+          <span className="cc-ctx-bar" aria-hidden>
+            <i style={{ width: `${Math.max(2, c.pct)}%` }} />
+          </span>
+        )}
+        {label}
+        {c && level && <span className="cc-chip-long"> · {action}</span>}
       </button>
-      )}
-      {open && part !== 'meter' && (
+      {open && (
         <div className="cc-ctxpop" role="dialog" aria-label={canCompact ? '대화 정리하기' : '요약해서 새 방으로 이어가기'}>
           <CompactPanel room={room} running={running} onClose={() => setOpen(false)} />
         </div>
@@ -254,9 +240,11 @@ const fmtMan = (n: number): string => `${+(n / 10000).toFixed(1)}만`
  *    dropped below 90% and filled up again);
  *  - 다시 읽기 안내: the conversation holds at least config absoluteWarnTokens (token-saver), whatever the % (a 1M
  *    window is only 19% full at 190k tokens, yet every send re-reads all of it). Same buttons; "이 방에선 그만 보기"
- *    keeps it away until the conversation got smaller than the line again, × only for now. */
+ *    keeps it away until the conversation got smaller than the line again, × only for now.
+ *    Left out while the 캐시 만료 strip above the chat is up (it says the same "다시 읽어요"); the 90% warning stays. */
 export function ContextHint({ room, running }: { room: CcRoom; running: boolean }): React.JSX.Element | null {
   const cfg = useSaverHints()
+  const cacheStrip = useCacheWarnShown(room)
   const pct = room.context?.pct ?? null
   const used = room.context?.usedTokens ?? null
   const limit = cfg?.absoluteWarnTokens ?? null
@@ -288,7 +276,7 @@ export function ContextHint({ room, running }: { room: CcRoom; running: boolean 
     if (!hot) setPanel('')
   }, [heavy, hot, used, limit, room.id])
   const showHot = hot && !dismissed
-  const showHeavy = heavy && !heavyOff && !heavyClosed
+  const showHeavy = heavy && !heavyOff && !heavyClosed && !cacheStrip
   if (!showHot && !showHeavy) return null
   const canCompact = CC_COMPACT_ENGINES.includes(room.engine)
   const reread = used !== null ? `보낼 때마다 약 ${fmtMan(used)} 토큰을 다시 읽어요` : ''
@@ -297,7 +285,8 @@ export function ContextHint({ room, running }: { room: CcRoom; running: boolean 
       writeFlag(dismissKey(room.id), true)
       setDismissed(true)
     }
-    if (showHeavy) setHeavyClosed(true)
+    // also while the 캐시 strip hides the 다시 읽기 part: it must not pop up right after the strip is gone
+    if (heavy) setHeavyClosed(true)
   }
   const stopHeavy = (): void => {
     writeFlag(heavyKey(room.id), true)
@@ -307,8 +296,8 @@ export function ContextHint({ room, running }: { room: CcRoom; running: boolean 
     <div className="cc-ctxhint" role="status">
       <div className="cc-ctxhint-row">
         {showHot ? (
-          <span className="cc-ctxhint-text" title={`가득 차면 AI가 앞부분을 잊거나 자동으로 정리해요.${heavy ? `\n${HEAVY_HELP}` : ''}`}>
-            대화가 거의 찼어요 ({pct}%){heavy ? ` · ${reread}` : ''}
+          <span className="cc-ctxhint-text" title={`가득 차면 AI가 앞부분을 잊거나 자동으로 정리해요.${heavy && !cacheStrip ? `\n${HEAVY_HELP}` : ''}`}>
+            대화가 거의 찼어요 ({pct}%){heavy && !cacheStrip ? ` · ${reread}` : ''}
           </span>
         ) : (
           <span className="cc-ctxhint-text" title={HEAVY_HELP}>

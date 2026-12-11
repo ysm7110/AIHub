@@ -2437,53 +2437,6 @@
   border-top: 1px solid var(--border);
 }
 
-/* ---------- handoff strip (Handoff.tsx) ---------- */
-.cc-handoff {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px var(--space-2, 8px);
-  padding: 6px var(--space-2, 8px) 6px var(--space-3, 12px);
-  border-bottom: 1px solid var(--border);
-  background: var(--accent-weak);
-  font-size: var(--font-sm, 12px);
-  line-height: 1.4;
-  flex-shrink: 0;
-}
-.cc-handoff-text {
-  flex: 1 1 160px;
-  min-width: 0;
-}
-.cc-handoff .cx-btn {
-  height: var(--btn-h-sm, 24px);
-  padding: 0 var(--space-2, 8px);
-  font-size: var(--font-sm, 12px);
-}
-.cc-handoff-err {
-  color: var(--danger);
-  font-style: normal;
-}
-.cc-handoff-btns {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.cc-handoff-pick {
-  position: relative;
-}
-.cc-handoff-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 8;
-  min-width: 170px;
-  padding: var(--space-1, 4px);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md, 6px);
-  background: var(--bg-elev);
-  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
-  font-size: var(--font-sm, 12px);
-}
 .cc-menu-item.dim {
   color: var(--text-dim);
   cursor: default;
@@ -3064,6 +3017,24 @@
 }
 .cc-adv-note.err {
   color: var(--danger);
+}
+/* "다른 AI로 넘기기" 옆의 ▾ (넘길 AI 고르기): 입력창 위라서 메뉴는 위로 열려요 */
+.cc-adv-pick {
+  position: relative;
+  display: flex;
+}
+.cc-adv-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 8;
+  min-width: 170px;
+  padding: var(--space-1, 4px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.35));
+  font-size: var(--font-sm, 12px);
 }
 
 /* ===== [cc] 되돌리기 지점 + 승인 규칙 (claude-code-dev) — start ===== */
@@ -3782,15 +3753,12 @@
   gap: 6px;
   flex-shrink: 0;
 }
-.cc-ctx-meter {
+/* "대화 N%" 칩: 누르면 정리하기 창이 열려요. 정리가 필요하면 칩 테두리·글자·막대가 경고 색으로 */
+.cc-chip.cc-chip-btn.cc-ctx-meter {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: var(--font-xs, 11px);
-  color: var(--text-dim);
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  cursor: default;
 }
 .cc-ctx-bar {
   width: 44px;
@@ -3805,13 +3773,15 @@
   border-radius: var(--radius-sm, 4px);
   background: var(--accent);
 }
-.cc-ctx-meter.warn {
+.cc-chip.cc-ctx-meter.warn {
+  border-color: var(--warn, #e8a93a);
   color: var(--warn, #e8a93a);
 }
 .cc-ctx-meter.warn .cc-ctx-bar i {
   background: var(--warn, #e8a93a);
 }
-.cc-ctx-meter.danger {
+.cc-chip.cc-ctx-meter.danger {
+  border-color: var(--danger);
   color: var(--danger);
 }
 .cc-ctx-meter.danger .cc-ctx-bar i {
@@ -3921,6 +3891,16 @@
     display: none;
   }
 }
+/* 한도 안내는 버튼이 많아서(넘기기까지 최대 6개) 조금 더 일찍 버튼이 아래 줄로 내려가요 */
+@container cc-chat (max-width: 820px) {
+  .cc-composer:has(.cc-ctxhint) .cc-adv,
+  .cc-composer:has(.cc-ctxhint) .cc-adv-btns {
+    flex-wrap: wrap;
+  }
+  .cc-composer:has(.cc-ctxhint) .cc-adv-text {
+    flex: 1 1 200px;
+  }
+}
 /* 좁은 칸에서는 두 안내 모두 버튼이 아래 줄로 내려가게 */
 @container cc-chat (max-width: 640px) {
   .cc-ctxhint-row,
@@ -3934,7 +3914,7 @@
     white-space: normal;
   }
 }
-.cc-composer:has(.cc-ctxhint) .cc-adv-note {
+.cc-composer:has(.cc-ctxhint) .cc-adv-note:not(.err) {
   display: none;
 }
 /* ===== [cc] 답변 아래 빠른 버튼 + 대화 용량·정리하기 — end ===== */

@@ -13,6 +13,7 @@ import {
   type CcCardKind,
   type CcCommand,
   type CcEngine,
+  type CcMessage,
   type CcRoom,
   type CcSendMode,
   type PromptItem
@@ -40,6 +41,8 @@ const MODEL_HINT_HELP =
 interface Props {
   room: CcRoom
   running: boolean
+  /** the room's messages (한도 안내: did the last run stop with a limit error?) */
+  messages: CcMessage[]
   /** approval cards waiting (Claude): sending with 바로 끼워 넣기 refuses them with the message */
   pendingCount: number
   /** kind of the first open card (question / plan cards take a sent message as the answer / as what to change) */
@@ -117,7 +120,7 @@ const firstLine = (s: string): string => {
 /** one row of the / popup */
 type Entry = { kind: 'cmd'; cmd: CcCommand } | { kind: 'prompt'; prompt: PromptItem }
 
-export function Composer({ room, running, pendingCount, pendingKind, onSend, onCompare }: Props): React.JSX.Element {
+export function Composer({ room, running, messages, pendingCount, pendingKind, onSend, onCompare }: Props): React.JSX.Element {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -440,7 +443,14 @@ export function Composer({ room, running, pendingCount, pendingKind, onSend, onC
   return (
     <div className="cc-input">
       <div className="cc-col cc-composer">
-        <LimitAdvisor room={room} text={text} hasAttach={draft.items.length > 0} onScheduled={() => setText('')} />
+        <LimitAdvisor
+          room={room}
+          text={text}
+          hasAttach={draft.items.length > 0}
+          onScheduled={() => setText('')}
+          messages={messages}
+          running={running}
+        />
         <ContextHint room={room} running={running} />
         {suggest && (
           <div className="cc-ctxhint cc-modelhint" role="status">

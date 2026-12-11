@@ -149,7 +149,7 @@
   height: var(--btn-h-xs, 22px);
   min-width: 22px;
 }
-/* 라운드 사이 멈춤 띠: 엔진 탭의 넘기기 띠(.cc-handoff)와 같은 모양 */
+/* 라운드 사이 멈춤 띠 */
 .team-pausebar {
   display: flex;
   flex-wrap: wrap;

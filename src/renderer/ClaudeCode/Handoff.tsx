@@ -1,14 +1,12 @@
-// [cc] 기능 B: "한도가 N%예요. 이 대화를 Codex로 넘길까요?" strip above the chat, and the shared handoff action
-// (also used by the room menu "다른 AI로 이어가기 ▸"). Limits come from the usage area (useLimits, read only).
-// Closing the strip keeps it closed for this room until the limit window resets.
+// [cc] 기능 B: the shared handoff action (room menu "다른 AI로 이어가기 ▸", 한도 안내) and WHEN the "이 대화를 Codex로
+// 넘길까요?" offer is due (useHandoffOffer). The offer itself is drawn by the one line above the input
+// (LimitAdvisor.tsx). Limits come from the usage area (useLimits, read only).
+// Closing keeps the offer closed for this room until the limit window resets.
 import { useEffect, useMemo, useState } from 'react'
 import { ccEnginesOn, type CcEffort, type CcEngine, type CcMessage, type CcRoom } from '../../shared/ipc'
 import { useLimits } from '../StatusBar'
 import { limitTop } from '../StatusBar/format'
 import { setPrefill } from './drafts'
-import { ENGINE_NAME } from './labels'
-import { ChevronDown } from 'lucide-react'
-import { Ic } from './icons'
 import { LIMIT_ERR_RE } from './errorExplain'
 import { useAlertPct } from './LimitsSection'
 import { goToRoom } from './nav'
@@ -74,40 +72,38 @@ const readDismiss = (roomId: string): number => {
   }
 }
 
-export function HandoffBanner({
-  room,
-  messages,
-  running
-}: {
-  room: CcRoom
-  messages: CcMessage[]
-  running: boolean
-}): React.JSX.Element | null {
+export interface HandoffOffer {
+  /** the offer applies right now (not running, limit reached or a limit error, somewhere to hand it to) */
+  due: boolean
+  /** closed by the user until the limit window resets */
+  snoozed: boolean
+  targets: CcEngine[]
+  /** highest limit % of the room's engine (null: unknown, e.g. Antigravity) */
+  pct: number | null
+  /** the offer is due because the last run stopped with a limit error, not because of the % */
+  byError: boolean
+  /** [닫기]: keep it closed until the fullest window resets (5 hours when that is unknown) */
+  snooze: () => void
+}
+
+/** "한도가 찼으니 다른 AI로 넘길까요?": when it applies and whether the user closed it (per room). */
+export function useHandoffOffer(room: CcRoom, messages: CcMessage[], running: boolean): HandoffOffer {
   const limits = useLimits()
   const alertPct = useAlertPct()
   const targets = useHandoffTargets(room)
   const [until, setUntil] = useState(() => readDismiss(room.id))
-  const [target, setTarget] = useState<CcEngine | null>(null)
-  const [menu, setMenu] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    setUntil(readDismiss(room.id))
-    setError('')
-    setMenu(false)
-  }, [room.id])
+  useEffect(() => setUntil(readDismiss(room.id)), [room.id])
 
   const src = room.engine === 'antigravity' ? undefined : limits[room.engine]
   const pct = src && src.windows.length ? Math.round(limitTop(src)) : null
   const topWin = src?.windows.reduce((a, w) => (!a || w.usedPct > a.usedPct ? w : a), undefined as (typeof src.windows)[number] | undefined)
   const hitError = useMemo(() => limitError(messages), [messages])
   const now = Date.now()
-  const show = !running && (hitError || (pct !== null && pct >= alertPct)) && now >= until && targets.length > 0
-  if (!show) return null
-  const to = target && targets.includes(target) ? target : targets[0]
+  const over = pct !== null && pct >= alertPct
 
-  const dismiss = (): void => {
-    const t = topWin?.resetsAt && topWin.resetsAt > now ? topWin.resetsAt : now + FALLBACK_SNOOZE_MS
+  const snooze = (): void => {
+    const at = Date.now()
+    const t = topWin?.resetsAt && topWin.resetsAt > at ? topWin.resetsAt : at + FALLBACK_SNOOZE_MS
     try {
       localStorage.setItem(dismissKey(room.id), String(t))
     } catch {
@@ -116,56 +112,12 @@ export function HandoffBanner({
     setUntil(t)
   }
 
-  const go = async (engine: CcEngine): Promise<void> => {
-    setMenu(false)
-    setBusy(true)
-    setError('')
-    const r = await startHandoff(room, engine)
-    setBusy(false)
-    if (!r.ok) setError(r.error ?? '넘기지 못했어요.')
+  return {
+    due: !running && (hitError || over) && targets.length > 0,
+    snoozed: now < until,
+    targets,
+    pct,
+    byError: hitError && !over,
+    snooze
   }
-
-  return (
-    <div className="cc-handoff" role="status">
-      <span className="cc-handoff-text">
-        {hitError && (pct === null || pct < alertPct)
-          ? '사용량 한도에 닿아 실행이 멈춘 것 같아요.'
-          : `${ENGINE_NAME[room.engine]} 한도가 ${pct}%예요.`}{' '}
-        이 대화를 <b>{ENGINE_NAME[to]}</b>로 넘길까요?
-        {error && <em className="cc-handoff-err"> {error}</em>}
-      </span>
-      <span className="cc-handoff-btns">
-        <button className="cx-btn primary" disabled={busy} onClick={() => void go(to)}>
-          {busy ? '맥락 정리 중…' : `${ENGINE_NAME[to]}로 넘기기`}
-        </button>
-        {targets.length > 1 && (
-          <span className="cc-handoff-pick">
-            <button className="cx-btn" title="넘길 AI 고르기" aria-label="넘길 AI 고르기" disabled={busy} onClick={() => setMenu((m) => !m)}>
-              <Ic icon={ChevronDown} />
-            </button>
-            {menu && (
-              <div className="cc-handoff-menu" role="menu">
-                {targets.map((e) => (
-                  <button
-                    key={e}
-                    role="menuitem"
-                    className={`cc-menu-item${e === to ? ' on' : ''}`}
-                    onClick={() => {
-                      setTarget(e)
-                      void go(e)
-                    }}
-                  >
-                    {ENGINE_NAME[e]}로 넘기기
-                  </button>
-                ))}
-              </div>
-            )}
-          </span>
-        )}
-        <button className="cx-btn" disabled={busy} title="한도가 초기화될 때까지 이 방에서는 다시 묻지 않아요" onClick={dismiss}>
-          닫기
-        </button>
-      </span>
-    </div>
-  )
 }

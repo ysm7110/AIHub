@@ -49,6 +49,20 @@ function useCacheWarn(roomId: string): CcCacheWarn | null {
   return info
 }
 
+/** Is the "캐시가 사라져요 … 대화 전체를 다시 읽어요" strip up for this room right now? (same conditions as
+ *  CacheWarnBanner below; the store only, the strip itself asks main.) The line above the input leaves its own
+ *  "다시 읽어요" notice out while this one says it (ContextMeter.tsx ContextHint). */
+export function useCacheWarnShown(room: CcRoom): boolean {
+  const info = useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => infos.get(room.id) ?? null
+  )
+  return !!info && info.phase === 'warn' && room.engine === 'claude' && !room.teamId
+}
+
 // ---------- words ----------
 
 /** 790000 -> "79만", 15000 -> "1.5만" */
