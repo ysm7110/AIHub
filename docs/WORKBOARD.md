@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-12 | 총괄 방(작업실·개편) | 화면 정리 4차: #5 방 설정의 "모든 방 공통" 설정을 앱 설정으로(기획 → 구현) + 미검증 10개 점검(문서만) | RoomDialog.tsx, Review.tsx, TokenSaver.tsx, UnityCheck.tsx, CacheWarn.tsx(옵션), src/renderer/Settings/, docs/UNVERIFIED.md |
