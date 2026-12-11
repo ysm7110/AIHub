@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-11 | 총괄 방(작업실·개편) | Claude Code 탭 화면 정리 2차(#4 한도 안내·#3 대화 크기 안내 합치기) | Handoff.tsx, LimitAdvisor.tsx, ContextMeter.tsx, CacheWarn.tsx, ChatView.tsx, Composer.tsx, claude-code.css, labels.ts, narrow.config.json |
