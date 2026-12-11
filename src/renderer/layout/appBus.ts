@@ -9,8 +9,11 @@ export interface AppEventMap {
   'broadcast:insert': { text: string }
   /** Select the n-th visible tab (0-based), e.g. Ctrl+1..9 */
   'tab:selectIndex': { index: number }
-  /** Open an app panel */
-  'panel:open': { panel: 'settings' | 'prompts' | 'customEditor' | 'usage'; section?: string }
+  /** Open an app panel. open = a folded line of that settings section to show opened ('roomCommon') */
+  'panel:open': { panel: 'settings' | 'prompts' | 'customEditor' | 'usage'; section?: string; open?: string }
+  /** No settings / prompts / custom editor panel is up any more (not sent when one panel replaces another, nor for
+   *  'usage', which has its own host). The room dialog hides while such a panel is up and comes back on this. */
+  'panel:closed': Record<string, never>
   /** Active (focused) service changed; serviceId may be '' */
   'tab:active': { serviceId: string }
   /** [activity] Show this service (focus its pane if already visible, else put it in the focused pane) */

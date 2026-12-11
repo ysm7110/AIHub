@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
 import { isCliKind, type BackupInfo, type LayoutState, type ZoomInfo, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+import { RoomCommonSettings } from '../ClaudeCode/CommonSettings'
 import { useOverlay } from '../layout/overlay'
 import { UpdatePanel } from '../Update/UpdatePanel'
 import { useUpdateStatus } from '../Update/useUpdate'
@@ -25,10 +26,12 @@ type SectionId = (typeof SECTIONS)[number]['id']
 
 interface Props {
   initialSection?: string
+  /** a folded line of the first section to show opened ('roomCommon': 방 설정의 [열기]) */
+  initialOpen?: string
   onClose: () => void
 }
 
-export function SettingsPanel({ initialSection, onClose }: Props): React.JSX.Element {
+export function SettingsPanel({ initialSection, initialOpen, onClose }: Props): React.JSX.Element {
   const [section, setSection] = useState<SectionId>(
     SECTIONS.some((s) => s.id === initialSection) ? (initialSection as SectionId) : 'general'
   )
@@ -60,7 +63,7 @@ export function SettingsPanel({ initialSection, onClose }: Props): React.JSX.Ele
           <div className="cx-hint">불러오는 중…</div>
         ) : (
           <>
-            {section === 'general' && <General cfg={cfg} save={save} />}
+            {section === 'general' && <General cfg={cfg} save={save} openFold={initialOpen} />}
             {section === 'services' && <Services cfg={cfg} save={save} />}
             {section === 'layout' && <LayoutPresets />}
             {section === 'shortcuts' && <Shortcuts cfg={cfg} save={save} warnings={warnings} />}
@@ -81,7 +84,7 @@ interface SectionProps {
   save: Save
 }
 
-function General({ cfg, save }: SectionProps): React.JSX.Element {
+function General({ cfg, save, openFold }: SectionProps & { openFold?: string }): React.JSX.Element {
   return (
     <>
       <h3>일반</h3>
@@ -110,6 +113,7 @@ function General({ cfg, save }: SectionProps): React.JSX.Element {
       <ZoomRow />
       <VersionRow />
       <BackupRow />
+      <RoomCommonSettings startOpen={openFold === 'roomCommon'} />
       <div className="cx-row">
         <label className="cx-check grow">
           <input type="checkbox" checked={!!cfg.general.focusDiag} onChange={(e) => void save('general', { focusDiag: e.target.checked })} />

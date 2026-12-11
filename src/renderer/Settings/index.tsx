@@ -1,7 +1,7 @@
 // [custom] Entry points for the customization area.
 // - <CustomToolbar/>: buttons at the right end of the tab bar
 // - <CustomRoot/>: mounted once by the shell; owns modals, shortcut events, theme application
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FileText, Palette, Send, Settings } from 'lucide-react'
 import { CustomEditor } from '../CustomEditor'
 import { emitApp, useAppEvent } from '../layout/appBus'
@@ -49,7 +49,7 @@ export function CustomToolbar(): React.JSX.Element {
 }
 
 export function CustomRoot(): React.JSX.Element | null {
-  const [panel, setPanel] = useState<{ id: Panel; section?: string } | null>(null)
+  const [panel, setPanel] = useState<{ id: Panel; section?: string; open?: string } | null>(null)
 
   // Apply the saved theme at startup
   useEffect(() => {
@@ -66,13 +66,21 @@ export function CustomRoot(): React.JSX.Element | null {
     []
   )
 
-  useAppEvent('panel:open', ({ panel: p, section }) => {
-    if (p === 'settings' || p === 'prompts' || p === 'customEditor') setPanel({ id: p, section })
+  useAppEvent('panel:open', ({ panel: p, section, open }) => {
+    if (p === 'settings' || p === 'prompts' || p === 'customEditor') setPanel({ id: p, section, open })
   })
+
+  // told only when no panel is left (not when one replaces another), and from an effect: by then the closed
+  // panel's own clean-up (a last save) has run
+  const had = useRef(false)
+  useEffect(() => {
+    if (!panel && had.current) emitApp('panel:closed', {})
+    had.current = !!panel
+  }, [panel])
 
   const close = (): void => setPanel(null)
   if (!panel) return null
-  if (panel.id === 'settings') return <SettingsPanel initialSection={panel.section} onClose={close} />
+  if (panel.id === 'settings') return <SettingsPanel initialSection={panel.section} initialOpen={panel.open} onClose={close} />
   if (panel.id === 'prompts') return <PromptLibrary onClose={close} />
   return <CustomEditor onClose={close} />
 }

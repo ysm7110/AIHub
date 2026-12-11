@@ -1,7 +1,7 @@
 // [cc/unity] Unity 작업 후 자동 확인 on screen: the compile error card in the chat ([AI 에게 고쳐 달라고 하기] /
-// [무시]) and the on / off switch in the room dialog. Main decides everything (src/main/claudeCode/unityCheck.ts);
+// [무시]) and the room's own on / off switch in the room dialog. Main decides everything (src/main/claudeCode/unityCheck.ts);
 // this side only ever sends ids.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CcMessage, CcRoom, CcUnityCheckSettings } from '../../shared/ipc'
 import { ChevronDown, ChevronRight, Send, TriangleAlert, X } from 'lucide-react'
 import { Ic } from './icons'
@@ -83,55 +83,78 @@ export function UnityCheckCard({ m }: { m: CcMessage }): React.JSX.Element | nul
   )
 }
 
-/** Room dialog (Unity project rooms only): the 자동 확인 switch (shared by every Unity room; saved at once). */
-export function UnityCheckOption({ room }: { room: CcRoom }): React.JSX.Element | null {
-  const [isUnity, setIsUnity] = useState(false)
+export interface UnityRoomCheck {
+  /** null until read, and for rooms whose folder is not a Unity project */
+  s: CcUnityCheckSettings | null
+  error: string
+  saveRoomOn: (on: boolean) => void
+}
+
+/** Room dialog (Unity project rooms only): the app-wide 자동 확인 switch (read only here; it is changed in the app
+ *  settings, CommonSettings.tsx) and whether this room is left out. reread changes when the app settings were closed. */
+export function useUnityRoomCheck(room: CcRoom | undefined, reread: number): UnityRoomCheck {
   const [s, setS] = useState<CcUnityCheckSettings | null>(null)
   const [error, setError] = useState('')
+  const id = room && !room.teamId && (room.engine === 'claude' || room.engine === 'codex') ? room.id : undefined
+  // every question to main gets a number; only the answer to the newest one is used (a late answer for another
+  // room / folder, or an older read arriving after a save, is dropped)
+  const seq = useRef(0)
+  const cwd = room?.cwd
+  // another room or folder: what was read for the old one does not apply
+  const key = `${id ?? ''}|${cwd ?? ''}`
+  const shownKey = useRef(key)
   useEffect(() => {
-    let alive = true
-    if (room.engine !== 'claude' && room.engine !== 'codex') return
+    const n = ++seq.current
+    if (shownKey.current !== key) {
+      shownKey.current = key
+      setS(null)
+      setError('')
+    }
+    if (!id) {
+      setS(null)
+      return
+    }
     void window.hub
-      .invoke('cc:unityDetect', { roomId: room.id })
+      .invoke('cc:unityDetect', { roomId: id })
       .then((d) => {
-        if (!alive || !d.isUnity) return
-        setIsUnity(true)
-        return window.hub.invoke('cc:unityCheckSettings', { roomId: room.id }).then((v) => alive && setS(v))
+        if (n !== seq.current) return
+        if (!d.isUnity) return setS(null)
+        return window.hub.invoke('cc:unityCheckSettings', { roomId: id }).then((v) => {
+          if (n === seq.current) setS(v)
+        })
       })
       .catch(() => undefined)
-    return () => {
-      alive = false
-    }
-  }, [room.id, room.engine, room.cwd])
-  if (!isUnity) return null
-  const save = (req: { autoCheck?: boolean; roomOn?: boolean }): void => {
+  }, [id, key, reread])
+  const saveRoomOn = (on: boolean): void => {
+    if (!id) return
+    const n = ++seq.current
     setError('')
-    window.hub.invoke('cc:unityCheckSettings', { ...req, roomId: room.id }).then(setS, (e) => setError(errText(e)))
+    window.hub.invoke('cc:unityCheckSettings', { roomOn: on, roomId: id }).then(
+      (v) => {
+        if (n === seq.current) setS(v)
+      },
+      (e) => {
+        if (n === seq.current) setError(errText(e))
+      }
+    )
   }
+  return { s, error, saveRoomOn }
+}
+
+/** Room dialog: "이 방에서도 확인" (saved at once). Nothing while the app-wide switch is off. */
+export function UnityRoomCheckOption({ check }: { check: UnityRoomCheck }): React.JSX.Element | null {
+  const { s, error, saveRoomOn } = check
+  if (!s?.autoCheck) return null
   return (
     <div className="cc-field">
       <span>Unity</span>
-      <label className={`cc-perm-opt${s?.autoCheck ? ' on' : ''}`}>
-        <input type="checkbox" checked={!!s?.autoCheck} disabled={!s} onChange={(e) => save({ autoCheck: e.target.checked })} />
+      <label className={`cc-perm-opt${!s.roomOff ? ' on' : ''}`}>
+        <input type="checkbox" checked={!s.roomOff} onChange={(e) => saveRoomOn(e.target.checked)} />
         <span>
-          <b>작업 후 Unity 컴파일 자동 확인 (모든 Unity 방)</b>
-          <small>
-            AI 가 스크립트(.cs 등)를 바꾸고 작업이 잘 끝나면, 앱이 Unity 에디터에 다시 컴파일하게 해서 오류가 있는지 확인해요 (최대{' '}
-            {s?.maxWaitSec ?? 90}초 기다려요). 오류가 있으면 대화에 카드로 알려 줘요. Unity CLI 가 설치돼 있고 에디터가 켜져 있을 때만
-            확인해요. AI 사용량은 쓰지 않아요.
-          </small>
+          <b>이 방에서도 작업 후 Unity 컴파일 확인</b>
+          <small>끄면 이 방만 확인하지 않아요. 다른 Unity 방은 그대로예요.</small>
         </span>
       </label>
-      {s?.autoCheck && (
-        <label className={`cc-perm-opt${!s.roomOff ? ' on' : ''}`}>
-          <input type="checkbox" checked={!s.roomOff} onChange={(e) => save({ roomOn: e.target.checked })} />
-          <span>
-            <b>이 방에서도 확인</b>
-            <small>끄면 이 방만 확인하지 않아요. 다른 Unity 방은 그대로예요.</small>
-          </span>
-        </label>
-      )}
-      {s?.optionsFile && <small className="cx-hint">기다리는 시간 등은 {s.optionsFile} 에서 고칠 수 있어요.</small>}
       {error && <p className="cx-warn">{error}</p>}
     </div>
   )

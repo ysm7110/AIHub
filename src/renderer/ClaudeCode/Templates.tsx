@@ -43,7 +43,7 @@ export async function applyTemplateExtras(room: CcRoom, extras: TemplateExtras |
   return cur
 }
 
-const REVIEW_LABEL: Record<CcReviewMode, string> = { auto: '자동 검토: 전체 설정', on: '자동 검토: 항상', off: '자동 검토: 안 함' }
+const REVIEW_LABEL: Record<CcReviewMode, string> = { auto: '자동 검토: 기본값 따르기', on: '자동 검토: 항상', off: '자동 검토: 안 함' }
 
 /** one-line summary of what a template sets */
 function summary(t: CcRoomTemplate): string {

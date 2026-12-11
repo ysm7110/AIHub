@@ -1,7 +1,7 @@
 // [cc/review] 자동 교차 검토 on screen: the "검토 중" line with [중지], the review card in the chat ([반영해 줘] /
-// [무시]), and the switches in the room dialog. Main decides everything (src/main/claudeCode/review.ts); this side
+// [무시]), the room's own switch in the room dialog and the reviewer models (app settings). Main decides everything (src/main/claudeCode/review.ts); this side
 // only ever sends ids.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CC_REVIEW_FOCUS_MAX,
   type CcMessage,
@@ -14,6 +14,7 @@ import {
 } from '../../shared/ipc'
 import { Check, ChevronDown, ChevronRight, ScanSearch, Send, Square, X } from 'lucide-react'
 import { Ic } from './icons'
+import { REVIEW_ROOM_PICK, REVIEW_ROOM_TITLE, reviewModeLabel, reviewRoomHelp, reviewRoomState } from './labels'
 import { useModelCatalogs } from './models'
 import { upsertRoom } from './store'
 
@@ -273,23 +274,23 @@ export function ReviewCard({ m }: { m: CcMessage }): React.JSX.Element | null {
   )
 }
 
-const MODE_LABEL: Record<CcReviewMode, string> = {
-  auto: '전체 설정 따르기',
-  on: '이 방은 항상 검토',
-  off: '이 방은 검토 안 함'
-}
+const MODES: CcReviewMode[] = ['auto', 'on', 'off']
 
-/** Room dialog: this room's override + the global switch. Saved at once (like 승인 규칙). */
-export function ReviewOptions({ room }: { room: CcRoom }): React.JSX.Element | null {
+/** Room dialog: this room's override of the app-wide default (앱 설정 > 일반 > 방 공통 설정). Saved at once.
+ *  reread changes when the app settings were closed: the default may have changed there. */
+export function ReviewRoomOption({ room, reread }: { room: CcRoom; reread: number }): React.JSX.Element | null {
   const [s, setS] = useState<CcReviewSettings | null>(null)
   const [mode, setMode] = useState<CcReviewMode>(room.reviewMode ?? 'auto')
   const [error, setError] = useState('')
   useEffect(() => {
-    void window.hub.invoke('cc:reviewSettings').then(setS, () => undefined)
-  }, [])
+    let alive = true
+    void window.hub.invoke('cc:reviewSettings').then((v) => alive && setS(v), () => undefined)
+    return () => {
+      alive = false
+    }
+  }, [reread])
   useEffect(() => setMode(room.reviewMode ?? 'auto'), [room.reviewMode])
   if (room.engine !== 'claude' && room.engine !== 'codex') return null
-  const other = room.engine === 'claude' ? 'Codex' : 'Claude'
   const saveMode = (v: CcReviewMode): void => {
     setError('')
     setMode(v)
@@ -298,58 +299,24 @@ export function ReviewOptions({ room }: { room: CcRoom }): React.JSX.Element | n
       setMode(room.reviewMode ?? 'auto')
     })
   }
-  const save = (patch: CcReviewSettingsPatch): void => {
-    setError('')
-    window.hub.invoke('cc:reviewSettings', patch).then(setS, (e) => setError(errText(e)))
-  }
-  const saveGlobal = (enabled: boolean): void => save({ enabled })
   const effective = mode === 'on' || (mode === 'auto' && !!s?.enabled)
+  // 계획 검토 exists in Claude rooms only (the plan card); same rule as main's planSkipReason
+  const plan = room.engine === 'claude' ? mode === 'on' || (mode === 'auto' && !!s?.enabled && !!s?.planReview) : undefined
   return (
     <div className="cc-field cc-review-opts">
-      <span>자동 교차 검토</span>
-      <small className="cx-hint">
-        이 방의 작업이 잘 끝나고 파일이 바뀌면, {other} 가 읽기만 하면서 한 번 검토해 줘요. 검토 중에도 방은 계속 쓸 수
-        있어요. {other} 도 사용량(토큰)을 써요.
-      </small>
-      <label className={`cc-perm-opt${s?.enabled ? ' on' : ''}`}>
-        <input type="checkbox" checked={!!s?.enabled} disabled={!s} onChange={(e) => saveGlobal(e.target.checked)} />
-        <span>
-          <b>모든 방에서 자동 검토 (전체 설정)</b>
-          <small>Claude Code 방은 Codex 가, Codex 방은 Claude 가 검토해요. 아래에서 방마다 따로 정할 수도 있어요.</small>
-        </span>
-      </label>
+      <span>{REVIEW_ROOM_TITLE}</span>
+      <small className="cx-hint">{reviewRoomHelp(room.engine === 'claude' ? 'Codex' : 'Claude')}</small>
       <label className="cc-review-mode">
-        이 방:
+        {REVIEW_ROOM_PICK}
         <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcReviewMode)}>
-          {(Object.keys(MODE_LABEL) as CcReviewMode[]).map((k) => (
+          {MODES.map((k) => (
             <option key={k} value={k}>
-              {MODE_LABEL[k]}
+              {reviewModeLabel(k, s?.enabled)}
             </option>
           ))}
         </select>
-        <small>{effective ? `지금 이 방은 검토해요 (최대 ${s?.timeoutMin ?? 10}분)` : '지금 이 방은 검토하지 않아요'}</small>
+        {s && <small>{reviewRoomState(effective, plan, s.timeoutMin)}</small>}
       </label>
-      <label className={`cc-perm-opt${s?.planReview ? ' on' : ''}`}>
-        <input type="checkbox" checked={!!s?.planReview} disabled={!s} onChange={(e) => save({ planReview: e.target.checked })} />
-        <span>
-          <b>계획 카드가 뜨면 Codex 가 계획도 검토 (전체 설정)</b>
-          <small>
-            {room.engine === 'claude'
-              ? `Claude 가 "계획 먼저 받기"로 계획을 보여 주면, Codex 가 읽기만 하면서 계획을 검토해 카드 아래에 의견을 붙여요. 기다리지 않고 바로 답해도 돼요. ${
-                  mode === 'off'
-                    ? '이 방은 "검토 안 함"이라 계획 검토도 하지 않아요.'
-                    : mode === 'on'
-                      ? '이 방은 "항상 검토"라 계획도 늘 검토해요.'
-                      : s?.planReview && s?.enabled
-                        ? '지금 이 방은 계획도 검토해요.'
-                        : '지금 이 방은 계획을 검토하지 않아요 (위 전체 설정과 이 칸이 둘 다 켜져야 해요).'
-                }`
-              : 'Codex 방에는 계획 카드가 없어서 해당하지 않아요 (Claude Code 방에만 적용돼요).'}
-          </small>
-        </span>
-      </label>
-      {s && <ReviewModels s={s} save={save} />}
-      {s?.userFile && <small className="cx-hint">더 자세한 검토 지침 문구는 {s.userFile} 파일에서 고칠 수 있어요.</small>}
       {error && <p className="cx-warn">{error}</p>}
     </div>
   )
@@ -370,11 +337,48 @@ const EFFORT_LABEL: Record<string, string> = {
   max: '최대'
 }
 
-/** 검토자 모델·추론 강도·검토 기준 (shared by every room; saved to review.user.json at once). */
-function ReviewModels({ s, save }: { s: CcReviewSettings; save: (p: CcReviewSettingsPatch) => void }): React.JSX.Element {
+/** 검토자 모델·추론 강도·검토 기준 (shared by every room; saved to review.user.json at once). Shown in the app
+ *  settings (CommonSettings.tsx). */
+export function ReviewModels({
+  s,
+  save
+}: {
+  s: CcReviewSettings
+  /** resolves to false when the save failed (the caller shows why) */
+  save: (p: CcReviewSettingsPatch) => Promise<boolean>
+}): React.JSX.Element {
   const cats = useModelCatalogs(['claude', 'codex'])
-  const [focus, setFocus] = useState(s.focus)
-  useEffect(() => setFocus(s.focus), [s.focus])
+  // 검토 기준 글: what is being typed (draft) is kept apart from what main last said is saved (s.focus). An answer
+  // from main replaces the draft only when the box is not being used and held nothing unsaved.
+  const [draft, setDraft] = useState(s.focus)
+  const box = useRef({ draft, saved: s.focus, save, editing: false, sent: null as string | null, gone: false })
+  box.current.draft = draft
+  box.current.save = save
+  useEffect(() => {
+    const b = box.current
+    if (!b.editing && b.draft.trim() === b.saved) setDraft(s.focus)
+    b.saved = s.focus
+  }, [s.focus])
+  // the one place the text is sent from (leaving the box, and this going away: closing the window with Esc does
+  // not leave the box). Not sent again while the same text is on its way or was the last one sent.
+  const flush = useRef((): void => {
+    const b = box.current
+    const text = b.draft
+    if (text.trim() === b.saved || text === b.sent) return
+    b.sent = text
+    void b.save({ focus: text }).then((ok) => {
+      if (ok) return
+      if (b.sent === text) b.sent = null // may be tried again
+      if (b.gone) console.warn('[review] 검토 기준 글을 저장하지 못했어요 (창이 이미 닫혔어요)')
+    })
+  }).current
+  useEffect(() => {
+    box.current.gone = false
+    return () => {
+      box.current.gone = true
+      flush()
+    }
+  }, [flush])
   const claudeRows = modelRows(cats.claude?.models, 'claude')
   const codexRows = modelRows(cats.codex?.models, 'codex')
   // a saved model the list does not show (yet): keep it pickable
@@ -391,10 +395,9 @@ function ReviewModels({ s, save }: { s: CcReviewSettings; save: (p: CcReviewSett
   const effortBad = !!s.codexEffort && !known.includes(s.codexEffort)
   // changing the model drops an effort the new model does not accept (it would make the review fail)
   const pickCodexModel = (value: string): void =>
-    save(s.codexEffort && !effortsOf(value).includes(s.codexEffort) ? { codexModel: value, codexEffort: '' } : { codexModel: value })
+    void save(s.codexEffort && !effortsOf(value).includes(s.codexEffort) ? { codexModel: value, codexEffort: '' } : { codexModel: value })
   return (
     <div className="cc-review-models">
-      <small className="cx-hint">아래는 모든 방에 함께 적용돼요. 바꾸면 바로 저장되고, 다음 검토부터 써요.</small>
       <label className="cc-review-mode">
         Codex 가 검토할 때 (Claude 방):
         <select className="cx-select" value={s.codexModel} onChange={(e) => pickCodexModel(e.target.value)}>
@@ -408,7 +411,7 @@ function ReviewModels({ s, save }: { s: CcReviewSettings; save: (p: CcReviewSett
         <select
           className="cx-select"
           value={s.codexEffort}
-          onChange={(e) => save({ codexEffort: e.target.value })}
+          onChange={(e) => void save({ codexEffort: e.target.value })}
           title="추론 강도: 높을수록 꼼꼼하지만 느리고 사용량을 더 써요"
         >
           <option value="">추론 강도: 모델 기본{codexInfo?.defaultEffort ? ` (${EFFORT_LABEL[codexInfo.defaultEffort] ?? codexInfo.defaultEffort})` : ''}</option>
@@ -427,7 +430,7 @@ function ReviewModels({ s, save }: { s: CcReviewSettings; save: (p: CcReviewSett
       </label>
       <label className="cc-review-mode">
         Claude 가 검토할 때 (Codex 방):
-        <select className="cx-select" value={s.claudeModel} onChange={(e) => save({ claudeModel: e.target.value })}>
+        <select className="cx-select" value={s.claudeModel} onChange={(e) => void save({ claudeModel: e.target.value })}>
           <option value="">Claude 기본 모델</option>
           {claudeRows.map((r) => (
             <option key={r.value} value={r.value}>
@@ -442,14 +445,18 @@ function ReviewModels({ s, save }: { s: CcReviewSettings; save: (p: CcReviewSett
           className="cx-input"
           rows={2}
           maxLength={CC_REVIEW_FOCUS_MAX}
-          value={focus}
+          value={draft}
           placeholder="예: 보안 문제와 Unity 씬 파일을 실수로 지운 곳이 없는지 꼭 봐줘"
-          onChange={(e) => setFocus(e.target.value)}
+          onChange={(e) => setDraft(e.target.value)}
+          onFocus={() => {
+            box.current.editing = true
+          }}
           onBlur={() => {
-            if (focus.trim() !== s.focus) save({ focus })
+            box.current.editing = false
+            flush()
           }}
         />
-        <small>칸을 벗어나면 저장돼요. 비우면 기본 검토 기준만 써요.</small>
+        <small>칸을 벗어나거나 창을 닫으면 저장돼요. 비우면 기본 검토 기준만 써요.</small>
       </label>
     </div>
   )

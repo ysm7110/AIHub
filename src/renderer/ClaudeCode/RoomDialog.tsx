@@ -1,6 +1,6 @@
 // [cc] Create / edit a room: name, work folder, model (Claude), reasoning effort (Codex) or agy model slug
 // (Antigravity), permission level.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AGY_PERMISSIONS,
   CC_PERMISSIONS,
@@ -9,12 +9,16 @@ import {
   type CcPermission,
   type CcRoom
 } from '../../shared/ipc'
+import { emitApp, useAppEvent } from '../layout/appBus'
 import { useOverlay } from '../layout/overlay'
 import {
+  COMMON_LINK_OPEN,
+  COMMON_LINK_TEXT,
+  COMMON_LINK_TIP,
   ENGINE_NAME,
   ENGINE_SPEAKER,
-  FOLD_CLOSE,
-  FOLD_OPEN,
+  NOW_FOLD_TIP,
+  nowFoldLabel,
   permHelp,
   permOption,
   RULES_FOLD_TIP,
@@ -25,13 +29,14 @@ import {
 } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
-import { ReviewOptions } from './Review'
+import { ReviewRoomOption } from './Review'
 import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
-import { UnityCheckOption } from './UnityCheck'
+import { UnityRoomCheckOption, useUnityRoomCheck } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
 import { InstructionWeightView, SaverOptions, useInstructionWeight } from './TokenSaver'
 import { CacheWarnOption } from './CacheWarn'
-import { ChevronDown, ChevronRight, X } from 'lucide-react'
+import { commonSettingsIdle, Fold } from './CommonSettings'
+import { X } from 'lucide-react'
 import { Ic } from './icons'
 import { useCc } from './store'
 import '../Settings/settings.css'
@@ -46,52 +51,6 @@ interface Props {
 }
 
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? ''
-
-/** A group kept as one line ("승인 규칙 3개"); a click (or Enter / Space) opens it in place. Starts folded. */
-function Fold({
-  id,
-  label,
-  warn,
-  tip,
-  startOpen,
-  children
-}: {
-  id: string
-  label: string
-  /** shown after the label in the warning colour */
-  warn?: string
-  tip: string
-  /** open until the user folds it (the weight group when it is over the limit: the head chip sends the user here) */
-  startOpen?: boolean
-  children: React.ReactNode
-}): React.JSX.Element {
-  // null = the user has not touched it yet, so it follows startOpen (which can arrive late, after the weight is read)
-  const [picked, setPicked] = useState<boolean | null>(null)
-  const open = picked ?? !!startOpen
-  return (
-    <div className="cc-fold">
-      <button
-        type="button"
-        className="cc-fold-head"
-        aria-expanded={open}
-        aria-controls={id}
-        title={tip}
-        onClick={() => setPicked(!open)}
-      >
-        <Ic icon={open ? ChevronDown : ChevronRight} size="xs" />
-        <span className="cc-fold-label">
-          {label}
-          {warn && <b className="cc-weight-over"> · {warn}</b>}
-        </span>
-        <span className="cc-fold-more">{open ? FOLD_CLOSE : FOLD_OPEN}</span>
-      </button>
-      {/* kept mounted while folded: a half-typed rule must survive folding */}
-      <div id={id} className="cc-fold-body" hidden={!open}>
-        {children}
-      </div>
-    </div>
-  )
-}
 
 export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSaved, onDeleted }: Props): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
@@ -115,7 +74,8 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   const sections = cc.sections.filter((s) => s.engine === engine)
   // the folded lines' numbers: the room in the store follows main (a rule saved from an approval card), the
   // weight is the same reading InstructionWeightView shows once opened
-  const ruleCount = (cc.rooms.find((r) => r.id === room?.id) ?? room)?.rules?.length ?? 0
+  const liveRoom = cc.rooms.find((r) => r.id === room?.id) ?? room
+  const ruleCount = liveRoom?.rules?.length ?? 0
   const weight = useInstructionWeight(room && engine === 'claude' ? room.id : undefined, room?.cwd)
   const [sectionId, setSectionId] = useState<string>(room?.sectionId ?? '')
   // the chosen section was deleted meanwhile
@@ -151,13 +111,49 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   })
   const modelOk = !modelProblem(engine, mv)
 
+  // One window at a time: while an app panel (설정 · 프롬프트 · 커스텀 편집기) is up, however it was opened, this
+  // dialog is hidden (not removed: what was typed stays) and does not listen to Esc. It comes back when no panel
+  // is left. reread makes the read-only state lines ask main again, after the common settings finished saving.
+  // ('usage' has its own host that does not tell when it closes, so it is left as it was.)
+  const [away, setAway] = useState(false)
+  const [reread, setReread] = useState(0)
+  const commonBtn = useRef<HTMLButtonElement>(null)
+  // left through [열기]: the focus goes back to that button
+  const viaLink = useRef(false)
+  const openCommon = (): void => {
+    viaLink.current = true
+    emitApp('panel:open', { panel: 'settings', section: 'general', open: 'roomCommon' })
+  }
+  useAppEvent('panel:open', ({ panel }) => {
+    if (panel !== 'usage') setAway(true)
+  })
+  useAppEvent('panel:closed', () => {
+    if (!away) return
+    setAway(false)
+    void commonSettingsIdle().then(() => setReread((n) => n + 1))
+  })
+  useEffect(() => {
+    if (away || !viaLink.current) return
+    viaLink.current = false
+    commonBtn.current?.focus()
+  }, [away])
+  // the switches that save at once (one folded line): shown for saved Claude Code / Codex rooms
+  const nowGroup = !!room && !room.teamId && engine !== 'antigravity'
+  const unity = useUnityRoomCheck(nowGroup ? room : undefined, reread)
+  // "이 방만 다르게 정한 것": what this room set apart from the defaults, counted only for the switches shown
+  const ownCount =
+    (engine === 'claude' && liveRoom?.cacheWarnOff ? 1 : 0) +
+    ((liveRoom?.reviewMode ?? 'auto') !== 'auto' ? 1 : 0) +
+    (unity.s?.autoCheck && unity.s.roomOff ? 1 : 0)
+
   useEffect(() => {
     const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      // while hidden behind an app panel, Esc belongs to that window only
+      if (e.key === 'Escape' && !away) onClose()
     }
     window.addEventListener('keydown', esc)
     return () => window.removeEventListener('keydown', esc)
-  }, [onClose])
+  }, [onClose, away])
 
   const pick = async (): Promise<void> => {
     const p = await window.hub.invoke('cc:pickFolder', { defaultPath: cwd || undefined })
@@ -212,7 +208,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   }
 
   return (
-    <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`cx-backdrop${away ? ' cc-away' : ''}`} aria-hidden={away || undefined} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="cx-modal cc-dialog" role="dialog" aria-label={room ? '방 설정' : '새 방 만들기'}>
         <div className="cx-head">
           <h2>
@@ -314,17 +310,25 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             )}
           </div>
 
-          <SaverOptions
-            engine={engine}
-            concise={concise}
-            trimOutput={trimOutput}
-            onConcise={setConcise}
-            onTrimOutput={setTrimOutput}
-            extra={room && !room.teamId ? <CacheWarnOption room={room} /> : undefined}
-          />
-          {/* 자동 교차 검토: saved at once (not with the 저장 button) */}
-          {room && !room.teamId && <ReviewOptions room={room} />}
-          {room && !room.teamId && <UnityCheckOption room={room} />}
+          <SaverOptions engine={engine} concise={concise} trimOutput={trimOutput} onConcise={setConcise} onTrimOutput={setTrimOutput} />
+          {/* everything above is saved with the 저장 button; from here on a change applies at once */}
+          {room && nowGroup && (
+            <>
+              <Fold id="cc-fold-now" label={nowFoldLabel(ownCount)} tip={NOW_FOLD_TIP}>
+                <div className="cc-fold-stack">
+                  <CacheWarnOption room={room} />
+                  <ReviewRoomOption room={room} reread={reread} />
+                  <UnityRoomCheckOption check={unity} />
+                </div>
+              </Fold>
+              <p className="cx-hint cc-common-link">
+                {COMMON_LINK_TEXT}{' '}
+                <button type="button" ref={commonBtn} className="cx-btn cx-small" title={COMMON_LINK_TIP} onClick={openCommon}>
+                  {COMMON_LINK_OPEN}
+                </button>
+              </p>
+            </>
+          )}
           {/* 지침 파일 무게 · 승인 규칙: one line each, opened in place (the permission chip opens the rules too) */}
           {room && weight && (
             <Fold

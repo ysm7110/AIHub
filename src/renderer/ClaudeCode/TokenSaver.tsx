@@ -50,37 +50,9 @@ export function useSaverHints(): CcSaverHints | null {
   return h
 }
 
-/** 모델 제안 on / off (saved in the user file; every room). */
+/** 모델 제안 on / off (saved in the user file; every room). The switch is in the app settings (CommonSettings.tsx). */
 export async function setModelHint(enabled: boolean): Promise<void> {
   setHints(await window.hub.invoke('cc:setModelHint', { enabled }))
-}
-
-/** Room dialog: the app-wide 모델 제안 switch (so it can be turned back on after "이 제안 끄기"). */
-function ModelHintOption(): React.JSX.Element | null {
-  const h = useSaverHints()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  if (!h) return null
-  const on = h.modelHint.enabled
-  const toggle = (v: boolean): void => {
-    setBusy(true)
-    setError('')
-    setModelHint(v)
-      .catch((e: unknown) => setError(String((e as Error)?.message ?? e).replace(/^.*Error: /, '')))
-      .finally(() => setBusy(false))
-  }
-  return (
-    <label className={`cc-perm-opt cc-saver-opt${on ? ' on' : ''}`}>
-      <input type="checkbox" checked={on} disabled={busy} onChange={(e) => toggle(e.target.checked)} />
-      <span>
-        <b>짧은 질문에 작은 모델 제안 (모든 방 공통)</b>
-        <small>
-          큰 모델 방에 짧은 질문을 보낼 때 한 번 "작은 모델로 새 방"을 제안해요. 모델을 저절로 바꾸지는 않아요. 바로 저장돼요.
-        </small>
-        {error && <small className="cc-ctxpanel-err">{error}</small>}
-      </span>
-    </label>
-  )
 }
 
 /** 지침 파일 무게 of a saved room (null while loading / on error). Re-read when the room or its folder changes. */
@@ -107,12 +79,10 @@ interface OptionsProps {
   trimOutput: boolean
   onConcise: (on: boolean) => void
   onTrimOutput: (on: boolean) => void
-  /** more switches of this group that save at once (캐시 만료 전 안내, saved rooms only) */
-  extra?: React.ReactNode
 }
 
 /** Room dialog: the two switches (Claude rooms) or why they are not there (Codex / Antigravity). */
-export function SaverOptions({ engine, concise, trimOutput, onConcise, onTrimOutput, extra }: OptionsProps): React.JSX.Element {
+export function SaverOptions({ engine, concise, trimOutput, onConcise, onTrimOutput }: OptionsProps): React.JSX.Element {
   const claude = engine === 'claude'
   return (
     <div className="cc-field">
@@ -136,13 +106,11 @@ export function SaverOptions({ engine, concise, trimOutput, onConcise, onTrimOut
           </small>
         </span>
       </label>
-      {claude && extra}
       {!claude && (
         <small className="cc-perm-note cc-plan-na">
           토큰 절약 설정은 Claude Code 방에서만 쓸 수 있어요. (이 AI 는 실행 설정을 안전하게 바꿀 수 없어요)
         </small>
       )}
-      {engine !== 'antigravity' && <ModelHintOption />}
     </div>
   )
 }

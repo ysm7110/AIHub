@@ -1311,7 +1311,7 @@
   font-size: var(--font-sm, 12px);
   color: var(--text-dim);
 }
-/* 방 설정 창: 한 줄로 접어 둔 묶음(승인 규칙, 지침 파일 무게). 누르면 그 자리에서 펼쳐져요 (RoomDialog.tsx Fold) */
+/* 방 설정 창: 한 줄로 접어 둔 묶음(승인 규칙, 지침 파일 무게). 누르면 그 자리에서 펼쳐져요 (CommonSettings.tsx Fold) */
 .cc-fold {
   display: flex;
   flex-direction: column;
@@ -1351,6 +1351,33 @@
 /* the folded line already says the title and the number */
 .cc-fold-body > .cc-field > span:first-child {
   display: none;
+}
+/* 바로 적용되는 칸을 모은 줄: 안에 묶음이 여럿이라 묶음 제목을 그대로 보여 줘요 */
+.cc-fold-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  padding-top: var(--space-1, 4px);
+}
+/* 방 공통 설정 [열기] 로 앱 설정이 떠 있는 동안: 방 설정은 지우지 않고 가려요 (입력하던 값·스크롤 위치 유지) */
+.cx-backdrop.cc-away {
+  visibility: hidden;
+}
+.cc-common-link .cx-btn {
+  margin-left: var(--space-1, 4px);
+  vertical-align: baseline;
+}
+/* 앱 설정 > 일반 의 "방 공통 설정" 접힌 줄 (CommonSettings.tsx): 설정 화면의 한 줄(.cx-row)처럼 보이게 */
+.cc-common {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cc-common .cc-fold-body {
+  padding: var(--space-1, 4px) 0 0 var(--space-2, 8px);
+}
+.cc-common .cc-review-models {
+  margin: var(--space-2, 8px) 0;
+  padding-top: var(--space-2, 8px);
 }
 .cc-folder-row {
   display: flex;
@@ -4955,7 +4982,7 @@
   font-size: var(--font-sm, 12px);
 }
 
-/* 자동 교차 검토: reviewer model / effort / focus (room dialog) */
+/* 자동 교차 검토: reviewer model / effort / focus (앱 설정 > 일반 > 방 공통 설정) */
 .cc-review-models {
   display: flex;
   flex-direction: column;
@@ -4972,9 +4999,13 @@
   flex-direction: column;
   gap: 4px;
 }
+/* 앱 설정 창은 .cc-pane 밖이라, 여러 줄 입력칸의 높이를 여기서 풀어 줘요 */
 .cc-review-focus textarea {
   resize: vertical;
+  height: auto;
   min-height: 44px;
+  padding: 6px var(--space-2, 8px);
+  line-height: 1.45;
 }
 
 /* ---------- 캐시 만료 전 안내 (CacheWarn.tsx): 방 위쪽 띠, .cc-cut 모양을 같이 씀 ---------- */

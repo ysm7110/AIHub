@@ -93,6 +93,54 @@ export const RULES_FOLD_TIP = '도구를 쓸 때 허용할지, 물어볼지, 거
 export const weightFoldLabel = (tokens: number): string => `지침 파일 약 ${tokens.toLocaleString()} 토큰 (추정)`
 export const weightFoldOver = (warnTokens: number): string => `기준 ${warnTokens.toLocaleString()} 넘음`
 export const WEIGHT_FOLD_TIP = '요청마다 함께 읽히는 지침 파일(CLAUDE.md·메모리)의 크기예요. 눌러서 파일 목록을 봐요'
+/** 바로 저장되는 이 방 칸(캐시 만료 전 안내 · 자동 검토 · Unity 확인)을 모은 줄. n = 기본값과 다르게 정해 둔 칸 수 */
+export const nowFoldLabel = (n: number): string =>
+  n > 0 ? `바꾸면 바로 적용되는 설정 · 이 방만 다르게 정한 것 ${n}개` : '바꾸면 바로 적용되는 설정'
+export const NOW_FOLD_TIP = '[저장]을 누르지 않아도 고르는 즉시 이 방에 적용되는 설정이에요. 눌러서 보고 고쳐요'
+
+// ---------- 방의 자동 검토 (Review.tsx ReviewRoomOption) ----------
+
+export const REVIEW_ROOM_TITLE = '자동 교차 검토'
+export const reviewRoomHelp = (other: string): string =>
+  `이 방의 작업이 잘 끝나고 파일이 바뀌면, ${other} 가 읽기만 하면서 한 번 검토해 줘요. 검토 중에도 방은 계속 쓸 수 있어요. ${other} 도 사용량(토큰)을 써요.`
+export const REVIEW_ROOM_PICK = '이 방:'
+/** defaultOn: 앱 설정의 기본값(아직 못 읽었으면 undefined) */
+export const reviewModeLabel = (mode: 'auto' | 'on' | 'off', defaultOn: boolean | undefined): string =>
+  mode === 'on'
+    ? '이 방은 항상 검토'
+    : mode === 'off'
+      ? '이 방은 검토 안 함'
+      : defaultOn === undefined
+        ? '기본값 따르기'
+        : `기본값 따르기(지금 ${defaultOn ? '켜짐' : '꺼짐'})`
+/** plan: Claude 방에서만 값이 있어요(계획 카드가 있는 방) */
+export const reviewRoomState = (on: boolean, plan: boolean | undefined, timeoutMin: number): string =>
+  !on
+    ? '지금 이 방은 검토하지 않아요'
+    : `지금 이 방은 검토해요${plan === undefined ? '' : plan ? ' · 계획도 검토해요' : ' · 계획은 검토하지 않아요'} (최대 ${timeoutMin}분)`
+
+// ---------- 방 설정 → 앱 설정의 "방 공통 설정" (RoomDialog.tsx, CommonSettings.tsx) ----------
+
+export const COMMON_LINK_TEXT = '모든 방에 함께 적용되는 설정(자동 검토 기본값·작은 모델 제안·Unity 자동 확인)은 앱 설정 > 일반 > 방 공통 설정에 있어요.'
+export const COMMON_LINK_OPEN = '열기'
+export const COMMON_LINK_TIP = '앱 설정의 방 공통 설정을 열어요. 닫으면 이 창으로 돌아와요'
+export const COMMON_FOLD_LABEL = '방 공통 설정 (자동 검토 · 작은 모델 제안 · Unity 자동 확인)'
+export const COMMON_FOLD_TIP = 'Claude Code · Codex 방 모두에 함께 적용되는 설정이에요. 눌러서 보고 고쳐요'
+export const COMMON_INTRO = '여기서 바꾸면 모든 방에 바로 적용돼요. 방마다 따로 정하려면 그 방의 방 설정에서 골라요.'
+export const COMMON_REVIEW_ON = '방의 기본값으로 자동 검토 켜기'
+export const COMMON_REVIEW_ON_HELP =
+  '작업이 잘 끝나고 파일이 바뀌면 Claude Code 방은 Codex 가, Codex 방은 Claude 가 읽기만 하면서 한 번 검토해요. 검토하는 쪽도 사용량(토큰)을 써요. 방 설정에서 "기본값 따르기"를 고른 방에 적용돼요.'
+export const COMMON_REVIEW_PLAN = '계획 카드가 뜨면 Codex 가 계획도 검토'
+export const COMMON_REVIEW_PLAN_HELP =
+  'Claude Code 방에서 "계획 먼저 받기"로 계획이 보이면, Codex 가 읽기만 하면서 계획을 검토해 카드 아래에 의견을 붙여요. 기다리지 않고 바로 답해도 돼요. "기본값 따르기" 방은 위 칸과 이 칸이 둘 다 켜져야 검토하고, "항상 검토" 방은 늘 검토해요.'
+export const commonReviewFile = (file: string): string => `더 자세한 검토 지침 문구는 ${file} 파일에서 고칠 수 있어요.`
+export const COMMON_MODEL_HINT = '짧은 질문에 작은 모델 제안'
+export const COMMON_MODEL_HINT_HELP =
+  '큰 모델 방에 짧은 질문을 보낼 때 한 번 "작은 모델로 새 방"을 제안해요. 모델을 저절로 바꾸지는 않아요.'
+export const COMMON_UNITY = '모든 Unity 방에서 자동 확인 허용'
+export const commonUnityHelp = (maxWaitSec: number): string =>
+  `작업 폴더가 Unity 프로젝트인 방에서, AI 가 스크립트(.cs 등)를 바꾸고 작업이 잘 끝나면 앱이 Unity 에디터에 다시 컴파일하게 해서 오류가 있는지 확인해요 (최대 ${maxWaitSec}초 기다려요). 오류가 있으면 대화에 카드로 알려 줘요. Unity CLI 가 설치돼 있고 에디터가 켜져 있을 때만 확인해요. AI 사용량은 쓰지 않아요. 방마다 빼려면 그 방의 방 설정에서 꺼요.`
+export const commonUnityFile = (file: string): string => `기다리는 시간 등은 ${file} 에서 고칠 수 있어요.`
 
 // ---------- 답변 아래 빠른 버튼 줄 끝의 비용 (QuickActions.tsx) ----------
 
