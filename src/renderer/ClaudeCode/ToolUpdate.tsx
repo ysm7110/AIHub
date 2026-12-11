@@ -1,4 +1,4 @@
-// [cc/toolUpdate] 도구 점검 > AI 도구 업데이트 (Claude Code, Codex, Antigravity): versions, [지금 확인] /
+// [cc/toolUpdate] 도구 창 > 점검·업데이트 > AI 도구 업데이트 (Claude Code, Codex, Antigravity): versions, [지금 확인] /
 // [지금 업데이트], automatic switches, and 최근 업데이트 소식 cards (summary + [원문 보기]). ToolNewsHost (mounted
 // once in AppLayout) opens the same news in a window when a news toast is clicked (cc:toolNewsOpen).
 // Main decides every command and URL (cc:toolUpd*, cc:toolNews*); this file only sends ids and switches.
@@ -524,7 +524,7 @@ function NewsWindow({ openId, onClose }: { openId: string; onClose: () => void }
           {pending.map((t) => (
             <p key={t.id} className="cc-mcp-notice">
               {t.label} 새 버전 {t.latest} 있음 (지금 {t.current}
-              {t.latestAge ? `, ${t.latestAge}` : ''}). {t.canInstall ? t.targetNote || '도구 점검 화면에서 [지금 업데이트]로 올릴 수 있어요.' : t.installNote}
+              {t.latestAge ? `, ${t.latestAge}` : ''}). {t.canInstall ? t.targetNote || '[도구] → [점검·업데이트]에서 [지금 업데이트]로 올릴 수 있어요.' : t.installNote}
             </p>
           ))}
           {backs.map((t) => (
@@ -546,7 +546,7 @@ function NewsWindow({ openId, onClose }: { openId: string; onClose: () => void }
             ))}
           {msg && <p className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
           {v && <NewsList news={v.news} onChange={setV} openId={openId || undefined} />}
-          <p className="hc-note">버전 확인·자동 업데이트 켜고 끄기는 Claude Code 탭의 [연결(MCP)] → [도구 점검]에서 해요.</p>
+          <p className="hc-note">버전 확인·자동 업데이트 켜고 끄기는 방 목록 위의 [도구] → [점검·업데이트]에서 해요.</p>
         </div>
       </div>
       {confirm && (
@@ -599,7 +599,7 @@ export function RecentUpdateHint({ roomId, at }: { roomId: string; at: number })
       const v = await window.hub.invoke('cc:toolUpdState')
       const t = v.tools.find((x) => x.id === info.tool && x.rollbackTo)
       if (t) setConfirm({ kind: 'rollback', tool: t })
-      else setMsg({ ok: false, text: '지금은 되돌릴 수 없어요. 도구 점검 화면에서 확인해 주세요.' })
+      else setMsg({ ok: false, text: '지금은 되돌릴 수 없어요. [도구] → [점검·업데이트]에서 확인해 주세요.' })
     } catch (e) {
       setMsg({ ok: false, text: errMsg(e) })
     }
@@ -623,7 +623,7 @@ export function RecentUpdateHint({ roomId, at }: { roomId: string; at: number })
       <span>
         최근 {info.label} 업데이트({info.from ? `${info.from} → ` : ''}
         {info.to}, {new Date(info.at).toLocaleString()}) 후 생긴 문제일 수 있어요.
-        {!info.rollbackTo && !msg?.ok && ' 도구 점검 화면에서 확인해 주세요.'}
+        {!info.rollbackTo && !msg?.ok && ' [도구] → [점검·업데이트]에서 확인해 주세요.'}
       </span>
       {info.rollbackTo && (
         <button className="cx-btn" disabled={busy} onClick={() => void open()}>

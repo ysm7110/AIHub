@@ -1,4 +1,6 @@
-// [cc/mcp] MCP 연결 관리 창: see / add / remove / log in to the MCP servers of Claude Code and Codex.
+// [cc/mcp] 도구 창 (one window, three tabs): [연결] see / add / remove / log in to the MCP servers of Claude Code and
+// Codex, [양쪽 비교] (McpSync.tsx), [점검·업데이트] (Health.tsx). Antigravity panes get the last two (no 연결 tab).
+// A tab that was shown once stays mounted (hidden) so running updates / adds never restart on a tab change.
 // Everything is done by the CLI itself in main (cc:mcp*, src/main/claudeCode/mcp.ts): this screen stores nothing,
 // and an add always passes a confirmation step that shows the exact command first.
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -12,6 +14,7 @@ import type {
   CcMcpResult,
   CcMcpScope,
   CcMcpServer,
+  CcEngine,
   CcMcpStatus,
   CcRoom,
   CcSubagentState,
@@ -19,17 +22,25 @@ import type {
 } from '../../shared/ipc'
 import { SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { ArrowLeftRight, Plus, Stethoscope, X } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import { Ic } from './icons'
-import { HealthDialog } from './Health'
-import { McpSyncDialog } from './McpSync'
+import { HealthPanel } from './Health'
+import { McpSyncPanel } from './McpSync'
 import '../Settings/settings.css'
+import './health.css'
 
 const CLI: Record<CcMcpEngine, string> = { claude: 'Claude Code', codex: 'Codex' }
 const KEPT_IN: Record<CcMcpEngine, string> = {
   claude: 'Claude Code 설정에 저장돼요',
   codex: 'Codex 설정에 저장돼요'
 }
+export type ToolsTab = 'connect' | 'sync' | 'health'
+const TABS: { id: ToolsTab; label: string; title: string }[] = [
+  { id: 'connect', label: '연결', title: 'AI가 쓸 바깥 도구(MCP) 연결을 보고, 추가하고, 지워요' },
+  { id: 'sync', label: '양쪽 비교', title: 'Claude Code·Codex(설정에서 켰다면 Antigravity 도)의 연결을 나란히 비교하고, 빠진 쪽에도 추가해요' },
+  { id: 'health', label: '점검·업데이트', title: '프로그램 설치·버전, AI 도구·Unity 업데이트, Serena 설정을 점검해요' }
+]
+const TOOLS_TITLE = '도구'
 const OP_LABEL: Record<CcMcpOp, string> = { add: '추가', remove: '삭제', login: '로그인', logout: '로그아웃' }
 const SCOPE_LABEL: Record<CcMcpScope, string> = { user: '모든 프로젝트', project: '이 프로젝트', local: '이 PC의 이 프로젝트만' }
 const SCOPES: { value: CcMcpScope; label: string; hint: string }[] = [
@@ -64,16 +75,45 @@ interface Busy {
 export function McpDialog({
   engine,
   room,
-  onClose
+  onClose,
+  initialTab
 }: {
-  /** CLI of the pane the button was pressed in */
-  engine: CcMcpEngine
+  /** the pane the button was pressed in (Antigravity: no 연결 tab, it has no MCP list of its own to manage here) */
+  engine: CcEngine
   /** the pane's open room: its work folder is "이 프로젝트" */
   room: CcRoom | null
   onClose: () => void
+  /** which tab opens first (default: 연결, or 점검·업데이트 in an Antigravity pane) */
+  initialTab?: ToolsTab
 }): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
-  const [eng, setEng] = useState<CcMcpEngine>(engine)
+  const connectOn = engine !== 'antigravity'
+  const tabs = connectOn ? TABS : TABS.filter((t) => t.id !== 'connect')
+  const [tab, setTab] = useState<ToolsTab>(initialTab && tabs.some((t) => t.id === initialTab) ? initialTab : tabs[0].id)
+  const [visited, setVisited] = useState<ToolsTab[]>([tab])
+  const [syncRev, setSyncRev] = useState(0)
+  // an MCP add / remove is running in the 양쪽 비교 tab
+  const [syncBusy, setSyncBusy] = useState(false)
+  const syncBusyRef = useRef(syncBusy)
+  syncBusyRef.current = syncBusy
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const pickTab = (t: ToolsTab): void => {
+    setTab(t)
+    setVisited((v) => (v.includes(t) ? v : [...v, t]))
+  }
+  const onTabKey = (e: React.KeyboardEvent): void => {
+    const i = tabs.findIndex((t) => t.id === tab)
+    let n = -1
+    if (e.key === 'ArrowRight') n = (i + 1) % tabs.length
+    else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length
+    else if (e.key === 'Home') n = 0
+    else if (e.key === 'End') n = tabs.length - 1
+    if (n < 0) return
+    e.preventDefault()
+    pickTab(tabs[n].id)
+    tabRefs.current[tabs[n].id]?.focus()
+  }
+  const [eng, setEng] = useState<CcMcpEngine>(engine === 'codex' ? 'codex' : 'claude')
   const [data, setData] = useState<CcMcpList | null>(null)
   const [loading, setLoading] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -83,7 +123,6 @@ export function McpDialog({
   const [log, setLog] = useState<string[]>([])
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
-  const [extra, setExtra] = useState<'health' | 'sync' | null>(null)
   const roomId = room?.id
   const engRef = useRef(eng)
   engRef.current = eng
@@ -92,6 +131,7 @@ export function McpDialog({
 
   const load = useCallback(
     async (refresh: boolean): Promise<void> => {
+      if (!connectOn) return
       const want = eng
       setLoading(true)
       try {
@@ -103,7 +143,7 @@ export function McpDialog({
         if (engRef.current === want) setLoading(false)
       }
     },
-    [eng, roomId]
+    [eng, roomId, connectOn]
   )
 
   useEffect(() => {
@@ -128,8 +168,14 @@ export function McpDialog({
 
   useEffect(() => {
     const esc = (e: KeyboardEvent): void => {
-      // a small window on top (자세히 / 삭제 / 추가 확인) is closed with its own button
-      if (e.key !== 'Escape' || busyRef.current || document.querySelector('.cc-mcp-over')) return
+      if (e.key !== 'Escape' || busyRef.current || syncBusyRef.current) return
+      // a small window on top that is really shown (one inside a hidden tab doesn't count): Esc closes that one
+      // only, by the same rule as a click beside it (so a window that is busy stays)
+      const over = [...document.querySelectorAll('.cc-mcp-over')].filter((el) => el.getClientRects().length > 0)
+      if (over.length) {
+        over[over.length - 1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        return
+      }
       onClose()
     }
     window.addEventListener('keydown', esc)
@@ -156,6 +202,7 @@ export function McpDialog({
       setBusy(null)
     }
     void load(true)
+    setSyncRev((n) => n + 1) // the 양쪽 비교 table reads again
     return ok
   }
 
@@ -170,18 +217,42 @@ export function McpDialog({
   }
 
   const servers = data?.servers ?? []
-  const isBusy = !!busy
+  // closing the window (Esc, backdrop, 닫기) waits for an MCP change in either tab
+  const isBusy = !!busy || syncBusy
 
   return (
     <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !isBusy && onClose()}>
-      <div className="cx-modal cc-dialog cc-mcp" role="dialog" aria-label="MCP 연결 관리">
+      <div className="cx-modal cc-dialog cc-mcp cc-tools" role="dialog" aria-label={TOOLS_TITLE}>
         <div className="cx-head">
-          <h2>연결 (MCP)</h2>
+          <h2>{TOOLS_TITLE}</h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" disabled={isBusy} onClick={onClose}>
             <Ic icon={X} size="md" />
           </button>
         </div>
-        <div className="cc-dialog-body">
+        <div className="cc-tools-tabs" role="tablist" aria-label="도구 창 구역" onKeyDown={onTabKey}>
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              ref={(el) => {
+                tabRefs.current[t.id] = el
+              }}
+              id={`cc-tools-tab-${t.id}`}
+              role="tab"
+              aria-selected={tab === t.id}
+              aria-controls={t.id === 'connect' || visited.includes(t.id) ? `cc-tools-panel-${t.id}` : undefined}
+              // 연결 and 양쪽 비교 both write the MCP settings: no leaving a tab while it is changing them
+              disabled={tab !== t.id && (!!busy || syncBusy)}
+              tabIndex={tab === t.id ? 0 : -1}
+              className={tab === t.id ? 'on' : ''}
+              title={t.title}
+              onClick={() => pickTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {connectOn && (
+        <div className="cc-dialog-body" id="cc-tools-panel-connect" role="tabpanel" aria-labelledby="cc-tools-tab-connect" hidden={tab !== 'connect'}>
           <p className="cc-mcp-intro">
             MCP는 AI가 쓸 수 있는 바깥 도구(예: GitHub, 브라우저, 데이터베이스)를 연결하는 방법이에요. 여기서 추가한 연결은
             터미널의 Claude Code/Codex와도 함께 쓰여요.
@@ -198,14 +269,6 @@ export function McpDialog({
               ))}
             </div>
             <span style={{ flex: 1 }} />
-            <button className="cx-btn" disabled={isBusy} title="Claude Code·Codex(설정에서 켰다면 Antigravity 도)의 연결을 나란히 비교하고, 빠진 쪽에도 추가해요" onClick={() => setExtra('sync')}>
-              <Ic icon={ArrowLeftRight} />
-              양쪽 비교
-            </button>
-            <button className="cx-btn" disabled={isBusy} title="프로그램 설치·버전, MCP 연결, Serena 설정을 한 번에 점검해요" onClick={() => setExtra('health')}>
-              <Ic icon={Stethoscope} />
-              도구 점검
-            </button>
             <button className="cx-btn" disabled={loading || isBusy} title="연결 상태를 다시 확인해요" onClick={() => void load(true)}>
               {loading ? '확인 중…' : '새로 고침'}
             </button>
@@ -329,6 +392,17 @@ export function McpDialog({
             )}
           </p>
         </div>
+        )}
+        {visited.includes('sync') && (
+          <div className="cc-dialog-body" id="cc-tools-panel-sync" role="tabpanel" aria-labelledby="cc-tools-tab-sync" hidden={tab !== 'sync'}>
+            <McpSyncPanel reloadKey={syncRev} onChanged={() => void load(true)} onBusy={setSyncBusy} />
+          </div>
+        )}
+        {visited.includes('health') && (
+          <div className="cc-dialog-body" id="cc-tools-panel-health" role="tabpanel" aria-labelledby="cc-tools-tab-health" hidden={tab !== 'health'}>
+            <HealthPanel onLeave={onClose} />
+          </div>
+        )}
         <div className="cc-dialog-foot">
           <span style={{ flex: 1 }} />
           <button className="cx-btn primary" disabled={isBusy} onClick={onClose}>
@@ -353,18 +427,6 @@ export function McpDialog({
           </div>
         </div>
       )}
-
-      {extra === 'health' && (
-        <HealthDialog
-          onClose={() => setExtra(null)}
-          onChanged={() => void load(true)}
-          onLeave={() => {
-            setExtra(null)
-            onClose()
-          }}
-        />
-      )}
-      {extra === 'sync' && <McpSyncDialog onClose={() => setExtra(null)} onChanged={() => void load(true)} />}
 
       {removing && (
         <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && setRemoving(null)}>

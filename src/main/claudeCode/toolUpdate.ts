@@ -1009,7 +1009,7 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
       }
     })
     if (r.ok) queueNews(tool, r.from, r.to, true)
-    else toast(`tool-fail:${tool}`, `${label} 업데이트 실패 · 도구 점검에서 확인`, () => openNews(''))
+    else toast(`tool-fail:${tool}`, `${label} 업데이트 실패 · [도구]의 점검·업데이트에서 확인`, () => openNews(''))
   } finally {
     releaseToolLock()
     running[tool] = ''

@@ -5,7 +5,6 @@
 // never copied.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { McpSyncCompare, McpSyncEngine, McpSyncPreview, McpSyncRow, McpSyncSide } from '../../shared/ipc'
-import { useOverlay } from '../layout/overlay'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
 import './health.css'
@@ -27,8 +26,20 @@ function Cell({ s }: { s?: McpSyncSide }): React.JSX.Element {
   )
 }
 
-/** The compare table (used in 도구 점검 and in its own window from the MCP screen). */
-export function McpSyncPanel({ onChanged, fresh = false }: { onChanged?: () => void; fresh?: boolean }): React.JSX.Element {
+/** The compare table: the [양쪽 비교] tab of the 도구 window (Mcp.tsx). The window keeps it mounted while another tab
+ *  is shown; `reloadKey` goes up when the 연결 tab changed something, and the table then reads again (not while busy). */
+export function McpSyncPanel({
+  onChanged,
+  fresh = false,
+  reloadKey = 0,
+  onBusy
+}: {
+  onChanged?: () => void
+  /** an add / remove is running: the window keeps the user on this tab so the 연결 tab cannot change the same files */
+  onBusy?: (busy: boolean) => void
+  fresh?: boolean
+  reloadKey?: number
+}): React.JSX.Element {
   const [data, setData] = useState<McpSyncCompare | null>(null)
   const [loading, setLoading] = useState(false)
   const [confirm, setConfirm] = useState<McpSyncPreview | null>(null)
@@ -39,6 +50,7 @@ export function McpSyncPanel({ onChanged, fresh = false }: { onChanged?: () => v
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const busyRef = useRef(busy)
   busyRef.current = busy
+  useEffect(() => onBusy?.(!!busy), [busy, onBusy])
 
   const load = useCallback(async (refresh: boolean): Promise<void> => {
     setLoading(true)
@@ -52,9 +64,16 @@ export function McpSyncPanel({ onChanged, fresh = false }: { onChanged?: () => v
   }, [])
 
   useEffect(() => {
-    void load(fresh)
+    void load(fresh || reloadKey > 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load])
+
+  const seenKey = useRef(reloadKey)
+  useEffect(() => {
+    if (seenKey.current === reloadKey) return
+    seenKey.current = reloadKey
+    if (!busyRef.current) void load(true)
+  }, [reloadKey, load])
 
   useEffect(
     () =>
@@ -286,34 +305,6 @@ export function McpSyncPanel({ onChanged, fresh = false }: { onChanged?: () => v
           </div>
         </div>
       )}
-    </div>
-  )
-}
-
-/** Own window, opened from the MCP screen. */
-export function McpSyncDialog({ onClose, onChanged }: { onClose: () => void; onChanged?: () => void }): React.JSX.Element {
-  useOverlay(true)
-  useEffect(() => {
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || document.querySelector('.hc-over2')) return
-      onClose()
-    }
-    window.addEventListener('keydown', esc)
-    return () => window.removeEventListener('keydown', esc)
-  }, [onClose])
-  return (
-    <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="cx-modal cc-dialog hc-dialog" role="dialog" aria-label="MCP 양쪽 맞추기">
-        <div className="cx-head">
-          <h2>MCP 연결 비교 (Claude Code · Codex · 켰다면 Antigravity)</h2>
-          <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            <Ic icon={X} size="md" />
-          </button>
-        </div>
-        <div className="cc-dialog-body">
-          <McpSyncPanel onChanged={onChanged} />
-        </div>
-      </div>
     </div>
   )
 }

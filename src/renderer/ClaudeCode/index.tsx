@@ -103,7 +103,7 @@ export function ClaudeCodePane({
   /** schedule manager: undefined = closed, null = every room */
   const [schedFor, setSchedFor] = useState<CcRoom | null | undefined>(undefined)
   const [search, setSearch] = useState('')
-  /** MCP 연결 관리 창 (Claude Code / Codex panes only) */
+  /** 도구 창 (연결·양쪽 비교·점검·업데이트; Antigravity pane has no 연결 tab) */
   const [mcpOpen, setMcpOpen] = useState(false)
   /** 자동 실행 보기 (outside runs of Claude Code, read-only): the button is in Claude Code panes; 작업실 opens it from any pane */
   const [watchOpen, setWatchOpen] = useState(false)
@@ -216,16 +216,14 @@ export function ClaudeCodePane({
           <div className="cc-rooms-head">
             <span>방</span>
             <span className="cc-rooms-head-actions">
-              {engine !== 'antigravity' && (
-                <button
-                  className="cc-icon cc-mcp-open"
-                  title="AI가 쓸 바깥 도구(MCP) 연결을 보고, 추가하고, 지워요"
-                  onClick={() => setMcpOpen(true)}
-                >
-                  <Ic icon={Plug} size="xs" />
-                  연결(MCP)
-                </button>
-              )}
+              <button
+                className="cc-icon cc-mcp-open"
+                title="도구: 바깥 도구(MCP) 연결, 양쪽 비교, 프로그램 점검·업데이트"
+                onClick={() => setMcpOpen(true)}
+              >
+                <Ic icon={Plug} size="xs" />
+                도구
+              </button>
               {engine === 'claude' && (
                 <button
                   className="cc-icon"
@@ -333,7 +331,7 @@ export function ClaudeCodePane({
       )}
       <CompareHost />
       {watchOpen && <WatchDialog onClose={() => setWatchOpen(false)} />}
-      {mcpOpen && engine !== 'antigravity' && <McpDialog engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
+      {mcpOpen && <McpDialog key={engine} engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
       {dialog && (
         <RoomDialog
           key={dialog.mode === 'edit' ? dialog.room.id : 'new'}

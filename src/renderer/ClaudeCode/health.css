@@ -1,4 +1,4 @@
-/* [cc/health] 도구 점검 + MCP 양쪽 맞추기 (Health.tsx, McpSync.tsx). Colours come from the theme variables. */
+/* [cc/health] 도구 창의 점검·업데이트 + MCP 양쪽 비교 (Health.tsx, McpSync.tsx). Colours come from the theme variables. */
 .cx-modal.cc-dialog.hc-dialog {
   width: min(860px, calc(100vw - 60px));
   max-height: calc(100vh - 60px);
@@ -122,4 +122,43 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+/* 도구 창: 탭 3개 (Mcp.tsx). 높이를 고정해서 탭을 바꿔도 창 크기가 안 바뀌고, 안쪽만 스크롤돼요. */
+.cx-modal.cc-dialog.cc-mcp.cc-tools {
+  width: min(860px, calc(100vw - 48px));
+  height: min(640px, calc(100vh - 48px));
+}
+.cc-tools .cc-dialog-body {
+  flex: 1 1 0;
+}
+.cc-tools .cc-dialog-body[hidden] {
+  display: none;
+}
+.cc-tools-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 var(--space-4, 16px);
+  border-bottom: 1px solid var(--border);
+}
+.cc-tools-tabs button {
+  padding: 8px 14px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font: inherit;
+  cursor: pointer;
+}
+.cc-tools-tabs button:hover {
+  color: var(--text);
+}
+.cc-tools-tabs button.on {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+.cc-tools-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }

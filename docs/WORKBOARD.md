@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-12 | 총괄 방(작업실·개편) | 화면 정리 3차: #7 도구 창 합치기·#11 토큰 카드(tools-dev), #1 머리 칩(chat-ui-dev), 미검증 목록(문서) | Mcp.tsx, McpSync.tsx, Health.tsx, UsageCard.tsx, RoomList.tsx(토큰 수), index.tsx(목록 머리 버튼), ChatView.tsx(머리 칩), HeadOverflow.tsx, narrow.config.json, claude-code.css, health.css, docs/UNVERIFIED.md |

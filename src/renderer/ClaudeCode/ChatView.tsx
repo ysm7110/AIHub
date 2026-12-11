@@ -353,7 +353,7 @@ export function ChatView({
         </div>
         {/* 내 답 필요 · 문제 (모든 방): never moved to ⋯ */}
         <WrAlertChip engine={room.engine} />
-        {/* order = left to right; what moves to ⋯ first: narrow.config.json head.priority */}
+        {/* order = left to right; what moves to ⋯ first: narrow.config.json head.priority; always in ⋯: head.alwaysMenu */}
         <HeadOverflow
           headRef={headRef}
           roomId={room.id}
@@ -458,6 +458,8 @@ export function ChatView({
                   onClick={onToggleWide}
                 >
                   <Ic icon={MoveHorizontal} size="md" />
+                  {/* the words show only inside the ⋯ menu (.cc-hmenu-only) */}
+                  <span className="cc-hmenu-only">넓게 보기{wide ? ' 켬' : ''}</span>
                 </button>
               )
             }

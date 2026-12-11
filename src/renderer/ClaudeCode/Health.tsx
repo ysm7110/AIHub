@@ -1,13 +1,9 @@
-// [cc/health] 도구 점검: one window that shows whether the tools around Claude Code / Codex really work.
-// Programs (installed? version?), MCP on both sides (McpSyncPanel), and Serena projects whose language_servers is
+// [cc/health] 도구 창의 [점검·업데이트] 탭: shows whether the tools around Claude Code / Codex really work.
+// Programs (installed? version?), AI/Unity tool updates, and Serena projects whose language_servers is
 // empty (Serena then looks "connected" but does nothing). Main does all the work (cc:health*, ./health.ts);
 // nothing repeats by itself: [다시 점검] reads everything again.
 import { useCallback, useEffect, useState } from 'react'
 import type { HealthSerena, HealthSerenaFixPreview, HealthSerenaProject, HealthSerenaRun, HealthTools } from '../../shared/ipc'
-import { useOverlay } from '../layout/overlay'
-import { X } from 'lucide-react'
-import { Ic } from './icons'
-import { McpSyncPanel } from './McpSync'
 import { UnityUpdateSection } from './UnityUpdate'
 import { ToolUpdateSection } from './ToolUpdate'
 import './health.css'
@@ -191,22 +187,14 @@ function SerenaSection({ data, loading, onReload }: { data: HealthSerena | null;
   )
 }
 
-export function HealthDialog({
-  onClose,
-  onChanged,
-  onLeave
-}: {
-  onClose: () => void
-  onChanged?: () => void
-  /** [SDK 올리기] moved to a room: close this window and the one under it */
-  onLeave?: () => void
-}): React.JSX.Element {
-  useOverlay(true) // web views draw on top of app UI otherwise
+/** The body of the [점검·업데이트] tab of the 도구 window (Mcp.tsx owns the window, tabs, Esc and useOverlay).
+ *  The window keeps this mounted while another tab is shown, so a running update never restarts on a tab change. */
+export function HealthPanel({ onLeave }: { /** [SDK 올리기] moved to a room: close the whole 도구 window */ onLeave?: () => void }): React.JSX.Element {
   const [tools, setTools] = useState<HealthTools | null>(null)
   const [serena, setSerena] = useState<HealthSerena | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [mcpKey, setMcpKey] = useState(0)
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const loadSerena = useCallback(async (): Promise<void> => {
     try {
@@ -236,64 +224,42 @@ export function HealthDialog({
     void load()
   }, [load])
 
-  useEffect(() => {
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || document.querySelector('.hc-over2')) return
-      onClose()
-    }
-    window.addEventListener('keydown', esc)
-    return () => window.removeEventListener('keydown', esc)
-  }, [onClose])
-
   return (
-    <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="cx-modal cc-dialog hc-dialog" role="dialog" aria-label="도구 점검">
-        <div className="cx-head">
-          <h2>도구 점검</h2>
-          <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
-            <Ic icon={X} size="md" />
-          </button>
-        </div>
-        <div className="cc-dialog-body">
-          <div className="hc-bar">
-            <span className="cx-hint">
-              설치만 되고 실제로는 안 움직이는 도구가 없는지 한 번에 봐요. 저절로 다시 점검하지 않아요.
-              {tools && ` (점검: ${new Date(tools.checkedAt).toLocaleTimeString()})`}
-            </span>
-            <span style={{ flex: 1 }} />
-            <button
-              className="cx-btn primary"
-              disabled={loading}
-              onClick={() => {
-                void load()
-                setMcpKey((k) => k + 1)
-              }}
-            >
-              {loading ? '점검 중…' : '다시 점검'}
-            </button>
-          </div>
-          {error && <p className="cx-warn">{error}</p>}
-
-          <h3 className="hc-h">프로그램</h3>
-          <ToolsSection data={tools} loading={loading} />
-
-          <h3 className="hc-h">AI 도구 업데이트</h3>
-          <ToolUpdateSection key={`tools-${mcpKey}`} onLeave={onLeave ?? onClose} />
-
-          <h3 className="hc-h">Unity 도구 업데이트</h3>
-          <UnityUpdateSection key={`unity-${mcpKey}`} />
-
-          <h3 className="hc-h">MCP 연결 (Claude Code ↔ Codex)</h3>
-          <McpSyncPanel key={mcpKey} fresh={mcpKey > 0} onChanged={onChanged} />
-
-          <h3 className="hc-h">Serena 프로젝트</h3>
-          <p className="cx-hint">
-            Serena 가 &apos;연결됨&apos;이어도 프로젝트의 language_servers 가 비어 있으면 코드를 찾지 못해요. 비었으면 [고치기]로 한 줄만 고칠 수
-            있어요.
-          </p>
-          <SerenaSection data={serena} loading={loading} onReload={() => void loadSerena()} />
-        </div>
+    <>
+      <div className="hc-bar">
+        <span className="cx-hint">
+          설치만 되고 실제로는 안 움직이는 도구가 없는지 한 번에 봐요. 저절로 다시 점검하지 않아요.
+          {tools && ` (점검: ${new Date(tools.checkedAt).toLocaleTimeString()})`}
+        </span>
+        <span style={{ flex: 1 }} />
+        <button
+          className="cx-btn primary"
+          disabled={loading}
+          onClick={() => {
+            void load()
+            setRefreshKey((k) => k + 1)
+          }}
+        >
+          {loading ? '점검 중…' : '다시 점검'}
+        </button>
       </div>
-    </div>
+      {error && <p className="cx-warn">{error}</p>}
+
+      <h3 className="hc-h">프로그램</h3>
+      <ToolsSection data={tools} loading={loading} />
+
+      <h3 className="hc-h">AI 도구 업데이트</h3>
+      <ToolUpdateSection key={`tools-${refreshKey}`} onLeave={onLeave} />
+
+      <h3 className="hc-h">Unity 도구 업데이트</h3>
+      <UnityUpdateSection key={`unity-${refreshKey}`} />
+
+      <h3 className="hc-h">Serena 프로젝트</h3>
+      <p className="cx-hint">
+        Serena 가 &apos;연결됨&apos;이어도 프로젝트의 language_servers 가 비어 있으면 코드를 찾지 못해요. 비었으면 [고치기]로 한 줄만 고칠 수
+        있어요.
+      </p>
+      <SerenaSection data={serena} loading={loading} onReload={() => void loadSerena()} />
+    </>
   )
 }

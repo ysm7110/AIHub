@@ -24,26 +24,39 @@ export function rowWidth(widths: number[], gap: number): number {
 }
 
 /**
- * 1) everything with full labels fits `avail` → as is; 2) with short labels → compact;
+ * Chips named in `alwaysMenu` (narrow.config.json head.alwaysMenu) are in ⋯ however wide the header is; then the ⋯
+ * button is always there, so the others get `availWithMore`. For the others:
+ * 1) everything with full labels fits → as is; 2) with short labels → compact;
  * 3) otherwise short labels and the least important items go to ⋯ until the rest fits `availWithMore`
  *    (the room left once the ⋯ button itself is there).
+ * `hidden` is in the order of `items`.
  */
-export function planHead(items: FitItem[], avail: number, availWithMore: number, gap: number): FitResult {
-  if (rowWidth(items.map((i) => i.full), gap) <= avail) return { compact: false, hidden: [] }
-  if (rowWidth(items.map((i) => i.compact), gap) <= avail) return { compact: true, hidden: [] }
-  const keep = [...items]
-  const hidden: string[] = []
+export function planHead(
+  items: FitItem[],
+  avail: number,
+  availWithMore: number,
+  gap: number,
+  alwaysMenu: readonly string[] = []
+): FitResult {
+  const pinned = new Set(alwaysMenu)
+  const rest = items.filter((i) => !pinned.has(i.key))
+  const out = new Set(items.filter((i) => pinned.has(i.key)).map((i) => i.key))
+  const result = (compact: boolean): FitResult => ({ compact, hidden: items.filter((i) => out.has(i.key)).map((i) => i.key) })
+  const room = out.size ? availWithMore : avail
+  if (rowWidth(rest.map((i) => i.full), gap) <= room) return result(false)
+  if (rowWidth(rest.map((i) => i.compact), gap) <= room) return result(true)
+  const keep = [...rest]
   // least important first; among equals the one further right goes first
-  const order = items
+  const order = rest
     .map((it, i) => ({ it, i }))
     .sort((a, b) => b.it.prio - a.it.prio || b.i - a.i)
     .map((x) => x.it)
   for (const it of order) {
     if (rowWidth(keep.map((i) => i.compact), gap) <= availWithMore) break
     keep.splice(keep.indexOf(it), 1)
-    if (it.compact > 0 || it.full > 0) hidden.push(it.key)
+    if (it.compact > 0 || it.full > 0) out.add(it.key)
   }
-  return { compact: true, hidden }
+  return result(true)
 }
 
 export const sameFit = (a: FitResult, b: FitResult): boolean =>

@@ -2,6 +2,8 @@
 // Every render the chips in the row are measured with full and short labels (.cc-chip-long hidden by
 // ".cc-head.compact"); headFit.ts planHead decides: as is → short labels → the least important chips (priority in
 // narrow.config.json) move to a "⋯" menu under the header. The menu is drawn over the chat: useOverlay(true).
+// Chips listed in narrow.config.json head.alwaysMenu are in that menu at any width (so "⋯" is there whenever one of
+// them is among the items).
 // Chips moved to the menu are remounted there (their own popovers keep working inside the menu).
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Ellipsis } from 'lucide-react'
@@ -28,6 +30,7 @@ interface Props {
 
 const PRIO: Record<string, number> = cfg.head.priority
 const prioOf = (key: string): number => PRIO[key] ?? 99
+const ALWAYS_MENU: string[] = cfg.head.alwaysMenu
 /** a chip never measured yet (it started in the menu): assumed width until it comes back and is measured */
 const GUESS_FULL = 110
 const GUESS_COMPACT = 90
@@ -93,7 +96,8 @@ export function HeadOverflow({ headRef, items, level = '', roomId }: Props): Rea
       }),
       avail,
       availWithMore,
-      gap
+      gap,
+      ALWAYS_MENU
     )
     if (!sameFit(next, fit)) setFit(next)
   })
@@ -145,7 +149,7 @@ export function HeadOverflow({ headRef, items, level = '', roomId }: Props): Rea
         <div className="cc-hmore" ref={moreRef}>
           <button
             className={`cc-icon cc-head-more cc-hmore-btn${open ? ' on' : ''}${ctxHidden && level ? ` ${level}` : ''}`}
-            title={open ? '버튼 더 보기 닫기' : '자리가 좁아 숨긴 버튼 더 보기'}
+            title={open ? '버튼 더 보기 닫기' : '버튼 더 보기'}
             aria-label="버튼 더 보기"
             aria-haspopup="menu"
             aria-expanded={open}
@@ -154,7 +158,19 @@ export function HeadOverflow({ headRef, items, level = '', roomId }: Props): Rea
             <Ic icon={Ellipsis} size="md" />
           </button>
           {open && (
-            <div className="cc-hmenu" role="menu" aria-label="숨긴 버튼">
+            <div
+              className="cc-hmenu"
+              role="menu"
+              aria-label="버튼 더 보기"
+              onClick={() => {
+                // a chip that opened a full window (결과물 …) must not leave this menu open behind it. A window drawn
+                // inside the menu (승인 규칙, Unity) lives in the chip itself, so the menu has to stay for those.
+                requestAnimationFrame(() => {
+                  const outside = [...document.querySelectorAll('.cx-backdrop')].some((el) => !moreRef.current?.contains(el))
+                  if (outside) setOpen(false)
+                })
+              }}
+            >
               {inMenu.map((it) => (
                 <div key={it.key} className="cc-hitem" data-key={it.key}>
                   {it.node}

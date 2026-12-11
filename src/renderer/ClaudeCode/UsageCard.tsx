@@ -1,6 +1,6 @@
-// [cc] "사용량 한도" (LimitsSection) + "토큰 사용량" card pinned to the bottom of the room sidebar (always open): this tab's (engine's) usage only,
+// [cc] "사용량 한도" (LimitsSection) + "토큰 사용량" card pinned to the bottom of the room sidebar (limits always open, tokens folded to one line): this tab's (engine's) usage only,
 // by period. The chosen period is remembered per engine in localStorage (index.tsx).
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
 import { Daily, localDay } from './Daily'
 import { LimitsSection } from './LimitsSection'
@@ -8,7 +8,6 @@ import { BookOpen, CalendarDays, ChevronDown, ChevronRight, X } from 'lucide-rea
 import { Ledger } from './Ledger'
 import { Ic } from './icons'
 import { enginePrefix } from './labels'
-import cfg from './narrow.config.json'
 import {
   exact,
   fmtKrw,
@@ -29,45 +28,27 @@ const shortTok = (n: number): string =>
   n >= 1e8 ? `${+(n / 1e8).toFixed(n >= 1e9 ? 0 : 1)}억` : n >= 1e7 ? `${Math.round(n / 1e4)}만` : fmtTok(n)
 
 /**
- * 토큰 사용량 펼침/접힘. A low sidebar (height < narrow.config.json tokenOpenMinHeight, measured on the sidebar
- * itself) starts folded, a tall one open; the user's choice is remembered separately for low and tall sidebars,
- * so folding it on the laptop does not fold it on the big monitor.
+ * 토큰 사용량 펼침/접힘. 늘 한 줄로 접힌 채 시작하고(한도 줄은 항상 펴 둠), ›를 눌러 펼친 것만 기억해요(엔진마다).
  */
-function useTokenFold(engine: CcEngine, box: RefObject<HTMLElement | null>): { open: boolean; toggle: () => void } {
-  const [tall, setTall] = useState<boolean | null>(null)
-  const key = (t: boolean): string => `${enginePrefix(engine)}.usage.tokOpen.${t ? 'tall' : 'short'}`
-  const read = (t: boolean): boolean => {
+function useTokenFold(engine: CcEngine): { open: boolean; toggle: () => void } {
+  const key = `${enginePrefix(engine)}.usage.tokOpen.v2`
+  const read = (): boolean => {
     try {
-      const v = localStorage.getItem(key(t))
-      return v === null ? t : v === '1'
+      return localStorage.getItem(key) === '1'
     } catch {
-      return t
+      return false
     }
   }
   const [, bump] = useState(0)
-  const side = box.current?.closest<HTMLElement>('.cc-rooms') ?? null
-  useEffect(() => {
-    const el = box.current?.closest<HTMLElement>('.cc-rooms')
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(([e]) => {
-      const h = e.contentRect.height
-      if (h > 0) setTall(h >= cfg.sidebar.tokenOpenMinHeight) // 0 = hidden tab: keep the last answer
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [box, side])
-  // first paint before the measurement: guess from the window (corrected right after)
-  const t = tall ?? window.innerHeight >= cfg.sidebar.tokenOpenMinHeight + 120
-  const open = read(t)
+  const open = read()
   const toggle = useCallback(() => {
     try {
-      localStorage.setItem(key(t), open ? '0' : '1')
+      localStorage.setItem(key, open ? '0' : '1')
     } catch {
       /* ignore */
     }
     bump((n) => n + 1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, open, engine])
+  }, [key, open])
   return { open, toggle }
 }
 
@@ -103,7 +84,6 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   const [daily, setDaily] = useState<string | null>(null) // open 오늘 한 일 (date to show)
   const [hint, setHint] = useState(false)
   const [ledger, setLedger] = useState(false)
-  const boxRef = useRef<HTMLElement>(null)
   // once per new day: a one-line hint when yesterday had activity (no popup, no notification)
   useEffect(() => {
     const today = localDay(new Date())
@@ -127,7 +107,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
     dismissHint()
     setDaily(localDay(y))
   }
-  const fold = useTokenFold(engine, boxRef)
+  const fold = useTokenFold(engine)
   const costTip = `API 요금으로 따진 추정 비용이에요 (구독으로 쓰면 실제 청구액과 달라요).
 방: ${fmtUsd(rooms.costUsd)} (Claude Code 가 알려 준 값, 보조 Agent 포함)${
     outside && outside.sessions > 0 ? `\n앱 밖 실행: ${fmtUsd(outCost)} (토큰 수 × 요금표로 계산)` : ''
@@ -136,7 +116,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   if (!fold.open) {
     // 접힌 토큰 사용량: 한 줄 (누르면 펼침) + 오늘 한 일 · 가계부 아이콘. 한도(위)는 항상 그대로 보여요.
     return (
-      <section className="cc-usage folded" aria-label="토큰 사용량" ref={boxRef}>
+      <section className="cc-usage folded" aria-label="토큰 사용량">
         <LimitsSection engine={engine} />
         <div className="cc-usage-fold">
           <button
@@ -179,7 +159,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
   }
 
   return (
-    <section className="cc-usage" aria-label="토큰 사용량" ref={boxRef}>
+    <section className="cc-usage" aria-label="토큰 사용량">
       <LimitsSection engine={engine} />
       <div className="cc-usage-body">
         <button className="cc-usage-title cc-usage-titlebtn" aria-expanded title="토큰 사용량 한 줄로 접기" onClick={fold.toggle}>

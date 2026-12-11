@@ -493,7 +493,8 @@
 }
 /* "넓게 보기"는 칸이 대화 칸 최대 너비(--cc-column-width)보다 넓을 때만 쓸모가 있어요 */
 @container cc-chat (max-width: 900px) {
-  .cc-head-wide {
+  .cc-head-wide,
+  .cc-hitem:has(> .cc-head-wide) {
     display: none;
   }
 }
@@ -591,6 +592,24 @@
 .cc-hmenu > .cc-hitem {
   flex-wrap: wrap;
   max-width: 100%;
+}
+/* 머리줄에서는 아이콘만, [⋯] 메뉴 안에서는 글자도 (넓게 보기) */
+.cc-hrow .cc-hmenu-only {
+  display: none;
+}
+/* 메뉴 안의 아이콘 버튼은 다른 칩과 같은 알약 모양으로. 켜져 있으면 테두리 색 + "켬" 글자 */
+.cc-hmenu > .cc-hitem > .cc-icon {
+  height: var(--btn-h-xs, 22px);
+  padding: 0 var(--space-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  font: inherit;
+  font-size: var(--font-xs, 11px);
+}
+.cc-hmenu > .cc-hitem > .cc-icon:hover:not(:disabled),
+.cc-hmenu > .cc-hitem > .cc-icon.on {
+  border-color: var(--accent);
+  color: var(--text);
 }
 /* 메뉴 안 칩에서 여는 창(모델, 대화 정리)은 메뉴 아래 오른쪽에 붙여서 칸 밖으로 안 나가게 */
 .cc-hmenu .cc-modelchip,
