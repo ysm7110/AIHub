@@ -2,7 +2,7 @@
 // main polls it (hubSite is MAIN-world only, so the isolated script cannot call it).
 import type { WebContents } from 'electron'
 import { hubEvents } from '../events'
-import { getService } from '../services'
+import { canInject, getService } from '../services'
 import { clearInjectError } from '../usage'
 import { allViews, getWebContents } from '../views/registry'
 import detectScript from './scripts/detect.js?raw'
@@ -35,7 +35,7 @@ export function selectorsOf(serviceId: string): Record<string, string[]> {
 
 /** Install (idempotent) or refresh the detector in a view. Called on every page load. */
 export async function installDetector(serviceId: string, wc: WebContents): Promise<void> {
-  if (wc.isDestroyed()) return
+  if (wc.isDestroyed() || !canInject(serviceId, wc.getURL())) return
   try {
     const how = await runScript<string>(wc, detectScript, selectorsOf(serviceId))
     clearInjectError(serviceId, 'detect')
@@ -58,7 +58,7 @@ interface QueuedEvent {
 }
 
 async function drain(serviceId: string, wc: WebContents): Promise<void> {
-  if (wc.isDestroyed() || wc.isLoading()) return
+  if (wc.isDestroyed() || wc.isLoading() || !canInject(serviceId, wc.getURL())) return
   let events: QueuedEvent[] | null = null
   try {
     events = (await wc.executeJavaScriptInIsolatedWorld(HUB_WORLD, [

@@ -49,6 +49,7 @@
       ],
       "permissions": ["clipboard-sanitized-write", "notifications", "media", "fullscreen"],
       "selectors": {},
+      "noInject": true,
       "broadcast": false,
       "usage": { "mode": "none" },
       "verifiedAt": null

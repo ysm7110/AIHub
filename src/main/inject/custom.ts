@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, type WebContents } from 'electron'
 import { hubEvents } from '../events'
+import { canInject } from '../services'
 import { getWebContents } from '../views/registry'
 import { clearInjectError } from '../usage'
 
@@ -94,6 +95,7 @@ async function applyJs(serviceId: string, wc: WebContents, code: CustomCode, for
   if (!force && jsRan.get(serviceId) === stamp) return null // already ran in this document: no new result
   jsRan.set(serviceId, stamp)
   try {
+    if (wc.isDestroyed() || !canInject(serviceId, wc.getURL())) return true // asked again right before running
     await wc.executeJavaScriptInIsolatedWorld(CUSTOM_WORLD, [{ code: code.js }])
     return true
   } catch (e) {
@@ -104,6 +106,8 @@ async function applyJs(serviceId: string, wc: WebContents, code: CustomCode, for
 
 /** CSS + JS; if nothing failed and JS actually (re)ran or is off, the old custom error is cleared (usage). */
 async function applyAll(serviceId: string, wc: WebContents, code: CustomCode, forceJs: boolean): Promise<void> {
+  // noInject service (or one of its pages shown in another tab): custom CSS/JS is never applied, even when switched on
+  if (wc.isDestroyed() || !canInject(serviceId, wc.getURL())) return
   const cssOk = await applyCss(serviceId, wc, code)
   const jsOk = await applyJs(serviceId, wc, code, forceJs)
   if (cssOk && jsOk === true) clearInjectError(serviceId, 'custom')

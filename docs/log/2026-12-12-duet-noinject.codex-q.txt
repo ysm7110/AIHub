@@ -1,0 +1,166 @@
+코드 검토를 부탁합니다. 저장소 파일은 읽지 말고 아래에 붙인 diff 와 설명만 보고 답해 주세요.
+
+[사용자] 개발자가 아닌 한 사람. Electron 앱 "AI Hub"(여러 AI 사이트를 웹 탭 WebContentsView 로 띄움).
+[목적] 웹 탭 "Duet"(claude.ai/duet)에는 앱이 페이지 안에 아무것도 넣지 않게 한다(사이트 약관 때문). 서비스 JSON 의 noInject: true 로 켠다.
+[앱이 웹 탭 페이지에 넣던 것 4가지 — 코드 전체에서 executeJavaScript*/insertCSS/preload 를 찾아 확인함]
+ 1. preload site.cjs: 페이지 main world 에 hubSite.report 를 노출
+ 2. installDetector: 페이지를 불러올 때마다 isolated world 에 메시지 감지 스크립트 실행 (services:changed 때도)
+ 3. startDetectorPolling 의 drain: 2초마다 모든 뷰에 executeJavaScriptInIsolatedWorld
+ 4. 사이트 커스텀 CSS/JS(applyAll: insertCSS, executeJavaScriptInIsolatedWorld) — on-load 와 설정에서 저장할 때(reapply) 둘 다 applyAll 을 거침
+ 그리고 sendToService(한 번에 보내기·입력창에 넣기)가 runScript 로 글을 넣음.
+[바꾼 것] canInject(id) = getService(id)?.noInject !== true 를 만들고 위 다섯 곳에서 먼저 물어봄. preload 는 뷰를 만들 때 정해짐.
+
+[물을 것] noInject 서비스에 여전히 코드가 들어갈 수 있는 길이 남았는가(이 diff 범위에서), 틀린 동작, 다른 웹 탭(Claude 등)의 기존 동작이 깨지는 곳. 취향 지적은 빼 주세요.
+[답 형식] "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+[diff]
+diff --git a/config/services.default.json b/config/services.default.json
+index 534784e..30f1c12 100644
+--- a/config/services.default.json
++++ b/config/services.default.json
+@@ -49,6 +49,7 @@
+       ],
+       "permissions": ["clipboard-sanitized-write", "notifications", "media", "fullscreen"],
+       "selectors": {},
++      "noInject": true,
+       "broadcast": false,
+       "usage": { "mode": "none" },
+       "verifiedAt": null
+diff --git a/src/main/inject/broadcast.ts b/src/main/inject/broadcast.ts
+index f4fb215..048b226 100644
+--- a/src/main/inject/broadcast.ts
++++ b/src/main/inject/broadcast.ts
+@@ -1,7 +1,7 @@
+ // [webview] Broadcast / insert text into service inputs (broadcast-injection skill).
+ import type { BroadcastResult } from '../../shared/ipc'
+ import { hubEvents } from '../events'
+-import { getWebService } from '../services'
++import { canInject, getWebService } from '../services'
+ import { createView } from '../views'
+ import { getWebContents } from '../views/registry'
+ import broadcastScript from './scripts/broadcast.js?raw'
+@@ -34,6 +34,7 @@ export async function sendToService(
+   send: boolean
+ ): Promise<{ ok: boolean; reason?: string }> {
+   if (!getWebService(id)) return { ok: false, reason: 'unknown-service' }
++  if (!canInject(id)) return { ok: false, reason: 'no-inject-service' }
+   if (!(await waitLoaded(id))) return { ok: false, reason: 'view-not-loaded' }
+   const wc = getWebContents(id)
+   if (!wc) return { ok: false, reason: 'view-not-loaded' }
+diff --git a/src/main/inject/custom.ts b/src/main/inject/custom.ts
+index e73089d..904099e 100644
+--- a/src/main/inject/custom.ts
++++ b/src/main/inject/custom.ts
+@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+ import { join } from 'node:path'
+ import { app, type WebContents } from 'electron'
+ import { hubEvents } from '../events'
++import { canInject } from '../services'
+ import { getWebContents } from '../views/registry'
+ import { clearInjectError } from '../usage'
+ 
+@@ -104,6 +105,7 @@ async function applyJs(serviceId: string, wc: WebContents, code: CustomCode, for
+ 
+ /** CSS + JS; if nothing failed and JS actually (re)ran or is off, the old custom error is cleared (usage). */
+ async function applyAll(serviceId: string, wc: WebContents, code: CustomCode, forceJs: boolean): Promise<void> {
++  if (!canInject(serviceId)) return // noInject service: custom CSS/JS is never applied, even when switched on
+   const cssOk = await applyCss(serviceId, wc, code)
+   const jsOk = await applyJs(serviceId, wc, code, forceJs)
+   if (cssOk && jsOk === true) clearInjectError(serviceId, 'custom')
+diff --git a/src/main/inject/detect.ts b/src/main/inject/detect.ts
+index cd88f3e..65928fc 100644
+--- a/src/main/inject/detect.ts
++++ b/src/main/inject/detect.ts
+@@ -2,7 +2,7 @@
+ // main polls it (hubSite is MAIN-world only, so the isolated script cannot call it).
+ import type { WebContents } from 'electron'
+ import { hubEvents } from '../events'
+-import { getService } from '../services'
++import { canInject, getService } from '../services'
+ import { clearInjectError } from '../usage'
+ import { allViews, getWebContents } from '../views/registry'
+ import detectScript from './scripts/detect.js?raw'
+@@ -35,7 +35,7 @@ export function selectorsOf(serviceId: string): Record<string, string[]> {
+ 
+ /** Install (idempotent) or refresh the detector in a view. Called on every page load. */
+ export async function installDetector(serviceId: string, wc: WebContents): Promise<void> {
+-  if (wc.isDestroyed()) return
++  if (wc.isDestroyed() || !canInject(serviceId)) return
+   try {
+     const how = await runScript<string>(wc, detectScript, selectorsOf(serviceId))
+     clearInjectError(serviceId, 'detect')
+@@ -58,7 +58,7 @@ interface QueuedEvent {
+ }
+ 
+ async function drain(serviceId: string, wc: WebContents): Promise<void> {
+-  if (wc.isDestroyed() || wc.isLoading()) return
++  if (wc.isDestroyed() || wc.isLoading() || !canInject(serviceId)) return
+   let events: QueuedEvent[] | null = null
+   try {
+     events = (await wc.executeJavaScriptInIsolatedWorld(HUB_WORLD, [
+diff --git a/src/main/services/index.ts b/src/main/services/index.ts
+index 8954a92..0b7bfd2 100644
+--- a/src/main/services/index.ts
++++ b/src/main/services/index.ts
+@@ -23,6 +23,9 @@ export interface ServiceDef extends ServiceInfo {
+     limitText?: string[]
+   }
+   usage?: { mode: 'plan-limits' | 'count' | 'none'; url?: string }
++  /** true = the app puts nothing into this site's page: no preload bridge, no message detector (and no 2s poll),
++   *  no custom CSS/JS, no text insertion. The page is shown as a plain browser tab would show it. */
++  noInject?: boolean
+   /** false = never a 한 번에 보내기 target (e.g. an agent page with no chat input) */
+   broadcast?: boolean
+   /** one line under the service in 설정 > 서비스: how to log in when the usual way is blocked in the app (optional) */
+@@ -123,6 +126,11 @@ export function getService(id: string): ServiceDef | undefined {
+   return listServiceDefs().find((s) => s.id === id)
+ }
+ 
++/** false for a service marked `noInject` in the services JSON: every place that runs code in a site page asks this first. */
++export function canInject(id: string): boolean {
++  return getService(id)?.noInject !== true
++}
++
+ /** true for services shown as an embedded website (WebContentsView); false for in-app tabs (Claude Code, Codex) and 'external' openMode services. */
+ export function isWebService(def: ServiceDef | ServiceInfo | undefined): boolean {
+   return !!def && !isCliKind(def.kind) && !isExternalMode(def)
+diff --git a/src/main/views/index.ts b/src/main/views/index.ts
+index 1ffa020..87fed98 100644
+--- a/src/main/views/index.ts
++++ b/src/main/views/index.ts
+@@ -4,7 +4,7 @@ import { join } from 'node:path'
+ import { BrowserWindow, WebContentsView, session, shell, type Session, type WebContents } from 'electron'
+ import type { ViewBounds, ViewLayoutPayload } from '../../shared/ipc'
+ import { hubEvents } from '../events'
+-import { getService, getWebService } from '../services'
++import { canInject, getService, getWebService } from '../services'
+ import { hostAllowed, urlAllowed } from '../services/hosts'
+ import { applyCustomOnLoad, disposeCustomFor } from '../inject/custom'
+ import { installDetector, startDetectorPolling, stopDetectorPolling } from '../inject/detect'
+@@ -156,6 +156,7 @@ export function createView(serviceId: string): WebContentsView | null {
+ 
+   const ses = session.fromPartition(`persist:${serviceId}`)
+   configureSession(serviceId, ses)
++  const inject = canInject(serviceId)
+ 
+   const view = new WebContentsView({
+     webPreferences: {
+@@ -164,7 +165,9 @@ export function createView(serviceId: string): WebContentsView | null {
+       sandbox: true,
+       nodeIntegration: false,
+       backgroundThrottling: false,
+-      preload: join(import.meta.dirname, '../preload/site.cjs')
++      // noInject services get no preload at all (the page sees no hubSite bridge). Decided when the view is made:
++      // a changed flag applies the next time the view is created (app restart).
++      ...(inject ? { preload: join(import.meta.dirname, '../preload/site.cjs') } : {})
+     }
+   })
+   const wc = view.webContents
+@@ -177,6 +180,7 @@ export function createView(serviceId: string): WebContentsView | null {
+   wireWindowOpen(serviceId, wc)
+ 
+   const onLoad = (): void => {
++    if (!canInject(serviceId)) return
+     void applyCustomOnLoad(serviceId, wc)
+     void installDetector(serviceId, wc)
+   }

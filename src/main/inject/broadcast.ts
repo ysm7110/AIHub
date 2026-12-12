@@ -1,7 +1,7 @@
 // [webview] Broadcast / insert text into service inputs (broadcast-injection skill).
 import type { BroadcastResult } from '../../shared/ipc'
 import { hubEvents } from '../events'
-import { getWebService } from '../services'
+import { canInject, getWebService } from '../services'
 import { createView } from '../views'
 import { getWebContents } from '../views/registry'
 import broadcastScript from './scripts/broadcast.js?raw'
@@ -34,9 +34,12 @@ export async function sendToService(
   send: boolean
 ): Promise<{ ok: boolean; reason?: string }> {
   if (!getWebService(id)) return { ok: false, reason: 'unknown-service' }
+  if (!canInject(id)) return { ok: false, reason: 'no-inject-service' }
   if (!(await waitLoaded(id))) return { ok: false, reason: 'view-not-loaded' }
   const wc = getWebContents(id)
   if (!wc) return { ok: false, reason: 'view-not-loaded' }
+  // asked again after the wait, with the page now shown (a noInject service's page in another tab is refused too)
+  if (!canInject(id, wc.getURL())) return { ok: false, reason: 'no-inject-service' }
   try {
     const res = await runScript<{ ok: boolean; reason?: string }>(wc, broadcastScript, {
       text,

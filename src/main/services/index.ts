@@ -23,6 +23,9 @@ export interface ServiceDef extends ServiceInfo {
     limitText?: string[]
   }
   usage?: { mode: 'plan-limits' | 'count' | 'none'; url?: string }
+  /** true = the app puts nothing into this site's page: no preload bridge, no message detector (and no 2s poll),
+   *  no custom CSS/JS, no text insertion. The page is shown as a plain browser tab would show it. */
+  noInject?: boolean
   /** false = never a 한 번에 보내기 target (e.g. an agent page with no chat input) */
   broadcast?: boolean
   /** one line under the service in 설정 > 서비스: how to log in when the usual way is blocked in the app (optional) */
@@ -121,6 +124,34 @@ export function listServiceDefs(): ServiceDef[] {
 
 export function getService(id: string): ServiceDef | undefined {
   return listServiceDefs().find((s) => s.id === id)
+}
+
+/** false for a service marked `noInject` in the services JSON: every place that runs code in a site page asks this first. */
+export function canInject(id: string, url?: string): boolean {
+  const d = getService(id)
+  if (!d || d.noInject === true) return false
+  // a page of a noInject service shown in some other tab (the Claude tab at /duet) is off limits too
+  return !(url && inNoInjectZone(url))
+}
+
+/** true when `url` is a page of some noInject service: same origin, and its path at or below that service's path. */
+export function inNoInjectZone(url: string): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  return listServiceDefs().some((d) => {
+    if (d.noInject !== true) return false
+    try {
+      const z = new URL(d.url)
+      const p = z.pathname.replace(/\/+$/, '')
+      return u.origin === z.origin && (p === '' || u.pathname === p || u.pathname.startsWith(`${p}/`))
+    } catch {
+      return false
+    }
+  })
 }
 
 /** true for services shown as an embedded website (WebContentsView); false for in-app tabs (Claude Code, Codex) and 'external' openMode services. */

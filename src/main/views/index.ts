@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { BrowserWindow, WebContentsView, session, shell, type Session, type WebContents } from 'electron'
 import type { ViewBounds, ViewLayoutPayload } from '../../shared/ipc'
 import { hubEvents } from '../events'
-import { getService, getWebService } from '../services'
+import { canInject, getService, getWebService, inNoInjectZone } from '../services'
 import { hostAllowed, urlAllowed } from '../services/hosts'
 import { applyCustomOnLoad, disposeCustomFor } from '../inject/custom'
 import { installDetector, startDetectorPolling, stopDetectorPolling } from '../inject/detect'
@@ -156,6 +156,7 @@ export function createView(serviceId: string): WebContentsView | null {
 
   const ses = session.fromPartition(`persist:${serviceId}`)
   configureSession(serviceId, ses)
+  const inject = canInject(serviceId)
 
   const view = new WebContentsView({
     webPreferences: {
@@ -164,7 +165,9 @@ export function createView(serviceId: string): WebContentsView | null {
       sandbox: true,
       nodeIntegration: false,
       backgroundThrottling: false,
-      preload: join(import.meta.dirname, '../preload/site.cjs')
+      // noInject services get no preload at all (the page sees no hubSite bridge). Decided when the view is made:
+      // a changed flag applies the next time the view is created (app restart).
+      ...(inject ? { preload: join(import.meta.dirname, '../preload/site.cjs') } : {})
     }
   })
   const wc = view.webContents
@@ -176,14 +179,28 @@ export function createView(serviceId: string): WebContentsView | null {
   guardNavigation(serviceId, wc)
   wireWindowOpen(serviceId, wc)
 
+  // true while the current document may hold code the app put in (detector / custom JS)
+  let touched = false
   const onLoad = (): void => {
+    if (!canInject(serviceId, wc.getURL())) return
+    touched = true
     void applyCustomOnLoad(serviceId, wc)
     void installDetector(serviceId, wc)
   }
-  wc.on('did-navigate', () => disposeCustomFor(serviceId)) // new document: forget CSS key / JS stamp
+  wc.on('did-navigate', () => {
+    touched = false // new document: nothing of ours is in it yet
+    disposeCustomFor(serviceId) // forget CSS key / JS stamp
+  })
   wc.on('did-finish-load', onLoad)
-  wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
-    if (isMainFrame) onLoad()
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (!isMainFrame) return
+    // Another tab walked into a noInject service's pages without a page load (e.g. the Claude tab going to /duet):
+    // the detector from the earlier page is still in this document. Load the address afresh so the page is clean.
+    if (touched && inNoInjectZone(url)) {
+      void wc.loadURL(url).catch(() => {})
+      return
+    }
+    onLoad()
   })
   // F12 / Ctrl+Shift+I opens devtools for this view (to find selectors)
   wc.on('before-input-event', (e, input) => {
