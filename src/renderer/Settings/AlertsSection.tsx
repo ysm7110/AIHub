@@ -296,10 +296,11 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
         />
       </div>
       <div className="cx-row has-warn">
-        <span className="grow">주제 이름 (비밀번호 역할)</span>
+        {/* 좁은 창: 글자가 한 자씩 세로로 쪼개지지 않게 이름은 줄이지 않고 입력칸이 줄어든다 */}
+        <span className="grow" style={{ whiteSpace: 'nowrap', flex: '1 0 auto' }}>주제 이름 (비밀번호 역할)</span>
         <input
           className="cx-input"
-          style={{ width: 300 }}
+          style={{ width: 300, minWidth: 80, flexShrink: 1 }}
           value={topic}
           aria-label="주제 이름"
           placeholder="새로 만들기를 눌러 주세요"

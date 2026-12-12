@@ -55,19 +55,43 @@ export async function setModelHint(enabled: boolean): Promise<void> {
   setHints(await window.hub.invoke('cc:setModelHint', { enabled }))
 }
 
-/** 지침 파일 무게 of a saved room (null while loading / on error). Re-read when the room or its folder changes. */
+/** 지침 파일 무게 of a saved room (null while loading / on error). Re-read when the room or its folder changes,
+ *  when this room's run ends, and when the window comes back to the front (no polling). */
 export function useInstructionWeight(roomId: string | undefined, cwd: string | undefined): CcInstructionWeight | null {
   const [w, setW] = useState<CcInstructionWeight | null>(null)
   useEffect(() => {
     setW(null)
     if (!roomId) return
     let alive = true
-    window.hub
-      .invoke('cc:instructionWeight', { roomId })
-      .then((r) => alive && setW(r))
-      .catch(() => undefined)
+    let last = 0
+    const load = (): void => {
+      last = Date.now()
+      window.hub
+        .invoke('cc:instructionWeight', { roomId })
+        .then((r) => alive && setW(r))
+        .catch(() => undefined)
+    }
+    load()
+    const offEvent = window.hub.on('cc:event', (ev) => {
+      if (ev.roomId === roomId && ev.type === 'run-end') load()
+    })
+    // coming back to the window: at most once every 5 seconds (a return sooner than that is read when they are over)
+    let later: ReturnType<typeof setTimeout> | undefined
+    const back = (): void => {
+      if (document.visibilityState !== 'visible') return
+      clearTimeout(later)
+      const wait = 5000 - (Date.now() - last)
+      if (wait <= 0) load()
+      else later = setTimeout(load, wait)
+    }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('focus', back)
     return () => {
       alive = false
+      clearTimeout(later)
+      offEvent()
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('focus', back)
     }
   }, [roomId, cwd])
   return w

@@ -132,6 +132,10 @@
 .cc-tools .cc-dialog-body {
   flex: 1 1 0;
 }
+/* 도구 창 위에 겹쳐 뜨는 작은 창(연결 추가 확인·정보·삭제 확인)은 내용만큼 커져요. 위 규칙에 눌려 한 줄만 보이던 문제 */
+.cc-tools .cc-mcp-sub .cc-dialog-body {
+  flex: 0 1 auto;
+}
 .cc-tools .cc-dialog-body[hidden] {
   display: none;
 }

@@ -210,6 +210,7 @@ function fail(run: Run, message: string): void {
   if (run.error) return // turn.failed after an error event: report once
   const error = run.stopping ? '중지했어요.' : message.slice(0, 2000) || '알 수 없는 오류'
   run.error = error
+  run.failedAt = run.failedAt ?? Date.now()
   persist(run.roomId, run.stopping ? 'system' : 'error', run.stopping ? error : `Codex 오류: ${error}`)
   send({ roomId: run.roomId, type: 'result', ok: false, error })
 }
@@ -340,6 +341,7 @@ export async function driveCodex(
       const msg = errorText(e)
       run.ok = false
       run.error = msg
+      run.failedAt = run.failedAt ?? Date.now()
       persist(run.roomId, 'error', `Codex 실행 오류: ${msg}`)
       send({ roomId: run.roomId, type: 'result', ok: false, error: msg })
     }

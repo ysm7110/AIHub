@@ -3250,8 +3250,8 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-/* 서로 도우미로 쓰기 card (Mcp.tsx SubagentCard) */
-.cc-mcp-sub {
+/* 서로 도우미로 쓰기 card (Mcp.tsx SubagentCard). 같은 이름의 작은 창(.cx-modal)에는 카드 모양을 입히지 않는다(본문이 눌림) */
+.cc-mcp-sub:not(.cx-modal) {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -3260,7 +3260,7 @@
   border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
   border-radius: 8px;
 }
-.cc-mcp-sub > p {
+.cc-mcp-sub:not(.cx-modal) > p {
   margin: 0;
 }
 /* 서로 도우미로 쓰기: 도우미 용도 */

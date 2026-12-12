@@ -112,17 +112,21 @@ function failReason(error: string): string {
   return /[가-힣]/.test(first) ? first : ''
 }
 
-/** rooms whose chat was on the screen at the last request (a run that fails there is seen as it fails) */
-let lookingNow: { at: number; ids: Set<string> } = { at: 0, ids: new Set() }
-const LOOKING_FRESH_MS = 60_000
-const onScreen = (roomId: string): boolean => Date.now() - lookingNow.at < LOOKING_FRESH_MS && lookingNow.ids.has(roomId)
+/** when each room's chat was last on the screen (told with every request, every few seconds) */
+const lookedAt = new Map<string, number>()
+/** the screen tells what it shows only every few seconds, and the person may leave the room right after the error
+ *  card came up: a chat that was on the screen this shortly before the failure counts as seen failing */
+const LOOKED_GRACE_MS = 10_000
+const sawFail = (roomId: string, failedAt: number): boolean => (lookedAt.get(roomId) ?? 0) > failedAt - LOOKED_GRACE_MS
 
 function snapshot(looking: string[]): CcWorkroom {
   const agy = agyAllowed()
   const past = pastFails()
   // rooms whose chat is on the screen: their ended run was seen (they leave the "방금 끝난" rooms)
-  lookingNow = { at: Date.now(), ids: new Set(looking) }
+  // only what was looked at lately matters (sawFail): old entries go, never the fresh ones
+  if (lookedAt.size > 500) for (const [id, at] of lookedAt) if (Date.now() - at > 10 * 60_000) lookedAt.delete(id)
   for (const id of looking) {
+    lookedAt.set(id, Date.now())
     const last = runs.has(id) ? undefined : lasts.get(id)
     if (last) last.seen = true
     // a run that failed while its chat was on the screen: the error card was in front of the person, so it is not
@@ -180,7 +184,7 @@ export function registerWorkroomIpc(): void {
     // a keep-alive message the app sent by itself is not the person's work
     if (run.keepAlive) return
     // (failed in front of the person: not kept as an open "문제", even when they move to another room right after)
-    if (run.ok || run.stopping || onScreen(run.roomId)) fails.delete(run.roomId)
+    if (run.ok || run.stopping || sawFail(run.roomId, run.failedAt ?? Date.now())) fails.delete(run.roomId)
     else fails.set(run.roomId, { at: Date.now(), reason: failReason(run.error ?? '') })
     if (fails.size > 500) fails.clear()
     lasts.delete(run.roomId) // newest at the end

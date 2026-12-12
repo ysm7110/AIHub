@@ -111,6 +111,7 @@ function fail(run: Run, message: string): void {
   if (run.error) return
   const error = run.stopping ? '중지했어요.' : message.slice(0, 2000) || '알 수 없는 오류'
   run.error = error
+  run.failedAt = run.failedAt ?? Date.now()
   persist(run.roomId, run.stopping ? 'system' : 'error', run.stopping ? error : `Antigravity 오류: ${error}`)
   send({ roomId: run.roomId, type: 'result', ok: false, error })
 }
@@ -372,6 +373,7 @@ export async function driveAgy(
       const msg = ((e as Error)?.message || String(e)).slice(0, 2000)
       run.ok = false
       run.error = msg
+      run.failedAt = run.failedAt ?? Date.now()
       persist(run.roomId, 'error', `Antigravity 실행 오류: ${msg}`)
       send({ roomId: run.roomId, type: 'result', ok: false, error: msg })
     }

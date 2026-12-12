@@ -83,6 +83,8 @@ export interface Run {
   gotInit: boolean
   stderr: string
   sawResult: boolean
+  /** when this run's error was put in the chat (the run itself may end a few seconds later) */
+  failedAt?: number
   /** text of an answer the CLI wrote itself to report an API error: shown once, on the error card (not as an answer too) */
   heldError?: string
   /** last result was a success (for the activity area) */

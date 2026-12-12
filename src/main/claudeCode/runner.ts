@@ -777,6 +777,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
         if (held && !run.stopping && !error.includes(held.slice(0, 200))) error = `${held}\n${error}`.slice(0, 2000)
         persist(roomId, run.stopping ? 'system' : 'error', error)
         run.error = error
+        run.failedAt = run.failedAt ?? Date.now()
       }
       // total_cost_usd is the conversation's running total: the card under the input shows this run's part
       send({
@@ -880,6 +881,7 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
       const msg = `${held ? `${held}\n` : ''}${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
       run.ok = false
       run.error = msg
+      run.failedAt = run.failedAt ?? Date.now()
       persist(run.roomId, 'error', `Claude Code 실행 오류: ${msg}`)
       send({ roomId: run.roomId, type: 'result', ok: false, error: msg })
     }

@@ -442,6 +442,20 @@ const STATUS_TEXT: Record<CcMcpStatus, string> = {
 }
 export const statusLabel = (s: CcMcpStatus): string => STATUS_TEXT[s]
 
+/** English status texts the CLI prints that are not one of the known states -> Korean (first match wins). */
+const RAW_STATUS_KO: Array<[RegExp, string]> = [
+  [
+    /folder not trusted/i,
+    '확인 건너뜀 (이 폴더를 아직 믿는 폴더로 등록하지 않아서 연결을 확인하지 않았어요. 이 폴더에서 claude 를 한 번 실행해 주세요)'
+  ],
+  [/skipped|not checked/i, '확인 건너뜀']
+]
+/** Unknown status text for the screen: known English texts in Korean, any other text without Korean as '확인 안 됨'. */
+export function koStatusText(raw: string): string {
+  for (const [re, ko] of RAW_STATUS_KO) if (re.test(raw)) return ko
+  return /[가-힣]/.test(raw) ? raw.slice(0, 80) : STATUS_TEXT.unknown
+}
+
 function claudeStatus(raw: string): CcMcpStatus {
   const t = raw.toLowerCase()
   if (/fail|error|unreachable|timed? ?out/.test(t)) return 'failed'
@@ -502,7 +516,7 @@ export function parseClaudeList(out: string): CcMcpServer[] {
       transport,
       target: maskLine(target.trim()).slice(0, 400),
       status,
-      statusText: status === 'unknown' && rawStatus ? rawStatus.slice(0, 80) : STATUS_TEXT[status],
+      statusText: status === 'unknown' && rawStatus ? koStatusText(rawStatus) : STATUS_TEXT[status],
       builtin: builtin || undefined,
       canLogin: transport === 'http' || transport === 'sse' || /^claude\.ai /i.test(name)
     })
