@@ -15,6 +15,7 @@ import { showMainWindow } from '../windows/mainWindow'
 import { registerLedgerIpc } from './ledger'
 import { exePath } from '../claudeCode/exe'
 import { codexExePath } from '../codex/exe'
+import { applyLimitHint, liveHolds, nextHoldEnd, withHolds, type LimitHint, type LimitHolds } from './limitHintCore'
 import type { LimitAdvisorPrefs, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
 
 const MIN_AUTO_GAP_MS = 2 * 60_000
@@ -141,6 +142,15 @@ export const getLimits = (): UsageLimits => {
     const src = out[engine]
     if (!src) continue
     src.windows = src.windows.map((w) => ({ ...w, ...forecastOf(engine, w) }))
+  }
+  // limits a run reported as used up (./limitHintCore.ts): shown as full until their reset, whatever was read
+  const now = Date.now()
+  const held = liveHolds(holds, now)
+  if (Object.keys(held).length) {
+    const src = out.claude ?? (out.claude = { windows: [], updatedAt: holdsAt })
+    src.windows = withHolds(src.windows, held, CLAUDE_LABELS, now).map((w) =>
+      !Object.hasOwn(held, w.key) ? w : { key: w.key, label: w.label, usedPct: w.usedPct, resetsAt: w.resetsAt, confidence: 'low' as const }
+    )
   }
   return out
 }
@@ -449,12 +459,40 @@ function scheduleNext(delay: number): void {
 }
 
 let hintTimer: ReturnType<typeof setTimeout> | undefined
+/** Claude limits a run reported as used up, with their reset time (memory only; ./limitHintCore.ts) */
+let holds: LimitHolds = {}
+let holdsAt = 0
+let holdTimer: ReturnType<typeof setTimeout> | undefined
+
+/** At the end of the earliest hold: drop it, tell the windows, and read the official numbers again. */
+function armHoldTimer(): void {
+  clearTimeout(holdTimer)
+  const end = nextHoldEnd(holds, Date.now())
+  if (end === null || disposed) return
+  // setTimeout takes at most 2^31-1 ms; a longer wait is simply re-armed
+  holdTimer = setTimeout(() => {
+    holds = liveHolds(holds, Date.now())
+    push()
+    armHoldTimer()
+    void readAll(MIN_RUN_GAP_MS)
+  }, Math.min(Math.max(end - Date.now() + 1_000, 1_000), 2_000_000_000))
+}
 
 /**
- * A Claude Code rate_limit_event arrived during a run. Its utilization unit is undocumented (0-1 vs 0-100),
- * so it is used only as a signal: re-read the official numbers (debounced, at most once per MIN_RUN_GAP_MS).
+ * A Claude Code rate_limit_event arrived during a run.
+ *  - status 'rejected' with a reset time: that limit is held as "used up" until then; 'allowed' of the same limit
+ *    releases it (rules: ./limitHintCore.ts).
+ *  - its utilization unit is undocumented (0-1 vs 0-100), so that value is not used: every event is also a signal
+ *    to re-read the official numbers (debounced, at most once per MIN_RUN_GAP_MS).
  */
-function applyHint(): void {
+function applyHint(hint?: LimitHint): void {
+  const r = applyLimitHint(holds, hint, Date.now())
+  holds = r.holds
+  if (r.changed) {
+    holdsAt = Date.now()
+    armHoldTimer()
+    push()
+  }
   clearTimeout(hintTimer)
   hintTimer = setTimeout(async () => {
     if (reading || disposed || Date.now() - lastReadAt.claude < MIN_RUN_GAP_MS) return
@@ -510,6 +548,7 @@ export function disposeLimits(): void {
   clearTimeout(timer)
   clearTimeout(runTimer)
   clearTimeout(hintTimer)
+  clearTimeout(holdTimer)
   clearTimeout(pushTimer)
   if (historySaveTimer) {
     clearTimeout(historySaveTimer)

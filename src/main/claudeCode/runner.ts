@@ -2,7 +2,9 @@
 // become inline cards); Codex rooms are handed to ../codex/runner.ts, Antigravity rooms to
 // ../antigravity/runner.ts. Shared run state: ./runCore.ts
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { app } from 'electron'
 import {
   query,
   type CanUseTool,
@@ -33,7 +35,11 @@ import { beginChanges, isReverting } from './changes'
 import { exePath } from './exe'
 import { diffFor, explainFor, reasonFor, toolNoteHint } from './explainRules'
 import { clearInterrupted, settleInterrupted } from './interrupted'
-import { settingLabel, supportedEffort } from './models'
+import { getCatalog, settingLabel, supportedEffort } from './models'
+import { devFakeKind, driveFake } from './devFake'
+import { firstSwitchTo, modelSwitchOf, modelSwitchText } from './modelSwitchCore'
+import { ccNameOfId } from '../../shared/ccModels'
+import noticeDefaults from '../../../config/error-explain.default.json'
 import { richHint } from './richHint'
 import * as rooms from './rooms'
 import { beginMark } from './runMarks'
@@ -515,6 +521,42 @@ function finishCompact(run: Run): void {
   }
 }
 
+// ---------- 모델 바뀜 알림 (system / model_refusal_fallback) ----------
+
+/** per run: fallback models already announced in the chat (memory only, gone with the run) */
+const switchSeen = new WeakMap<Run, Set<string>>()
+
+/** A notice line of config/error-explain.default.json "notices" (error-explain.user.json wins; "" there = no line). */
+function noticeText(key: string): string {
+  try {
+    const p = join(app.getPath('userData'), 'error-explain.user.json')
+    const st = statSync(p)
+    if (st.isFile() && st.size <= 512 * 1024) {
+      const u = (JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as { notices?: Record<string, unknown> }).notices?.[key]
+      if (typeof u === 'string') return u
+    }
+  } catch {
+    /* no user file / broken JSON: the default line */
+  }
+  const d = (noticeDefaults as { notices?: Record<string, unknown> }).notices?.[key]
+  return typeof d === 'string' ? d : ''
+}
+
+/**
+ * The CLI moved the main conversation to another model after a refusal: one system line at this point of the
+ * chat, once per run and model (rules: ./modelSwitchCore.ts). Only the line: the room's model setting, lastModel
+ * and the speaker label are not touched, and nothing is said about how the retried answer went.
+ */
+function noteModelSwitch(run: Run, m: unknown): void {
+  const sw = modelSwitchOf(m)
+  if (!sw) return
+  let seen = switchSeen.get(run)
+  if (!seen) switchSeen.set(run, (seen = new Set()))
+  if (!firstSwitchTo(seen, sw.to)) return
+  const text = modelSwitchText(noticeText('modelSwitch'), sw, (id) => ccNameOfId(getCatalog('claude'), id))
+  if (text) persist(run.roomId, 'system', text)
+}
+
 function handleMessage(run: Run, m: SDKMessage): void {
   const roomId = run.roomId
   if (m.type === 'rate_limit_event') {
@@ -528,6 +570,10 @@ function handleMessage(run: Run, m: SDKMessage): void {
       if (TASK_SUBTYPES.has(m.subtype as string)) {
         if (taskEvent(run.board, Date.now() - run.startedAt, m as unknown as Record<string, unknown>)) boardChanged(run)
         else if ((m.subtype as string) === 'task_progress') touch(run) // a sub-agent is working: a sign of life
+        return
+      }
+      if ((m.subtype as string) === 'model_refusal_fallback') {
+        noteModelSwitch(run, m)
         return
       }
       if (m.subtype === 'init') {
@@ -1003,6 +1049,8 @@ export async function startRun(
     }
   }
 
+  // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" / "#모델바뀜" typed by a person in a Claude room
+  const fake = !codex && !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text) : null
   if (opts.compact) run.compacting = true
   else {
     const um = persist(roomId, 'user', text, undefined, att?.infos, {
@@ -1037,7 +1085,8 @@ export async function startRun(
     if (run.stopping) {
       persist(roomId, 'system', '중지했어요.')
       await endRun(run)
-    } else if (agy && agyExe) await driveAgy(run, room, agyExe, prompt, att)
+    } else if (fake) await driveFake(run, fake, (m) => handleMessage(run, m))
+    else if (agy && agyExe) await driveAgy(run, room, agyExe, prompt, att)
     else if (codex) await driveCodex(run, room, exe, prompt, att)
     else await drive(run, room, exe)
   })().catch(() => {

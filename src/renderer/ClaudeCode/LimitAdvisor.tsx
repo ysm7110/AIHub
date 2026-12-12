@@ -387,7 +387,7 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled, messages, run
 
   return (
     <div className={`cc-adv ${level}`} role="status">
-      <div className="cc-adv-text" title="최근 사용 속도로 계산한 추정이에요. 공식 수치가 아니에요.">
+      <div className="cc-adv-text" title={level === 'full' ? undefined : '최근 사용 속도로 계산한 추정이에요. 공식 수치가 아니에요.'}>
         {level === 'full'
           ? `${label}를 다 썼어요${w.resetsAt ? ` · ${clock(w.resetsAt)} 초기화` : ''}`
           : `${label} ${pct}%${exhaust}`}
