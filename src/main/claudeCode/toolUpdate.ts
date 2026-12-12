@@ -861,6 +861,35 @@ function noteVersion(tool: ToolId, current: string): void {
   if (changedVersion(prev, current) && (tool !== 'antigravity' || cfg().tools.antigravity.auto)) queueNews(tool, prev, current, false)
 }
 
+/**
+ * "Can the app install this tool" is only known in memory (set by a check). The first check comes startDelaySec
+ * after the app starts, so a panel opened before it showed "새 버전 있음" without its [지금 업데이트] button: the
+ * first time the panel asks, the local part of the check (where the tool is, how it was installed; no network) is
+ * done once.
+ */
+let primed: Promise<void> | null = null
+function primeInstallable(): Promise<void> {
+  if (primed) return primed
+  primed = (async () => {
+    for (const tool of ['claude', 'codex'] as InstallTool[]) {
+      // a check / install of its own sets it
+      const fresh = (): boolean => !running[tool] && !installable[tool].ok && !installable[tool].note
+      if (!fresh()) continue
+      try {
+        const cur = await readCurrent(tool)
+        const inst = cur.found ? await installNoteOf(tool, cur.exe) : { ok: false, note: `${TOOL_LABEL[tool]} 가 이 PC 에 없어요.`, native: false }
+        // a check / install that ran meanwhile knows better: both values are written together, or neither
+        if (!fresh()) continue
+        found[tool] = cur.found
+        installable[tool] = { ...inst, exe: cur.found ? cur.exe : '' }
+      } catch {
+        /* the next check sets it */
+      }
+    }
+  })()
+  return primed
+}
+
 async function checkTool(tool: ToolId, c: ToolUpdateConfig): Promise<boolean> {
   running[tool] = 'check'
   try {
@@ -1140,7 +1169,10 @@ export function registerToolUpdateIpc(): void {
     }, 1000)
   })
   schedule()
-  handle('cc:toolUpdState', () => view())
+  handle('cc:toolUpdState', async () => {
+    await primeInstallable()
+    return view()
+  })
   handle('cc:toolUpdSettings', (req) => {
     const r = req as Record<string, unknown> | undefined
     if (r && typeof r.summarize === 'boolean' && r.tool === undefined) {
