@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-12 | 총괄 방 (집 PC) | Duet 탭에 스크립트 안 넣기(noInject) | config/services.default.json, src/main/services/index.ts, src/main/views/index.ts, src/main/inject/detect.ts, src/main/inject/custom.ts, src/main/inject/broadcast.ts |
