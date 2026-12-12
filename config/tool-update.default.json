@@ -83,8 +83,8 @@
     "캐시 만료 전 안내, 토큰 사용량·한도 카드, 작은 모델 제안",
     "알림: 끝남·승인 대기·오래 멈춤, 휴대폰 알림"
   ],
-  "codexSdkMaxMinorBehind": 5,
-  "claudeSdkMaxPatchBehind": 20,
+  "codexSdkMaxMinorBehind": 2,
+  "claudeSdkMaxPatchBehind": 7,
   "claudeSdkMaxDaysBehind": 21,
   "sdkUpgrade": {
     "_help": [

@@ -596,8 +596,8 @@ export function mergeToolConfig(defaults: unknown, user: unknown): ToolUpdateCon
     respectClaudeAutoUpdates: pick('respectClaudeAutoUpdates', bool, true),
     aihubFeatures: capLines(pick('aihubFeatures', (v, df: string[]) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : df), [] as string[]), 1500),
     recentUpdateHours: pick('recentUpdateHours', (v, df: number) => int(v, df, 1, 24 * 14), 48),
-    codexSdkMaxMinorBehind: pick('codexSdkMaxMinorBehind', (v, df: number) => int(v, df, 0, 100), 5),
-    claudeSdkMaxPatchBehind: pick('claudeSdkMaxPatchBehind', (v, df: number) => int(v, df, 0, 500), 20),
+    codexSdkMaxMinorBehind: pick('codexSdkMaxMinorBehind', (v, df: number) => int(v, df, 0, 100), 2),
+    claudeSdkMaxPatchBehind: pick('claudeSdkMaxPatchBehind', (v, df: number) => int(v, df, 0, 500), 7),
     claudeSdkMaxDaysBehind: pick('claudeSdkMaxDaysBehind', (v, df: number) => int(v, df, 1, 365), 21),
     sdkUpgrade: sdkUpgradeOf(d.sdkUpgrade, u.sdkUpgrade)
   }
