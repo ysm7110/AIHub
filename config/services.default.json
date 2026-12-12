@@ -59,7 +59,7 @@
       "name": "ChatGPT",
       "url": "https://chatgpt.com/",
       "openMode": "external",
-      "loginHint": "앱 안에서 열면 Google 계정 로그인이 막혀요. 앱 안에서 쓰려면 ChatGPT 설정 > 보안 및 로그인에서 비밀번호를 추가한 뒤 이메일로 로그인하세요. 추가한 뒤에는 터미널에서 codex.cmd login 을 다시 해야 해요.",
+      "loginHint": "앱 안에서 열면 Google 계정 로그인이 막혀요. 앱 안에서 쓰려면 ChatGPT 설정 > 보안 및 로그인에서 비밀번호를 추가한 뒤 이메일로 로그인하세요. 추가한 뒤에는 터미널에서 codex.cmd login 을 다시 해야 해요. 이 탭에는 앱이 아무것도 넣지 않아서 답변 완료 표시와 한 번에 보내기는 쓰지 않아요.",
       "allowedHosts": [
         "chatgpt.com", "*.chatgpt.com", "*.openai.com", "*.oaistatic.com", "*.oaiusercontent.com",
         "accounts.google.com", "accounts.google.co.kr", "accounts.youtube.com", "*.gstatic.com",
@@ -89,7 +89,9 @@
           "사용 한도", "한도에 도달", "한도를 초과", "제한에 도달"
         ]
       },
-      "usage": { "mode": "count" },
+      "noInject": true,
+      "broadcast": false,
+      "usage": { "mode": "none" },
       "verifiedAt": null
     },
     {
