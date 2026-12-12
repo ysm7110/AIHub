@@ -58,6 +58,7 @@
 | "테스트해줘/전체 점검/설치 파일 만들어줘" | qa-checker |
 | "이런 기능 어때?/화면 정리하자" | planner → Codex 검토 |
 | "토큰 아껴줘/CLAUDE.md 정리해줘" | 총괄이 직접(token-saving Skill) |
+| "SDK 올려줘/부품 올려줘" | 총괄이 직접(sdk-upgrade Skill): 올리기 + 점검 + 추천 목록 |
 API 탭은 쓰지 않는다(담당 없음).
 
 ## 토큰 절약
