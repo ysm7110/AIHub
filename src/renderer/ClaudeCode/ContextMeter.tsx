@@ -35,7 +35,7 @@ export function useCtxLevel(room: CcRoom): '' | 'warn' | 'danger' {
   return c && cfg && c.usedTokens >= cfg.absoluteWarnTokens ? 'warn' : ''
 }
 
-const COMPACT_HELP = '앞 대화를 요약으로 바꿔 공간을 비워요. 세부 내용은 일부 사라질 수 있어요.'
+const COMPACT_HELP = '앞 대화를 요약해 대화 공간을 비워요. 이미 쓴 요금제 사용량은 돌아오지 않고, 세부 내용은 일부 사라질 수 있어요.'
 const FRESH_HELP =
   '지금까지의 대화를 요약해서 같은 설정의 새 방으로 이어가요. 이 방은 그대로 남고, 요약은 새 방 입력창에 들어가요 (보내기 전에 고칠 수 있어요).'
 

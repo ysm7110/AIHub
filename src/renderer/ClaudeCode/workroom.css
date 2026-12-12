@@ -380,6 +380,16 @@
   border-radius: 12px;
   padding: 12px 14px;
 }
+/* 일하는 AI 도 확인할 일도 없을 때: 상자 없이 보통 글자 한 줄 ("모두 쉬고 있어요") */
+.wr-calm {
+  margin: 0;
+  padding: 2px var(--space-1, 4px);
+  color: var(--text-dim);
+  font-size: var(--font-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .wr-who {
   display: flex;
   align-items: center;

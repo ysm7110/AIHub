@@ -13,7 +13,7 @@ export interface WindowBoundsSetting {
 
 export interface AppSettings {
   window: WindowBoundsSetting
-  general: { closeToTray: boolean; startup: boolean; /** 포커스 진단 (windows/focusDiag.ts), absent = off */ focusDiag?: boolean }
+  general: { closeToTray: boolean; startup: boolean; /** 포커스 진단 (windows/focusDiag.ts), absent = off */ focusDiag?: boolean; /** 왼쪽 메뉴에 API 설정 보이기, absent = hidden (저장된 api 값은 그대로) */ showApi?: boolean }
   layout: {
     current: LayoutState
     ratiosByMode: Record<string, number[]>

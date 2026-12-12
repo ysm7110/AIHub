@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
-import { agoText, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
+import { agoText, allCalm, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
 
 const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
 const cfg = mergeConfig(defaults, null)
@@ -325,19 +325,35 @@ test('머리 줄: 보는 방의 일 → 없으면 모든 방 중 가장 최근, 
   assert.equal(pickHead('b/b', 'c', quiet, 'a'), null)
 })
 
-test('방 상자: 처음엔 보는 방과 일이 있는 방(일하는 중·내 답 필요·문제)을 펼침, 직접 접거나 편 것은 유지', () => {
+test('방 상자: 처음엔 일이 있는 방(일하는 중·내 답 필요·문제)만 펼침, 쉬는 방은 보는 방이어도 접힘, 직접 접거나 편 것은 유지', () => {
   const w = buildWorkroom(
     [room('see'), room('wait', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) }), room('work', { run: run() }), room('err', { fail: { at: 1, reason: '' } }), room('rest')],
     opts()
   ).rooms
   const by = Object.fromEntries(w.map((r) => [r.roomId, r]))
-  assert.equal(roomOpen(by.see, 'see', undefined), true)
-  assert.equal(roomOpen(by.wait, 'see', undefined), true)
-  assert.equal(roomOpen(by.work, 'see', undefined), true)
-  assert.equal(roomOpen(by.err, 'see', undefined), true)
-  assert.equal(roomOpen(by.rest, 'see', undefined), false)
-  assert.equal(roomOpen(by.see, 'see', false), false)
-  assert.equal(roomOpen(by.rest, 'see', true), true)
+  // 보는 방(see)도 쉬는 방이면 접힌 한 줄로 시작
+  assert.equal(roomResting(by.see), true)
+  assert.equal(roomOpen(by.see, undefined), false)
+  // 승인·질문·오류가 남은 방과 일하는 방은 접지 않음
+  assert.equal(roomOpen(by.wait, undefined), true)
+  assert.equal(roomOpen(by.work, undefined), true)
+  assert.equal(roomOpen(by.err, undefined), true)
+  assert.equal(roomOpen(by.rest, undefined), false)
+  assert.equal(roomOpen(by.wait, false), false)
+  assert.equal(roomOpen(by.see, true), true)
+  assert.equal(roomOpen(by.rest, true), true)
+})
+
+test('머리 한 줄 "모두 쉬고 있어요": 일하는 AI 도(앱 밖 포함) 확인할 일도 없을 때만', () => {
+  const snap = (rooms) => buildWorkroom(rooms, opts())
+  assert.equal(allCalm(snap([room('a'), room('b', { hasSession: true })]), 0), true)
+  assert.equal(allCalm(snap([]), 0), true)
+  // 앱 밖에서만 일하는 중: 그 문구를 그대로 보여야 하므로 한 줄로 줄이지 않음
+  assert.equal(allCalm(snap([room('a')]), 1), false)
+  assert.equal(allCalm(snap([room('a'), room('w', { run: run() })]), 0), false)
+  assert.equal(allCalm(snap([room('a'), room('p', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) })]), 0), false)
+  assert.equal(allCalm(snap([room('a'), room('e', { fail: { at: 1, reason: '' } })]), 0), false)
+  assert.equal(t('allCalm'), '모두 쉬고 있어요')
 })
 
 test('끝난 AI 접기: 맡긴 AI 가 3명 이상이고 하위까지 모두 완료일 때만', () => {

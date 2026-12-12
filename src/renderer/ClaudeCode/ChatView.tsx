@@ -16,6 +16,7 @@ import { ContextMeter, useCtxLevel } from './ContextMeter'
 import { HeadOverflow } from './HeadOverflow'
 import { repeatedLinkIds } from './headFit'
 import { AnswerActions, useQuickActions } from './QuickActions'
+import { useHideCost } from './usage'
 import { CompareSetup } from './Compare'
 import { InterruptedBanner } from './Interrupted'
 import { CacheWarnBanner } from './CacheWarn'
@@ -243,6 +244,7 @@ export function ChatView({
   const ctxLevel = useCtxLevel(room)
   // 답변 아래 빠른 버튼: always under the newest answer, on hover under older ones
   const quick = useQuickActions(room.engine, room.id)
+  const hideCost = useHideCost(room.engine)
   const lastAnswerId = useMemo(() => {
     for (let i = chat.messages.length - 1; i >= 0; i--) if (chat.messages[i].role === 'assistant') return chat.messages[i].id
     return -1
@@ -519,7 +521,8 @@ export function ChatView({
                     running={chat.running}
                     // the last run's cost belongs to the newest answer, once that run is over (a run that ended without an
                     // answer, e.g. stopped at its plan card, must not put its cost under an older answer)
-                    costUsd={m.id === lastAnswerId && !chat.running && m.id === chat.costAnswerId ? chat.lastCostUsd : undefined}
+                    // dollars only when this tab is sure to be billed per use (usage.ts useHideCost)
+                    costUsd={!hideCost && m.id === lastAnswerId && !chat.running && m.id === chat.costAnswerId ? chat.lastCostUsd : undefined}
                     onSend={stickToBottom}
                   />
                 </div>

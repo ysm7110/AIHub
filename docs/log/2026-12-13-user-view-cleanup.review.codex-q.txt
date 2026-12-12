@@ -1,0 +1,980 @@
+아래 diff 를 코드 검토해 줘. 파일은 읽을 수 없으니 diff 만 보고 답해라. 코드는 고치지 마라.
+앱: Electron 데스크톱 앱(AI Hub). 사용자는 개발자가 아닌 한 사람, 구독(Claude Max·ChatGPT Plus)으로 씀.
+이번 변경의 뜻: (A1) 달러 표시는 Claude 를 API 종량 결제로 쓰는 것이 확실할 때만 보임(한도 읽기 때 SDK accountInfo 로 판정) (A2) 답변 아래 버튼을 [복사][⋯]로, "바뀐 파일 없음" 줄 없앰 (A3) 업데이트 카드 문구 (A4) 작업실: 모두 쉴 때 한 줄 머리, 쉬는 방은 접힘 (A5) 설정 > 일반에 "고급" 접힌 줄, API 메뉴 기본 숨김 (A6) 문구 (A7) DB 손상 안내 창을 맨 앞에(잠깐 만든 항상-위 부모 창).
+물을 것: 틀린 동작, 빠진 경우, 자원 새는 곳(SDK query·창·이벤트 리스너를 안 닫는 경우), 승인·파일 쓰기·IPC 검증 구멍. 특히 limits.ts 의 accountInfo 호출(시간 초과·정리), backup.ts 의 부모 창(앱 시작 전 시점, 없애기, 창이 0개가 될 때 앱 종료), QuickActions 메뉴(포커스·리스너 정리), roomOpen/allCalm 규칙. 취향 지적은 빼라.
+답 형식: "통과 / 고치면 통과(고칠 것 목록: 파일·무엇·왜) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+===== diff =====
+diff --git a/config/workroom.default.json b/config/workroom.default.json
+index a8fa2c7..87b0d2d 100644
+--- a/config/workroom.default.json
++++ b/config/workroom.default.json
+@@ -51,6 +51,7 @@
+     "closeBtn": "닫기",
+     "closeTip": "작업실을 닫고 대화로 돌아가요 (Esc)",
+     "nothing": "지금 확인할 일 없음",
++    "allCalm": "모두 쉬고 있어요",
+ 
+     "alert.need": "내 답 필요 {n}",
+     "alert.needShort": "답 필요 {n}",
+diff --git a/scripts/workroom-core.test.mjs b/scripts/workroom-core.test.mjs
+index 52b9732..42641c0 100644
+--- a/scripts/workroom-core.test.mjs
++++ b/scripts/workroom-core.test.mjs
+@@ -3,7 +3,7 @@
+ import assert from 'node:assert/strict'
+ import { readFileSync } from 'node:fs'
+ import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
+-import { agoText, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
++import { agoText, allCalm, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
+ 
+ const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
+ const cfg = mergeConfig(defaults, null)
+@@ -325,19 +325,35 @@ test('머리 줄: 보는 방의 일 → 없으면 모든 방 중 가장 최근,
+   assert.equal(pickHead('b/b', 'c', quiet, 'a'), null)
+ })
+ 
+-test('방 상자: 처음엔 보는 방과 일이 있는 방(일하는 중·내 답 필요·문제)을 펼침, 직접 접거나 편 것은 유지', () => {
++test('방 상자: 처음엔 일이 있는 방(일하는 중·내 답 필요·문제)만 펼침, 쉬는 방은 보는 방이어도 접힘, 직접 접거나 편 것은 유지', () => {
+   const w = buildWorkroom(
+     [room('see'), room('wait', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) }), room('work', { run: run() }), room('err', { fail: { at: 1, reason: '' } }), room('rest')],
+     opts()
+   ).rooms
+   const by = Object.fromEntries(w.map((r) => [r.roomId, r]))
+-  assert.equal(roomOpen(by.see, 'see', undefined), true)
+-  assert.equal(roomOpen(by.wait, 'see', undefined), true)
+-  assert.equal(roomOpen(by.work, 'see', undefined), true)
+-  assert.equal(roomOpen(by.err, 'see', undefined), true)
+-  assert.equal(roomOpen(by.rest, 'see', undefined), false)
+-  assert.equal(roomOpen(by.see, 'see', false), false)
+-  assert.equal(roomOpen(by.rest, 'see', true), true)
++  // 보는 방(see)도 쉬는 방이면 접힌 한 줄로 시작
++  assert.equal(roomResting(by.see), true)
++  assert.equal(roomOpen(by.see, undefined), false)
++  // 승인·질문·오류가 남은 방과 일하는 방은 접지 않음
++  assert.equal(roomOpen(by.wait, undefined), true)
++  assert.equal(roomOpen(by.work, undefined), true)
++  assert.equal(roomOpen(by.err, undefined), true)
++  assert.equal(roomOpen(by.rest, undefined), false)
++  assert.equal(roomOpen(by.wait, false), false)
++  assert.equal(roomOpen(by.see, true), true)
++  assert.equal(roomOpen(by.rest, true), true)
++})
++
++test('머리 한 줄 "모두 쉬고 있어요": 일하는 AI 도(앱 밖 포함) 확인할 일도 없을 때만', () => {
++  const snap = (rooms) => buildWorkroom(rooms, opts())
++  assert.equal(allCalm(snap([room('a'), room('b', { hasSession: true })]), 0), true)
++  assert.equal(allCalm(snap([]), 0), true)
++  // 앱 밖에서만 일하는 중: 그 문구를 그대로 보여야 하므로 한 줄로 줄이지 않음
++  assert.equal(allCalm(snap([room('a')]), 1), false)
++  assert.equal(allCalm(snap([room('a'), room('w', { run: run() })]), 0), false)
++  assert.equal(allCalm(snap([room('a'), room('p', { run: run({ pending: [{ requestId: 'p', summary: 'x' }] }) })]), 0), false)
++  assert.equal(allCalm(snap([room('a'), room('e', { fail: { at: 1, reason: '' } })]), 0), false)
++  assert.equal(t('allCalm'), '모두 쉬고 있어요')
+ })
+ 
+ test('끝난 AI 접기: 맡긴 AI 가 3명 이상이고 하위까지 모두 완료일 때만', () => {
+diff --git a/src/main/claudeCode/toolUpdate.ts b/src/main/claudeCode/toolUpdate.ts
+index b1091d0..631bf9b 100644
+--- a/src/main/claudeCode/toolUpdate.ts
++++ b/src/main/claudeCode/toolUpdate.ts
+@@ -383,9 +383,9 @@ function claudePrefs(): { autoUpdatesOff: boolean; installMethod: string } {
+ 
+ // (the switch above these notes reads "자동 업데이트 켜짐": the notes say why the app still does not install by itself)
+ const AUTO_OFF_NOTE =
+-  '위 스위치는 켜져 있지만, Claude Code 프로그램 쪽 설정에서 자동 업데이트를 꺼 두었거나 그 설정을 읽지 못해서, AI Hub 가 저절로 올리지 않고 새 버전을 알려만 줘요. [지금 업데이트]를 누르면 올릴 수 있어요.'
++  'Claude Code 쪽 설정에서 자동 업데이트를 꺼 두었거나 그 설정을 읽지 못해서 알려만 줘요. [지금 업데이트]로 올려요.'
+ const NON_NATIVE_NOTE =
+-  '위 스위치는 켜져 있지만, Claude Code 가 공식 설치판이 아니라 버전을 골라 설치할 수 없어서, AI Hub 가 저절로 올리지 않고 새 버전을 알려만 줘요. [지금 업데이트]는 Claude Code 자체 최신 버전을 설치해요.'
++  'Claude Code 가 공식 설치판이 아니라 버전을 골라 설치할 수 없어서 알려만 줘요. [지금 업데이트]는 Claude Code 자체 최신 버전을 설치해요.'
+ 
+ function autoBlockedNote(tool: ToolId, c: ToolUpdateConfig): string {
+   if (tool !== 'claude') return ''
+diff --git a/src/main/ipc/custom.ts b/src/main/ipc/custom.ts
+index dbf8f9c..15edc7a 100644
+--- a/src/main/ipc/custom.ts
++++ b/src/main/ipc/custom.ts
+@@ -60,6 +60,7 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
+       if (typeof value.closeToTray === 'boolean') cur.closeToTray = value.closeToTray
+       if (typeof value.startup === 'boolean') cur.startup = value.startup
+       if (typeof value.focusDiag === 'boolean') cur.focusDiag = value.focusDiag
++      if (typeof value.showApi === 'boolean') cur.showApi = value.showApi
+       s.set('general', cur)
+       applyLoginItem()
+       break
+diff --git a/src/main/storage/backup.ts b/src/main/storage/backup.ts
+index 3bc2f3d..d5ae6c7 100644
+--- a/src/main/storage/backup.ts
++++ b/src/main/storage/backup.ts
+@@ -3,7 +3,7 @@
+ // Also: start-up corruption check with an ask-first restore (never automatic).
+ import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+ import { join } from 'node:path'
+-import { app, dialog, shell } from 'electron'
++import { app, BrowserWindow, dialog, screen, shell } from 'electron'
+ import Database from 'better-sqlite3'
+ import type { BackupInfo, BackupResult } from '../../shared/ipc'
+ import { handle } from '../ipc/handle'
+@@ -148,6 +148,52 @@ function setAsideBroken(): void {
+   }
+ }
+ 
++/** Start-up questions come before any app window exists, so Windows may put a plain message box behind the
++ *  program the user is working in. Give it a short-lived, tiny, always-on-top owner window (an owned dialog is
++ *  always kept above its owner), try to take the focus, and flash the taskbar button in case Windows refuses.
++ *  The helper window has no page, no preload and the safe web defaults; it is destroyed before returning. */
++function showFrontMessageBox(opts: Electron.MessageBoxSyncOptions): number {
++  let owner: BrowserWindow | null = null
++  try {
++    const wa = screen.getPrimaryDisplay().workArea
++    owner = new BrowserWindow({
++      width: 1,
++      height: 1,
++      x: Math.round(wa.x + wa.width / 2),
++      y: Math.round(wa.y + wa.height / 2),
++      frame: false,
++      transparent: true,
++      hasShadow: false,
++      resizable: false,
++      show: false,
++      title: 'AI Hub',
++      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
++    })
++    owner.setAlwaysOnTop(true, 'screen-saver')
++    owner.show()
++    owner.moveTop()
++    owner.focus()
++    owner.flashFrame(true) // if the foreground is still refused, the taskbar button blinks until the user comes
++  } catch (e) {
++    console.warn('[db] could not make the front owner window:', (e as Error)?.message)
++    try {
++      owner?.destroy()
++    } catch {
++      /* ignore */
++    }
++    owner = null
++  }
++  try {
++    return owner ? dialog.showMessageBoxSync(owner, opts) : dialog.showMessageBoxSync(opts)
++  } finally {
++    try {
++      owner?.destroy()
++    } catch {
++      /* ignore */
++    }
++  }
++}
++
+ /** Opens the DB. If it will not open or fails PRAGMA quick_check, asks the user (restore / open as is / quit).
+  *  Returns false when the app should quit. Never restores without asking. */
+ export function openDbWithRecovery(): boolean {
+@@ -164,7 +210,7 @@ export function openDbWithRecovery(): boolean {
+ 
+   const backup = findRestorable()
+   const buttons = backup ? ['가장 최근 백업으로 되돌리기', '그대로 열기', '끝내기'] : ['그대로 열기', '끝내기']
+-  const pick = dialog.showMessageBoxSync({
++  const pick = showFrontMessageBox({
+     type: 'warning',
+     title: 'AI Hub',
+     message: '기록 파일이 손상된 것 같아요.',
+@@ -188,7 +234,14 @@ export function openDbWithRecovery(): boolean {
+     openDb() // "open as is" (or the restored copy)
+     return true
+   } catch (e) {
+-    dialog.showErrorBox('AI Hub', `기록 파일을 열 수 없어요.\n${(e as Error)?.message ?? e}`)
++    showFrontMessageBox({
++      type: 'error',
++      title: 'AI Hub',
++      message: '기록 파일을 열 수 없어요.',
++      detail: String((e as Error)?.message ?? e),
++      buttons: ['확인'],
++      noLink: true
++    })
+     return false
+   }
+ }
+diff --git a/src/main/storage/settings.ts b/src/main/storage/settings.ts
+index aea1083..8a02993 100644
+--- a/src/main/storage/settings.ts
++++ b/src/main/storage/settings.ts
+@@ -13,7 +13,7 @@ export interface WindowBoundsSetting {
+ 
+ export interface AppSettings {
+   window: WindowBoundsSetting
+-  general: { closeToTray: boolean; startup: boolean; /** 포커스 진단 (windows/focusDiag.ts), absent = off */ focusDiag?: boolean }
++  general: { closeToTray: boolean; startup: boolean; /** 포커스 진단 (windows/focusDiag.ts), absent = off */ focusDiag?: boolean; /** 왼쪽 메뉴에 API 설정 보이기, absent = hidden (저장된 api 값은 그대로) */ showApi?: boolean }
+   layout: {
+     current: LayoutState
+     ratiosByMode: Record<string, number[]>
+diff --git a/src/main/usage/limits.ts b/src/main/usage/limits.ts
+index 121448a..235ec1b 100644
+--- a/src/main/usage/limits.ts
++++ b/src/main/usage/limits.ts
+@@ -32,6 +32,8 @@ type Engine = 'claude' | 'codex'
+ const state: UsageLimits = {}
+ const lastReadAt: Record<Engine, number> = { claude: 0, codex: 0 }
+ const notified = new Set<string>()
++/** per engine: 'api' only when pay-per-use is certain (see readClaude); never set for Codex */
++const billing: Partial<Record<Engine, 'api'>> = {}
+ const offs: Array<() => void> = []
+ let mainWin: BrowserWindow | null = null
+ let timer: NodeJS.Timeout | undefined
+@@ -141,6 +143,8 @@ export const getLimits = (): UsageLimits => {
+   for (const engine of ['claude', 'codex'] as Engine[]) {
+     const src = out[engine]
+     if (!src) continue
++    if (billing[engine]) src.billing = billing[engine]
++    else delete src.billing
+     src.windows = src.windows.map((w) => ({ ...w, ...forecastOf(engine, w) }))
+   }
+   // limits a run reported as used up (./limitHintCore.ts): shown as full until their reset, whatever was read
+@@ -260,6 +264,15 @@ async function readClaude(): Promise<LimitSource> {
+   })
+   let timeout: NodeJS.Timeout | undefined
+   try {
++    // Billing signal for hiding dollars: pay-per-use only when a key is in use, the backend is Anthropic's own and there is no
++    // subscription. Anything else (OAuth/subscription, cloud providers, gateway, unreadable) stays "not sure" = dollars hidden.
++    try {
++      const a = await Promise.race([q.accountInfo(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('t')), 10_000).unref())])
++      const keyed = a.apiKeySource === 'ANTHROPIC_API_KEY' || a.apiKeySource === '/login managed key' || a.apiKeySource === 'apiKeyHelper'
++      if (keyed && a.apiProvider === 'firstParty' && !a.subscriptionType) billing.claude = 'api'
++    } catch {
++      /* unknown: stays hidden */
++    }
+     const u = await Promise.race([
+       q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+       new Promise<never>((_, rej) => {
+@@ -413,6 +426,7 @@ function checkAlerts(engine: Engine, src: LimitSource): void {
+ // ---------- reading ----------
+ async function readOne(engine: Engine): Promise<void> {
+   lastReadAt[engine] = Date.now()
++  delete billing[engine] // judged again on every read (the account may have changed)
+   try {
+     const src = engine === 'claude' ? await readClaude() : await readCodex()
+     if (disposed) return
+diff --git a/src/renderer/ClaudeCode/Changes.tsx b/src/renderer/ClaudeCode/Changes.tsx
+index f3a3b7b..330961b 100644
+--- a/src/renderer/ClaudeCode/Changes.tsx
++++ b/src/renderer/ClaudeCode/Changes.tsx
+@@ -122,7 +122,8 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
+     return <div className="cc-chg-info" data-run-changes={runId}>폴더가 너무 커서 되돌리기 지점을 만들지 않았어요 (파일 2만 개 또는 500MB 초과)</div>
+   if (changes.state === 'error')
+     return <div className="cc-chg-info" data-run-changes={runId} title={changes.error}>변경 추적을 하지 못했어요{changes.error ? `: ${changes.error}` : ''}</div>
+-  if (!changes.total) return <div className="cc-chg-info" data-run-changes={runId}>바뀐 파일 없음</div>
++  // nothing changed: no line at all (the progress log above already says what was done)
++  if (!changes.total) return null
+ 
+   const reverted = new Set(changes.reverted ?? [])
+   const left = changes.files.filter((f) => !reverted.has(f.path)).length + (changes.total - changes.files.length)
+diff --git a/src/renderer/ClaudeCode/ChatView.tsx b/src/renderer/ClaudeCode/ChatView.tsx
+index 627373b..081bc82 100644
+--- a/src/renderer/ClaudeCode/ChatView.tsx
++++ b/src/renderer/ClaudeCode/ChatView.tsx
+@@ -16,6 +16,7 @@ import { ContextMeter, useCtxLevel } from './ContextMeter'
+ import { HeadOverflow } from './HeadOverflow'
+ import { repeatedLinkIds } from './headFit'
+ import { AnswerActions, useQuickActions } from './QuickActions'
++import { useHideCost } from './usage'
+ import { CompareSetup } from './Compare'
+ import { InterruptedBanner } from './Interrupted'
+ import { CacheWarnBanner } from './CacheWarn'
+@@ -243,6 +244,7 @@ export function ChatView({
+   const ctxLevel = useCtxLevel(room)
+   // 답변 아래 빠른 버튼: always under the newest answer, on hover under older ones
+   const quick = useQuickActions(room.engine, room.id)
++  const hideCost = useHideCost(room.engine)
+   const lastAnswerId = useMemo(() => {
+     for (let i = chat.messages.length - 1; i >= 0; i--) if (chat.messages[i].role === 'assistant') return chat.messages[i].id
+     return -1
+@@ -519,7 +521,8 @@ export function ChatView({
+                     running={chat.running}
+                     // the last run's cost belongs to the newest answer, once that run is over (a run that ended without an
+                     // answer, e.g. stopped at its plan card, must not put its cost under an older answer)
+-                    costUsd={m.id === lastAnswerId && !chat.running && m.id === chat.costAnswerId ? chat.lastCostUsd : undefined}
++                    // dollars only when this tab is sure to be billed per use (usage.ts useHideCost)
++                    costUsd={!hideCost && m.id === lastAnswerId && !chat.running && m.id === chat.costAnswerId ? chat.lastCostUsd : undefined}
+                     onSend={stickToBottom}
+                   />
+                 </div>
+diff --git a/src/renderer/ClaudeCode/Composer.tsx b/src/renderer/ClaudeCode/Composer.tsx
+index 5893bf4..840389d 100644
+--- a/src/renderer/ClaudeCode/Composer.tsx
++++ b/src/renderer/ClaudeCode/Composer.tsx
+@@ -601,7 +601,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
+             rows={3}
+             placeholder={
+               running
+-                ? `작업 중에도 보낼 수 있어요 (Enter ${MODE_INFO[defMode].label} · Alt+Enter ${MODE_INFO[altMode].label} · ▾ 다른 방식)`
++                ? `작업 중에도 보낼 수 있어요 (Enter ${MODE_INFO[defMode].label})`
+                 : '메시지를 입력하세요 (Enter 보내기 · Shift+Enter 줄바꿈 · / 명령어)'
+             }
+             onChange={(e) => setText(e.target.value)}
+diff --git a/src/renderer/ClaudeCode/ContextMeter.tsx b/src/renderer/ClaudeCode/ContextMeter.tsx
+index 45c4cee..65d297c 100644
+--- a/src/renderer/ClaudeCode/ContextMeter.tsx
++++ b/src/renderer/ClaudeCode/ContextMeter.tsx
+@@ -35,7 +35,7 @@ export function useCtxLevel(room: CcRoom): '' | 'warn' | 'danger' {
+   return c && cfg && c.usedTokens >= cfg.absoluteWarnTokens ? 'warn' : ''
+ }
+ 
+-const COMPACT_HELP = '앞 대화를 요약으로 바꿔 공간을 비워요. 세부 내용은 일부 사라질 수 있어요.'
++const COMPACT_HELP = '앞 대화를 요약해 대화 공간을 비워요. 이미 쓴 요금제 사용량은 돌아오지 않고, 세부 내용은 일부 사라질 수 있어요.'
+ const FRESH_HELP =
+   '지금까지의 대화를 요약해서 같은 설정의 새 방으로 이어가요. 이 방은 그대로 남고, 요약은 새 방 입력창에 들어가요 (보내기 전에 고칠 수 있어요).'
+ 
+diff --git a/src/renderer/ClaudeCode/Daily.tsx b/src/renderer/ClaudeCode/Daily.tsx
+index 80a7742..9b7badf 100644
+--- a/src/renderer/ClaudeCode/Daily.tsx
++++ b/src/renderer/ClaudeCode/Daily.tsx
+@@ -8,6 +8,7 @@ import { CalendarDays, Check, ChevronLeft, ChevronRight, Folder, Square, Triangl
+ import { Ic } from './icons'
+ import { MarkdownText } from './Messages'
+ import { goToRoom } from './nav'
++import { useHideCost } from './usage'
+ 
+ const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토']
+ const pad = (n: number): string => String(n).padStart(2, '0')
+@@ -96,6 +97,7 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
+   const [engine, setEngine] = useState<CcDailyEngine | undefined>(initialEngine)
+   const [data, setData] = useState<CcDailySummary | null>(null)
+   const [days, setDays] = useState<CcDailyDay[]>([])
++  const hideCost = useHideCost('claude') // the "추정 비용" tile is Claude's; dollars only when API billing is certain
+   const [error, setError] = useState('')
+   const [note, setNote] = useState('')
+ 
+@@ -227,7 +229,7 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
+                   title={`입력 ${fmtNum(t.tokensIn)} · 출력 ${fmtNum(t.tokensOut)}`}
+                   sub={`입력 ${fmtTok(t.tokensIn)} · 출력 ${fmtTok(t.tokensOut)}`}
+                 />
+-                {t.costUsd > 0 && (
++                {!hideCost && t.costUsd > 0 && (
+                   <Tile k="추정 비용" v={`$${t.costUsd.toFixed(2)}`} sub="Claude · 참고용" title="CLI가 알려 준 추정값이에요. 실제 청구액과 다를 수 있어요." />
+                 )}
+                 {t.approvalsAsked > 0 && (
+diff --git a/src/renderer/ClaudeCode/QuickActions.tsx b/src/renderer/ClaudeCode/QuickActions.tsx
+index 9a7d948..9cef9b8 100644
+--- a/src/renderer/ClaudeCode/QuickActions.tsx
++++ b/src/renderer/ClaudeCode/QuickActions.tsx
+@@ -1,12 +1,18 @@
+-// [cc] 답변 아래 빠른 버튼: 더 쉽게 / 더 짧게 / 예시 추가 / 그림으로 / 이어서 + 복사.
++// [cc] 답변 아래 버튼 줄: [복사] [⋯]. [⋯] 안에 더 쉽게 / 더 짧게 / 예시 추가 / 그림으로 / 이어서.
+ // The list comes from main (cc:quickActions: config/quick-actions.default.json + quick-actions.user.json).
+ // A click sends the button's prompt as a normal message of the room (cc:send); while a run is in progress it
+-// waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer, on hover under older ones.
+-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
++// waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer, on hover / keyboard focus
++// under older ones.
++// The menu looks and behaves like the room list's [⋯] (ListMenu.tsx): .cc-menu drawn on document.body, kept inside
++// the pane, useOverlay(open) because it can reach over another pane's web view. Keys: Enter / Space / ↓ open it,
++// ↑ ↓ Home End move, Esc closes and gives the focus back to the button.
++import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
++import { createPortal } from 'react-dom'
+ import type { CcEngine, CcMessage, CcQuickAction } from '../../shared/ipc'
+-import { Copy } from 'lucide-react'
++import { Copy, Ellipsis } from 'lucide-react'
++import { useOverlay } from '../layout/overlay'
+ import { Ic } from './icons'
+-import { ANSWER_COST_TIP, answerCostText } from './labels'
++import { ANSWER_COST_TIP, ANSWER_MORE_LABEL, ANSWER_MORE_TIP, answerCostText } from './labels'
+ 
+ /** re-read at most this often (picks up edits of quick-actions.user.json without a restart) */
+ const RELOAD_MS = 30_000
+@@ -52,6 +58,33 @@ function snippet(md: string): string {
+   return t.length > 40 ? `${t.slice(0, 40)}…` : t
+ }
+ 
++interface Box {
++  left: number
++  top: number
++  right: number
++  bottom: number
++}
++const GAP = 4
++const EDGE = 2
++/** the least height a menu that has to scroll keeps */
++const MIN_SCROLL_H = 60
++
++/**
++ * Where the [⋯] menu goes (pure: no DOM). Left edges in line with the button, pushed back inside the pane so it is
++ * never cut on the left or right (split screen). Under the button when it fits, else above it; when neither side is
++ * tall enough it takes the taller side and scrolls inside (maxHeight).
++ */
++export function placeMenu(btn: Box, w: number, h: number, pane: Box): { left: number; top: number; maxHeight?: number } {
++  const left = Math.max(pane.left + EDGE, Math.min(btn.left, pane.right - w - EDGE))
++  const below = pane.bottom - EDGE - (btn.bottom + GAP)
++  const above = btn.top - GAP - (pane.top + EDGE)
++  if (h <= below) return { left, top: btn.bottom + GAP }
++  if (h <= above) return { left, top: btn.top - GAP - h }
++  if (below >= above) return { left, top: btn.bottom + GAP, maxHeight: Math.max(MIN_SCROLL_H, below) }
++  const maxHeight = Math.max(MIN_SCROLL_H, above)
++  return { left, top: btn.top - GAP - maxHeight, maxHeight }
++}
++
+ interface Props {
+   roomId: string
+   m: CcMessage
+@@ -78,6 +111,88 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
+   }
+ 
+   const shown = last ? actions : actions.filter((a) => !a.lastOnly)
++
++  // ----- [⋯] menu -----
++  const btnRef = useRef<HTMLButtonElement>(null)
++  const menuRef = useRef<HTMLDivElement>(null)
++  const [open, setOpen] = useState(false)
++  const [pos, setPos] = useState<{ left: number; top: number; maxHeight?: number; maxWidth: number } | null>(null)
++  useOverlay(open)
++  const close = useCallback((refocus: boolean) => {
++    setOpen(false)
++    setPos(null)
++    if (refocus) btnRef.current?.focus()
++  }, [])
++  useLayoutEffect(() => {
++    const btn = btnRef.current
++    const el = menuRef.current
++    if (!open || !btn || !el) return
++    const p = (btn.closest('.cc-pane') ?? document.body).getBoundingClientRect()
++    // the part of the pane that is on the screen
++    const pane: Box = {
++      left: Math.max(0, p.left),
++      top: Math.max(0, p.top),
++      right: Math.min(window.innerWidth, p.right),
++      bottom: Math.min(window.innerHeight, p.bottom)
++    }
++    const maxWidth = Math.max(0, pane.right - pane.left - EDGE * 2)
++    setPos({ ...placeMenu(btn.getBoundingClientRect(), Math.min(el.offsetWidth, maxWidth), el.offsetHeight, pane), maxWidth })
++  }, [open])
++  // once it is placed (visible): the first item gets the focus, so ↑ ↓ start from it
++  const placed = pos !== null
++  useEffect(() => {
++    if (placed) menuRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
++  }, [placed])
++  useEffect(() => {
++    if (!open) return
++    const down = (e: MouseEvent): void => {
++      const t = e.target as Node
++      if (menuRef.current?.contains(t) || btnRef.current?.contains(t)) return
++      close(false)
++    }
++    const key = (e: KeyboardEvent): void => {
++      if (e.key !== 'Escape' || e.isComposing) return
++      e.stopPropagation()
++      e.preventDefault()
++      close(true)
++    }
++    const away = (): void => close(false)
++    // the chat scrolled under the menu (a new answer came in): it would no longer sit at its button
++    const scroll = (e: Event): void => {
++      if (!menuRef.current?.contains(e.target as Node)) close(false)
++    }
++    window.addEventListener('mousedown', down, true)
++    window.addEventListener('keydown', key, true)
++    window.addEventListener('blur', away)
++    window.addEventListener('resize', away)
++    window.addEventListener('scroll', scroll, true)
++    return () => {
++      window.removeEventListener('mousedown', down, true)
++      window.removeEventListener('keydown', key, true)
++      window.removeEventListener('blur', away)
++      window.removeEventListener('resize', away)
++      window.removeEventListener('scroll', scroll, true)
++    }
++  }, [open, close])
++  const onMenuKey = (e: React.KeyboardEvent): void => {
++    if (e.nativeEvent.isComposing) return
++    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])]
++    if (!items.length) return
++    const i = items.indexOf(document.activeElement as HTMLElement)
++    let next = -1
++    if (e.key === 'ArrowDown') next = (i + 1) % items.length
++    else if (e.key === 'ArrowUp') next = (i - 1 + items.length) % items.length
++    else if (e.key === 'Home') next = 0
++    else if (e.key === 'End') next = items.length - 1
++    else if (e.key === 'Tab') {
++      // the menu is not in the tab order: the focus goes back to the button and the key's own move goes on from there
++      close(true)
++      return
++    } else return
++    e.preventDefault()
++    items[next]?.focus()
++  }
++
+   /** what is really sent: the prompt, pointing at this answer when it is not the newest one */
+   const textOf = (a: CcQuickAction): string => {
+     if (last) return a.prompt
+@@ -113,23 +228,68 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
+   }
+ 
+   return (
+-    <div className="cc-qa" role="group" aria-label="이 답변으로 이어서 하기">
+-      {shown.map((a) => (
+-        <button
+-          key={a.id}
+-          className="cc-qa-chip"
+-          disabled={busy}
+-          title={`${textOf(a)}${running ? '\n(지금 실행이 끝나면 보내요)' : ''}`}
+-          onClick={() => void run(a)}
+-        >
+-          {a.icon && <span aria-hidden>{a.icon}</span>}
+-          {a.label}
+-        </button>
+-      ))}
++    <div className={`cc-qa${open ? ' open' : ''}`} role="group" aria-label="이 답변으로 이어서 하기">
+       <button className="cc-qa-chip cc-qa-copy" title="이 답변을 원래 글(마크다운) 그대로 복사해요" onClick={() => void copy()}>
+         <Ic icon={Copy} size="xs" />
+         복사
+       </button>
++      {shown.length > 0 && (
++        <button
++          ref={btnRef}
++          className={`cc-qa-chip cc-qa-more${open ? ' on' : ''}`}
++          title={ANSWER_MORE_TIP}
++          aria-label={ANSWER_MORE_LABEL}
++          aria-haspopup="menu"
++          aria-expanded={open}
++          onClick={() => (open ? close(false) : setOpen(true))}
++          onKeyDown={(e) => {
++            if (e.key === 'ArrowDown' && !open && !e.nativeEvent.isComposing) {
++              e.preventDefault()
++              setOpen(true)
++            }
++          }}
++        >
++          <Ic icon={Ellipsis} size="xs" />
++        </button>
++      )}
++      {open &&
++        createPortal(
++          <div
++            ref={menuRef}
++            className="cc-menu cc-qa-menu"
++            style={{
++              left: pos?.left ?? 0,
++              top: pos?.top ?? 0,
++              maxWidth: pos?.maxWidth,
++              maxHeight: pos?.maxHeight,
++              visibility: pos ? 'visible' : 'hidden'
++            }}
++            role="menu"
++            aria-label={ANSWER_MORE_LABEL}
++            onKeyDown={onMenuKey}
++            onContextMenu={(e) => e.preventDefault()}
++          >
++            {shown.map((a) => (
++              <button
++                key={a.id}
++                className="cc-menu-item"
++                role="menuitem"
++                title={`${textOf(a)}${running ? '\n(지금 실행이 끝나면 보내요)' : ''}`}
++                onClick={() => {
++                  // close first (focus back on the button), then send
++                  close(true)
++                  void run(a)
++                }}
++              >
++                <span className="cc-menu-check" aria-hidden>
++                  {a.icon}
++                </span>
++                <span className="cc-menu-label">{a.label}</span>
++              </button>
++            ))}
++          </div>,
++          document.body
++        )}
+       {note && (
+         <span className={`cc-qa-note${note.err ? ' err' : ''}`} role="status">
+           {note.text}
+diff --git a/src/renderer/ClaudeCode/Team.tsx b/src/renderer/ClaudeCode/Team.tsx
+index 94f84c8..727e175 100644
+--- a/src/renderer/ClaudeCode/Team.tsx
++++ b/src/renderer/ClaudeCode/Team.tsx
+@@ -16,7 +16,7 @@ import { requestJump } from './store'
+ import { TeamChat } from './TeamChat'
+ import { TEAM_MODE_LABEL, TeamDialog } from './TeamDialog'
+ import { useTeams } from './teamStore'
+-import { exact, fmtKrw, fmtTok, fmtUsd, PERIOD_LONG, PERIOD_SHORT, periodStart, USAGE_PERIODS, ZERO, type UsagePeriod } from './usage'
++import { exact, fmtKrw, fmtTok, fmtUsd, PERIOD_LONG, PERIOD_SHORT, periodStart, USAGE_PERIODS, useHideCost, ZERO, type UsagePeriod } from './usage'
+ import './claude-code.css'
+ import './team.css'
+ 
+@@ -269,6 +269,8 @@ function TeamUsageCard({
+   team: CcTeam | null
+ }): React.JSX.Element {
+   const limits = useLimits()
++  // the only dollars here are Claude Code's estimate: shown only when Claude is sure to be billed per use
++  const hideCost = useHideCost('claude')
+   const t = data.period.total
+   const sum = t.in + t.out
+   const rate = data.period.usdToKrw
+@@ -314,7 +316,7 @@ function TeamUsageCard({
+             )
+           })}
+         </div>
+-        {t.costUsd > 0 && (
++        {!hideCost && t.costUsd > 0 && (
+           <div className="cc-usage-cost" title="Claude Code 가 알려 준 추정 비용 (참고용)">
+             추정 {fmtUsd(t.costUsd)}
+             {rate > 0 && <span> ≈ {fmtKrw(t.costUsd, rate)}</span>}
+diff --git a/src/renderer/ClaudeCode/ToolUpdate.tsx b/src/renderer/ClaudeCode/ToolUpdate.tsx
+index 726c7a5..5b4eace 100644
+--- a/src/renderer/ClaudeCode/ToolUpdate.tsx
++++ b/src/renderer/ClaudeCode/ToolUpdate.tsx
+@@ -398,20 +398,25 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
+               {!t.disabled && (
+                 <label className="cc-unity-toggle">
+                   <input type="checkbox" checked={t.auto} disabled={running} onChange={(e) => setAuto(t.id, e.target.checked)} />
+-                  {t.id === 'antigravity' ? '버전이 바뀌면 소식 알려주기' : '자동 업데이트'} {t.auto ? '켜짐' : '꺼짐'}
++                  {t.id === 'antigravity'
++                    ? '버전이 바뀌면 소식 알려주기'
++                    : '자동 업데이트'}{' '}
++                  {t.auto && t.autoNote && t.id !== 'antigravity' ? '· 지금은 새 버전 알림만' : t.auto ? '켜짐' : '꺼짐'}
+                 </label>
+               )}
+               {t.id !== 'antigravity' && t.found && (
+                 <div className="hc-note">
+                   {t.canInstall
+-                    ? t.auto && !t.autoNote
+-                      ? `새 버전이 있으면 ${t.label} 를 쓰는 작업이 없을 때 알아서 올려요.`
+-                      : '새 버전이 있으면 여기에 알려만 줘요. [지금 업데이트]를 눌러야 올려요.'
++                    ? t.auto && t.autoNote
++                      ? t.autoNote
++                      : t.auto
++                        ? `새 버전이 있으면 ${t.label} 를 쓰는 작업이 없을 때 알아서 올려요.`
++                        : '새 버전이 있으면 여기에 알려만 줘요. [지금 업데이트]를 눌러야 올려요.'
+                     : t.installNote}
+                   {t.channel && ` (채널: ${t.channel})`}
+                 </div>
+               )}
+-              {t.autoNote && t.auto && <div className="hc-note">{t.autoNote}</div>}
++              {t.autoNote && t.auto && !t.canInstall && <div className="hc-note">{t.autoNote}</div>}
+               {t.id === 'antigravity' && !t.disabled && <div className="hc-note">{t.installNote}</div>}
+               <div className="hc-note">마지막 확인: {when(t.lastCheckAt)}</div>
+               {t.running === 'install' && <div className="cc-mcp-notice">업데이트하는 중이에요… 끝날 때까지 새 작업은 잠시 기다려요.</div>}
+diff --git a/src/renderer/ClaudeCode/UsageCard.tsx b/src/renderer/ClaudeCode/UsageCard.tsx
+index 7e87a43..05509ae 100644
+--- a/src/renderer/ClaudeCode/UsageCard.tsx
++++ b/src/renderer/ClaudeCode/UsageCard.tsx
+@@ -15,6 +15,7 @@ import {
+   fmtUsd,
+   PERIOD_LONG,
+   PERIOD_SHORT,
++  useHideCost,
+   USAGE_PERIODS,
+   ZERO,
+   type UsageData,
+@@ -78,7 +79,8 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
+     : rooms
+   const sum = t.in + t.out
+   const inPct = sum > 0 ? (t.in / sum) * 100 : 0
+-  const showCost = engine === 'claude'
++  const hideCost = useHideCost(engine)
++  const showCost = engine === 'claude' && !hideCost
+   const rate = data.usdToKrw
+   const mine = room ? (data.period.byRoom[room.id] ?? ZERO) : null
+   const [daily, setDaily] = useState<string | null>(null) // open 오늘 한 일 (date to show)
+@@ -229,8 +231,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
+ 입력 ${exact(outside.in)}
+ 출력 ${exact(outside.out)}
+ 대화 ${outside.sessions.toLocaleString('ko-KR')}개
+-추정 비용 ${fmtUsd(outCost)} (토큰 수 × 요금표)
+-위 합계와 추정 비용에 들어 있어요. 실행 횟수에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
++${showCost ? `추정 비용 ${fmtUsd(outCost)} (토큰 수 × 요금표)\n` : ''}위 합계${showCost ? '와 추정 비용' : ''}에 들어 있어요. 실행 횟수에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
+           >
+             <span>그중 앱 밖 실행</span>
+             <span>
+diff --git a/src/renderer/ClaudeCode/Workroom.tsx b/src/renderer/ClaudeCode/Workroom.tsx
+index f2bfbd6..8c98677 100644
+--- a/src/renderer/ClaudeCode/Workroom.tsx
++++ b/src/renderer/ClaudeCode/Workroom.tsx
+@@ -15,7 +15,7 @@
+ import { useEffect, useRef, useState } from 'react'
+ import { PanelLeft, PanelLeftClose, X } from 'lucide-react'
+ import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState } from '../../shared/ipc'
+-import { agoText, fill, foldOf, gridFit, josa, pickHead, progressView, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
++import { agoText, allCalm, fill, foldOf, gridFit, josa, pickHead, progressView, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
+ import { Ic } from './icons'
+ import { goToRoom } from './nav'
+ import { requestJump } from './store'
+@@ -240,7 +240,7 @@ function Counts({ room, t }: { room: CcWrRoom; t: T }): React.JSX.Element {
+ interface ViewProps {
+   /** the engine tab this pane belongs to */
+   engine: CcEngine
+-  /** the room this pane shows when the view is closed (the head line prefers its work; its box is open, always
++  /** the room this pane shows when the view is closed (the head line prefers its work; its box is always
+    *  listed and tagged "보는 중") */
+   selRoomId: string | null
+   /** the room list next to the view is open / its button (same as in the chat's header) */
+@@ -307,6 +307,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+   if (snap) headMemo.current = { key: head?.key ?? null, sel: selRoomId }
+ 
+   const nTodo = (snap?.waits.length ?? 0) + (snap?.problems.length ?? 0)
++  /** nobody works anywhere and nothing is left for the person: the head is one plain line */
++  const calm = !!snap && !head && allCalm(snap, outWork)
+ 
+   /** a card: this pane's view always closes and the room's chat shows (in its own tab when it is another engine's) */
+   const goRoom = (r: CcWrRoom): void => {
+@@ -347,6 +349,12 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+             {failed && <p className="wr-none">{t('loadFail')}</p>}
+ 
+             {/* 1. 머리: 방 · AI + 지금 하는 일  2. 모든 방 · AI N명 작업 중 (건수는 머리 줄의 칩 한 곳에만) */}
++            {calm ? (
++              // 일하는 AI 도, 확인할 일도 없을 때: 보통 글자 한 줄
++              <p className="wr-calm" aria-live="polite">
++                {t('allCalm') || t('nowNone')}
++              </p>
++            ) : (
+             <div className="wr-now">
+               <div aria-live="polite">
+                 {head ? (
+@@ -373,12 +381,13 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+                 {nTodo === 0 && <span className="wr-dim">{t('nothing')}</span>}
+               </div>
+             </div>
++            )}
+ 
+             {/* 3. 방마다 접고 펴는 상자 + AI 가지 (여러 열) */}
+             {snap.rooms.length === 0 && <p className="wr-none">{t('roomsNone')}</p>}
+             <div className="wr-grid" data-cols={grid.cols} style={{ gridTemplateColumns: `repeat(${grid.cols}, minmax(0, 1fr))` }}>
+               {rooms.map((r) => {
+-                const open = roomOpen(r, selRoomId, folds[r.roomId])
++                const open = roomOpen(r, folds[r.roomId])
+                 // sideways only when this room's tree fits next to each other (else the downward tree reads better)
+                 const wide = treeWide(r.root, grid.inner, view.wideAt, snap.ui.foldAt)
+                 const ctx: TreeCtx = {
+diff --git a/src/renderer/ClaudeCode/claude-code.css b/src/renderer/ClaudeCode/claude-code.css
+index 2bdaa7b..83a6fa0 100644
+--- a/src/renderer/ClaudeCode/claude-code.css
++++ b/src/renderer/ClaudeCode/claude-code.css
+@@ -621,7 +621,7 @@
+   top: calc(100% + 4px);
+   right: 0;
+   left: auto;
+-  width: min(340px, calc(100cqw - 16px));
++  width: min(384px, calc(100cqw - 16px));
+   max-width: none;
+ }
+ .cc-chip.perm-edit {
+@@ -3734,6 +3734,27 @@
+   opacity: 0.5;
+   cursor: default;
+ }
++/* [⋯] 답변 추가 요청: 메뉴는 방 목록 [⋯] 과 같은 .cc-menu. 열려 있는 동안 예전 답변의 버튼 줄도 그대로 보여요 */
++.cc-qa-more {
++  padding: 0 6px;
++}
++.cc-qa-more.on {
++  color: var(--text);
++  border-color: var(--accent);
++  background: var(--accent-weak);
++}
++.cc-ans:not(.last) .cc-qa.open {
++  opacity: 1;
++  pointer-events: auto;
++}
++/* 위아래 자리가 모자라면 메뉴 안에서 스크롤 (높이는 QuickActions.tsx placeMenu 가 정해요) */
++.cc-qa-menu {
++  overflow-y: auto;
++}
++.cc-qa-menu .cc-menu-check {
++  width: 16px;
++  text-align: center;
++}
+ .cc-qa-note {
+   font-size: var(--font-xs, 11px);
+   color: var(--text-dim);
+@@ -3811,7 +3832,7 @@
+   right: 0;
+   top: calc(100% + 6px);
+   z-index: 8;
+-  width: 340px;
++  width: 384px; /* 정리 안내 문장(ContextMeter.tsx COMPACT_HELP)이 두 줄에 들어가는 폭 */
+   max-width: 80vw;
+   max-height: calc(100vh - 140px);
+   overflow-y: auto;
+diff --git a/src/renderer/ClaudeCode/labels.ts b/src/renderer/ClaudeCode/labels.ts
+index 5e6ee65..8dc6e05 100644
+--- a/src/renderer/ClaudeCode/labels.ts
++++ b/src/renderer/ClaudeCode/labels.ts
+@@ -145,6 +145,9 @@ export const commonUnityFile = (file: string): string => `기다리는 시간 
+ // ---------- 답변 아래 빠른 버튼 줄 끝의 비용 (QuickActions.tsx) ----------
+ 
+ export const answerCostText = (usd: number): string => `추정 비용 $${usd.toFixed(4)}`
++/** 답변 아래 [⋯]: 읽어 주는 이름과 풍선 */
++export const ANSWER_MORE_LABEL = '답변 추가 요청'
++export const ANSWER_MORE_TIP = '답변 추가 요청: 더 쉽게, 더 짧게, 예시 추가 같은 부탁을 이 답변에 이어서 보내요'
+ export const ANSWER_COST_TIP = '이 답변을 만드는 데 든 추정 비용이에요. 구독으로 쓰면 실제 청구액이 아니라 참고용이에요'
+ 
+ // ---------- 입력창 위 한도 안내 줄의 "다른 AI로 넘기기" (LimitAdvisor.tsx) ----------
+diff --git a/src/renderer/ClaudeCode/usage.ts b/src/renderer/ClaudeCode/usage.ts
+index 1249629..4f24e58 100644
+--- a/src/renderer/ClaudeCode/usage.ts
++++ b/src/renderer/ClaudeCode/usage.ts
+@@ -2,6 +2,17 @@
+ // today = local midnight, week = Monday 00:00, month = the 1st 00:00.
+ import { useEffect, useState } from 'react'
+ import type { CcEngine, CcUsageSummary, CcUsageTotals } from '../../shared/ipc'
++import { useLimits } from '../StatusBar'
++
++/**
++ * true = hide dollar amounts. Dollars show only when the main process is sure this engine bills per use (Claude with an API
++ * key and no subscription, read from the SDK's account info; see usage/limits.ts). Subscription, unknown, failed read, expired
++ * login -> hidden. Codex / Antigravity have no such signal -> always hidden.
++ */
++export function useHideCost(engine: CcEngine): boolean {
++  const limits = useLimits()
++  return !(engine === 'claude' && limits.claude?.billing === 'api')
++}
+ 
+ export type UsagePeriod = 'today' | 'week' | 'month' | 'all'
+ export const USAGE_PERIODS: UsagePeriod[] = ['today', 'week', 'month', 'all']
+diff --git a/src/renderer/ClaudeCode/workroom.css b/src/renderer/ClaudeCode/workroom.css
+index 3ed327b..d08de6c 100644
+--- a/src/renderer/ClaudeCode/workroom.css
++++ b/src/renderer/ClaudeCode/workroom.css
+@@ -380,6 +380,16 @@
+   border-radius: 12px;
+   padding: 12px 14px;
+ }
++/* 일하는 AI 도 확인할 일도 없을 때: 상자 없이 보통 글자 한 줄 ("모두 쉬고 있어요") */
++.wr-calm {
++  margin: 0;
++  padding: 2px var(--space-1, 4px);
++  color: var(--text-dim);
++  font-size: var(--font-md);
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
+ .wr-who {
+   display: flex;
+   align-items: center;
+diff --git a/src/renderer/Settings/SettingsPanel.tsx b/src/renderer/Settings/SettingsPanel.tsx
+index 16d8d17..5b775ff 100644
+--- a/src/renderer/Settings/SettingsPanel.tsx
++++ b/src/renderer/Settings/SettingsPanel.tsx
+@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+ import { createPortal } from 'react-dom'
+ import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
+ import { isCliKind, type BackupInfo, type LayoutState, type ZoomInfo, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+-import { RoomCommonSettings } from '../ClaudeCode/CommonSettings'
++import { Fold, RoomCommonSettings } from '../ClaudeCode/CommonSettings'
+ import { useOverlay } from '../layout/overlay'
+ import { UpdatePanel } from '../Update/UpdatePanel'
+ import { useUpdateStatus } from '../Update/useUpdate'
+@@ -52,7 +52,7 @@ export function SettingsPanel({ initialSection, initialOpen, onClose }: Props):
+   return (
+     <Modal title="설정" onClose={onClose}>
+       <nav className="cx-nav">
+-        {SECTIONS.map((s) => (
++        {SECTIONS.filter((s) => s.id !== 'api' || section === 'api' || cfg?.general.showApi).map((s) => (
+           <button key={s.id} className={section === s.id ? 'on' : ''} onClick={() => setSection(s.id)}>
+             {s.label}
+           </button>
+@@ -85,6 +85,8 @@ interface SectionProps {
+ }
+ 
+ function General({ cfg, save, openFold }: SectionProps & { openFold?: string }): React.JSX.Element {
++  const upd = useUpdateStatus()
++  const dev = upd ? !upd.build.packaged : false // unknown yet = not shown
+   return (
+     <>
+       <h3>일반</h3>
+@@ -109,23 +111,36 @@ function General({ cfg, save, openFold }: SectionProps & { openFold?: string }):
+           창을 닫으면 종료하지 않고 트레이(작업 표시줄 오른쪽 아래)로 보내기
+         </label>
+       </div>
+-      <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>
++      {dev && <p className="cx-hint">개발 모드(dev.bat)에서는 항상 창을 닫으면 종료돼요.</p>}
+       <ZoomRow />
+       <VersionRow />
+       <BackupRow />
+       <RoomCommonSettings startOpen={openFold === 'roomCommon'} />
+-      <div className="cx-row">
+-        <label className="cx-check grow">
+-          <input type="checkbox" checked={!!cfg.general.focusDiag} onChange={(e) => void save('general', { focusDiag: e.target.checked })} />
+-          포커스 진단: 글을 치다가 입력창이 풀릴 때, 그 순간 어떤 프로그램이 앞에 나왔는지 기록하기
+-        </label>
+-        <button className="cx-btn" onClick={() => void window.hub.invoke('shell:focusDiagOpen')}>
+-          기록 파일 보기
+-        </button>
+-      </div>
+-      <p className="cx-hint">
+-        원인을 찾을 때만 켜 두세요. 이 PC의 기록 파일(focus-diag.log)에 프로그램 이름, 창 제목(앞 80자), 화면 요소 이름이 남아요. AI Hub 에 입력한 글은 읽지 않지만, 다른 프로그램의 창 제목에 문서 이름이나 검색어가 들어 있으면 그 부분은 기록돼요.
+-      </p>
++      <Fold
++        id="cx-advanced"
++        label="고급 (문제 원인 찾기)"
++        warn={cfg.general.focusDiag ? '켜져 있음' : undefined}
++        tip="평소에는 건드리지 않아도 돼요. 문제 원인을 찾을 때만 열어 보세요."
++      >
++        <div className="cx-row">
++          <label className="cx-check grow">
++            <input type="checkbox" checked={!!cfg.general.focusDiag} onChange={(e) => void save('general', { focusDiag: e.target.checked })} />
++            포커스 진단: 글을 치다가 입력창이 풀릴 때, 그 순간 어떤 프로그램이 앞에 나왔는지 기록하기
++          </label>
++          <button className="cx-btn" onClick={() => void window.hub.invoke('shell:focusDiagOpen')}>
++            기록 파일 보기
++          </button>
++        </div>
++        <p className="cx-hint">
++          원인을 찾을 때만 켜 두세요. 이 PC의 기록 파일(focus-diag.log)에 프로그램 이름, 창 제목(앞 80자), 화면 요소 이름이 남아요. AI Hub 에 입력한 글은 읽지 않지만, 다른 프로그램의 창 제목에 문서 이름이나 검색어가 들어 있으면 그 부분은 기록돼요.
++        </p>
++        <div className="cx-row">
++          <label className="cx-check grow">
++            <input type="checkbox" checked={!!cfg.general.showApi} onChange={(e) => void save('general', { showApi: e.target.checked })} />
++            API 설정 메뉴 보이기 (왼쪽 메뉴 맨 아래)
++          </label>
++        </div>
++      </Fold>
+       <QuickSettings />
+     </>
+   )
+diff --git a/src/shared/ipc/custom.ts b/src/shared/ipc/custom.ts
+index 1a9df40..0b8d73a 100644
+--- a/src/shared/ipc/custom.ts
++++ b/src/shared/ipc/custom.ts
+@@ -3,7 +3,7 @@
+ export type SettingsKey = 'general' | 'services' | 'theme' | 'shortcuts' | 'usage' | 'api'
+ 
+ export interface SettingsSnapshot {
+-  general: { closeToTray: boolean; startup: boolean; focusDiag?: boolean }
++  general: { closeToTray: boolean; startup: boolean; focusDiag?: boolean; showApi?: boolean }
+   services: { hidden: string[]; order: string[] }
+   theme: { mode: 'dark' | 'light' | 'custom'; vars: Record<string, string> }
+   shortcuts: { toggleWindow: string; broadcast: string; jumpNext: string; quickAsk: string; quickCapture: string; zoomIn: string; zoomOut: string; zoomReset: string }
+diff --git a/src/shared/ipc/usage.ts b/src/shared/ipc/usage.ts
+index 98663f4..52ab399 100644
+--- a/src/shared/ipc/usage.ts
++++ b/src/shared/ipc/usage.ts
+@@ -63,6 +63,8 @@ export interface LimitSource {
+   /** true when the latest read failed and the values are the last good ones */
+   stale?: boolean
+   error?: string
++  /** 'api' only when the SDK says an API key / console key pays per use (firstParty, key in use, no subscription); absent = unknown or subscription */
++  billing?: 'api'
+ }
+ 
+ /** Subscription plan limits per engine; a key is absent when the CLI is not installed / never read. */
+diff --git a/src/shared/workroomView.ts b/src/shared/workroomView.ts
+index 45fe19d..3a4d0e5 100644
+--- a/src/shared/workroomView.ts
++++ b/src/shared/workroomView.ts
+@@ -96,10 +96,14 @@ export function treeWide(root: CcWrNode, bodyWidth: number, wideAt: number, fold
+ /** nobody of the room works, waits or has a problem (its title is dimmed, "모두 쉼") */
+ export const roomResting = (room: CcWrRoom): boolean => !room.counts.work && !room.counts.wait && !room.counts.error
+ 
+-/** Open at first: the looked-at room and every room where something goes on (the view has the whole chat's place).
+- *  What the person folded / unfolded stays. */
+-export const roomOpen = (room: CcWrRoom, sel: string | null, manual: boolean | undefined): boolean =>
+-  manual ?? (room.roomId === sel || !roomResting(room))
++/** Open at first: every room where something goes on (work, a card that waits for the person, a problem). A resting
++ *  room starts as one folded line, the looked-at room too. What the person folded / unfolded stays. */
++export const roomOpen = (room: CcWrRoom, manual: boolean | undefined): boolean => manual ?? !roomResting(room)
++
++/** Nothing at all goes on: no AI works (in the app or outside it), nothing waits for the person, no problem is left.
++ *  Only then the head is the one plain line "모두 쉬고 있어요". */
++export const allCalm = (snap: Pick<CcWorkroom, 'working' | 'waits' | 'problems' | 'rooms'>, outsideWork: number): boolean =>
++  snap.working === 0 && outsideWork === 0 && snap.waits.length === 0 && snap.problems.length === 0 && snap.rooms.every(roomResting)
+ 
+ /** The room boxes one 작업실 view draws: resting rooms hidden at first are left out, except the room the pane looks
+  *  at (keep) and after [쉬는 방 N개 보기] (allIdle). The order of the picture is kept. */

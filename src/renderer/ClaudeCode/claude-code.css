@@ -621,7 +621,7 @@
   top: calc(100% + 4px);
   right: 0;
   left: auto;
-  width: min(340px, calc(100cqw - 16px));
+  width: min(384px, calc(100cqw - 16px));
   max-width: none;
 }
 .cc-chip.perm-edit {
@@ -3734,6 +3734,27 @@
   opacity: 0.5;
   cursor: default;
 }
+/* [⋯] 답변 추가 요청: 메뉴는 방 목록 [⋯] 과 같은 .cc-menu. 열려 있는 동안 예전 답변의 버튼 줄도 그대로 보여요 */
+.cc-qa-more {
+  padding: 0 6px;
+}
+.cc-qa-more.on {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.cc-ans:not(.last) .cc-qa.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* 위아래 자리가 모자라면 메뉴 안에서 스크롤 (높이는 QuickActions.tsx placeMenu 가 정해요) */
+.cc-qa-menu {
+  overflow-y: auto;
+}
+.cc-qa-menu .cc-menu-check {
+  width: 16px;
+  text-align: center;
+}
 .cc-qa-note {
   font-size: var(--font-xs, 11px);
   color: var(--text-dim);
@@ -3811,7 +3832,7 @@
   right: 0;
   top: calc(100% + 6px);
   z-index: 8;
-  width: 340px;
+  width: 384px; /* 정리 안내 문장(ContextMeter.tsx COMPACT_HELP)이 두 줄에 들어가는 폭 */
   max-width: 80vw;
   max-height: calc(100vh - 140px);
   overflow-y: auto;

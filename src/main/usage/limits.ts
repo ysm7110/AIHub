@@ -32,6 +32,8 @@ type Engine = 'claude' | 'codex'
 const state: UsageLimits = {}
 const lastReadAt: Record<Engine, number> = { claude: 0, codex: 0 }
 const notified = new Set<string>()
+/** per engine: 'api' only when pay-per-use is certain (see readClaude); never set for Codex */
+const billing: Partial<Record<Engine, 'api'>> = {}
 const offs: Array<() => void> = []
 let mainWin: BrowserWindow | null = null
 let timer: NodeJS.Timeout | undefined
@@ -141,6 +143,8 @@ export const getLimits = (): UsageLimits => {
   for (const engine of ['claude', 'codex'] as Engine[]) {
     const src = out[engine]
     if (!src) continue
+    if (billing[engine]) src.billing = billing[engine]
+    else delete src.billing
     src.windows = src.windows.map((w) => ({ ...w, ...forecastOf(engine, w) }))
   }
   // limits a run reported as used up (./limitHintCore.ts): shown as full until their reset, whatever was read
@@ -260,6 +264,16 @@ async function readClaude(): Promise<LimitSource> {
   })
   let timeout: NodeJS.Timeout | undefined
   try {
+    // Billing signal for hiding dollars: pay-per-use only when a key is in use, the backend is Anthropic's own and there is no
+    // subscription. Anything else (OAuth/subscription, cloud providers, gateway, unreadable) stays "not sure" = dollars hidden.
+    try {
+      let t: NodeJS.Timeout | undefined
+      const a = await Promise.race([q.accountInfo(), new Promise<never>((_, rej) => (t = setTimeout(() => rej(new Error('t')), 10_000)))]).finally(() => clearTimeout(t))
+      const keyed = a.apiKeySource === 'ANTHROPIC_API_KEY' || a.apiKeySource === '/login managed key' || a.apiKeySource === 'apiKeyHelper'
+      if (keyed && a.apiProvider === 'firstParty' && !a.subscriptionType) billing.claude = 'api'
+    } catch {
+      /* unknown: stays hidden */
+    }
     const u = await Promise.race([
       q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
       new Promise<never>((_, rej) => {
@@ -413,6 +427,7 @@ function checkAlerts(engine: Engine, src: LimitSource): void {
 // ---------- reading ----------
 async function readOne(engine: Engine): Promise<void> {
   lastReadAt[engine] = Date.now()
+  delete billing[engine] // judged again on every read (the account may have changed)
   try {
     const src = engine === 'claude' ? await readClaude() : await readCodex()
     if (disposed) return

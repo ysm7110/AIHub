@@ -16,7 +16,7 @@ import { requestJump } from './store'
 import { TeamChat } from './TeamChat'
 import { TEAM_MODE_LABEL, TeamDialog } from './TeamDialog'
 import { useTeams } from './teamStore'
-import { exact, fmtKrw, fmtTok, fmtUsd, PERIOD_LONG, PERIOD_SHORT, periodStart, USAGE_PERIODS, ZERO, type UsagePeriod } from './usage'
+import { exact, fmtKrw, fmtTok, fmtUsd, PERIOD_LONG, PERIOD_SHORT, periodStart, USAGE_PERIODS, useHideCost, ZERO, type UsagePeriod } from './usage'
 import './claude-code.css'
 import './team.css'
 
@@ -269,6 +269,8 @@ function TeamUsageCard({
   team: CcTeam | null
 }): React.JSX.Element {
   const limits = useLimits()
+  // the only dollars here are Claude Code's estimate: shown only when Claude is sure to be billed per use
+  const hideCost = useHideCost('claude')
   const t = data.period.total
   const sum = t.in + t.out
   const rate = data.period.usdToKrw
@@ -314,7 +316,7 @@ function TeamUsageCard({
             )
           })}
         </div>
-        {t.costUsd > 0 && (
+        {!hideCost && t.costUsd > 0 && (
           <div className="cc-usage-cost" title="Claude Code 가 알려 준 추정 비용 (참고용)">
             추정 {fmtUsd(t.costUsd)}
             {rate > 0 && <span> ≈ {fmtKrw(t.costUsd, rate)}</span>}

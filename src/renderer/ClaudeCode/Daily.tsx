@@ -8,6 +8,7 @@ import { CalendarDays, Check, ChevronLeft, ChevronRight, Folder, Square, Triangl
 import { Ic } from './icons'
 import { MarkdownText } from './Messages'
 import { goToRoom } from './nav'
+import { useHideCost } from './usage'
 
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토']
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -96,6 +97,7 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
   const [engine, setEngine] = useState<CcDailyEngine | undefined>(initialEngine)
   const [data, setData] = useState<CcDailySummary | null>(null)
   const [days, setDays] = useState<CcDailyDay[]>([])
+  const hideCost = useHideCost('claude') // the "추정 비용" tile is Claude's; dollars only when API billing is certain
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
 
@@ -227,7 +229,7 @@ export function Daily({ onClose, initialDate, initialEngine }: Props): React.JSX
                   title={`입력 ${fmtNum(t.tokensIn)} · 출력 ${fmtNum(t.tokensOut)}`}
                   sub={`입력 ${fmtTok(t.tokensIn)} · 출력 ${fmtTok(t.tokensOut)}`}
                 />
-                {t.costUsd > 0 && (
+                {!hideCost && t.costUsd > 0 && (
                   <Tile k="추정 비용" v={`$${t.costUsd.toFixed(2)}`} sub="Claude · 참고용" title="CLI가 알려 준 추정값이에요. 실제 청구액과 다를 수 있어요." />
                 )}
                 {t.approvalsAsked > 0 && (

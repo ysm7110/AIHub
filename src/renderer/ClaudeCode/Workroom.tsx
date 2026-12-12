@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { PanelLeft, PanelLeftClose, X } from 'lucide-react'
 import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState } from '../../shared/ipc'
-import { agoText, fill, foldOf, gridFit, josa, pickHead, progressView, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
+import { agoText, allCalm, fill, foldOf, gridFit, josa, pickHead, progressView, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
 import { Ic } from './icons'
 import { goToRoom } from './nav'
 import { requestJump } from './store'
@@ -240,7 +240,7 @@ function Counts({ room, t }: { room: CcWrRoom; t: T }): React.JSX.Element {
 interface ViewProps {
   /** the engine tab this pane belongs to */
   engine: CcEngine
-  /** the room this pane shows when the view is closed (the head line prefers its work; its box is open, always
+  /** the room this pane shows when the view is closed (the head line prefers its work; its box is always
    *  listed and tagged "보는 중") */
   selRoomId: string | null
   /** the room list next to the view is open / its button (same as in the chat's header) */
@@ -307,6 +307,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
   if (snap) headMemo.current = { key: head?.key ?? null, sel: selRoomId }
 
   const nTodo = (snap?.waits.length ?? 0) + (snap?.problems.length ?? 0)
+  /** nobody works anywhere and nothing is left for the person: the head is one plain line */
+  const calm = !!snap && !head && allCalm(snap, outWork)
 
   /** a card: this pane's view always closes and the room's chat shows (in its own tab when it is another engine's) */
   const goRoom = (r: CcWrRoom): void => {
@@ -347,6 +349,12 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
             {failed && <p className="wr-none">{t('loadFail')}</p>}
 
             {/* 1. 머리: 방 · AI + 지금 하는 일  2. 모든 방 · AI N명 작업 중 (건수는 머리 줄의 칩 한 곳에만) */}
+            {calm ? (
+              // 일하는 AI 도, 확인할 일도 없을 때: 보통 글자 한 줄
+              <p className="wr-calm" aria-live="polite">
+                {t('allCalm') || t('nowNone')}
+              </p>
+            ) : (
             <div className="wr-now">
               <div aria-live="polite">
                 {head ? (
@@ -373,12 +381,13 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
                 {nTodo === 0 && <span className="wr-dim">{t('nothing')}</span>}
               </div>
             </div>
+            )}
 
             {/* 3. 방마다 접고 펴는 상자 + AI 가지 (여러 열) */}
             {snap.rooms.length === 0 && <p className="wr-none">{t('roomsNone')}</p>}
             <div className="wr-grid" data-cols={grid.cols} style={{ gridTemplateColumns: `repeat(${grid.cols}, minmax(0, 1fr))` }}>
               {rooms.map((r) => {
-                const open = roomOpen(r, selRoomId, folds[r.roomId])
+                const open = roomOpen(r, folds[r.roomId])
                 // sideways only when this room's tree fits next to each other (else the downward tree reads better)
                 const wide = treeWide(r.root, grid.inner, view.wideAt, snap.ui.foldAt)
                 const ctx: TreeCtx = {

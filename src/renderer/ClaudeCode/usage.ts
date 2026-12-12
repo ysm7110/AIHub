@@ -2,6 +2,17 @@
 // today = local midnight, week = Monday 00:00, month = the 1st 00:00.
 import { useEffect, useState } from 'react'
 import type { CcEngine, CcUsageSummary, CcUsageTotals } from '../../shared/ipc'
+import { useLimits } from '../StatusBar'
+
+/**
+ * true = hide dollar amounts. Dollars show only when the main process is sure this engine bills per use (Claude with an API
+ * key and no subscription, read from the SDK's account info; see usage/limits.ts). Subscription, unknown, failed read, expired
+ * login -> hidden. Codex / Antigravity have no such signal -> always hidden.
+ */
+export function useHideCost(engine: CcEngine): boolean {
+  const limits = useLimits()
+  return !(engine === 'claude' && limits.claude?.billing === 'api')
+}
 
 export type UsagePeriod = 'today' | 'week' | 'month' | 'all'
 export const USAGE_PERIODS: UsagePeriod[] = ['today', 'week', 'month', 'all']

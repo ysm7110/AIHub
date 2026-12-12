@@ -383,9 +383,9 @@ function claudePrefs(): { autoUpdatesOff: boolean; installMethod: string } {
 
 // (the switch above these notes reads "자동 업데이트 켜짐": the notes say why the app still does not install by itself)
 const AUTO_OFF_NOTE =
-  '위 스위치는 켜져 있지만, Claude Code 프로그램 쪽 설정에서 자동 업데이트를 꺼 두었거나 그 설정을 읽지 못해서, AI Hub 가 저절로 올리지 않고 새 버전을 알려만 줘요. [지금 업데이트]를 누르면 올릴 수 있어요.'
+  'Claude Code 쪽 설정에서 자동 업데이트를 꺼 두었거나 그 설정을 읽지 못해서 알려만 줘요. [지금 업데이트]로 올려요.'
 const NON_NATIVE_NOTE =
-  '위 스위치는 켜져 있지만, Claude Code 가 공식 설치판이 아니라 버전을 골라 설치할 수 없어서, AI Hub 가 저절로 올리지 않고 새 버전을 알려만 줘요. [지금 업데이트]는 Claude Code 자체 최신 버전을 설치해요.'
+  'Claude Code 가 공식 설치판이 아니라 버전을 골라 설치할 수 없어서 알려만 줘요. [지금 업데이트]는 Claude Code 자체 최신 버전을 설치해요.'
 
 function autoBlockedNote(tool: ToolId, c: ToolUpdateConfig): string {
   if (tool !== 'claude') return ''

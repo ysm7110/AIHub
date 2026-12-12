@@ -96,10 +96,14 @@ export function treeWide(root: CcWrNode, bodyWidth: number, wideAt: number, fold
 /** nobody of the room works, waits or has a problem (its title is dimmed, "모두 쉼") */
 export const roomResting = (room: CcWrRoom): boolean => !room.counts.work && !room.counts.wait && !room.counts.error
 
-/** Open at first: the looked-at room and every room where something goes on (the view has the whole chat's place).
- *  What the person folded / unfolded stays. */
-export const roomOpen = (room: CcWrRoom, sel: string | null, manual: boolean | undefined): boolean =>
-  manual ?? (room.roomId === sel || !roomResting(room))
+/** Open at first: every room where something goes on (work, a card that waits for the person, a problem). A resting
+ *  room starts as one folded line, the looked-at room too. What the person folded / unfolded stays. */
+export const roomOpen = (room: CcWrRoom, manual: boolean | undefined): boolean => manual ?? !roomResting(room)
+
+/** Nothing at all goes on: no AI works (in the app or outside it), nothing waits for the person, no problem is left.
+ *  Only then the head is the one plain line "모두 쉬고 있어요". */
+export const allCalm = (snap: Pick<CcWorkroom, 'working' | 'waits' | 'problems' | 'rooms'>, outsideWork: number): boolean =>
+  snap.working === 0 && outsideWork === 0 && snap.waits.length === 0 && snap.problems.length === 0 && snap.rooms.every(roomResting)
 
 /** The room boxes one 작업실 view draws: resting rooms hidden at first are left out, except the room the pane looks
  *  at (keep) and after [쉬는 방 N개 보기] (allIdle). The order of the picture is kept. */

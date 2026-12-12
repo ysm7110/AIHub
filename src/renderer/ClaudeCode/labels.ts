@@ -145,6 +145,9 @@ export const commonUnityFile = (file: string): string => `기다리는 시간 �
 // ---------- 답변 아래 빠른 버튼 줄 끝의 비용 (QuickActions.tsx) ----------
 
 export const answerCostText = (usd: number): string => `추정 비용 $${usd.toFixed(4)}`
+/** 답변 아래 [⋯]: 읽어 주는 이름과 풍선 */
+export const ANSWER_MORE_LABEL = '답변 추가 요청'
+export const ANSWER_MORE_TIP = '답변 추가 요청: 더 쉽게, 더 짧게, 예시 추가 같은 부탁을 이 답변에 이어서 보내요'
 export const ANSWER_COST_TIP = '이 답변을 만드는 데 든 추정 비용이에요. 구독으로 쓰면 실제 청구액이 아니라 참고용이에요'
 
 // ---------- 입력창 위 한도 안내 줄의 "다른 AI로 넘기기" (LimitAdvisor.tsx) ----------

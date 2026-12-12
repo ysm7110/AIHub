@@ -398,20 +398,25 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
               {!t.disabled && (
                 <label className="cc-unity-toggle">
                   <input type="checkbox" checked={t.auto} disabled={running} onChange={(e) => setAuto(t.id, e.target.checked)} />
-                  {t.id === 'antigravity' ? '버전이 바뀌면 소식 알려주기' : '자동 업데이트'} {t.auto ? '켜짐' : '꺼짐'}
+                  {t.id === 'antigravity'
+                    ? '버전이 바뀌면 소식 알려주기'
+                    : '자동 업데이트'}{' '}
+                  {t.auto && t.autoNote && t.id !== 'antigravity' ? '· 지금은 새 버전 알림만' : t.auto ? '켜짐' : '꺼짐'}
                 </label>
               )}
               {t.id !== 'antigravity' && t.found && (
                 <div className="hc-note">
                   {t.canInstall
-                    ? t.auto && !t.autoNote
-                      ? `새 버전이 있으면 ${t.label} 를 쓰는 작업이 없을 때 알아서 올려요.`
-                      : '새 버전이 있으면 여기에 알려만 줘요. [지금 업데이트]를 눌러야 올려요.'
+                    ? t.auto && t.autoNote
+                      ? t.autoNote
+                      : t.auto
+                        ? `새 버전이 있으면 ${t.label} 를 쓰는 작업이 없을 때 알아서 올려요.`
+                        : '새 버전이 있으면 여기에 알려만 줘요. [지금 업데이트]를 눌러야 올려요.'
                     : t.installNote}
                   {t.channel && ` (채널: ${t.channel})`}
                 </div>
               )}
-              {t.autoNote && t.auto && <div className="hc-note">{t.autoNote}</div>}
+              {t.autoNote && t.auto && !t.canInstall && <div className="hc-note">{t.autoNote}</div>}
               {t.id === 'antigravity' && !t.disabled && <div className="hc-note">{t.installNote}</div>}
               <div className="hc-note">마지막 확인: {when(t.lastCheckAt)}</div>
               {t.running === 'install' && <div className="cc-mcp-notice">업데이트하는 중이에요… 끝날 때까지 새 작업은 잠시 기다려요.</div>}

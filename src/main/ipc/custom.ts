@@ -60,6 +60,7 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
       if (typeof value.closeToTray === 'boolean') cur.closeToTray = value.closeToTray
       if (typeof value.startup === 'boolean') cur.startup = value.startup
       if (typeof value.focusDiag === 'boolean') cur.focusDiag = value.focusDiag
+      if (typeof value.showApi === 'boolean') cur.showApi = value.showApi
       s.set('general', cur)
       applyLoginItem()
       break

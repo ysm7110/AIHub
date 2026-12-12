@@ -15,6 +15,7 @@ import {
   fmtUsd,
   PERIOD_LONG,
   PERIOD_SHORT,
+  useHideCost,
   USAGE_PERIODS,
   ZERO,
   type UsageData,
@@ -78,7 +79,8 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
     : rooms
   const sum = t.in + t.out
   const inPct = sum > 0 ? (t.in / sum) * 100 : 0
-  const showCost = engine === 'claude'
+  const hideCost = useHideCost(engine)
+  const showCost = engine === 'claude' && !hideCost
   const rate = data.usdToKrw
   const mine = room ? (data.period.byRoom[room.id] ?? ZERO) : null
   const [daily, setDaily] = useState<string | null>(null) // open 오늘 한 일 (date to show)
@@ -229,8 +231,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
 입력 ${exact(outside.in)}
 출력 ${exact(outside.out)}
 대화 ${outside.sessions.toLocaleString('ko-KR')}개
-추정 비용 ${fmtUsd(outCost)} (토큰 수 × 요금표)
-위 합계와 추정 비용에 들어 있어요. 실행 횟수에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
+${showCost ? `추정 비용 ${fmtUsd(outCost)} (토큰 수 × 요금표)\n` : ''}위 합계${showCost ? '와 추정 비용' : ''}에 들어 있어요. 실행 횟수에는 들어 있지 않아요. 최대 1분 늦게 반영돼요.`}
           >
             <span>그중 앱 밖 실행</span>
             <span>

@@ -601,7 +601,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
             rows={3}
             placeholder={
               running
-                ? `작업 중에도 보낼 수 있어요 (Enter ${MODE_INFO[defMode].label} · Alt+Enter ${MODE_INFO[altMode].label} · ▾ 다른 방식)`
+                ? `작업 중에도 보낼 수 있어요 (Enter ${MODE_INFO[defMode].label})`
                 : '메시지를 입력하세요 (Enter 보내기 · Shift+Enter 줄바꿈 · / 명령어)'
             }
             onChange={(e) => setText(e.target.value)}

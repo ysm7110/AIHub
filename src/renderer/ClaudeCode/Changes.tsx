@@ -122,7 +122,8 @@ export const RunChanges = memo(function RunChanges({ roomId, runId, changes, run
     return <div className="cc-chg-info" data-run-changes={runId}>폴더가 너무 커서 되돌리기 지점을 만들지 않았어요 (파일 2만 개 또는 500MB 초과)</div>
   if (changes.state === 'error')
     return <div className="cc-chg-info" data-run-changes={runId} title={changes.error}>변경 추적을 하지 못했어요{changes.error ? `: ${changes.error}` : ''}</div>
-  if (!changes.total) return <div className="cc-chg-info" data-run-changes={runId}>바뀐 파일 없음</div>
+  // nothing changed: no line at all (the progress log above already says what was done)
+  if (!changes.total) return null
 
   const reverted = new Set(changes.reverted ?? [])
   const left = changes.files.filter((f) => !reverted.has(f.path)).length + (changes.total - changes.files.length)

@@ -63,6 +63,8 @@ export interface LimitSource {
   /** true when the latest read failed and the values are the last good ones */
   stale?: boolean
   error?: string
+  /** 'api' only when the SDK says an API key / console key pays per use (firstParty, key in use, no subscription); absent = unknown or subscription */
+  billing?: 'api'
 }
 
 /** Subscription plan limits per engine; a key is absent when the CLI is not installed / never read. */
