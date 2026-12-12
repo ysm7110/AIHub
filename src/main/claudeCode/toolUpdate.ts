@@ -892,6 +892,44 @@ function primeInstallable(): Promise<void> {
   return primed
 }
 
+/**
+ * "지금 버전" of the update cards is written by a check (once a day). A tool that updated itself in between (Claude
+ * Code does, a person runs npm for Codex) left the card on the old number while the 프로그램 list above it showed
+ * the real one. So when the panel asks, the installed version is read again (local only, no network; at most once
+ * a minute) and the saved one follows it. Nothing else of a check is done: latest / target / news stay as they are.
+ */
+const CURRENT_REFRESH_MS = 60_000
+let currentReadAt = 0
+let currentReading: Promise<void> | null = null
+function refreshCurrent(): Promise<void> {
+  if (currentReading) return currentReading
+  if (Date.now() - currentReadAt < CURRENT_REFRESH_MS) return Promise.resolve()
+  const job = (async () => {
+    for (const tool of ['claude', 'codex'] as InstallTool[]) {
+      if (running[tool]) continue // a check / install of its own writes it
+      try {
+        const before = readState().tools[tool].current
+        const cur = await readCurrent(tool)
+        if (running[tool] || !cur.found || !isVersion(cur.current)) continue
+        // a check / install / rollback that ran while we were reading wrote a newer truth: ours may be the old one
+        const now = readState().tools[tool].current
+        if (now !== before || now === cur.current) continue
+        writeState((s) => {
+          s.tools[tool].current = cur.current
+        })
+      } catch {
+        /* the next check sets it */
+      }
+    }
+  })()
+  // cleared only after the variable is set (the job can finish without ever waiting)
+  currentReading = job.finally(() => {
+    currentReadAt = Date.now()
+    currentReading = null
+  })
+  return currentReading
+}
+
 async function checkTool(tool: ToolId, c: ToolUpdateConfig): Promise<boolean> {
   running[tool] = 'check'
   try {
@@ -1173,6 +1211,7 @@ export function registerToolUpdateIpc(): void {
   schedule()
   handle('cc:toolUpdState', async () => {
     await primeInstallable()
+    await refreshCurrent()
     return view()
   })
   handle('cc:toolUpdSettings', (req) => {
