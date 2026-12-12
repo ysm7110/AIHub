@@ -11,6 +11,8 @@ import { MessageItem } from './Messages'
 import { RecentUpdateHint } from './ToolUpdate'
 
 const REFRESH_MS = 60_000
+const LOGIN_LOST =
+  /refresh token|sign in again|not logged in|log ?in required|please log in|unauthori[sz]ed|authentication failed|token has expired/i
 let cached: CcErrorExplain[] = []
 let cachedAt = 0
 let loading: Promise<void> | null = null
@@ -88,7 +90,8 @@ export const ErrorItem = memo(function ErrorItem({ m, entries, retry, running, o
         </div>
       )}
       {/* newest error only: was this room's CLI updated shortly before? (AI 도구 자동 업데이트, ToolUpdate.tsx) */}
-      {retry && <RecentUpdateHint roomId={m.roomId} at={m.createdAt} />}
+      {/* a lost login is never caused by the update: the cause line above already says how to log in again */}
+      {retry && !LOGIN_LOST.test(m.text) && <RecentUpdateHint roomId={m.roomId} at={m.createdAt} />}
       {retry && !running && (
         <div className="cc-err-retry">
           {retry.changed && (

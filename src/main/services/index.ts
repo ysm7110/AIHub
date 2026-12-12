@@ -23,6 +23,10 @@ export interface ServiceDef extends ServiceInfo {
     limitText?: string[]
   }
   usage?: { mode: 'plan-limits' | 'count' | 'none'; url?: string }
+  /** false = never a 한 번에 보내기 target (e.g. an agent page with no chat input) */
+  broadcast?: boolean
+  /** one line under the service in 설정 > 서비스: how to log in when the usual way is blocked in the app (optional) */
+  loginHint?: string
   verifiedAt?: string | null
 }
 
@@ -137,7 +141,14 @@ export function getWebService(id: string): ServiceDef | undefined {
 
 /** Tab info for the shell. */
 export function listServices(): ServiceInfo[] {
-  return listServiceDefs().map(({ id, name, url, kind, openMode }) => ({ id, name, url, kind, openMode }))
+  return listServiceDefs().map(({ id, name, url, kind, openMode, broadcast }) => ({
+    id,
+    name,
+    url,
+    kind,
+    openMode,
+    ...(broadcast === false ? { broadcast: false } : {})
+  }))
 }
 
 /**

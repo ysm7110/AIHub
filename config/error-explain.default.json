@@ -24,13 +24,18 @@
       "text": "요금제 사용 한도에 닿았어요. 한도가 초기화된 뒤 다시 보내거나, 다른 AI 로 이어가 보세요."
     },
     {
+      "id": "codex-login-lost",
+      "match": ["codex 오류*refresh token", "codex 오류*sign in again"],
+      "text": "Codex 로그인이 끊겼어요. ChatGPT 비밀번호를 추가하거나 바꾼 뒤에 끊길 수 있어요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행한 뒤 다시 시도해 주세요."
+    },
+    {
       "id": "login",
       "match": [
         "not logged in", "please run /login", "run `claude login`", "codex login", "please log in", "login required", "authentication_error",
-        "authentication failed", "invalid api key", "invalid_api_key", "oauth token", "token has expired", "unauthorized",
+        "authentication failed", "invalid api key", "invalid_api_key", "oauth token", "token has expired", "unauthorized", "refresh token", "sign in again",
         "로그인이 필요", "로그인해"
       ],
-      "text": "로그인이 풀렸거나 아직 로그인하지 않았어요. 터미널에서 그 프로그램(claude 또는 codex)을 한 번 실행해 로그인한 뒤 다시 보내 보세요."
+      "text": "로그인이 풀렸거나 아직 로그인하지 않았어요. 터미널에서 Claude 는 claude, Codex 는 codex.cmd login 을 실행해 로그인한 뒤 다시 보내 보세요."
     },
     {
       "id": "cli-missing",

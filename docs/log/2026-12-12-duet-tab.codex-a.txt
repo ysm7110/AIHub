@@ -1,0 +1,11 @@
+고치면 통과
+
+1. **Codex 오류 오판** — `refresh token`, `sign in again`은 Claude에서도 나올 수 있습니다. Codex 오류일 때만 전용 설명을 적용하세요.
+2. **업데이트 안내 숨김 누락** — `LOGIN_LOST`에 `401`, `unauthorized`, `authentication failed`, `token has expired`, `log in required` 등이 빠졌습니다. 로그인 오류 판정 기준을 통일하세요.
+3. **복구 방법 불일치** — 같은 토큰 취소 오류인데 일반 오류는 `logout → login`, 자동 검토는 `login`만 안내합니다. 통일하세요.
+4. **ChatGPT 안내 오류** — `openMode: "external"`인데 앱 내부 로그인 제한을 안내합니다. 외부 브라우저 사용에 맞춰 수정하세요.
+5. **원인 단정** — 비밀번호 변경이 로그인 끊김의 원인이라고 단정하지 말고 가능성으로 표현하세요.
+
+**보안·IPC** — 제시된 diff에서는 새 검증 구멍이 보이지 않습니다. `loginHint`의 문자열 검사, 200자 제한, React 일반 텍스트 출력은 적절합니다.
+
+**작은 화면** — 긴 안내문의 줄바꿈과 설정 화면 스크롤은 CSS가 없어 판단할 수 없습니다.

@@ -168,7 +168,8 @@ function serviceRows(): ServiceRow[] {
       userAdded: !builtInIds.has(d.id),
       usageMode: d.usage?.mode ?? 'none',
       kind: d.kind ?? 'web',
-      openMode: d.openMode === 'external' ? 'external' : 'embedded'
+      openMode: d.openMode === 'external' ? 'external' : 'embedded',
+      loginHint: typeof d.loginHint === 'string' && d.loginHint.trim() ? d.loginHint.trim().slice(0, 200) : undefined
     }))
 }
 

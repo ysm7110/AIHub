@@ -10,6 +10,8 @@ export interface ServiceInfo {
   kind?: ServiceKind
   /** 'embedded' (default when absent) = in-app web view; 'external' = opens in the default browser, no view */
   openMode?: OpenMode
+  /** false = left out of 한 번에 보내기 (services JSON `broadcast`); absent = a target */
+  broadcast?: boolean
 }
 
 export type OpenMode = 'embedded' | 'external'

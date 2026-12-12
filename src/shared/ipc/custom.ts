@@ -23,6 +23,8 @@ export interface ServiceRow {
   kind?: 'web' | 'claude-code' | 'codex' | 'antigravity' | 'terminal' | 'team'
   /** web services only; absent = 'embedded' */
   openMode?: 'embedded' | 'external'
+  /** services JSON `loginHint`: one line shown under the row (optional) */
+  loginHint?: string
 }
 
 export interface PromptItem {

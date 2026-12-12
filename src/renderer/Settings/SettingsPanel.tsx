@@ -314,8 +314,8 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
             </button>
           )}
         </div>
-        {!isCliKind(r.kind) && isGoogle(r.url) && (
-          <p className="cx-hint">Google 계정 로그인은 앱 안에서 막힐 수 있어요.</p>
+        {!isCliKind(r.kind) && (r.loginHint || isGoogle(r.url)) && (
+          <p className="cx-hint">{r.loginHint ?? 'Google 계정 로그인은 앱 안에서 막힐 수 있어요.'}</p>
         )}
         </Fragment>
       ))}

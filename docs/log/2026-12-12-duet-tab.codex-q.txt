@@ -1,0 +1,165 @@
+코드 검토를 부탁합니다. 저장소 파일은 읽지 말고 아래에 붙인 diff 만 보고 답해 주세요.
+
+[사용자] 개발자가 아닌 한 사람. Electron 앱 "AI Hub"(여러 AI 사이트를 탭으로 띄우고, Claude Code·Codex 를 방으로 돌림). 작은 모니터(1280x672)도 씀.
+
+[바꾼 것]
+1. config/services.default.json 에 웹 탭 "Duet"(https://claude.ai/duet) 추가. 웹 탭은 서비스 id 마다 persist:<id> 세션을 따로 쓴다(그래서 Claude 탭과 로그인이 따로). selectors 는 비워 둠(직접 추가한 서비스도 selectors:{} 로 만들어짐). usage mode 는 none.
+2. 서비스 정의에 선택 항목 loginHint(문구)를 추가. 설정 > 서비스의 각 줄 아래에 한 줄 안내로 보임. 없으면 예전처럼 google.com 주소일 때만 기본 문구.
+3. config/error-explain.default.json 에 "codex-login-lost" 설명을 login 앞에 추가(오류 글 아래 붙는 원인 한 줄, 글자 맞추기, 위에서부터 처음 맞는 것 하나). 실제 오류 글: "Codex 오류: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."
+4. ErrorRetry.tsx: 로그인 끊김 오류에는 "최근 업데이트 후 생긴 문제일 수 있어요" 안내(RecentUpdateHint)를 안 보이게.
+5. reviewCore.ts: 자동 검토 실패 문구의 codex login → codex.cmd login (PowerShell 에서 codex.ps1 이 실행 정책에 막혀서), 로그인 오류 판정에 refresh token / sign in again 추가.
+
+[물을 것] 틀린 동작, 빠진 경우, 보안·IPC 검증 구멍. 취향 지적은 빼 주세요.
+[답 형식] "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+[diff]
+diff --git a/config/error-explain.default.json b/config/error-explain.default.json
+index e31de95..e955f7c 100644
+--- a/config/error-explain.default.json
++++ b/config/error-explain.default.json
+@@ -23,6 +23,11 @@
+       ],
+       "text": "요금제 사용 한도에 닿았어요. 한도가 초기화된 뒤 다시 보내거나, 다른 AI 로 이어가 보세요."
+     },
++    {
++      "id": "codex-login-lost",
++      "match": ["refresh token", "log out and sign in again", "sign in again"],
++      "text": "Codex 로그인이 끊겼어요. ChatGPT 비밀번호를 추가하거나 바꾸면 끊겨요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행한 뒤 다시 시도해 주세요."
++    },
+     {
+       "id": "login",
+       "match": [
+@@ -30,7 +35,7 @@
+         "authentication failed", "invalid api key", "invalid_api_key", "oauth token", "token has expired", "unauthorized",
+         "로그인이 필요", "로그인해"
+       ],
+-      "text": "로그인이 풀렸거나 아직 로그인하지 않았어요. 터미널에서 그 프로그램(claude 또는 codex)을 한 번 실행해 로그인한 뒤 다시 보내 보세요."
++      "text": "로그인이 풀렸거나 아직 로그인하지 않았어요. 터미널에서 Claude 는 claude, Codex 는 codex.cmd login 을 실행해 로그인한 뒤 다시 보내 보세요."
+     },
+     {
+       "id": "cli-missing",
+diff --git a/config/services.default.json b/config/services.default.json
+index 70973cf..ff2d57f 100644
+--- a/config/services.default.json
++++ b/config/services.default.json
+@@ -37,11 +37,27 @@
+       "usage": { "mode": "plan-limits" },
+       "verifiedAt": null
+     },
++    {
++      "id": "duet",
++      "name": "Duet",
++      "url": "https://claude.ai/duet",
++      "loginHint": "Claude 탭과 로그인이 따로예요. Google 계정 로그인은 앱 안에서 막히니 이메일로 로그인해 주세요.",
++      "allowedHosts": [
++        "claude.ai", "*.claude.ai", "*.anthropic.com", "*.claudeusercontent.com",
++        "accounts.google.com", "accounts.google.co.kr", "accounts.youtube.com", "*.gstatic.com",
++        "appleid.apple.com", "*.stripe.com"
++      ],
++      "permissions": ["clipboard-sanitized-write", "notifications", "media", "fullscreen"],
++      "selectors": {},
++      "usage": { "mode": "none" },
++      "verifiedAt": null
++    },
+     {
+       "id": "chatgpt",
+       "name": "ChatGPT",
+       "url": "https://chatgpt.com/",
+       "openMode": "external",
++      "loginHint": "Google 계정 로그인은 앱 안에서 막혀요. ChatGPT 설정 > 보안 및 로그인에서 비밀번호를 추가하면 이메일로 로그인할 수 있어요. 추가한 뒤에는 터미널에서 codex.cmd login 을 다시 해야 해요.",
+       "allowedHosts": [
+         "chatgpt.com", "*.chatgpt.com", "*.openai.com", "*.oaistatic.com", "*.oaiusercontent.com",
+         "accounts.google.com", "accounts.google.co.kr", "accounts.youtube.com", "*.gstatic.com",
+diff --git a/src/main/claudeCode/reviewCore.ts b/src/main/claudeCode/reviewCore.ts
+index e06d692..d798657 100644
+--- a/src/main/claudeCode/reviewCore.ts
++++ b/src/main/claudeCode/reviewCore.ts
+@@ -485,9 +485,9 @@ export function failReason(reviewer: CcReviewer, r: { timedOut?: boolean; code?:
+   const name = REVIEWER_NAME[reviewer]
+   if (r.timedOut) return `${name} 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`
+   const out = String(r.out ?? '')
+-  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required/i.test(out)) {
++  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required|refresh token|sign in again/i.test(out)) {
+     return reviewer === 'codex'
+-      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex login 을 한 번 실행해 주세요.'
++      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex.cmd login 을 한 번 실행해 주세요.'
+       : 'Claude 로그인이 필요해서 검토를 못 했어요. 터미널에서 claude 를 실행해 로그인해 주세요.'
+   }
+   if (/usage limit|rate limit|quota|limit reached|429/i.test(out)) return `${name} 사용 한도에 걸려 검토를 못 했어요.`
+diff --git a/src/main/ipc/custom.ts b/src/main/ipc/custom.ts
+index 119943b..dbf8f9c 100644
+--- a/src/main/ipc/custom.ts
++++ b/src/main/ipc/custom.ts
+@@ -168,7 +168,8 @@ function serviceRows(): ServiceRow[] {
+       userAdded: !builtInIds.has(d.id),
+       usageMode: d.usage?.mode ?? 'none',
+       kind: d.kind ?? 'web',
+-      openMode: d.openMode === 'external' ? 'external' : 'embedded'
++      openMode: d.openMode === 'external' ? 'external' : 'embedded',
++      loginHint: typeof d.loginHint === 'string' && d.loginHint.trim() ? d.loginHint.trim().slice(0, 200) : undefined
+     }))
+ }
+ 
+diff --git a/src/main/services/index.ts b/src/main/services/index.ts
+index 7adad1d..33f8972 100644
+--- a/src/main/services/index.ts
++++ b/src/main/services/index.ts
+@@ -23,6 +23,8 @@ export interface ServiceDef extends ServiceInfo {
+     limitText?: string[]
+   }
+   usage?: { mode: 'plan-limits' | 'count' | 'none'; url?: string }
++  /** one line under the service in 설정 > 서비스: how to log in when the usual way is blocked in the app (optional) */
++  loginHint?: string
+   verifiedAt?: string | null
+ }
+ 
+diff --git a/src/renderer/ClaudeCode/ErrorRetry.tsx b/src/renderer/ClaudeCode/ErrorRetry.tsx
+index f0286dd..6759762 100644
+--- a/src/renderer/ClaudeCode/ErrorRetry.tsx
++++ b/src/renderer/ClaudeCode/ErrorRetry.tsx
+@@ -11,6 +11,7 @@ import { MessageItem } from './Messages'
+ import { RecentUpdateHint } from './ToolUpdate'
+ 
+ const REFRESH_MS = 60_000
++const LOGIN_LOST = /refresh token|sign in again|not logged in|login required/i
+ let cached: CcErrorExplain[] = []
+ let cachedAt = 0
+ let loading: Promise<void> | null = null
+@@ -88,7 +89,8 @@ export const ErrorItem = memo(function ErrorItem({ m, entries, retry, running, o
+         </div>
+       )}
+       {/* newest error only: was this room's CLI updated shortly before? (AI 도구 자동 업데이트, ToolUpdate.tsx) */}
+-      {retry && <RecentUpdateHint roomId={m.roomId} at={m.createdAt} />}
++      {/* a lost login is never caused by the update: the cause line above already says how to log in again */}
++      {retry && !LOGIN_LOST.test(m.text) && <RecentUpdateHint roomId={m.roomId} at={m.createdAt} />}
+       {retry && !running && (
+         <div className="cc-err-retry">
+           {retry.changed && (
+diff --git a/src/renderer/Settings/SettingsPanel.tsx b/src/renderer/Settings/SettingsPanel.tsx
+index 4ec77de..16d8d17 100644
+--- a/src/renderer/Settings/SettingsPanel.tsx
++++ b/src/renderer/Settings/SettingsPanel.tsx
+@@ -314,8 +314,8 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
+             </button>
+           )}
+         </div>
+-        {!isCliKind(r.kind) && isGoogle(r.url) && (
+-          <p className="cx-hint">Google 계정 로그인은 앱 안에서 막힐 수 있어요.</p>
++        {!isCliKind(r.kind) && (r.loginHint || isGoogle(r.url)) && (
++          <p className="cx-hint">{r.loginHint ?? 'Google 계정 로그인은 앱 안에서 막힐 수 있어요.'}</p>
+         )}
+         </Fragment>
+       ))}
+diff --git a/src/shared/ipc/custom.ts b/src/shared/ipc/custom.ts
+index 3ab4452..1a9df40 100644
+--- a/src/shared/ipc/custom.ts
++++ b/src/shared/ipc/custom.ts
+@@ -23,6 +23,8 @@ export interface ServiceRow {
+   kind?: 'web' | 'claude-code' | 'codex' | 'antigravity' | 'terminal' | 'team'
+   /** web services only; absent = 'embedded' */
+   openMode?: 'embedded' | 'external'
++  /** services JSON `loginHint`: one line shown under the row (optional) */
++  loginHint?: string
+ }
+ 
+ export interface PromptItem {

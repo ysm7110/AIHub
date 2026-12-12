@@ -38,10 +38,27 @@
       "verifiedAt": null
     },
     {
+      "id": "duet",
+      "name": "Duet",
+      "url": "https://claude.ai/duet",
+      "loginHint": "Claude 탭과 로그인이 따로예요. Google 계정 로그인은 앱 안에서 막히니 이메일로 로그인해 주세요.",
+      "allowedHosts": [
+        "claude.ai", "*.claude.ai", "*.anthropic.com", "*.claudeusercontent.com",
+        "accounts.google.com", "accounts.google.co.kr", "accounts.youtube.com", "*.gstatic.com",
+        "appleid.apple.com", "*.stripe.com"
+      ],
+      "permissions": ["clipboard-sanitized-write", "notifications", "media", "fullscreen"],
+      "selectors": {},
+      "broadcast": false,
+      "usage": { "mode": "none" },
+      "verifiedAt": null
+    },
+    {
       "id": "chatgpt",
       "name": "ChatGPT",
       "url": "https://chatgpt.com/",
       "openMode": "external",
+      "loginHint": "앱 안에서 열면 Google 계정 로그인이 막혀요. 앱 안에서 쓰려면 ChatGPT 설정 > 보안 및 로그인에서 비밀번호를 추가한 뒤 이메일로 로그인하세요. 추가한 뒤에는 터미널에서 codex.cmd login 을 다시 해야 해요.",
       "allowedHosts": [
         "chatgpt.com", "*.chatgpt.com", "*.openai.com", "*.oaistatic.com", "*.oaiusercontent.com",
         "accounts.google.com", "accounts.google.co.kr", "accounts.youtube.com", "*.gstatic.com",

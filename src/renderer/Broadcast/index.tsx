@@ -29,7 +29,7 @@ export function BroadcastBar(): React.JSX.Element | null {
     const load = (): void => {
       void window.hub.invoke('shell:getState').then((st) => {
         // Broadcast targets websites only (not the in-app Claude Code / Codex tabs)
-        const s = { services: st.services.filter((x) => !isCliKind(x.kind) && !isExternalMode(x)) }
+        const s = { services: st.services.filter((x) => !isCliKind(x.kind) && !isExternalMode(x) && x.broadcast !== false) }
         setServices(s.services)
         // Newly seen services start checked; removed ones drop out
         setSelected((prev) => {

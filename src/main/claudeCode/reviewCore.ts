@@ -485,9 +485,9 @@ export function failReason(reviewer: CcReviewer, r: { timedOut?: boolean; code?:
   const name = REVIEWER_NAME[reviewer]
   if (r.timedOut) return `${name} 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`
   const out = String(r.out ?? '')
-  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required/i.test(out)) {
+  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required|refresh token|sign in again/i.test(out)) {
     return reviewer === 'codex'
-      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex login 을 한 번 실행해 주세요.'
+      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행해 주세요.'
       : 'Claude 로그인이 필요해서 검토를 못 했어요. 터미널에서 claude 를 실행해 로그인해 주세요.'
   }
   if (/usage limit|rate limit|quota|limit reached|429/i.test(out)) return `${name} 사용 한도에 걸려 검토를 못 했어요.`
