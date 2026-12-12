@@ -2004,44 +2004,17 @@
 }
 
 /* ---------- room sections / grouped views (RoomList.tsx) ---------- */
-.cc-rooms-view {
+/* 목록 머리의 [⋯] 목록 메뉴 (ListMenu.tsx): 단추는 머리의 이 자리에, 메뉴는 아래 .cc-menu 모양 그대로 */
+.cc-rooms-more-slot {
   display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  padding: 0 var(--space-1, 4px) var(--space-1, 4px) 6px;
+  flex: none;
 }
-.cc-rooms-view[hidden] {
-  display: none;
-}
-.cc-view-select {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  font-size: var(--font-xs, 11px);
-  height: var(--btn-h-sm, 24px);
-  padding: 0 2px;
-  margin-right: 2px;
+/* 메뉴 안 묶음 이름 ("보기 방식") */
+.cc-menu-cap {
+  padding: 2px var(--space-2, 8px);
   color: var(--text-dim);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md, 6px);
-  cursor: pointer;
-  transition: border-color var(--ease, 120ms ease), color var(--ease, 120ms ease);
-}
-.cc-view-select:hover {
-  color: var(--text);
-  border-color: var(--text-dim);
-}
-.cc-view-select:focus-visible {
-  color: var(--text);
-  border-color: var(--accent);
-}
-.cc-rooms-view .cc-icon {
-  height: var(--btn-h-sm, 24px);
-  min-width: 24px;
-  padding: 0 var(--space-1, 4px);
   font-size: var(--font-xs, 11px);
+  white-space: nowrap;
 }
 .cc-group {
   border-radius: var(--radius);

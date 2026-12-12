@@ -7,13 +7,16 @@
 // states are in the tooltip). The order of the rooms never changes because of it. [할 일 있는 방만] above the list
 // shows only the rooms that wait for the person or have a problem (also the ones in folded groups); it switches
 // itself off when no such room is left. The AI 회의 tab keeps its activity dots and has no such button.
+// 보기 방식 / 새 섹션 / 예약 모두 보기 are in the "⋯" menu of the list head (ListMenu.tsx), drawn into the head's slot
+// element (menuSlot) through a portal: the state stays here, the list has no row of its own for them.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { actClass, STATE_LABEL, useActivity } from '../Activity/useActivity'
 import { emitApp } from '../layout/appBus'
 import type { ActivityState, CcEngine, CcRoom, CcSection, CcSectionScope, CcUsageTotals } from '../../shared/ipc'
 import { CC_SECTION_NAME_MAX } from '../../shared/ipc'
-import { enginePrefix, ENGINE_NAME, permLabel } from './labels'
+import { enginePrefix, ENGINE_NAME, permLabel, type RoomView } from './labels'
+import { ListMoreMenu } from './ListMenu'
 import { modelTip, useModelCatalogs } from './models'
 import { startHandoff, useHandoffTargets } from './Handoff'
 import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
@@ -25,9 +28,8 @@ import { Ic } from './icons'
 import { WrIcon } from './wrParts'
 import { useWrMarks, useWrText } from './wrStore'
 
-type View = 'sections' | 'folder' | 'date'
+type View = RoomView
 const VIEWS: View[] = ['sections', 'folder', 'date']
-const VIEW_LABEL: Record<View, string> = { sections: '내 섹션', folder: '작업 폴더별', date: '날짜별' }
 
 const viewKey = (e: CcSectionScope): string => `${enginePrefix(e)}.rooms.view`
 /** folded automatic groups (and "섹션 없음") per engine + view: JSON array of group keys */
@@ -200,6 +202,8 @@ interface Props {
   onSchedules: (room: CcRoom | null) => void
   /** tooltip of a row (absent = folder + permission) */
   tipOf?: (room: CcRoom) => string
+  /** element in the list head where the "⋯" menu button is drawn (null until the head is mounted) */
+  menuSlot: HTMLElement | null
 }
 
 /** "다른 AI로 이어가기 ▸" items (installed engines other than the room's own) */
@@ -228,7 +232,8 @@ export function RoomList({
   onOpen,
   onEdit,
   onSchedules,
-  tipOf
+  tipOf,
+  menuSlot
 }: Props): React.JSX.Element {
   const cc = useCc()
   const team = engine === 'team'
@@ -792,33 +797,19 @@ export function RoomList({
 
   return (
     <>
-      <div className="cc-rooms-view" hidden={hidden}>
-        <select
-          className="cc-view-select"
-          value={view}
-          title="방을 묶어 보는 방식"
-          aria-label="방 보기 방식"
-          onChange={(e) => setView(e.target.value as View)}
-        >
-          {VIEWS.map((v) => (
-            <option key={v} value={v}>
-              {VIEW_LABEL[v]}
-            </option>
-          ))}
-        </select>
-        <button className="cc-icon cc-add-section" title="새 섹션 만들기 (방을 묶는 폴더)" onClick={() => startNew()}>
-          <Ic icon={Plus} size="xs" />
-          섹션
-        </button>
-        {!team && <button
-          className="cc-icon cc-sch-all"
-          aria-label="예약 실행 관리 (모든 방)"
-          title={`예약 실행 관리 (모든 방)${cc.schedules.length ? ` · ${cc.schedules.length}개` : ''}`}
-          onClick={() => onSchedules(null)}
-        >
-          <Ic icon={AlarmClock} size="md" />
-        </button>}
-      </div>
+      {menuSlot &&
+        createPortal(
+          <ListMoreMenu
+            views={VIEWS}
+            view={view}
+            onView={setView}
+            onNewSection={() => startNew()}
+            newSectionOff={hidden}
+            onSchedules={team ? undefined : () => onSchedules(null)}
+            scheduleCount={team ? 0 : cc.schedules.length}
+          />,
+          menuSlot
+        )}
       {!team && (
         <div className="cc-todo-row" hidden={hidden}>
           <button

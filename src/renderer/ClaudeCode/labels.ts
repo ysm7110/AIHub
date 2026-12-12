@@ -159,6 +159,22 @@ export const HANDOFF_PICK = '넘길 AI 고르기'
 export const HANDOFF_FAIL = '넘기지 못했어요.'
 export const HANDOFF_CLOSE_TIP = '한도가 초기화될 때까지 이 방에서는 다시 묻지 않아요'
 
+// ---------- 방 목록 머리의 [⋯] 메뉴 (ListMenu.tsx, RoomList.tsx) ----------
+
+/** 방을 묶어 보는 방식 */
+export type RoomView = 'sections' | 'folder' | 'date'
+export const ROOM_VIEW_LABEL: Record<RoomView, string> = { sections: '내 섹션', folder: '작업 폴더별', date: '날짜별' }
+export const LIST_MORE_LABEL = '목록 메뉴'
+export const LIST_MORE_TIP = '목록 메뉴: 보기 방식, 새 섹션, 예약 모두 보기'
+export const LIST_MORE_TIP_NO_SCHEDULES = '목록 메뉴: 보기 방식, 새 섹션'
+export const LIST_MORE_VIEW = '보기 방식'
+export const LIST_MORE_NEW_SECTION = '새 섹션'
+export const LIST_MORE_NEW_SECTION_TIP = '방을 묶는 섹션을 새로 만들어요. 목록 맨 위에 이름 칸이 나와요'
+export const LIST_MORE_NEW_SECTION_OFF_TIP = '검색 결과를 보는 동안에는 만들 수 없어요. 검색칸을 비운 뒤에 눌러 주세요'
+export const LIST_MORE_SCHEDULES = '예약 모두 보기…'
+export const listMoreSchedulesTip = (n: number): string =>
+  `모든 방의 예약 실행을 한 창에서 보고 고쳐요${n ? ` · 지금 ${n}개` : ''}`
+
 // ---------- 방 머리의 "대화 N%" 칩 (ContextMeter.tsx) ----------
 
 export const CTX_CHIP_COMPACT = '정리하기'

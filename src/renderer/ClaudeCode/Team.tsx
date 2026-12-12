@@ -71,6 +71,8 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
   const [wide, setWide] = useState(() => load(`team.pane.${paneIndex}.wide`) === '1')
   const [dialog, setDialog] = useState<Dialog>(null)
   const [search, setSearch] = useState('')
+  /** list head element where RoomList draws its "⋯" menu button */
+  const [moreSlot, setMoreSlot] = useState<HTMLElement | null>(null)
   const [period, setPeriod] = useState<UsagePeriod>(() => {
     const v = load('team.usage.period') as UsagePeriod | null
     return v && USAGE_PERIODS.includes(v) ? v : 'today'
@@ -130,9 +132,13 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
         <aside className="cc-rooms">
           <div className="cc-rooms-head">
             <span>회의방</span>
-            <button className="cc-icon" title="새 회의방 만들기" aria-label="새 회의방 만들기" onClick={() => setDialog({ mode: 'create' })}>
-              <Ic icon={Plus} size="md" />
-            </button>
+            <span className="cc-rooms-head-actions">
+              <button className="cc-icon" title="새 회의방 만들기" aria-label="새 회의방 만들기" onClick={() => setDialog({ mode: 'create' })}>
+                <Ic icon={Plus} size="md" />
+              </button>
+              {/* [⋯] 목록 메뉴(보기 방식 · 새 섹션): RoomList 가 여기에 그려요 (ListMenu.tsx) */}
+              <span className="cc-rooms-more-slot" ref={setMoreSlot} />
+            </span>
           </div>
           <SearchBox
             engine="team"
@@ -157,6 +163,7 @@ export function TeamPane({ paneIndex = 0, serviceId = 'team' }: { paneIndex?: nu
               if (t) setDialog({ mode: 'edit', team: t })
             }}
             onSchedules={() => undefined}
+            menuSlot={moreSlot}
             tipOf={(r) => {
               const t = ts.teams.find((x) => x.id === r.id)
               return t

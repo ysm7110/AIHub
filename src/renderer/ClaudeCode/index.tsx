@@ -107,6 +107,8 @@ export function ClaudeCodePane({
   const [mcpOpen, setMcpOpen] = useState(false)
   /** 자동 실행 보기 (outside runs of Claude Code, read-only): the button is in Claude Code panes; 작업실 opens it from any pane */
   const [watchOpen, setWatchOpen] = useState(false)
+  /** list head element where RoomList draws its "⋯" menu button */
+  const [moreSlot, setMoreSlot] = useState<HTMLElement | null>(null)
   const [period, setPeriod] = useState<UsagePeriod>(() => {
     const v = load(usagePeriodKey(engine)) as UsagePeriod | null
     return v && USAGE_PERIODS.includes(v) ? v : 'today'
@@ -237,6 +239,8 @@ export function ClaudeCodePane({
               <button className="cc-icon" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
                 <Ic icon={Plus} size="md" />
               </button>
+              {/* [⋯] 목록 메뉴(보기 방식 · 새 섹션 · 예약 모두 보기): RoomList 가 여기에 그려요 (ListMenu.tsx) */}
+              <span className="cc-rooms-more-slot" ref={setMoreSlot} />
             </span>
           </div>
           <SearchBox
@@ -259,6 +263,7 @@ export function ClaudeCodePane({
             onOpen={pickRoom}
             onEdit={(r) => setDialog({ mode: 'edit', room: r })}
             onSchedules={setSchedFor}
+            menuSlot={moreSlot}
           />
           <UsageCard engine={engine} data={usage} period={period} onPeriod={pickPeriod} room={room} />
         </aside>

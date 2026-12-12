@@ -1,0 +1,9 @@
+1. **중간 · Tab과 Shift+Tab이 모두 같은 버튼으로 돌아갑니다.** `src/renderer/ClaudeCode/ListMenu.tsx:118–122`에서 Tab의 기본 동작을 막고 `close(true)`를 호출합니다. 이 함수는 같은 파일 55–59행에서 `[⋯]` 버튼에 초점을 돌려줍니다. 그래서 메뉴에서 Tab을 한 번 누르면 다음 컨트롤로 가지 않고, Shift+Tab도 이전 컨트롤로 가지 않습니다. 두 경우 모두 한 번 더 눌러야 합니다. Escape는 현재처럼 버튼으로 복귀시키고, Tab은 `[⋯]`를 기준으로 누른 방향의 컨트롤로 이동시켜야 합니다.
+
+2. **중간 · 메뉴가 패널보다 크면 오른쪽이나 아래쪽이 잘릴 수 있습니다.** `src/renderer/ClaudeCode/ListMenu.tsx:67–72`의 좌표 계산은 메뉴가 들어갈 공간이 부족하면 왼쪽·위쪽 좌표만 패널 가장자리로 고정합니다. 예를 들어 메뉴 높이가 패널 높이보다 크면 마지막 항목은 패널 아래로 나가고, 패널이 창 하단에 붙어 있으면 화면 밖으로 나갑니다. 154–159행의 인라인 스타일에서도 가용 높이에 맞춘 크기나 스크롤을 설정하지 않습니다. 기존 `.cc-menu` CSS는 diff에 없어 실제 잘림 여부는 조건부입니다. 가용 크기에 맞춰 메뉴 크기를 제한하고 세로 스크롤을 허용하면 마지막 항목까지 접근할 수 있습니다.
+
+3. **낮음 · 검색 중에는 키보드로 ‘새 섹션’의 비활성 사유를 확인할 수 없습니다.** `src/renderer/ClaudeCode/ListMenu.tsx:110, 182–187`에서 해당 메뉴 항목에 `disabled`를 적용하고 방향키 이동 대상에서도 제외합니다. 검색칸을 비워야 한다는 안내는 `title`에만 있어 키보드로 항목에 초점을 맞춰 확인할 수 없습니다. `aria-disabled`로 비활성 상태를 알리면서 방향키 초점은 허용하고, 실행만 막은 뒤 사유를 `aria-describedby`로 연결하는 방식이 적합합니다.
+
+4. **낮음 · AI 회의 탭의 `[⋯]` 툴팁이 없는 기능을 안내합니다.** `src/renderer/ClaudeCode/Team.tsx:165–166`은 같은 메뉴를 사용하고, `src/renderer/ClaudeCode/RoomList.tsx:807`은 회의 탭에서 `onSchedules`를 `undefined`로 넘겨 예약 항목을 숨깁니다. 그런데 `src/renderer/ClaudeCode/ListMenu.tsx:139`는 항상 `src/renderer/ClaudeCode/labels.ts:169`의 “예약 모두 보기”가 포함된 툴팁을 표시합니다. 버튼에 `title`을 지정할 때도 `onSchedules` 유무를 반영하면 실제 메뉴와 일치합니다.
+
+제공된 diff에서는 바깥 클릭 처리, 포털 자체, 한글 IME, 이벤트 리스너 누수, 남은 죽은 코드에서 추가 결함을 확정할 근거는 없습니다. 특히 `Plus`와 `AlarmClock`은 삭제된 JSX에서 사용됐지만, `RoomList.tsx`의 나머지 본문이 생략돼 미사용 import로 단정할 수 없습니다.
