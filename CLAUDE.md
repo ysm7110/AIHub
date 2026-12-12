@@ -41,7 +41,7 @@
 - 사이트 약관 존중: 개인 사용, 낮은 빈도(사용량 조회 5분 간격), 대량 자동화 금지.
 
 ## 여러 방·여러 PC 에서 일할 때
-- 자세한 순서는 git-sync Skill. 올리면 GitHub 가 타입 검사·순수 시험을 자동으로 돌린다(.github/workflows/check.yml).
+- 자세한 순서는 git-sync Skill. 코드를 올린 뒤 GitHub 검사(타입 검사·순수 시험)를 손으로 한 번 돌린다: `gh workflow run check --ref main` (올려도 저절로는 안 돈다).
 - 시작: `git pull` → docs/WORKBOARD.md 에 "이 방이 고치는 영역" 한 줄을 적고 커밋·푸시. 남이 적어 둔 영역은 피한다.
 - 끝: 확인이 끝난 일은 바로 커밋·푸시한다(사용자가 정함). WORKBOARD 의 내 줄을 지운다.
 - 기록: 일마다 docs/log/<날짜>-<짧은이름>.md 파일 하나(무엇을 / 확인한 것 / 못 본 것). CLAUDE.md 에 이력을 덧붙이지 않는다.

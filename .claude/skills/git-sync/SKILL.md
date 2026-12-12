@@ -26,7 +26,9 @@ description: |
 1. `git pull --rebase` (다른 방이 먼저 올렸을 수 있다)
 2. 충돌이 없으면 `npm.cmd run typecheck` 를 한 번 더 돌린 뒤 `git push`
 3. WORKBOARD 의 내 줄을 지워 함께 올린다.
-4. 올린 뒤 GitHub 자동 검사 결과: `gh run list --limit 1` (실패면 `gh run view --log-failed`)
+4. 올린 뒤 GitHub 자동 검사를 손으로 한 번 돌린다(올려도 저절로 안 도는 것을 2026-12-12 확인, 원인 미확인).
+   코드(src, scripts, config)를 올렸을 때만: `gh workflow run check --ref main` → 잠시 뒤 `gh run list --limit 1` 로 run id 확인 →
+   `gh run watch <id> --exit-status` (실패면 `gh run view <id> --log-failed`). 문서만 올렸으면 안 돌린다.
 
 ## 충돌이 났을 때
 - 함께 쓰는 파일(src/shared/ipc/cc.ts, src/renderer/ClaudeCode/index.tsx, claude-code.css, config/*.json)은 대개 "양쪽 줄을 다 살린다"가 답이다.

@@ -293,7 +293,7 @@ export function summarize(
       return {
         sessionId,
         roomId: ref?.roomId ?? null,
-        name: ref?.name ?? '(앱 밖 대화)',
+        name: ref?.name ?? '(방 목록에 없는 대화)',
         project: baseName(s.cwd),
         calls: s.t[4],
         avgCacheRead: s.t[4] > 0 ? Math.round(s.t[2] / s.t[4]) : 0,
