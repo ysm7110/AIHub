@@ -39,6 +39,10 @@ export interface RoomChat {
   running: boolean
   live: string
   lastCostUsd?: number
+  /** the answer lastCostUsd belongs to (the newest answer of the run that reported it) */
+  costAnswerId?: number
+  /** newest message when the running / last run started */
+  runFromId?: number
   /** running run's progress log (finished logs arrive as role 'log' messages) */
   runId?: string
   runStartedAt?: number
@@ -190,8 +194,8 @@ function onEvent(ev: CcEvent): void {
       return patchChat(id, (c) => ({
         ...c,
         running: true,
-        // the last run's cost must not show under this run's answer while its own cost is still on the way
-        lastCostUsd: undefined,
+        // (the last run's cost stays tied to its own answer: costAnswerId)
+        runFromId: c.messages.length ? c.messages[c.messages.length - 1].id : -1,
         live: '',
         runId: ev.runId,
         runStartedAt: ev.startedAt,
@@ -248,10 +252,20 @@ function onEvent(ev: CcEvent): void {
     case 'review':
       return patchChat(id, (c) => ({ ...c, review: ev.review }))
     case 'result':
-      return patchChat(id, (c) => ({
-        ...c,
-        lastCostUsd: ev.costUsd ?? c.lastCostUsd
-      }))
+      return patchChat(id, (c) => {
+        // (runFromId unknown = the chat was opened in the middle of the run: no answer can be told to be this run's)
+        if (ev.costUsd === undefined || c.runFromId === undefined) return c
+        // the cost goes under the newest answer this run wrote; a run that wrote none (stopped at a card, failed)
+        // leaves the earlier answer's cost as it is
+        let answer = -1
+        for (let i = c.messages.length - 1; i >= 0 && c.messages[i].id > c.runFromId; i--) {
+          if (c.messages[i].role === 'assistant') {
+            answer = c.messages[i].id
+            break
+          }
+        }
+        return answer < 0 ? c : { ...c, lastCostUsd: ev.costUsd, costAnswerId: answer }
+      })
   }
 }
 

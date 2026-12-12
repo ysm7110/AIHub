@@ -31,7 +31,7 @@ import { promptText, type PreparedAttachments } from './attachments'
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
 import { beginChanges, isReverting } from './changes'
 import { exePath } from './exe'
-import { diffFor, explainFor } from './explainRules'
+import { diffFor, explainFor, reasonFor } from './explainRules'
 import { clearInterrupted, settleInterrupted } from './interrupted'
 import { settingLabel, supportedEffort } from './models'
 import { richHint } from './richHint'
@@ -401,7 +401,7 @@ function makeCanUseTool(run: Run): CanUseTool {
       summary,
       detail,
       // the reason of an ask rule is shown as the rule line instead
-      reason: !mustAsk && typeof opts.decisionReason === 'string' ? opts.decisionReason.slice(0, 300) : undefined,
+      reason: !mustAsk && typeof opts.decisionReason === 'string' ? reasonFor(opts.decisionReason.slice(0, 300)) || undefined : undefined,
       ...(mustAsk && hit ? { rule: ruleLabel(hit.rule) } : {}),
       suggest: suggestRule(toolName, input),
       ...(explain.length ? { explain } : {}),
@@ -651,7 +651,13 @@ function handleMessage(run: Run, m: SDKMessage): void {
             if (text.startsWith(run.livePrefix)) text = text.slice(run.livePrefix.length)
             run.livePrefix = ''
           }
-          if (text.trim()) persist(roomId, 'assistant', text)
+          // an API error the CLI reports as an answer comes again as the result's error: keep it for the error card
+          if (text.trim() && (m as { error?: unknown }).error) run.heldError = [run.heldError, text.trim()].filter(Boolean).join('\n')
+          else if (text.trim()) {
+            // a real answer after it (the CLI tried again and it worked): the error report is no longer news
+            run.heldError = undefined
+            persist(roomId, 'assistant', text)
+          }
         } else if (b.type === 'tool_use' && b.id && b.name) {
           flushDelta(run)
           run.live = ''
@@ -760,10 +766,15 @@ function handleMessage(run: Run, m: SDKMessage): void {
       }
       if (typeof r.total_cost_usd === 'number') run.costUsd = Math.max(run.costUsd ?? 0, r.total_cost_usd)
       let error: string | undefined
+      const held = run.heldError
+      run.heldError = undefined
+      // nothing was written after it and the run ended fine, or was stopped: the held text is shown as the answer it was
+      if (held && (ok || run.stopping)) persist(roomId, 'assistant', held)
       if (!ok) {
         error = run.stopping
           ? '중지했어요.'
           : (r.errors?.filter(Boolean).join('\n') || r.result || `오류 (${r.subtype})`).slice(0, 2000)
+        if (held && !run.stopping && !error.includes(held.slice(0, 200))) error = `${held}\n${error}`.slice(0, 2000)
         persist(roomId, run.stopping ? 'system' : 'error', error)
         run.error = error
       }
@@ -855,11 +866,17 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
     for await (const m of run.q) handleMessage(run, m)
   } catch (e) {
     flushDelta(run)
+    const held = run.heldError
+    run.heldError = undefined
     if (run.stopping) {
+      if (held) persist(run.roomId, 'assistant', held)
       if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
+    } else if (run.sawResult && run.ok === false) {
+      // the result already put this run's error card in the chat: the CLI exiting with an error right after it is
+      // the same failure, not a second one
     } else {
       const tail = run.stderr.trim().split(/\r?\n/).slice(-3).join('\n')
-      const msg = `${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
+      const msg = `${held ? `${held}\n` : ''}${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
       run.ok = false
       run.error = msg
       persist(run.roomId, 'error', `Claude Code 실행 오류: ${msg}`)
@@ -875,6 +892,9 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
       }
     }
   } finally {
+    // the run ended with no result after it: the held text is still an answer the person should see
+    if (run.heldError) persist(run.roomId, 'assistant', run.heldError)
+    run.heldError = undefined
     closeInput(run)
     if (run.ctxJob) await run.ctxJob.catch(() => undefined)
     finishCompact(run)

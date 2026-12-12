@@ -297,6 +297,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
   const [bodyRef, bodyW] = useElWidth()
   const view = snap?.ui.view ?? FALLBACK_VIEW
   const { rooms, hiddenIdle } = snap ? shownRooms(snap, allIdle, selRoomId) : { rooms: [], hiddenIdle: 0 }
+  // AIs working in runs outside the app (their own column; not part of snap.working)
+  const outWork = outside.reduce((n, o) => n + o.tree.counts.work, 0)
   const grid = gridFit(bodyW, rooms.length + (outside.length ? 1 : 0), view)
 
   // the head keeps the work it shows until that ends or the looked-at room changes (workroomView.ts pickHead)
@@ -358,12 +360,16 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
                     <div className="wr-do">{head.node.text}</div>
                   </>
                 ) : (
-                  <div className="wr-do none">{t('nowNone')}</div>
+                  <div className="wr-do none">{(outWork > 0 && t('nowNoneOutside')) || t('nowNone')}</div>
                 )}
               </div>
               <div className="wr-nrow">
                 <span className="wr-dim">{t('allRooms')}</span>
-                <span>{t('working', { n: snap.working })}</span>
+                {/* 앱 밖 실행 칸에서 일하는 AI 는 따로 적는다 (카드는 '일하는 중'인데 0명이라고만 나오지 않게) */}
+                <span>
+                  {t('working', { n: snap.working })}
+                  {outWork > 0 && ` · ${t('workingOutside', { n: outWork })}`}
+                </span>
                 {nTodo === 0 && <span className="wr-dim">{t('nothing')}</span>}
               </div>
             </div>

@@ -60,6 +60,7 @@ test('문구 채우기·조사', () => {
   assert.equal(fill('{a} {b}', { a: 1 }), '1 {b}')
   assert.deepEqual(['총괄', '화면 담당', 'Claude', 'Codex 도우미', 'Plan', 'usage-tracker-dev', 'Agent 3'].map(josa), ['이', '이', '가', '가', '이', '가', '이'])
   assert.equal(t('by', { name: 'Claude', josa: josa('Claude') }), 'Claude가 맡김')
+  assert.deepEqual(['Claude · 다른 프로그램(자동 실행)', 'Claude · 터미널', 'Codex (도우미)', 'Claude · VS Code', '바다(담당).', '바다(보조(담당))'].map(josa), ['이', '이', '가', '가', '가', '가'])
 })
 
 test('도우미 호출 알아보기', () => {

@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { app } from 'electron'
 import type { CcPermissionDiff, CcPermissionNote } from '../../shared/ipc'
 import defaults from '../../../config/permission-explain.default.json'
-import { editDiff, explainCall, mergeExplain, type ExplainEntry } from './explain'
+import { cleanReasons, editDiff, explainCall, mergeExplain, reasonKo, type ExplainEntry, type ReasonEntry } from './explain'
 
 /** a Write over an existing file is compared with the current content only up to this size */
 const DIFF_READ_MAX = 256 * 1024
@@ -16,9 +16,9 @@ const DIFF_READ_MAX = 256 * 1024
 type Raw = Record<string, unknown>
 const userPath = (): string => join(app.getPath('userData'), 'permission-explain.user.json')
 
-let cache: { stamp: string; entries: ExplainEntry[] } | null = null
+let cache: { stamp: string; entries: ExplainEntry[]; reasons: ReasonEntry[]; fallback: string } | null = null
 
-function entries(): ExplainEntry[] {
+function loaded(): NonNullable<typeof cache> {
   const p = userPath()
   let stamp = 'none'
   try {
@@ -29,18 +29,41 @@ function entries(): ExplainEntry[] {
   } catch {
     /* unreadable: defaults only */
   }
-  if (cache?.stamp === stamp) return cache.entries
+  if (cache?.stamp === stamp) return cache
   let user: Raw[] = []
+  let userReasons: unknown = []
+  let userFallback = ''
   if (stamp !== 'none') {
     try {
-      const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { explain?: unknown }
+      const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { explain?: unknown; reasons?: unknown; reasonFallback?: unknown }
       if (Array.isArray(j.explain)) user = j.explain.filter((x) => x && typeof x === 'object') as Raw[]
+      userReasons = j.reasons
+      if (typeof j.reasonFallback === 'string') userFallback = j.reasonFallback.trim().slice(0, 200)
     } catch {
       /* broken JSON: defaults only (the user fixes the file) */
     }
   }
-  cache = { stamp, entries: mergeExplain((defaults as { explain: Raw[] }).explain, user) }
-  return cache.entries
+  const d = defaults as { explain: Raw[]; reasons?: unknown; reasonFallback?: string }
+  cache = {
+    stamp,
+    entries: mergeExplain(d.explain, user),
+    // the user's lines are tried first
+    reasons: [...cleanReasons(userReasons), ...cleanReasons(d.reasons)],
+    fallback: userFallback || d.reasonFallback || ''
+  }
+  return cache
+}
+
+const entries = (): ExplainEntry[] => loaded().entries
+
+/** The CLI's reason for asking (English) as a Korean line for the card. Never throws. */
+export function reasonFor(reason: string): string {
+  try {
+    const c = loaded()
+    return reasonKo(c.reasons, c.fallback, reason)
+  } catch {
+    return reason
+  }
 }
 
 /** Plain-Korean notes for a tool call ([] = nothing to say). Never throws. */

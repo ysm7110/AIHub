@@ -14,6 +14,21 @@ type Text = (key: string, vars?: Record<string, string | number>) => string
 /** 이 / 가 after a name: by the last Hangul syllable's final consonant; digits by their Korean reading; Latin names
  *  by a rough rule (ending in l, m, n, ng reads with a final consonant: "Plan이", else "Claude가"). */
 export function josa(name: string): '이' | '가' {
+  // "다른 프로그램(자동 실행)": the word before a closing bracket group decides; quotes and dots at the end are skipped
+  const whole = name
+  for (let k = 0; k < 8; k++) {
+    name = name.replace(/[\s"'”’.,!?]+$/, '')
+    if (!/[)\]}]$/.test(name)) break
+    // back to the opening bracket that pairs with the last one
+    let depth = 0
+    let i = name.length - 1
+    for (; i >= 0; i--) {
+      if (/[)\]}]/.test(name[i])) depth++
+      else if (/[([{]/.test(name[i]) && --depth === 0) break
+    }
+    name = name.slice(0, Math.max(i, 0))
+  }
+  name = name || whole
   const ch = name.trim().slice(-1)
   const code = ch.charCodeAt(0)
   if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? '이' : '가'

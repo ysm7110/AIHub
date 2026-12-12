@@ -66,6 +66,8 @@
     "list.todoOnlyTip": "내 답이 필요하거나 문제가 생긴 방만 보여요. 다시 누르면 모든 방이 보여요.",
     "list.todoNone": "지금은 내 답이 필요하거나 문제가 생긴 방이 없어요.",
     "working": "AI {n}명 작업 중",
+    "workingOutside": "앱 밖 {n}명",
+    "nowNoneOutside": "방 안에서 일하는 AI 는 없어요 (앱 밖에서만 일하는 중)",
     "listHelp": "누르면 그 방으로 가요. 허락과 답변은 방 안의 카드에서 해요.",
     "viewing": "보는 중",
     "mainTag": "주 AI",

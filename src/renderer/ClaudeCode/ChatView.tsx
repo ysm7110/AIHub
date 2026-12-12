@@ -517,8 +517,9 @@ export function ChatView({
                     actions={quick}
                     last={m.id === lastAnswerId}
                     running={chat.running}
-                    // the last run's cost belongs to the newest answer, once that run is over
-                    costUsd={m.id === lastAnswerId && !chat.running ? chat.lastCostUsd : undefined}
+                    // the last run's cost belongs to the newest answer, once that run is over (a run that ended without an
+                    // answer, e.g. stopped at its plan card, must not put its cost under an older answer)
+                    costUsd={m.id === lastAnswerId && !chat.running && m.id === chat.costAnswerId ? chat.lastCostUsd : undefined}
                     onSend={stickToBottom}
                   />
                 </div>

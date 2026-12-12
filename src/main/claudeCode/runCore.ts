@@ -83,6 +83,8 @@ export interface Run {
   gotInit: boolean
   stderr: string
   sawResult: boolean
+  /** text of an answer the CLI wrote itself to report an API error: shown once, on the error card (not as an answer too) */
+  heldError?: string
   /** last result was a success (for the activity area) */
   ok?: boolean
   // ---- progress log (진행 로그) ----

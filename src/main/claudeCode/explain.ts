@@ -172,6 +172,45 @@ export function explainCall(
   return cautions.length ? cautions : plain ? [plain] : []
 }
 
+// ---------- the CLI's own reason line (English) -> Korean ----------
+
+export interface ReasonEntry {
+  /** patterns on the CLI's reason text (* and ?; any one fits) */
+  match: string[]
+  text: string
+}
+
+export function cleanReasons(list: unknown): ReasonEntry[] {
+  const out: ReasonEntry[] = []
+  for (const o of Array.isArray(list) ? list : []) {
+    if (!o || typeof o !== 'object') continue
+    const r = o as Raw
+    const text = typeof r.text === 'string' ? r.text.replace(/\s+/g, ' ').trim().slice(0, CC_EXPLAIN_TEXT_MAX) : ''
+    const match = (Array.isArray(r.match) ? r.match : [])
+      .filter((m): m is string => typeof m === 'string' && !!m.trim() && m.length <= CC_RULE_MATCH_MAX)
+      .map((m) => m.trim())
+      .slice(0, MAX_PATTERNS)
+    if (text && match.length) out.push({ match, text })
+  }
+  return out.slice(0, MAX_ENTRIES)
+}
+
+/**
+ * The reason the CLI gives for asking (English) as a Korean line: the first entry that fits, else the fallback
+ * line. A reason that is mostly Korean already (a hook's or a rule's own words) is kept as it is.
+ */
+export function reasonKo(entries: ReasonEntry[], fallback: string, reason: string): string {
+  const r = reason.replace(/\s+/g, ' ').trim()
+  if (!r) return r
+  for (const e of entries) {
+    if (e.match.some((p) => globToRegex(p).test(r))) return e.text
+  }
+  // (a Korean file name inside an English sentence does not make it Korean)
+  const ko = (r.match(/[\uac00-\ud7a3]/g) ?? []).length
+  const en = (r.match(/[A-Za-z]/g) ?? []).length
+  return ko > en ? r : fallback || r
+}
+
 // ---------- − / + view of a file edit ----------
 
 const DIFF_MAX_LINES = 160

@@ -311,5 +311,20 @@
       "tools": ["mcp__*"],
       "text": "연결해 둔 외부 도구(MCP)를 써요. 무슨 일을 하는지는 도구마다 달라요."
     }
+  ],
+  "_reasonsHelp": [
+    "reasons: Claude Code 가 '왜 물어보는지' 영어로 알려 주는 한 줄을 한국어로 바꿔 보여 주는 표예요. match 중 하나라도 맞으면 text 를 보여 줘요.",
+    "맞는 것이 없으면 reasonFallback 문구를 보여 줘요. 내 문구는 permission-explain.user.json 의 reasons 에 적으면 먼저 맞춰 봐요."
+  ],
+  "reasonFallback": "Claude Code 가 실행하기 전에 확인을 받아야 한다고 판단했어요.",
+  "reasons": [
+    { "match": ["This command requires approval", "This command requires approval."], "text": "미리 허용해 둔 명령이 아니라서 실행 전에 물어봐요." },
+    { "match": ["*braces or double parentheses*can't be checked*", "*can't be checked before it runs*", "*cannot be checked before it runs*"], "text": "명령이 여러 겹으로 묶여 있어 미리 안전한지 확인할 수 없어서 물어봐요." },
+    { "match": ["*command substitution*", "*contains $(*", "*backtick*"], "text": "명령 안에서 다른 명령을 또 실행하는 모양이라 실행 전에 물어봐요." },
+    { "match": ["*outside*working director*", "*outside the allowed*", "*outside of the*director*"], "text": "작업 폴더 밖의 파일을 건드려서 물어봐요." },
+    { "match": ["*redirect*", "*output redirection*"], "text": "명령 결과를 파일에 써넣는 모양이라 실행 전에 물어봐요." },
+    { "match": ["*multiple commands*", "*compound command*", "*chained*"], "text": "여러 명령을 이어 붙인 모양이라 실행 전에 물어봐요." },
+    { "match": ["*sensitive*", "*dangerous*"], "text": "조심해야 하는 파일이나 명령이라 실행 전에 물어봐요." },
+    { "match": ["*requires approval*", "*requires permission*", "*needs approval*", "*permission*required*", "*hasn't been granted*", "*haven't granted*"], "text": "아직 허용해 두지 않은 일이라 실행 전에 물어봐요." }
   ]
 }
