@@ -3,7 +3,7 @@
 // Also: start-up corruption check with an ask-first restore (never automatic).
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, dialog, shell } from 'electron'
+import { app, BrowserWindow, dialog, screen, shell } from 'electron'
 import Database from 'better-sqlite3'
 import type { BackupInfo, BackupResult } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
@@ -148,6 +148,52 @@ function setAsideBroken(): void {
   }
 }
 
+/** Start-up questions come before any app window exists, so Windows may put a plain message box behind the
+ *  program the user is working in. Give it a short-lived, tiny, always-on-top owner window (an owned dialog is
+ *  always kept above its owner), try to take the focus, and flash the taskbar button in case Windows refuses.
+ *  The helper window has no page, no preload and the safe web defaults; it is destroyed before returning. */
+function showFrontMessageBox(opts: Electron.MessageBoxSyncOptions): number {
+  let owner: BrowserWindow | null = null
+  try {
+    const wa = screen.getPrimaryDisplay().workArea
+    owner = new BrowserWindow({
+      width: 1,
+      height: 1,
+      x: Math.round(wa.x + wa.width / 2),
+      y: Math.round(wa.y + wa.height / 2),
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      resizable: false,
+      show: false,
+      title: 'AI Hub',
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
+    })
+    owner.setAlwaysOnTop(true, 'screen-saver')
+    owner.show()
+    owner.moveTop()
+    owner.focus()
+    owner.flashFrame(true) // if the foreground is still refused, the taskbar button blinks until the user comes
+  } catch (e) {
+    console.warn('[db] could not make the front owner window:', (e as Error)?.message)
+    try {
+      owner?.destroy()
+    } catch {
+      /* ignore */
+    }
+    owner = null
+  }
+  try {
+    return owner ? dialog.showMessageBoxSync(owner, opts) : dialog.showMessageBoxSync(opts)
+  } finally {
+    try {
+      owner?.destroy()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /** Opens the DB. If it will not open or fails PRAGMA quick_check, asks the user (restore / open as is / quit).
  *  Returns false when the app should quit. Never restores without asking. */
 export function openDbWithRecovery(): boolean {
@@ -164,7 +210,7 @@ export function openDbWithRecovery(): boolean {
 
   const backup = findRestorable()
   const buttons = backup ? ['가장 최근 백업으로 되돌리기', '그대로 열기', '끝내기'] : ['그대로 열기', '끝내기']
-  const pick = dialog.showMessageBoxSync({
+  const pick = showFrontMessageBox({
     type: 'warning',
     title: 'AI Hub',
     message: '기록 파일이 손상된 것 같아요.',
@@ -188,7 +234,14 @@ export function openDbWithRecovery(): boolean {
     openDb() // "open as is" (or the restored copy)
     return true
   } catch (e) {
-    dialog.showErrorBox('AI Hub', `기록 파일을 열 수 없어요.\n${(e as Error)?.message ?? e}`)
+    showFrontMessageBox({
+      type: 'error',
+      title: 'AI Hub',
+      message: '기록 파일을 열 수 없어요.',
+      detail: String((e as Error)?.message ?? e),
+      buttons: ['확인'],
+      noLink: true
+    })
     return false
   }
 }

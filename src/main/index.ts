@@ -52,6 +52,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', () => showMainWindow())
+  let mainReady = false
 
   app.whenReady().then(() => {
     settings() // create settings.json with defaults
@@ -62,6 +63,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc()
 
     const win = createMainWindow()
+    mainReady = true
     trustSender(win.webContents)
     initViews(win)
     initFocusDiag(win)
@@ -109,6 +111,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // With close-to-tray the app keeps running in the tray; quit only via tray menu.
   app.on('window-all-closed', () => {
+    // the start-up damaged-file question uses a short-lived helper window (storage/backup.ts): closing it is not "all windows closed"
+    if (!mainReady) return
     if (!closesToTray()) app.quit()
   })
 }
