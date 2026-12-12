@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-12 | 총괄 방 | Claude·Codex 실행 부품 올리기, 한도 풀리는 시각·실제 답한 모델 표시 | package.json(의존성만), src/main/claudeCode/runner.ts, src/main/codex, ChatView.tsx, LimitAdvisor.tsx, codex-consult Skill |
