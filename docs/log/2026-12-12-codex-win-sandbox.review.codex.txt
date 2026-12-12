@@ -1,0 +1,91 @@
+## 검토 결과 — 수정 후 병합 권장
+
+**높음 2건, 중간 2건, 낮음 2건**입니다. 현재 코드에서 `danger-full-access`로 전환하거나 승인 정책을 우회하는 직접적인 경로는 발견하지 못했습니다. 다만 기존 Windows 격리 수준을 낮추는 실제 버그가 있습니다.
+
+### 🔴 높음
+
+**1. 정상적인 TOML 설정을 놓쳐 `elevated`를 강등함**  
+`winSandboxCore.ts:31–44, 49–51` · `runner.ts:339–340`
+
+다음은 모두 [TOML 표준](https://toml.io/en/v1.0.0)에 유효하며, 제공된 함수로 직접 시험한 결과 모두 `false`입니다.
+
+```toml
+windows = { sandbox = "elevated" }
+```
+```toml
+windows . sandbox = "elevated"
+```
+```toml
+["windows"]
+sandbox = "elevated"
+```
+
+결과적으로 CLI에 `unelevated`가 주입됩니다. [공식 Windows 문서](https://developers.openai.com/codex/windows/)에 따르면 `unelevated`는 네트워크 격리가 더 약하고 읽기 금지 경로를 지원하지 않습니다.
+
+**수정:** 정규식을 TOML 파서로 교체하고 루트의 `windows.sandbox` 존재 여부를 검사하세요.
+
+**2. 사용자 파일 외의 강한 설정도 덮어씀**  
+`runner.ts:66–71, 339–340` · `winSandboxCore.ts:49–51`
+
+- 신뢰된 프로젝트의 `.codex/config.toml`
+- Windows 시스템 설정의 `config.toml`
+- 기존 `[features]`의 `elevated_windows_sandbox = true`
+
+모두 현재 검사 대상에서 빠집니다. CLI `--config`는 일반 설정보다 우선하며, 명시적인 `windows.sandbox`는 기존 기능 플래그보다 우선합니다. 관리자 강제 정책까지 우회한다는 의미는 아닙니다.
+
+[공식 설정 우선순위](https://developers.openai.com/codex/config-basic/) · [Codex 구현 L125–157](https://github.com/openai/codex/blob/main/codex-rs/core/src/windows_sandbox.rs#L125-L157)
+
+**수정:** 가능하면 Codex의 최종 적용 설정을 확인한 뒤 기본값을 주입하세요.
+
+### 🟠 중간
+
+**3. 설정 파일 읽기 실패를 설정 없음으로 처리함**  
+`runner.ts:66–71` · `winSandboxCore.ts:50–51`
+
+권한 오류나 일시적인 파일 잠금도 `null`로 처리합니다. 이후 CLI가 파일을 정상적으로 읽더라도 이미 전달된 `unelevated`가 우선합니다.
+
+**수정:** 파일 없음(`ENOENT`)만 기본값을 허용하고, 나머지 읽기 오류와 파싱 실패 시에는 주입을 생략하세요.
+
+**4. 여러 줄 문자열을 실제 설정으로 오인함**  
+`winSandboxCore.ts:28–42`
+
+```toml
+developer_instructions = """
+[windows]
+sandbox = "elevated"
+"""
+```
+
+실제로 `true`가 반환됩니다. 설정이 없는데도 주입을 생략하여 기존 `blocked by policy` 문제가 재발할 수 있습니다. 루트의 `"windows.sandbox"`라는 단일 문자열 키도 오판합니다.
+
+### 🟡 낮음
+
+**5. getter·Proxy로 검사 시점과 전달 시점의 객체를 다르게 만들 수 있음**  
+`winSandboxCore.ts:15–22` · `runner.ts:53–54`
+
+`Object.keys()` 검사 이후 getter가 객체를 변경하면 검사를 통과하면서 추가 키가 생길 수 있습니다. 직접 재현했습니다.
+
+다만 현재 `winSandboxConfig()`는 고정 리터럴을 새로 생성하므로 **외부 입력을 통한 실제 악용 경로는 확인되지 않았습니다.**
+
+**수정:** 검증한 외부 객체를 재사용할 가능성이 있다면 SDK 전달 직전에 고정 객체를 새로 생성하세요.
+
+**6. 모든 운영체제에서 동기 파일 읽기 발생**  
+`runner.ts:339`
+
+함수 인자가 먼저 평가되므로 Linux와 macOS에서도 매 실행마다 Electron 메인 프로세스가 설정 파일을 동기로 읽습니다. Windows 조건을 파일 읽기 앞에 두세요.
+
+### SDK 평탄화 및 승인 정책 판정
+
+[공개 SDK exec.ts L250–295](https://github.com/openai/codex/blob/main/sdk/typescript/src/exec.ts#L250-L295) 기준입니다.
+
+| 검사 항목 | 판정 |
+|---|---|
+| 정상 객체 평탄화 | `windows.sandbox="unelevated"` 한 개만 전달 |
+| 상속·비열거·심볼 속성 | SDK도 `Object.entries()`를 사용하므로 전달되지 않음 |
+| getter·Proxy | 조건부 위험 |
+| `sandboxMode` 변경 | 직접적인 우회 없음 |
+| `approvalPolicy` 변경 | 직접적인 우회 없음 |
+
+**결론:** 고정 객체 허용 자체는 타당합니다. 가장 먼저 고쳐야 할 부분은 `userSetsWinSandbox`와 설정 주입 조건입니다. 특히 `runner.ts:52`의 `only confines commands more`라는 보안 전제는 성립하지 않습니다.
+
+제공된 diff와 공개 SDK 최신 소스를 기준으로 검토했습니다. 저장소에 설치된 SDK 버전 및 실제 Windows 실행 환경은 확인하지 못했습니다.

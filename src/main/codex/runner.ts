@@ -2,7 +2,9 @@
 // Maps Codex thread events into the shared CcMessage / CcLogEntry shapes (see ../claudeCode/runCore.ts).
 // Codex exec mode has no interactive approvals: approvalPolicy is always 'never' and the sandbox decides
 // what is allowed (read-only, or workspace-write for 'edit' rooms). danger-full-access is never used.
-import { basename } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import {
   Codex,
   type CodexOptions,
@@ -34,6 +36,7 @@ import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
 import { postCodexImages, postComposedImages, postLinkedImages } from './genImages'
 import { hideConsoleFor } from './hideConsole'
+import { isWinSandboxConfig, winSandboxFor } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
 
 const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
@@ -45,8 +48,10 @@ const UNSAFE_RE = /danger|bypass|yolo|full[-_]?access/i
 export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions): void {
   if (!t.sandboxMode || !SAFE_SANDBOX.has(t.sandboxMode)) throw new Error(`blocked sandboxMode ${t.sandboxMode}`)
   if (t.approvalPolicy !== 'never') throw new Error(`blocked approvalPolicy ${t.approvalPolicy}`)
-  // raw config could override sandbox_mode / approval_policy; an API key / base URL is never ours to set
-  if (c.config !== undefined || c.configOverrides !== undefined) throw new Error('blocked config overrides')
+  // raw config could override sandbox_mode / approval_policy; an API key / base URL is never ours to set.
+  // The one config allowed is the Windows sandbox switch (./winSandboxCore.ts): exactly that object, nothing else.
+  if (c.configOverrides !== undefined) throw new Error('blocked config overrides')
+  if (c.config !== undefined && !isWinSandboxConfig(c.config)) throw new Error('blocked config')
   if (c.apiKey !== undefined || c.baseUrl !== undefined) throw new Error('blocked apiKey/baseUrl')
   const scan = (o: object, what: string): void => {
     for (const [k, v] of Object.entries(o)) {
@@ -55,6 +60,32 @@ export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions): void 
   }
   scan({ ...c, env: undefined }, 'option')
   scan(t, 'thread option')
+}
+
+/**
+ * The Codex config files that could already choose a Windows sandbox: the person's own (~/.codex/config.toml) and a
+ * project's (.codex/config.toml in the work folder or a folder above it). A missing file is fine; any other read
+ * error is reported as `unreadable` (then the app passes nothing: it must not guess over a file it cannot see).
+ */
+function codexConfigTexts(cwd: string): { tomls: string[]; unreadable: boolean } {
+  const files = [join(process.env.CODEX_HOME?.trim() || join(homedir(), '.codex'), 'config.toml')]
+  for (let dir = cwd, i = 0; i < 12; i++) {
+    files.push(join(dir, '.codex', 'config.toml'))
+    const up = dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  const tomls: string[] = []
+  let unreadable = false
+  for (const f of files) {
+    try {
+      tomls.push(readFileSync(f, 'utf8'))
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unreadable = true
+    }
+  }
+  return { tomls, unreadable }
 }
 
 /** Default env, plus the folders the npm launcher would prepend to PATH (bundled rg.exe). */
@@ -321,6 +352,13 @@ export async function driveCodex(
   const codexOpts: CodexOptions = { codexPathOverride: exe }
   const env = childEnv(exe)
   if (env) codexOpts.env = env
+  // Windows: without Codex's sandbox every command is refused ("blocked by policy") under approvalPolicy 'never'
+  // (never over a Windows sandbox somebody already chose in a config file: ./winSandboxCore.ts)
+  if (process.platform === 'win32') {
+    const { tomls, unreadable } = codexConfigTexts(room.cwd)
+    const winSandbox = winSandboxFor(process.platform, tomls, unreadable)
+    if (winSandbox) codexOpts.config = winSandbox
+  }
 
   try {
     assertSafeCodexOptions(codexOpts, threadOpts)
