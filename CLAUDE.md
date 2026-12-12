@@ -18,7 +18,7 @@
 | 도구 담당 | tools-dev | sonnet | 도구 점검·MCP·자동 업데이트·Unity·자동 실행 보기·모아보기·템플릿·토큰/가계부 |
 | 앱 바탕 담당 | app-base-dev | sonnet | 창·탭·분할, 설정·테마·단축키, 웹 탭, 사용량, 알림·미니 창, 터미널 |
 | 점검 담당 | qa-checker | sonnet | 실제 앱 창을 눌러 점검, 설치 파일. 소스는 안 고침 |
-| Codex | (codex-consult Skill) | gpt-6.2-astra | 기획 검토·디자인 의견·그림=보통, 큰 기능 코드 검토=높음. 총괄만 부름 |
+| Codex | (codex-consult Skill) | gpt-6.3-astra | 기획 검토·디자인 의견·그림=보통, 큰 기능 코드 검토=높음. 총괄만 부름 |
 
 모델을 바꾸려면 .claude/agents/<파일>.md 의 model 줄만 고친다(inherit=총괄과 같음, sonnet, opus, haiku).
 

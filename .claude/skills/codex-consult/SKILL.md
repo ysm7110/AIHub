@@ -1,7 +1,7 @@
 ---
 name: codex-consult
 description: |
-  Codex(Astra 6.2)를 팀의 정식 일원으로 부르는 방법: 기획 검토, 코드 검토, 디자인 의견, 그림 만들기. 모델·추론 강도 표와 명령.
+  Codex(Astra 6.3)를 팀의 정식 일원으로 부르는 방법: 기획 검토, 코드 검토, 디자인 의견, 그림 만들기. 모델·추론 강도 표와 명령.
   사용 시점: 기획서를 검토받을 때, 구현 뒤 코드 검토, 화면 배치·디자인을 상의할 때, 아이콘·그림이 필요할 때.
 ---
 
@@ -13,16 +13,16 @@ Claude 가 만든 것을 다른 눈으로 보게 하는 것이 목적이다. 그
 ## 언제, 어떤 강도로
 | 일 | 모델 | 추론 강도 |
 |----|------|-----------|
-| 기획서 검토 | gpt-6.2-astra | medium(보통) |
-| 화면 배치·디자인 의견, 그림 만들기 | gpt-6.2-astra | medium(보통) |
-| 작은 수정의 코드 검토(파일 1~2개) | gpt-6.2-astra | medium(보통) |
-| 큰 기능의 코드 검토(파일 여러 개, AI 실행 부분, 보안·승인·파일 쓰기) | gpt-6.2-astra | high(높음) |
+| 기획서 검토 | gpt-6.3-astra | medium(보통) |
+| 화면 배치·디자인 의견, 그림 만들기 | gpt-6.3-astra | medium(보통) |
+| 작은 수정의 코드 검토(파일 1~2개) | gpt-6.3-astra | medium(보통) |
+| 큰 기능의 코드 검토(파일 여러 개, AI 실행 부분, 보안·승인·파일 쓰기) | gpt-6.3-astra | high(높음) |
 
 높음은 느리고 한도를 많이 쓴다. 표의 마지막 줄에만 쓴다.
 
 ## 명령 (Bash, 프로젝트 폴더에서)
 ```
-codex exec -m gpt-6.2-astra -c model_reasoning_effort="medium" -s read-only --skip-git-repo-check \
+codex exec -m gpt-6.3-astra -c model_reasoning_effort="medium" -s read-only --skip-git-repo-check \
   -o <답을 받을 파일> [-i <그림.png> ...] - < <질문 파일>
 ```
 - 늘 `-s read-only`. Codex 가 이 저장소를 고치게 하지 않는다. 고칠 것은 담당 Agent 가 고친다.
