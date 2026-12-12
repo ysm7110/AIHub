@@ -1,6 +1,7 @@
 # 올릴 때마다 GitHub 가 대신 돌려 주는 자동 검사예요.
 # 하는 일: 타입 검사(코드가 서로 맞는지) + 앱 없이 도는 순수 시험.
 # 앱 화면은 못 봐요. 화면 점검은 qa-checker 가 실제 앱으로 해요.
+# 손으로 돌리려면: gh workflow run check --ref main
 name: check
 
 on:
