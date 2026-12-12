@@ -105,6 +105,9 @@ export function BroadcastBar(): React.JSX.Element | null {
         />
         <div className="bc-side">
           <div className="bc-targets">
+            {services.length === 0 && (
+              <span className="bc-empty">보낼 수 있는 탭이 없어요. 기본 웹 탭에는 앱이 글을 넣지 않아요.</span>
+            )}
             {services.map((s) => (
               <label key={s.id} className="bc-target">
                 <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} />

@@ -110,3 +110,7 @@
   color: var(--danger);
   border-color: var(--danger);
 }
+
+.bc-empty {
+  color: var(--text-dim);
+}

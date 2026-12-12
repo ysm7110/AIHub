@@ -11,6 +11,8 @@ export interface UsageStatus {
   weeklyPct?: number
   /** epoch ms of the next reset (session) when it could be parsed */
   resetAt?: number
+  /** true when the app counts this tab's messages (it watches the page). false = nothing is counted (noInject / mode none) */
+  counted?: boolean
   todayMessages?: number
   approxTokensToday?: number
   // TODO(api-stage): filled by the optional API tab via setExactUsage() in src/main/usage
@@ -113,7 +115,8 @@ export interface UsageInvoke {
   /** Read plan limits now (manual refresh, limited to once per 60 s). */
   'usage:limitsRefresh': { req: void; res: { throttled: boolean; nextInMs: number; limits: UsageLimits } }
   'usage:getStatus': { req: void; res: UsageStatus[] }
-  'usage:getHistory': { req: { days: 7 | 30 }; res: { days: number; rows: UsageHistoryRow[] } }
+  /** names: display name for every serviceId in rows (also tabs that are opened in the browser or were deleted) */
+  'usage:getHistory': { req: { days: 7 | 30 }; res: { days: number; rows: UsageHistoryRow[]; names?: Record<string, string> } }
 }
 
 export interface UsageEvents {

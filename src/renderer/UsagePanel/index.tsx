@@ -41,12 +41,15 @@ function Chart({
   days,
   rows,
   services,
-  metric
+  metric,
+  colorOf
 }: {
   days: number
   rows: UsageHistoryRow[]
-  services: UsageStatus[]
+  services: Pick<UsageStatus, 'serviceId' | 'name'>[]
   metric: 'messages' | 'tokens'
+  /** one fixed colour per service, the same in the legend and for every period */
+  colorOf: (serviceId: string) => string
 }): React.JSX.Element {
   const dates = useMemo(() => dayList(days), [days])
   const W = 680
@@ -78,13 +81,13 @@ function Chart({
         const x = padL + i * slot + (slot - bw) / 2
         return (
           <g key={d}>
-            {services.map((s, si) => {
+            {services.map((s) => {
               const v = value(d, s.serviceId)
               if (!v) return null
               const h = (v / max) * innerH
               y -= h
               return (
-                <rect key={s.serviceId} x={x} y={y} width={bw} height={h} fill={COLORS[si % COLORS.length]}>
+                <rect key={s.serviceId} x={x} y={y} width={bw} height={h} fill={colorOf(s.serviceId)}>
                   <title>{`${d} ${s.name}: ${metric === 'tokens' ? '≈' + fmtTokens(v) : v + '회'}`}</title>
                 </rect>
               )
@@ -135,6 +138,7 @@ export function UsagePanel({
   const [days, setDays] = useState<7 | 30>(7)
   const [metric, setMetric] = useState<'messages' | 'tokens'>('messages')
   const [rows, setRows] = useState<UsageHistoryRow[]>([])
+  const [names, setNames] = useState<Record<string, string>>({})
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -148,11 +152,29 @@ export function UsagePanel({
 
   useEffect(() => {
     let alive = true
-    void window.hub.invoke('usage:getHistory', { days }).then((r) => alive && setRows(r.rows))
+    void window.hub.invoke('usage:getHistory', { days }).then((r) => {
+      if (!alive) return
+      setRows(r.rows)
+      setNames(r.names ?? {})
+    })
     return () => {
       alive = false
     }
   }, [days, statuses])
+
+  // Is there anything at all in the longest period? Decides whether the 일별 사용 block (with its 7일/30일 buttons) is shown,
+  // so records older than a week stay reachable for a tab that is no longer counted.
+  const [hasOld, setHasOld] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void window.hub
+      .invoke('usage:getHistory', { days: 30 })
+      .then((r) => alive && setHasOld(r.rows.some((x) => x.messages > 0 || x.tokens > 0)))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [statuses])
 
   const refreshLimits = useCallback(async () => {
     setBusy(true)
@@ -167,6 +189,27 @@ export function UsagePanel({
 
   const alertPct = statuses[0]?.alertPct ?? 80
   const planLimitsMissing = statuses.some((s) => s.mode === 'plan-limits') && !limits?.claude?.windows.length
+  // tabs the app does not count (it puts nothing into their pages) are left out; the chart keeps one that still has
+  // rows in the chosen period, so older days stay readable until they age out
+  const counted = statuses.filter((s) => s.counted)
+  const used = (id: string): boolean => rows.some((r) => r.serviceId === id && (r.messages > 0 || r.tokens > 0))
+  // records of a tab that is not in the status list (opened in the browser now, or deleted) are still shown
+  const strays = [...new Set(rows.map((r) => r.serviceId))]
+    .filter((id) => !statuses.some((s) => s.serviceId === id) && used(id))
+    .sort()
+    .map((id) => ({ serviceId: id, name: names[id] ?? id }))
+  const charted: Pick<UsageStatus, 'serviceId' | 'name'>[] = [...statuses.filter((s) => s.counted || used(s.serviceId)), ...strays]
+  // colour by the place in the full list, not in the filtered one: a service keeps its colour when the period changes
+  const colorOf = (id: string): string => {
+    const i = statuses.findIndex((s) => s.serviceId === id)
+    if (i >= 0) return COLORS[i % COLORS.length]
+    // not in the list: a colour from the id itself, so it does not depend on the period either
+    let h = 0
+    for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+    return COLORS[(statuses.length + h) % COLORS.length]
+  }
+  const hasLimits = !!(limits?.claude?.windows.length || limits?.codex?.windows.length)
+  const showDaily = counted.length > 0 || hasOld
 
   return createPortal(
     <div className="usage-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -231,12 +274,11 @@ export function UsagePanel({
           </>
         )}
 
-        {statuses.length > 0 && (
+        {counted.length > 0 && (
           <>
             <h3>오늘 메시지 수 (앱 집계)</h3>
             <div className="usage-snap">
-              {statuses
-                                .map((s) => (
+              {counted.map((s) => (
                   <div key={s.serviceId} className="usage-note">
                     {s.name}: {s.todayMessages ?? 0}회{s.status === 'limit' ? ' · 한도 도달' : ''}
                   </div>
@@ -245,6 +287,8 @@ export function UsagePanel({
           </>
         )}
 
+        {showDaily && (
+          <>
         <h3>일별 사용 (앱 집계, ≈ 추정)</h3>
         <div className="head">
           <div className="seg">
@@ -264,18 +308,28 @@ export function UsagePanel({
             </button>
           </div>
         </div>
-        <div className="usage-legend">
-          {statuses.map((s, i) => (
-            <span key={s.serviceId}>
-              <i style={{ background: COLORS[i % COLORS.length] }} />
-              {s.name}
-            </span>
-          ))}
-        </div>
-        <Chart days={days} rows={rows} services={statuses} metric={metric} />
+        {charted.length > 0 ? (
+          <>
+            <div className="usage-legend">
+              {charted.map((s) => (
+                <span key={s.serviceId}>
+                  <i style={{ background: colorOf(s.serviceId) }} />
+                  {s.name}
+                </span>
+              ))}
+            </div>
+            <Chart days={days} rows={rows} services={charted} metric={metric} colorOf={colorOf} />
+          </>
+        ) : (
+          <div className="usage-note">이 기간에는 기록이 없어요.</div>
+        )}
         <div className="usage-note">
           토큰은 보낸 질문/받은 답변 텍스트로 계산한 근사치입니다. API 탭의 정확한 토큰/요금은 활성화 시 합산됩니다.
         </div>
+          </>
+        )}
+
+        {!hasLimits && !planLimitsMissing && !showDaily && <div className="usage-note">아직 보여 줄 사용량이 없어요.</div>}
       </div>
     </div>,
     document.body

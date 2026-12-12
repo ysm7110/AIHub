@@ -34,6 +34,8 @@
           "사용 한도", "한도에 도달", "한도를 초과"
         ]
       },
+      "noInject": true,
+      "broadcast": false,
       "usage": { "mode": "plan-limits" },
       "verifiedAt": null
     },
@@ -127,7 +129,9 @@
           "사용량 한도", "한도에 도달", "한도를 초과"
         ]
       },
-      "usage": { "mode": "count" },
+      "noInject": true,
+      "broadcast": false,
+      "usage": { "mode": "none" },
       "verifiedAt": null
     },
     {

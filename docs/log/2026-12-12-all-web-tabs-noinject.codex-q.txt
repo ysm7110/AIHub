@@ -1,0 +1,159 @@
+코드 검토를 부탁합니다. 저장소 파일은 읽지 말고 아래에 붙인 diff 와 설명만 보고 답해 주세요.
+
+[사용자] 개발자가 아닌 한 사람. Electron 앱 "AI Hub"(여러 AI 사이트를 웹 탭으로 띄움). 작은 모니터(1280x672)도 씀.
+[배경] 사이트 약관 때문에, 기본 웹 탭 4개(Claude, Duet, ChatGPT, Gemini) 모두에 앱이 페이지 안에 아무것도 넣지 않기로 사용자가 정함. 서비스 JSON 의 noInject: true 가 preload·메시지 감지 설치·2초 조회·사이트 커스텀·글 넣기를 모두 막는다(같은 날 검토받은 코드). 이번 diff 는 (1) Claude·Gemini 에도 noInject/broadcast:false 를 켜고 Gemini 사용량 mode 를 none 으로, (2) 사용량 패널에서 앱이 더는 세지 않는 탭을 빼기, (3) 한 번에 보내기 창에 대상이 하나도 없을 때 한 줄 안내.
+[알아둘 것]
+- 메시지 수는 페이지 감지(site:message-sent)로만 세므로 noInject 탭은 앞으로 늘 0. Claude 는 usage mode 가 plan-limits(요금제 한도는 페이지가 아니라 Claude Code 로그인에서 읽음)라 mode 는 그대로 두고 counted=false 가 됨.
+- UsageStatus.counted = mode !== 'none' && canInject(id). 사용자가 직접 추가한 웹 탭(noInject 아님, mode count)은 counted=true 로 남음.
+- 사용량 패널: "오늘 메시지 수"는 counted 만, 없으면 구역째 숨김. "일별 사용" 그래프·범례는 counted 이거나 고른 기간(7/30일)에 기록이 남은 서비스만, 없으면 구역째 숨김. rows 는 { date, serviceId, messages, tokens }.
+- 한 번에 보내기 대상은 x.broadcast !== false 인 웹 탭.
+
+[물을 것] 틀린 동작, 빠진 경우(특히 사용량 패널의 숨김 조건, 색 순서, 빈 화면), 다른 곳이 깨질 가능성. 취향 지적은 빼 주세요.
+[답 형식] "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+[diff]
+diff --git a/config/services.default.json b/config/services.default.json
+index 7050621..00f8406 100644
+--- a/config/services.default.json
++++ b/config/services.default.json
+@@ -34,6 +34,8 @@
+           "사용 한도", "한도에 도달", "한도를 초과"
+         ]
+       },
++      "noInject": true,
++      "broadcast": false,
+       "usage": { "mode": "plan-limits" },
+       "verifiedAt": null
+     },
+@@ -127,7 +129,9 @@
+           "사용량 한도", "한도에 도달", "한도를 초과"
+         ]
+       },
+-      "usage": { "mode": "count" },
++      "noInject": true,
++      "broadcast": false,
++      "usage": { "mode": "none" },
+       "verifiedAt": null
+     },
+     {
+diff --git a/src/main/usage/index.ts b/src/main/usage/index.ts
+index c236b47..be28b00 100644
+--- a/src/main/usage/index.ts
++++ b/src/main/usage/index.ts
+@@ -5,7 +5,7 @@ import { hubEvents } from '../events'
+ import { handle } from '../ipc/handle'
+ import { getDb } from '../storage/db'
+ import { settings } from '../storage/settings'
+-import { getService, listWebServiceDefs } from '../services'
++import { canInject, getService, listWebServiceDefs } from '../services'
+ import type { UsageHistoryRow, UsageStatus } from '../../shared/ipc'
+ import { approxTokens } from './tokens'
+ import { disposeLimits, getLimits, initLimits, registerLimitsIpc } from './limits'
+@@ -97,6 +97,7 @@ function buildStatuses(): UsageStatus[] {
+       sessionPct: sess?.usedPct,
+       weeklyPct: week?.usedPct,
+       resetAt: sess?.resetsAt ?? undefined,
++      counted: mode !== 'none' && canInject(def.id),
+       todayMessages: totals.messages,
+       approxTokensToday: totals.tokens,
+       exactTokensToday: ex?.exactTokensToday,
+diff --git a/src/renderer/Broadcast/broadcast.css b/src/renderer/Broadcast/broadcast.css
+index 8ab9c26..d744d72 100644
+--- a/src/renderer/Broadcast/broadcast.css
++++ b/src/renderer/Broadcast/broadcast.css
+@@ -110,3 +110,7 @@
+   color: var(--danger);
+   border-color: var(--danger);
+ }
++
++.bc-empty {
++  color: var(--text-dim);
++}
+diff --git a/src/renderer/Broadcast/index.tsx b/src/renderer/Broadcast/index.tsx
+index 144768d..03b4115 100644
+--- a/src/renderer/Broadcast/index.tsx
++++ b/src/renderer/Broadcast/index.tsx
+@@ -105,6 +105,9 @@ export function BroadcastBar(): React.JSX.Element | null {
+         />
+         <div className="bc-side">
+           <div className="bc-targets">
++            {services.length === 0 && (
++              <span className="bc-empty">보낼 수 있는 탭이 없어요. 기본 웹 탭에는 앱이 글을 넣지 않아요.</span>
++            )}
+             {services.map((s) => (
+               <label key={s.id} className="bc-target">
+                 <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} />
+diff --git a/src/renderer/UsagePanel/index.tsx b/src/renderer/UsagePanel/index.tsx
+index 0870250..bf6273d 100644
+--- a/src/renderer/UsagePanel/index.tsx
++++ b/src/renderer/UsagePanel/index.tsx
+@@ -167,6 +167,10 @@ export function UsagePanel({
+ 
+   const alertPct = statuses[0]?.alertPct ?? 80
+   const planLimitsMissing = statuses.some((s) => s.mode === 'plan-limits') && !limits?.claude?.windows.length
++  // tabs the app does not count (it puts nothing into their pages) are left out; the chart keeps one that still has
++  // rows in the chosen period, so older days stay readable until they age out
++  const counted = statuses.filter((s) => s.counted)
++  const charted = statuses.filter((s) => s.counted || rows.some((r) => r.serviceId === s.serviceId && (r.messages > 0 || r.tokens > 0)))
+ 
+   return createPortal(
+     <div className="usage-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+@@ -231,12 +235,11 @@ export function UsagePanel({
+           </>
+         )}
+ 
+-        {statuses.length > 0 && (
++        {counted.length > 0 && (
+           <>
+             <h3>오늘 메시지 수 (앱 집계)</h3>
+             <div className="usage-snap">
+-              {statuses
+-                                .map((s) => (
++              {counted.map((s) => (
+                   <div key={s.serviceId} className="usage-note">
+                     {s.name}: {s.todayMessages ?? 0}회{s.status === 'limit' ? ' · 한도 도달' : ''}
+                   </div>
+@@ -245,6 +248,8 @@ export function UsagePanel({
+           </>
+         )}
+ 
++        {charted.length > 0 && (
++          <>
+         <h3>일별 사용 (앱 집계, ≈ 추정)</h3>
+         <div className="head">
+           <div className="seg">
+@@ -265,17 +270,19 @@ export function UsagePanel({
+           </div>
+         </div>
+         <div className="usage-legend">
+-          {statuses.map((s, i) => (
++          {charted.map((s, i) => (
+             <span key={s.serviceId}>
+               <i style={{ background: COLORS[i % COLORS.length] }} />
+               {s.name}
+             </span>
+           ))}
+         </div>
+-        <Chart days={days} rows={rows} services={statuses} metric={metric} />
++        <Chart days={days} rows={rows} services={charted} metric={metric} />
+         <div className="usage-note">
+           토큰은 보낸 질문/받은 답변 텍스트로 계산한 근사치입니다. API 탭의 정확한 토큰/요금은 활성화 시 합산됩니다.
+         </div>
++          </>
++        )}
+       </div>
+     </div>,
+     document.body
+diff --git a/src/shared/ipc/usage.ts b/src/shared/ipc/usage.ts
+index b6e98c2..dec44c3 100644
+--- a/src/shared/ipc/usage.ts
++++ b/src/shared/ipc/usage.ts
+@@ -11,6 +11,8 @@ export interface UsageStatus {
+   weeklyPct?: number
+   /** epoch ms of the next reset (session) when it could be parsed */
+   resetAt?: number
++  /** true when the app counts this tab's messages (it watches the page). false = nothing is counted (noInject / mode none) */
++  counted?: boolean
+   todayMessages?: number
+   approxTokensToday?: number
+   // TODO(api-stage): filled by the optional API tab via setExactUsage() in src/main/usage

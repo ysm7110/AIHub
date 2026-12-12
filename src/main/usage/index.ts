@@ -5,7 +5,7 @@ import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { getDb } from '../storage/db'
 import { settings } from '../storage/settings'
-import { getService, listWebServiceDefs } from '../services'
+import { canInject, getService, listWebServiceDefs } from '../services'
 import type { UsageHistoryRow, UsageStatus } from '../../shared/ipc'
 import { approxTokens } from './tokens'
 import { disposeLimits, getLimits, initLimits, registerLimitsIpc } from './limits'
@@ -97,6 +97,7 @@ function buildStatuses(): UsageStatus[] {
       sessionPct: sess?.usedPct,
       weeklyPct: week?.usedPct,
       resetAt: sess?.resetsAt ?? undefined,
+      counted: mode !== 'none' && canInject(def.id),
       todayMessages: totals.messages,
       approxTokensToday: totals.tokens,
       exactTokensToday: ex?.exactTokensToday,
@@ -192,7 +193,10 @@ export function registerUsageIpc(): void {
   handle('usage:getStatus', () => buildStatuses())
   handle('usage:getHistory', ({ days }) => {
     const d = days === 30 ? 30 : 7
-    return { days: d, rows: getHistory(d) }
+    const rows = getHistory(d)
+    const names: Record<string, string> = {}
+    for (const r of rows) names[r.serviceId] ??= getService(r.serviceId)?.name ?? r.serviceId
+    return { days: d, rows, names }
   })
 }
 
