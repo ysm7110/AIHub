@@ -2,9 +2,7 @@
 // Maps Codex thread events into the shared CcMessage / CcLogEntry shapes (see ../claudeCode/runCore.ts).
 // Codex exec mode has no interactive approvals: approvalPolicy is always 'never' and the sandbox decides
 // what is allowed (read-only, or workspace-write for 'edit' rooms). danger-full-access is never used.
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename } from 'node:path'
 import {
   Codex,
   type CodexOptions,
@@ -36,7 +34,8 @@ import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
 import { postCodexImages, postComposedImages, postLinkedImages } from './genImages'
 import { hideConsoleFor } from './hideConsole'
-import { isWinSandboxConfig, winSandboxFor } from './winSandboxCore'
+import { codexWinHint, winSandboxConfigFor } from './winSandbox'
+import { isWinSandboxConfig, withLead } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
 
 const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
@@ -60,32 +59,6 @@ export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions): void 
   }
   scan({ ...c, env: undefined }, 'option')
   scan(t, 'thread option')
-}
-
-/**
- * The Codex config files that could already choose a Windows sandbox: the person's own (~/.codex/config.toml) and a
- * project's (.codex/config.toml in the work folder or a folder above it). A missing file is fine; any other read
- * error is reported as `unreadable` (then the app passes nothing: it must not guess over a file it cannot see).
- */
-function codexConfigTexts(cwd: string): { tomls: string[]; unreadable: boolean } {
-  const files = [join(process.env.CODEX_HOME?.trim() || join(homedir(), '.codex'), 'config.toml')]
-  for (let dir = cwd, i = 0; i < 12; i++) {
-    files.push(join(dir, '.codex', 'config.toml'))
-    const up = dirname(dir)
-    if (up === dir) break
-    dir = up
-  }
-  const tomls: string[] = []
-  let unreadable = false
-  for (const f of files) {
-    try {
-      tomls.push(readFileSync(f, 'utf8'))
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') unreadable = true
-    }
-  }
-  return { tomls, unreadable }
 }
 
 /** Default env, plus the folders the npm launcher would prepend to PATH (bundled rg.exe). */
@@ -354,11 +327,8 @@ export async function driveCodex(
   if (env) codexOpts.env = env
   // Windows: without Codex's sandbox every command is refused ("blocked by policy") under approvalPolicy 'never'
   // (never over a Windows sandbox somebody already chose in a config file: ./winSandboxCore.ts)
-  if (process.platform === 'win32') {
-    const { tomls, unreadable } = codexConfigTexts(room.cwd)
-    const winSandbox = winSandboxFor(process.platform, tomls, unreadable)
-    if (winSandbox) codexOpts.config = winSandbox
-  }
+  const winSandbox = winSandboxConfigFor(room.cwd)
+  if (winSandbox) codexOpts.config = winSandbox
 
   try {
     assertSafeCodexOptions(codexOpts, threadOpts)
@@ -366,8 +336,10 @@ export async function driveCodex(
     const codex = new Codex(codexOpts)
     const thread = room.sessionId ? codex.resumeThread(room.sessionId, threadOpts) : codex.startThread(threadOpts)
     // Unity 연결 AI 안내: before the first message of a thread (or the first after it was switched on)
-    const lead = codexUnityLead(room)
-    const input = codexInput(lead ? `${lead}\n\n---\n\n${text}` : text, att)
+    // 한글 깨짐 안내 (Windows read-only): before EVERY message, never stored in the room. Not once per thread: rooms
+    // made earlier, a thread Codex compacted, an app restart and a 수정 허용 -> 읽기만 switch all need it again.
+    const lead = [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode)].filter(Boolean).join('\n\n')
+    const input = codexInput(withLead(text, lead), att)
     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
     for await (const ev of events) handleEvent(run, ev)
     if (!run.sawResult && !run.stopping) fail(run, '답변 없이 끝났어요.')

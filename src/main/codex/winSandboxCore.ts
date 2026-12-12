@@ -35,7 +35,8 @@ export function userSetsWinSandbox(toml: string): boolean {
   for (const raw of toml.split(/\r?\n/)) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
-    if (/^\[\s*["']?windows["']?\s*\]/i.test(line)) return true
+    // a table whose last name is "windows" ([windows], ["windows"], [profiles.work.windows]) - not an MCP server's
+    if (/^\[[^\]]*["']?windows["']?\s*\]/i.test(line) && !/^\[\s*mcp_servers\b/i.test(line)) return true
     if (/windows/i.test(line) && /sandbox/i.test(line)) return true
   }
   return false
@@ -54,3 +55,41 @@ export function winSandboxFor(
   if (tomls.some(userSetsWinSandbox)) return undefined
   return winSandboxConfig()
 }
+
+/**
+ * The same switch for `codex exec` command lines (자동 검토 ./../claudeCode/review.ts): two fixed arguments or none.
+ * resources/aihub-agents-mcp.cjs (도우미) cannot import this file and carries its own copy of the rule; the two are
+ * compared by scripts/codex-win-sandbox.test.mjs.
+ */
+export function winSandboxCliArgs(platform: string, tomls: readonly string[], unreadable: boolean): string[] {
+  return winSandboxFor(platform, tomls, unreadable) ? ['-c', `windows.sandbox="${WIN_SANDBOX_MODE}"`] : []
+}
+
+// ---------- 한글 깨짐 안내 (Windows + read-only) ----------
+// In a read-only run on Windows the sandboxed PowerShell runs in ConstrainedLanguage mode: Codex's own
+// `[Console]::OutputEncoding = UTF8` fails and PowerShell output (Get-Content, dir, error text) arrives in CP949,
+// so Korean is garbled. `cmd /c type <file>` and `rg` are not affected. Codex is told so in a short note put before
+// what the app sends it (rooms, 자동 검토, 도우미). workspace-write runs and other systems are fine: no note.
+
+/** key of the note in config/subagents.default.json (the person's own: userData/subagents.json; '' = no note) */
+export const WIN_HINT_KEY = 'codexWinReadOnlyHint'
+const WIN_HINT_MAX = 1000
+
+/**
+ * The note for this run ('' = none). `layers`: settings objects, a later one wins; a layer without the key (or with
+ * a value that is not text) changes nothing.
+ */
+export function winReadOnlyHint(platform: string, sandboxMode: string | undefined, ...layers: unknown[]): string {
+  if (platform !== 'win32' || sandboxMode !== 'read-only') return ''
+  let text = ''
+  for (const l of layers) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) continue
+    const v = (l as Record<string, unknown>)[WIN_HINT_KEY]
+    if (typeof v === 'string') text = v
+  }
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, WIN_HINT_MAX)
+}
+
+/** `lead` (if any) before `text`, the way a Codex room's Unity note is put before a message. */
+export const withLead = (text: string, lead: string): string => (lead ? `${lead}\n\n---\n\n${text}` : text)

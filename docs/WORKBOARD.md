@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-12 | 총괄 방 | Codex 읽기 전용 한글 깨짐 안내, 자동 검토·도우미 Codex 에도 Windows 실행 제한 장치 | src/main/codex, src/main/claudeCode/review.ts·reviewCore.ts, resources/aihub-agents-mcp.cjs, config/review.default.json |

@@ -1,6 +1,10 @@
 // [cc/review] Pure helpers of 자동 교차 검토 (no electron / fs / child_process: checkable with a plain script,
 // e.g. `node scripts/...` with Node's type stripping). The runner side is ./review.ts.
 import type { CcEngine, CcReviewInfo, CcReviewMode, CcReviewer } from '../../shared/ipc'
+import { WIN_SANDBOX_MODE } from '../codex/winSandboxCore'
+
+/** the one Windows sandbox value a review may pass to Codex (a fixed text, never built from input) */
+const WIN_SANDBOX_CLI = `windows.sandbox="${WIN_SANDBOX_MODE}"`
 
 // ---------- settings (config/review.default.json <- %APPDATA%\ai-hub\review.user.json) ----------
 
@@ -437,8 +441,17 @@ export function codexMcpNames(toml: string): { names: string[]; unsafe: boolean 
 }
 
 /** Codex: read-only sandbox, never asks, no session kept, every MCP server off, final answer to lastFile. */
-export function codexReviewArgs(model: string, effort: string, cwd: string, lastFile: string, mcpOff: string[]): string[] {
+export function codexReviewArgs(
+  model: string,
+  effort: string,
+  cwd: string,
+  lastFile: string,
+  mcpOff: string[],
+  /** Windows sandbox switch: only the fixed pair of ../codex/winSandboxCore.ts winSandboxCliArgs is taken (else nothing) */
+  winSandbox: readonly string[] = []
+): string[] {
   const a = ['exec', '--sandbox', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never']
+  if (winSandbox.length === 2 && winSandbox[0] === '-c' && winSandbox[1] === WIN_SANDBOX_CLI) a.push('-c', WIN_SANDBOX_CLI)
   for (const n of mcpOff) if (/^[A-Za-z0-9_-]{1,64}$/.test(n)) a.push('-c', `mcp_servers.${n}.enabled=false`)
   if (model && REVIEW_MODEL_RE.test(model)) a.push('-m', model)
   if (EFFORTS.includes(effort)) a.push('-c', `model_reasoning_effort="${effort}"`)

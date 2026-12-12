@@ -174,9 +174,88 @@ function claudeArgs(opts) {
   return a
 }
 
-function codexArgs(opts, cwd, lastFile, hasSelfEntry) {
-  const a = ['exec', '--sandbox', opts.allowEdits ? 'workspace-write' : 'read-only']
+// ---------- Codex on Windows: sandbox switch + 한글 깨짐 안내 ----------
+// MUST stay the same as src/main/codex/winSandboxCore.ts (+ winSandbox.ts for the file reading): this script runs
+// outside the app and cannot import it. scripts/codex-win-sandbox.test.mjs compares the two.
+// On Windows, Codex with approval "never" refuses every command unless its Windows sandbox is on, so the helper
+// could not read a single file. Exactly one value is passed, windows.sandbox="unelevated" - and nothing at all when
+// a Codex config file (the person's, or .codex/config.toml in / above the work folder) already mentions a Windows
+// sandbox or could not be read: "unelevated" is weaker than "elevated" and must never replace somebody's choice.
+
+/** same as userSetsWinSandbox in winSandboxCore.ts (deliberately broad) */
+function userSetsWinSandbox(toml) {
+  for (const raw of String(toml).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    // a table whose last name is "windows" ([windows], ["windows"], [profiles.work.windows]) - not an MCP server's
+    if (/^\[[^\]]*["']?windows["']?\s*\]/i.test(line) && !/^\[\s*mcp_servers\b/i.test(line)) return true
+    if (/windows/i.test(line) && /sandbox/i.test(line)) return true
+  }
+  return false
+}
+
+/** same as winSandboxCliArgs in winSandboxCore.ts: the two fixed arguments, or none */
+function winSandboxArgs(platform, tomls, unreadable) {
+  if (platform !== 'win32' || unreadable) return []
+  if (tomls.some(userSetsWinSandbox)) return []
+  return ['-c', 'windows.sandbox="unelevated"']
+}
+
+/** same as codexConfigTexts in src/main/codex/winSandbox.ts */
+function codexConfigTexts(cwd, env) {
+  const home = (env.CODEX_HOME || '').trim()
+  // a relative CODEX_HOME could mean another folder for the child than for us: then nothing is passed
+  if ((home && !path.isAbsolute(home)) || !path.isAbsolute(cwd)) return { tomls: [], unreadable: true }
+  const files = [path.join(home || path.join(os.homedir(), '.codex'), 'config.toml')]
+  // every folder up to the drive root (no depth limit: a config far above must not be missed)
+  for (let dir = cwd; ; ) {
+    files.push(path.join(dir, '.codex', 'config.toml'))
+    const up = path.dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  const tomls = []
+  let unreadable = false
+  for (const f of files) {
+    try {
+      tomls.push(fs.readFileSync(f, 'utf8'))
+    } catch (e) {
+      const code = e && e.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unreadable = true
+    }
+  }
+  return { tomls, unreadable }
+}
+
+/** 한글 깨짐 안내: must equal codexWinReadOnlyHint in config/subagents.default.json (used when AI Hub's runtime file
+ *  does not carry it yet). In a Windows read-only run PowerShell output arrives in CP949, so Korean is garbled. */
+const WIN_HINT_KEY = 'codexWinReadOnlyHint'
+const WIN_HINT_DEFAULT =
+  '[AI Hub 안내] 이 실행은 Windows 읽기 전용이라 PowerShell 출력(Get-Content, dir, 오류 글 등)의 한글이 깨져 보여요. 파일 내용은 `cmd /c type <파일>` 이나 `rg` 로, 파일 목록과 검색은 `rg --files` / `rg <찾을 글>` 로 보세요. 깨진 글자를 추측해서 답하지 마세요.'
+
+/** same as winReadOnlyHint in winSandboxCore.ts, except that the text starts from WIN_HINT_DEFAULT. '' = no note. */
+function winReadOnlyHint(platform, sandboxMode, ...layers) {
+  if (platform !== 'win32' || sandboxMode !== 'read-only') return ''
+  let text = WIN_HINT_DEFAULT
+  for (const l of layers) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) continue
+    if (typeof l[WIN_HINT_KEY] === 'string') text = l[WIN_HINT_KEY]
+  }
+  return text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 1000)
+}
+
+/** same as withLead in winSandboxCore.ts */
+const withLead = (text, lead) => (lead ? `${lead}\n\n---\n\n${text}` : text)
+
+const codexSandboxMode = (opts) => (opts.allowEdits ? 'workspace-write' : 'read-only')
+
+/** winSandbox: only the fixed pair from winSandboxArgs is taken (else nothing) */
+function codexArgs(opts, cwd, lastFile, hasSelfEntry, winSandbox) {
+  const a = ['exec', '--sandbox', codexSandboxMode(opts)]
   a.push('-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never')
+  if (Array.isArray(winSandbox) && winSandbox.length === 2 && winSandbox[0] === '-c' && winSandbox[1] === 'windows.sandbox="unelevated"') {
+    a.push('-c', 'windows.sandbox="unelevated"')
+  }
   if (hasSelfEntry) a.push('-c', `mcp_servers.${SERVER_NAME}.enabled=false`)
   if (opts.codexModel) a.push('-m', opts.codexModel)
   a.push('-C', cwd, '-o', lastFile, '-')
@@ -450,10 +529,13 @@ function main() {
       /* no config */
     }
     const lastFile = path.join(os.tmpdir(), `aihub-codex-${crypto.randomBytes(8).toString('hex')}.txt`)
-    const args = codexArgs(opts, input.cwd, lastFile, codexHasSelf(toml))
+    const cfgTexts = process.platform === 'win32' ? codexConfigTexts(input.cwd, process.env) : { tomls: [], unreadable: false }
+    const args = codexArgs(opts, input.cwd, lastFile, codexHasSelf(toml), winSandboxArgs(process.platform, cfgTexts.tomls, cfgTexts.unreadable))
     assertSafe(args, -1)
+    // 한글 깨짐 안내 (Windows read-only): the app's default text, the person's subagents.json over it, read live
+    const hint = winReadOnlyHint(process.platform, codexSandboxMode(opts), runtime().defaults, readJson('subagents.json'))
     try {
-      const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.codexRole), timeoutMs: opts.timeoutMin * 60000 })
+      const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withLead(withRole(input.prompt, opts.codexRole), hint), timeoutMs: opts.timeoutMin * 60000 })
       let last = ''
       try {
         last = fs.readFileSync(lastFile, 'utf8')
@@ -591,7 +673,12 @@ module.exports = {
   parseClaudeJson,
   parseAgyStream,
   codexHasSelf,
-  childEnv
+  childEnv,
+  userSetsWinSandbox,
+  winSandboxArgs,
+  winReadOnlyHint,
+  withLead,
+  WIN_HINT_DEFAULT
 }
 
 if (require.main === module) main()

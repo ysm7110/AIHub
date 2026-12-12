@@ -36,6 +36,8 @@ import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
 import { codexExePath, codexPathDirs } from '../codex/exe'
+import { codexWinHint, winSandboxArgsFor } from '../codex/winSandbox'
+import { withLead } from '../codex/winSandboxCore'
 import * as changes from './changes'
 import { exePath } from './exe'
 import { toolStartBlock } from './toolGate'
@@ -296,11 +298,14 @@ async function runReviewer(
     return { ok: false, reason: 'Codex 설정에 끌 수 없는 이름의 MCP 서버가 있어 안전을 위해 검토를 건너뛰었어요.' }
   }
   const lastFile = join(tmpdir(), `aihub-review-${randomBytes(8).toString('hex')}.txt`)
-  const args = codexReviewArgs(model, cfg.codexEffort, cwd, lastFile, mcp.names)
+  // Windows: without Codex's sandbox every command is refused, so the reviewer could not read a single file
+  // (never over a Windows sandbox somebody already chose: ../codex/winSandboxCore.ts)
+  const args = codexReviewArgs(model, cfg.codexEffort, cwd, lastFile, mcp.names, winSandboxArgsFor(cwd))
   // the folder / temp file values are paths, not flags
   assertReviewArgs(args.filter((_, i) => args[i - 1] !== '-C' && args[i - 1] !== '-o'))
   try {
-    const r = await runChild(a, exe, args, cwd, prompt, timeoutMs, env)
+    // 한글 깨짐 안내 (Windows read-only): how to read files so that Korean is not garbled
+    const r = await runChild(a, exe, args, cwd, withLead(prompt, codexWinHint('read-only')), timeoutMs, env)
     let last = ''
     try {
       last = readFileSync(lastFile, 'utf8')
