@@ -105,6 +105,9 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
             className={`pane${layout.count > 1 && layout.focused === i ? ' focused' : ''}`}
             style={{ left: p.x, top: p.y, width: p.width, height: p.height }}
             onMouseDown={() => layout.focused !== i && shell.focusPane(i)}
+            // the typing cursor may land in a pane without a click (a new pane's input box takes it, Tab key):
+            // the purple border follows it, so "선택된 칸" is always the one being typed in
+            onFocusCapture={() => layout.count > 1 && layout.focused !== i && shell.focusPane(i)}
           >
             <div className="pane-header">
               {layout.count > 1 && <span className="num">{i + 1}</span>}

@@ -88,7 +88,12 @@ export function TabBar({ shell, toolbar, notice }: Props): React.JSX.Element {
       title={
         measure
           ? undefined
-          : `${s.name}\n${isExternalMode(s) ? '기본 브라우저에서 열기' : layout.count > 1 ? '선택된 칸(보라색 테두리)에 표시' : s.url}${activity.services[s.id] ? `\n${STATE_LABEL[activity.services[s.id]]}` : ''}`
+          : `${s.name}\n${isExternalMode(s) ? '기본 브라우저에서 열기' : layout.count > 1 ? '선택된 칸(보라색 테두리)에 표시' : s.url}${
+              // red dot = the last run ended with an error (same words as the room list)
+              activity.services[s.id]
+                ? `\n${activity.services[s.id] === 'done' && activity.failedServices?.includes(s.id) ? '오류로 멈춤' : STATE_LABEL[activity.services[s.id]]}`
+                : ''
+            }`
       }
     >
       <span className={`dot${actClass(activity.services[s.id], !!activity.failedServices?.includes(s.id))}`} />

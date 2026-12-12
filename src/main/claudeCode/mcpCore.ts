@@ -598,7 +598,56 @@ export function formatGet(engine: CcMcpEngine, out: string): string {
       }
     }
   }
-  return maskText(text).slice(0, 8000)
+  const masked = maskText(text).slice(0, 8000)
+  return engine === 'claude' ? koGetText(masked) : masked
+}
+
+const GET_LABEL_KO: Record<string, string> = {
+  scope: '범위',
+  status: '상태',
+  type: '방식',
+  command: '프로그램',
+  args: '인수',
+  url: '주소',
+  environment: '환경 값',
+  env: '환경 값',
+  headers: '헤더'
+}
+const GET_SCOPE_KO: Array<[RegExp, string]> = [
+  [/^local\b/i, '이 프로젝트에서 나만 씀'],
+  [/^user\b/i, '내 모든 프로젝트에서 씀'],
+  [/^project\b/i, '프로젝트와 함께 공유(.mcp.json)']
+]
+
+/**
+ * `claude mcp get` text (already masked) with its labels and the status / scope words in Korean. Values (program,
+ * arguments, addresses) stay as they are; the "To remove this server, run: …" hint is dropped (the list has its
+ * own 지우기 button). A line it does not know is kept as it is.
+ */
+export function koGetText(text: string): string {
+  const out: string[] = []
+  for (const line of text.split('\n')) {
+    if (/^\s*To remove this server\b/i.test(line)) continue
+    // only the server's own rows (indented once): the name line (no indent) and the rows inside "Headers:" /
+    // "Environment:" (indented deeper) are the user's own words
+    const m = /^([ \t]{1,2})([A-Za-z]+):(\s*)(.*)$/.exec(line)
+    const label = m ? GET_LABEL_KO[m[2].toLowerCase()] : undefined
+    if (!m || !label) {
+      out.push(line)
+      continue
+    }
+    let value = m[4]
+    const key = m[2].toLowerCase()
+    if (key === 'status' && value) {
+      const raw = value.replace(/^[^A-Za-z가-힣]+/, '')
+      const st = claudeStatus(raw)
+      value = st === 'unknown' ? koStatusText(raw) : STATUS_TEXT[st]
+    } else if (key === 'scope' && value) {
+      value = GET_SCOPE_KO.find(([re]) => re.test(value))?.[1] ?? value
+    }
+    out.push(`${m[1]}${label}:${value ? ` ${value}` : ''}`)
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 // ---------- Antigravity (agy mcp ...) ----------
