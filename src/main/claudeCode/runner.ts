@@ -31,7 +31,7 @@ import { promptText, type PreparedAttachments } from './attachments'
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
 import { beginChanges, isReverting } from './changes'
 import { exePath } from './exe'
-import { diffFor, explainFor, reasonFor } from './explainRules'
+import { diffFor, explainFor, reasonFor, toolNoteHint } from './explainRules'
 import { clearInterrupted, settleInterrupted } from './interrupted'
 import { settingLabel, supportedEffort } from './models'
 import { richHint } from './richHint'
@@ -856,7 +856,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   // alone keeps that behavior (it does not switch to the 'claude_code' preset)
   // 간결 답변 (room concise): config conciseHint after it
   // Unity 연결 AI 안내 (room unityHint): config/unity.default.json hint last
-  const hint = [richHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room)].filter(Boolean).join('\n\n')
+  // 승인 카드·진행 로그에 보이는 도구 설명을 한국어로: config/permission-explain.default.json toolNoteHint
+  const hint = [richHint(), toolNoteHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room)].filter(Boolean).join('\n\n')
   if (hint) options.systemPrompt = hint
   assertSafeOptions(options)
 

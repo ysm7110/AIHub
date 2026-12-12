@@ -14,7 +14,13 @@ export function summarizeToolInput(name: string, input: Record<string, unknown>)
     case 'Bash':
     case 'PowerShell': {
       const cmd = str(input.command)
-      return { summary: oneLine(str(input.description) || cmd, 100), detail: clip(cmd, 2000) }
+      // the model's own one-line note is shown only when it is in Korean (the person does not read English): an
+      // English note gives way to the command itself
+      // (judged on what is shown; a Korean file name inside an English sentence does not make it Korean)
+      const note = oneLine(str(input.description), 100)
+      const ko = (note.match(/[가-힣]/g) ?? []).length
+      const en = (note.match(/[A-Za-z]/g) ?? []).length
+      return { summary: (ko > 0 && ko * 2 >= en && note) || oneLine(cmd, 100) || note, detail: clip(cmd, 2000) }
     }
     case 'Write':
       return { summary: basename(file) || file, detail: `${file}\n\n${clip(str(input.content), 800)}` }

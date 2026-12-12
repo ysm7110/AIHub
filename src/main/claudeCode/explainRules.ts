@@ -56,6 +56,22 @@ function loaded(): NonNullable<typeof cache> {
 
 const entries = (): ExplainEntry[] => loaded().entries
 
+/** Line for the system prompt that asks the model to write the notes people see (tool descriptions) in Korean
+ *  (config toolNoteHint; '' = off). Never throws. */
+export function toolNoteHint(): string {
+  try {
+    const p = userPath()
+    if (existsSync(p)) {
+      const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { toolNoteHint?: unknown }
+      if (typeof j.toolNoteHint === 'string') return j.toolNoteHint.trim().slice(0, 500)
+    }
+  } catch {
+    /* broken file: the default line */
+  }
+  const d = (defaults as { toolNoteHint?: unknown }).toolNoteHint
+  return typeof d === 'string' ? d.trim().slice(0, 500) : ''
+}
+
 /** The CLI's reason for asking (English) as a Korean line for the card. Never throws. */
 export function reasonFor(reason: string): string {
   try {

@@ -316,6 +316,8 @@
     "reasons: Claude Code 가 '왜 물어보는지' 영어로 알려 주는 한 줄을 한국어로 바꿔 보여 주는 표예요. match 중 하나라도 맞으면 text 를 보여 줘요.",
     "맞는 것이 없으면 reasonFallback 문구를 보여 줘요. 내 문구는 permission-explain.user.json 의 reasons 에 적으면 먼저 맞춰 봐요."
   ],
+  "_toolNoteHelp": "toolNoteHint: AI 가 명령을 실행할 때 붙이는 한 줄 설명(승인 카드 맨 위 줄, 진행 로그)을 한국어로 쓰게 하는 안내문이에요. Claude 방의 모든 실행에 함께 보내요. \"\" 로 두면 보내지 않아요.",
+  "toolNoteHint": "도구를 부를 때 사람에게 보이는 짧은 설명(Bash·PowerShell 의 description, Agent 의 description, 할 일 목록 항목 등)은 한국어로 쓴다. 명령어·파일 이름·코드는 그대로 둔다.",
   "reasonFallback": "Claude Code 가 실행하기 전에 확인을 받아야 한다고 판단했어요.",
   "reasons": [
     { "match": ["This command requires approval", "This command requires approval."], "text": "미리 허용해 둔 명령이 아니라서 실행 전에 물어봐요." },

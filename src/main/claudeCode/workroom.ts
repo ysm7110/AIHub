@@ -112,13 +112,22 @@ function failReason(error: string): string {
   return /[가-힣]/.test(first) ? first : ''
 }
 
+/** rooms whose chat was on the screen at the last request (a run that fails there is seen as it fails) */
+let lookingNow: { at: number; ids: Set<string> } = { at: 0, ids: new Set() }
+const LOOKING_FRESH_MS = 60_000
+const onScreen = (roomId: string): boolean => Date.now() - lookingNow.at < LOOKING_FRESH_MS && lookingNow.ids.has(roomId)
+
 function snapshot(looking: string[]): CcWorkroom {
   const agy = agyAllowed()
   const past = pastFails()
   // rooms whose chat is on the screen: their ended run was seen (they leave the "방금 끝난" rooms)
+  lookingNow = { at: Date.now(), ids: new Set(looking) }
   for (const id of looking) {
     const last = runs.has(id) ? undefined : lasts.get(id)
     if (last) last.seen = true
+    // a run that failed while its chat was on the screen: the error card was in front of the person, so it is not
+    // kept as an open "문제" (it used to stay until the room was picked again in the list)
+    if (!runs.has(id)) fails.delete(id)
   }
   const input: WrRoomIn[] = []
   for (const r of rooms.listRooms()) {
@@ -170,7 +179,8 @@ export function registerWorkroomIpc(): void {
   setAfterRun((run) => {
     // a keep-alive message the app sent by itself is not the person's work
     if (run.keepAlive) return
-    if (run.ok || run.stopping) fails.delete(run.roomId)
+    // (failed in front of the person: not kept as an open "문제", even when they move to another room right after)
+    if (run.ok || run.stopping || onScreen(run.roomId)) fails.delete(run.roomId)
     else fails.set(run.roomId, { at: Date.now(), reason: failReason(run.error ?? '') })
     if (fails.size > 500) fails.clear()
     lasts.delete(run.roomId) // newest at the end

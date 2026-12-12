@@ -536,7 +536,8 @@ export function ChatView({
                 <MessageItem key={m.id} m={m} />
               )
             const who = speakerOf(m.role)
-            if (!who || who === lastSpeaker) return item
+            // a run that wrote nothing (failed at once, stopped): its progress log alone gets no name tag
+            if (!who || who === lastSpeaker || m.role === 'log') return item
             lastSpeaker = who
             return (
               <Fragment key={m.id}>
