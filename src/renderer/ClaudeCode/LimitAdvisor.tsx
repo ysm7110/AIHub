@@ -137,6 +137,29 @@ export function useLimitTight(room: CcRoom): boolean {
   return !!limitPick(limits[room.engine]?.windows, family, alertPct, now)
 }
 
+/** Does the 한도 도우미 line offer [추론 낮추기] for this room? */
+function canLowerEffort(room: CcRoom, entry: CcModelInfo | undefined): boolean {
+  return HIGH_EFFORTS.includes(room.effort) && (!entry || !entry.efforts.length || entry.efforts.includes('medium'))
+}
+
+/** 모델 제안 (Composer): is the 한도 도우미 line (part A) up for this room right now AND does it already offer a
+ *  lighter setting ([가벼운 모델로 바꾸기] / [추론 낮추기])? Then the 모델 제안 would be a second, different advice.
+ *  A line with only the numbers does not count. Returned as a function so the answer is fresh when asked (closing
+ *  the line is kept in localStorage). */
+export function useLimitLineAdvises(room: CcRoom): (models: CcModelInfo[] | undefined) => boolean {
+  const limits = useLimits()
+  const adv = useAdvisorPrefs()
+  const alertPct = useAlertPct()
+  const shown = modelDisplay(room)
+  const family = shown.entry?.family ?? ccParseModelId(shown.id)?.family ?? ''
+  return (models) => {
+    if (!adv.enabled || room.engine === 'antigravity') return false
+    const pick = limitPick(limits[room.engine]?.windows, family, alertPct, Date.now())
+    if (!pick || isDismissed(keyOf(room.id, pick.w, pick.level))) return false
+    return canLowerEffort(room, shown.entry) || (!!models && !!lighterModel(room, models, family))
+  }
+}
+
 export function LimitAdvisor({ room, text, hasAttach, onScheduled, messages, running }: Props): React.JSX.Element | null {
   const engine = room.engine
   const limits = useLimits()
@@ -299,8 +322,7 @@ export function LimitAdvisor({ room, text, hasAttach, onScheduled, messages, run
   const light = catalog ? lighterModel(room, catalog.models, family) : null
   const undo = undoOf.get(room.id)
   const canUndo = !!undo && undo.toValue === ccModelValue(room)
-  const lowerEffort =
-    HIGH_EFFORTS.includes(room.effort) && (!shown.entry || !shown.entry.efforts.length || shown.entry.efforts.includes('medium'))
+  const lowerEffort = canLowerEffort(room, shown.entry)
 
   const apply = async (f: Fields, effort: CcEffort): Promise<boolean> => {
     setBusy(true)

@@ -21,7 +21,7 @@ import {
 import { ChevronDown, FileText, Hand, Image as ImageIcon, Paperclip, Scale, X } from 'lucide-react'
 import { Ic } from './icons'
 import { useAppEvent } from '../layout/appBus'
-import { LimitAdvisor } from './LimitAdvisor'
+import { LimitAdvisor, useLimitLineAdvises } from './LimitAdvisor'
 import { ContextHint } from './ContextMeter'
 import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, setPrefill, takePrefill, useDraft } from './drafts'
 import { ccModelFields } from '../../shared/ccModels'
@@ -142,6 +142,8 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
   const listRef = useRef<HTMLDivElement>(null)
   const draft = useDraft(room.id)
   const saverHints = useSaverHints()
+  // the 한도 도우미 line already offers a lighter model: no second, different advice (모델 제안) under it
+  const limitLineAdvises = useLimitLineAdvises(room)
   const catalogs = useModelCatalogs([room.engine])
   /** 모델 제안 shown above the input (one per room per app session; see suggestModel.ts) */
   const [suggest, setSuggest] = useState<ModelSuggestion | null>(null)
@@ -293,7 +295,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
     }
     // 모델 제안: a short question to a big-model room, once per room (a second send goes as it is). Not while running
     // (끼워 넣기 / 끝나면 보내기), and never a model change by itself.
-    if (!running && saverHints && !modelHinted.has(room.id)) {
+    if (!running && saverHints && !modelHinted.has(room.id) && !limitLineAdvises(catalogs[room.engine]?.models)) {
       const s = suggestModel(text, draft.items.length, room, catalogs[room.engine], saverHints.modelHint)
       if (s) {
         modelHinted.add(room.id)
@@ -452,7 +454,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
           running={running}
         />
         <ContextHint room={room} running={running} />
-        {suggest && (
+        {suggest && !limitLineAdvises(catalogs[room.engine]?.models) && (
           <div className="cc-ctxhint cc-modelhint" role="status">
             <div className="cc-ctxhint-row">
               <span className="cc-ctxhint-text" title={MODEL_HINT_HELP}>
