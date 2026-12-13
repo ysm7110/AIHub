@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-13 | 이 방(총괄) | 방 목록 숫자 정리·끝난 방 한 줄·작업실 지난 오류 표시·예전 답변 버튼 겹침 | src/renderer/ClaudeCode/RoomList.tsx, Workroom.tsx, workroom.css, claude-code.css(답변 버튼 줄), src/shared/workroomView.ts, config/workroom.default.json |
