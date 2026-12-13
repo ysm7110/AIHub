@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-13 | Claude Code 총괄(Codex 에서 이어받음) | 도우미 기본 모델·추론 강도 설정 화면 점검 후 올리기 | src/main/claudeCode/(models, subagents, subagentsCore, toolUpdate).ts, src/renderer/ClaudeCode/(Mcp, ModelPicker, HelperModelField, Review, models, suggestModel), resources/aihub-agents-mcp.cjs, config/subagents.default.json |
