@@ -813,6 +813,9 @@ export interface CcCommand {
   template: string
   /** absent = every engine */
   engines?: CcEngine[]
+  /** where a Claude Code skill / command file was found: 'folder' = the room's project (.claude of the work folder
+   *  or a folder above it), 'user' = ~/.claude. Absent = an app command (template is expanded). */
+  source?: 'folder' | 'user'
 }
 
 // ---------- 승인 규칙 (Claude Code rooms) ----------
@@ -1553,8 +1556,9 @@ export interface CcInvoke {
   }
   /** chips removed without sending: drop staged entries (pasted temp files are deleted) */
   'cc:discardAttachments': { req: { ids: string[] }; res: void }
-  /** slash commands for an engine (default + user file merged) */
-  'cc:commands': { req: { engine: CcEngine }; res: CcCommand[] }
+  /** slash commands for an engine (default + user file merged). With roomId of a claude room: also the skills /
+   *  commands found in that room's folders (source set), name clashes already resolved, app commands first. */
+  'cc:commands': { req: { engine: CcEngine; roomId?: string }; res: CcCommand[] }
   /** settings antigravity.enabled (default false) */
   'cc:agyEnabled': { req: void; res: { enabled: boolean } }
   /** Turn Antigravity on / off (the renderer shows the terms warning before turning it on). Off = running agy

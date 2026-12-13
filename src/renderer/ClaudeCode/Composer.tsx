@@ -31,6 +31,10 @@ import { goToRoom } from './nav'
 import { upsertRoom } from './store'
 import { suggestModel, type ModelSuggestion } from './suggestModel'
 import { setModelHint, useSaverHints } from './TokenSaver'
+import commandsCfg from '../../../config/commands.default.json'
+
+/** wording of the / popup (config/commands.default.json "text") */
+const SLASH_TEXT = commandsCfg.text
 
 /** 모델 제안: rooms that already got their one suggestion in this app session */
 const modelHinted = new Set<string>()
@@ -117,6 +121,24 @@ const firstLine = (s: string): string => {
   return t.length > 90 ? `${t.slice(0, 89)}…` : t
 }
 
+/** 폴더 명령 (a skill / command file of the room's folder or of ~/.claude) rather than an app command */
+const isFolderCmd = (c: CcCommand): boolean => !!c.source
+
+/** Commands matching what was typed, app commands first and 폴더 명령 after them (each group keeps its own order). */
+function groupCommands(list: CcCommand[], token: string): CcCommand[] {
+  return [
+    ...filterCommands(list.filter((c) => !isFolderCmd(c)), token),
+    ...filterCommands(list.filter(isFolderCmd), token)
+  ]
+}
+
+/** hover text of a 폴더 명령 row: the whole description, then where the command lives */
+function folderTitle(c: CcCommand): string {
+  const where = c.source === 'user' ? SLASH_TEXT.fromUser : SLASH_TEXT.fromFolder
+  const d = c.description.trim()
+  return d ? `${d}\n${where}` : where
+}
+
 /** one row of the / popup */
 type Entry = { kind: 'cmd'; cmd: CcCommand } | { kind: 'prompt'; prompt: PromptItem }
 
@@ -127,7 +149,10 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
   const menuRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLButtonElement>(null)
   const [error, setError] = useState('')
-  const [commands, setCommands] = useState<CcCommand[]>([])
+  /** the / list together with the room (and its work folder) it was read for: another room's list is never shown */
+  const [loaded, setLoaded] = useState<{ key: string; list: CcCommand[] }>({ key: '', list: [] })
+  const cmdKey = `${room.id}\n${room.engine}\n${room.cwd}`
+  const commands = useMemo(() => (loaded.key === cmdKey ? loaded.list : []), [loaded, cmdKey])
   const [prompts, setPrompts] = useState<PromptItem[]>([])
   /** {{변수}} of the prompt that was put into the box and are still there unfilled */
   const [openVars, setOpenVars] = useState<string[]>([])
@@ -191,7 +216,8 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
   // ---- slash commands ----
   const slash = parseSlash(text)
   const startsSlash = text.startsWith('/')
-  // (re)load the list each time the input starts with '/' (picks up commands.user.json edits)
+  // (re)load the list each time the input starts with '/' (picks up commands.user.json edits) and when the room
+  // changes (폴더 명령 belong to the room's folder); a late answer for the room before is dropped (alive)
   useEffect(() => {
     if (!startsSlash) {
       setDismissed(false)
@@ -199,9 +225,9 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
     }
     let alive = true
     void window.hub
-      .invoke('cc:commands', { engine: room.engine })
-      .then((c) => alive && setCommands([...c.filter((x) => x.name !== COMPARE_CMD.name), COMPARE_CMD]))
-      .catch(() => alive && setCommands([]))
+      .invoke('cc:commands', { engine: room.engine, roomId: room.id })
+      .then((c) => alive && setLoaded({ key: cmdKey, list: [...c.filter((x) => x.name !== COMPARE_CMD.name), COMPARE_CMD] }))
+      .catch(() => alive && setLoaded({ key: cmdKey, list: [] }))
     // 내 프롬프트 (프롬프트 라이브러리): read again each time, so a prompt saved a moment ago is there
     void window.hub
       .invoke('custom:promptList', {})
@@ -210,21 +236,26 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
     return () => {
       alive = false
     }
-  }, [startsSlash, room.engine])
+  }, [startsSlash, cmdKey])
 
   const matches = useMemo<Entry[]>(() => {
     if (!slash) return []
     return [
-      ...filterCommands(commands, slash.token).map((cmd): Entry => ({ kind: 'cmd', cmd })),
+      ...groupCommands(commands, slash.token).map((cmd): Entry => ({ kind: 'cmd', cmd })),
       ...filterPrompts(prompts, slash.token).map((prompt): Entry => ({ kind: 'prompt', prompt }))
     ]
   }, [commands, prompts, slash?.token])
+  // group headers are drawn before these rows; they are not rows themselves, so sel stays an index into matches
+  const firstFolder = matches.findIndex((m) => m.kind === 'cmd' && isFolderCmd(m.cmd))
   const firstPrompt = matches.findIndex((m) => m.kind === 'prompt')
   const popupOpen = !!slash && !dismissed && matches.length > 0
-  useEffect(() => setSel(0), [slash?.token])
+  // back to the first row when what was typed changes or a list arrives (the rows under the old index moved)
+  useEffect(() => setSel(0), [slash?.token, commands, prompts])
+  /** the chosen row; an index past the end (the list got shorter before the effect above ran) counts as the first */
+  const selAt = sel < matches.length ? sel : 0
   useEffect(() => {
     listRef.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' })
-  }, [sel, popupOpen])
+  }, [selAt, popupOpen])
 
   useLayoutEffect(() => {
     const el = inputRef.current
@@ -406,12 +437,13 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         const d = e.key === 'ArrowDown' ? 1 : -1
-        setSel((s) => (s + d + matches.length) % matches.length)
+        setSel((selAt + d + matches.length) % matches.length)
         return
       }
       if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault()
-        pick(matches[Math.min(sel, matches.length - 1)])
+        const m = matches[selAt]
+        if (m) pick(m)
         return
       }
       if (e.key === 'Escape') {
@@ -548,16 +580,24 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
         {popupOpen && (
           <div className="cc-slash" ref={listRef} role="listbox" aria-label="명령어와 내 프롬프트">
             {matches.map((m, i) => (
-              <Fragment key={m.kind === 'cmd' ? `c:${m.cmd.name}` : `p:${m.prompt.id}`}>
+              <Fragment key={m.kind === 'cmd' ? `c:${m.cmd.source ?? 'app'}:${m.cmd.name}` : `p:${m.prompt.id}`}>
+                {i === firstFolder && (
+                  <div className="cc-slash-sep" role="presentation">
+                    {SLASH_TEXT.folderGroup}
+                  </div>
+                )}
                 {i === firstPrompt && (
                   <div className="cc-slash-sep" role="presentation">
-                    내 프롬프트 <small>고르면 입력창에 들어가요 (보내지는 않아요)</small>
+                    내 프롬프트
                   </div>
                 )}
                 <div
                   role="option"
-                  aria-selected={i === sel}
-                  className={`cc-slash-item${i === sel ? ' on' : ''}${m.kind === 'prompt' ? ' prompt' : ''}`}
+                  aria-selected={i === selAt}
+                  className={`cc-slash-item${i === selAt ? ' on' : ''}${
+                    m.kind === 'prompt' ? ' prompt' : isFolderCmd(m.cmd) ? ' folder' : ''
+                  }`}
+                  title={m.kind === 'cmd' && isFolderCmd(m.cmd) ? folderTitle(m.cmd) : undefined}
                   onMouseEnter={() => setSel(i)}
                   onMouseDown={(e) => {
                     e.preventDefault() // keep focus in the textarea
@@ -578,7 +618,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
                 </div>
               </Fragment>
             ))}
-            <div className="cc-slash-hint">↑↓ 고르기 · Enter/Tab 넣기 · Esc 닫기</div>
+            <div className="cc-slash-hint">{SLASH_TEXT.slashHint}</div>
           </div>
         )}
         <div className="cc-input-row">

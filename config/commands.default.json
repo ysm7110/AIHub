@@ -1,5 +1,19 @@
 {
   "version": 1,
+  "text": {
+    "folderGroup": "폴더 명령",
+    "fromFolder": "이 폴더에 있어요",
+    "fromUser": "모든 폴더 공통이에요",
+    "slashHint": "↑↓ 고르기 · Enter/Tab 넣기(보내지는 않아요) · Esc 닫기"
+  },
+  "limits": {
+    "headBytes": 16384,
+    "maxEntries": 500,
+    "maxResults": 300,
+    "maxUp": 8,
+    "cacheMs": 2000,
+    "maxDesc": 200
+  },
   "commands": [
     {
       "name": "review",

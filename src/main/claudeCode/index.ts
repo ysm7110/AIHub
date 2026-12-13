@@ -28,7 +28,7 @@ import { getStatus, setConfiguredExePath } from './exe'
 import { safeStatus } from './proc'
 import * as attachments from './attachments'
 import * as changes from './changes'
-import { listCommands } from './commands'
+import { listCommands, listRoomCommands } from './commands'
 import { catalogFor, onCatalogChange } from './models'
 import { ccModelFields } from '../../shared/ccModels'
 import { saverHints, setModelHintEnabled } from './tokenSaver'
@@ -285,7 +285,12 @@ export function registerClaudeCodeIpc(): void {
   handle(CcChannels.discardAttachments, (req) => attachments.discard(req?.ids))
   handle(CcChannels.commands, (req) => {
     const engine = rooms.checkEngine(req?.engine)
-    return engine === 'antigravity' && !agyAllowed() ? [] : listCommands(engine)
+    if (engine === 'antigravity' && !agyAllowed()) return []
+    // a Claude room also gets the skills / commands of its own folder. The folder comes from the stored room,
+    // never from the renderer; an unknown or odd roomId simply means the plain app list.
+    const roomId = typeof req?.roomId === 'string' && req.roomId.length <= 100 ? req.roomId : ''
+    const room = engine === 'claude' && roomId ? rooms.getRoom(roomId) : null
+    return room && room.engine === 'claude' ? listRoomCommands(room.cwd) : listCommands(engine)
   })
   handle(CcChannels.models, (req) =>
     rooms.checkEngine(req?.engine) === 'antigravity' ? listAgyModels() : { models: [] }

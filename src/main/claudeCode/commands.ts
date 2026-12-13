@@ -2,10 +2,13 @@
 // config/commands.default.json merged with %APPDATA%\ai-hub\commands.user.json by name
 // (same idea as services.default.json + services.user.json). Users edit the JSON file, not code.
 import { existsSync, mkdirSync, readFileSync, watchFile, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { CC_ENGINES, type CcCommand, type CcEngine } from '../../shared/ipc'
 import defaults from '../../../config/commands.default.json'
+import { scanFolderCommands } from './folderCommands'
+import { mergeCommands, readLimits } from './folderCommandsCore'
 
 /** user entry: same fields; any subset overrides the default of the same name; "hidden": true removes it */
 type UserCommand = Partial<CcCommand> & { name: string; hidden?: boolean }
@@ -29,7 +32,8 @@ const USER_TEMPLATE = {
   commands: [] as UserCommand[]
 }
 
-let cache: CcCommand[] | null = null
+/** list = default + user file merged; userNames = the names that come from commands.user.json (made or changed by the user) */
+let cache: { list: CcCommand[]; userNames: Set<string> } | null = null
 let watching = false
 
 function clean(v: unknown): CcCommand | null {
@@ -70,8 +74,9 @@ function readUser(): UserCommand[] {
   }
 }
 
-function load(): CcCommand[] {
+function load(): { list: CcCommand[]; userNames: Set<string> } {
   const list: CcCommand[] = []
+  const userNames = new Set<string>()
   for (const d of (defaults as { commands: unknown[] }).commands) {
     const c = clean(d)
     if (c && !list.some((x) => x.name === c.name)) list.push(c)
@@ -85,10 +90,11 @@ function load(): CcCommand[] {
     }
     const merged = clean(i >= 0 ? { ...list[i], ...u, name } : { ...u, name })
     if (!merged) continue
+    userNames.add(merged.name)
     if (i >= 0) list[i] = merged
     else list.push(merged)
   }
-  return list
+  return { list, userNames }
 }
 
 function startWatch(): void {
@@ -100,10 +106,35 @@ function startWatch(): void {
   })
 }
 
-export function listCommands(engine: CcEngine): CcCommand[] {
+function loaded(): { list: CcCommand[]; userNames: Set<string> } {
   if (!cache) {
     cache = load()
     startWatch()
   }
-  return cache.filter((c) => !c.engines || c.engines.includes(engine))
+  return cache
+}
+
+export function listCommands(engine: CcEngine): CcCommand[] {
+  return loaded().list.filter((c) => !c.engines || c.engines.includes(engine))
+}
+
+/**
+ * The / list of a Claude room: app commands plus the Claude Code skills / command files found in the room's
+ * folders (.claude of the work folder up to the git root, and ~/.claude), name clashes resolved
+ * (folderCommandsCore.mergeCommands). `cwd` must come from the stored room, never from the renderer.
+ * Files are only read. Any failure = the app commands alone. listCommands() itself is unchanged (schedules use it).
+ * Note: this is "what the files say", not what the CLI will really offer (disabled skills, policy, plugins).
+ */
+export async function listRoomCommands(cwd: string): Promise<CcCommand[]> {
+  // one loaded() result for both values: the file watcher may clear the cache while the folders are being read
+  const { list, userNames } = loaded()
+  const app = list.filter((c) => !c.engines || c.engines.includes('claude'))
+  try {
+    if (typeof cwd !== 'string' || !cwd.trim()) return app
+    const limits = readLimits((defaults as { limits?: unknown }).limits)
+    const found = await scanFolderCommands(cwd, homedir(), limits)
+    return mergeCommands(app, userNames, found, limits)
+  } catch {
+    return app
+  }
 }
