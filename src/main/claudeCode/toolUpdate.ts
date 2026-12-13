@@ -263,14 +263,20 @@ async function npm(args: string[], timeoutMs: number): Promise<ToolProc> {
 /** programs of the npm Codex package (vendor folder) that keep its files locked while they run */
 const CODEX_IMAGES = ['codex.exe', 'codex-code-mode-host.exe', 'codex-command-runner.exe']
 
-/** `npm root -g`, looked up once per app run ('' = unknown) */
-let npmRootCache: string | null = null
+/** `npm root -g` now ('' = unknown). Not kept between checks: the npm folder may be changed while the app runs, and
+ *  the install goes to wherever npm points at that moment. */
 async function npmGlobalRoot(): Promise<string> {
-  if (npmRootCache !== null) return npmRootCache
   const root = await npm(['root', '-g'], 30_000)
-  const line = root.code === 0 ? root.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '' : ''
-  if (line) npmRootCache = line
-  return line
+  return root.code === 0 ? root.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '' : ''
+}
+
+/** real place of a path (links / junctions resolved); the path itself when that fails */
+const realOf = (p: string): string => {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return p
+  }
 }
 
 /**
@@ -296,14 +302,13 @@ async function codexProcesses(): Promise<number> {
     const lines = r.stdout.split(/\r?\n/).map((l) => l.trim())
     if (r.code === 0 && lines.includes('AIHUB-END')) {
       const paths = lines.filter((l) => l.endsWith('|')).map((l) => l.slice(0, -1))
-      // the npm folder may be reached through a link (junction): a program inside its real place counts too
-      let real = ''
-      try {
-        real = realpathSync.native(root)
-      } catch {
-        /* keep the plain path */
-      }
-      return paths.filter((p) => countNpmCodex([p], root) > 0 || (!!real && countNpmCodex([p], real) > 0)).length
+      // either side may be reached through a link (junction): compare as written and by real place, both sides
+      const roots = [...new Set([root, realOf(root)])]
+      return paths.filter((p) => {
+        const clean = p.replace(/^\\\\\?\\/, '')
+        const forms = clean ? [...new Set([clean, realOf(clean)])] : ['']
+        return roots.some((r) => countNpmCodex(forms, r) > 0)
+      }).length
     }
   }
   // npm or PowerShell not usable: every codex program counts (the old, safe way)
