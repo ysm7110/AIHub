@@ -11,9 +11,13 @@ const listeners = new Set<() => void>()
 const askedAt: Partial<Record<CcEngine, number>> = {}
 /** ask main again after this long (main answers from memory and re-reads the CLI itself when its list is old) */
 const REASK_MS = 60 * 60_000
+const HELPER_REFRESH_MS = 5 * 60_000
 
 /** From cc:modelCatalog answers and the 'models' event (store.ts). */
 export function setCatalog(c: CcModelCatalog): void {
+  // A delayed initial reply must not replace a newer CLI result.
+  const current = state[c.engine]
+  if (current?.source === 'live' && c.refreshing && (current.fetchedAt ?? 0) > (c.fetchedAt ?? 0)) return
   state = { ...state, [c.engine]: c }
   listeners.forEach((l) => l())
 }
@@ -56,6 +60,30 @@ export function useModelCatalogs(engines: readonly CcEngine[]): Catalogs {
     for (const e of key.split(',')) if (e) ensureCatalog(e as CcEngine)
   }, [key])
   return s
+}
+
+/** The tools dialog can stay in the same session across CLI updates and account changes.
+ * Recheck stale lists on opening it, never poll while the user is elsewhere. */
+export function useHelperCatalogs(): Catalogs {
+  const catalogs = useSyncExternalStore(subscribe, () => state)
+  useEffect(() => {
+    for (const engine of ['claude', 'codex'] as const) {
+      const current = catalogOf(engine)
+      if (!current) {
+        ensureCatalog(engine)
+        continue
+      }
+      const lastRead = current.error ? askedAt[engine] : current.fetchedAt
+      if (current.refreshing || Date.now() - (lastRead ?? 0) < HELPER_REFRESH_MS) continue
+      askedAt[engine] = Date.now()
+      setCatalog({ ...current, refreshing: true })
+      void refreshCatalog(engine).catch(() => {
+        delete askedAt[engine]
+        if (catalogOf(engine)?.refreshing) setCatalog({ ...current, error: '모델 목록을 확인하지 못했어요.' })
+      })
+    }
+  }, [])
+  return catalogs
 }
 
 // ---------- names ----------

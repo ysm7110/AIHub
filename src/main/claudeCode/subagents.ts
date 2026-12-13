@@ -13,6 +13,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { CcChannels, type CcMcpEngine, type CcMcpResult, type CcSubagentStatus, type CcSubagentTarget } from '../../shared/ipc'
+import { ccFindModel } from '../../shared/ccModels'
 import subagentDefaults from '../../../config/subagents.default.json'
 import { handle } from '../ipc/handle'
 import { codexExePath } from '../codex/exe'
@@ -21,6 +22,7 @@ import { agyAllowed, agySpawn, getAgyStatus } from '../antigravity/exe'
 import { AGY_READ_ONLY_SETTINGS, assertSafeAgyFlags } from '../antigravity/flagsCore'
 import { add, list, remove } from './mcp'
 import { checkMcpEngine } from './mcpCore'
+import { getCatalog } from './models'
 import {
   SUBAGENT_NAME,
   helpersFor,
@@ -139,6 +141,7 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
     timeoutMin: opts.timeoutMin,
     roles: { claude: opts.claudeRole, codex: opts.codexRole },
     models: opts.models,
+    efforts: opts.efforts,
     optionsFile: userFile()
   }
 }
@@ -152,8 +155,8 @@ export async function setRole(helper: CcMcpEngine, role: unknown): Promise<CcSub
 }
 
 /** The helper server reads subagents.json again on each tool call. */
-export async function setModel(helper: unknown, model: unknown): Promise<CcSubagentStatus> {
-  saveOptions(helperModelPatch(helper, model))
+export async function setModel(helper: unknown, model: unknown, effort?: unknown): Promise<CcSubagentStatus> {
+  saveOptions(helperModelPatch(helper, model, effort, (engine, value) => ccFindModel(getCatalog(engine), value)?.efforts))
   return status(false)
 }
 
@@ -260,7 +263,7 @@ export function registerSubagentIpc(): void {
   handle(CcChannels.subagentConnect, (req) => safe(() => connect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentDisconnect, (req) => safe(() => disconnect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentSetRole, (req) => setRole(checkMcpEngine(req?.helper), req?.role))
-  handle(CcChannels.subagentSetModel, (req) => setModel(req?.helper, req?.model))
+  handle(CcChannels.subagentSetModel, (req) => setModel(req?.helper, req?.model, req?.effort))
   handle(CcChannels.subagentSetAgy, (req) => setAgyHelper(req?.on))
   handle(CcChannels.subagentTestAgy, () => testAgy())
   // keep the script's paths fresh after start (only if the user ever connected)

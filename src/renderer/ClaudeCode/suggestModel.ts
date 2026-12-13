@@ -69,6 +69,8 @@ export function suggestModel(
   const entry = ccFindModel(catalog, value)
   const id = room.lastModel || entry?.id || (entry ? '' : value)
   const family = familyOf(entry, id)
+  // Only offer levels that the room runner accepts, even when a helper knows more.
+  const lighterLevel = (e: string): boolean => CC_EFFORTS_OF[room.engine].includes(e as CcEffort) && !cfg.bigEfforts.includes(e.toLowerCase())
   const bigEffort = (e: string | undefined): boolean => !!e && cfg.bigEfforts.includes(e.toLowerCase())
   const effortNow = room.effort === 'default' ? entry?.defaultEffort : room.effort
   const bigFamily = !!family && cfg.bigFamilies.includes(family)
@@ -87,7 +89,7 @@ export function suggestModel(
     const t = small[0]
     if (t) {
       // its default effort, unless that one is big too: then the highest effort below the big ones
-      const effort: string = !bigEffort(t.defaultEffort) ? 'default' : ([...t.efforts].reverse().find((e) => !bigEffort(e)) ?? 'default')
+      const effort: string = !bigEffort(t.defaultEffort) ? 'default' : ([...t.efforts].reverse().find(lighterLevel) ?? 'default')
       return { value: t.value, name: t.name || familyOf(t), effort: effortOf(room, effort), from, effortOnly: false }
     }
     if (!bigEffort(effortNow)) return null
@@ -97,7 +99,7 @@ export function suggestModel(
     ? 'default'
     : !bigEffort(entry.defaultEffort)
       ? 'default'
-      : [...entry.efforts].reverse().find((e) => !bigEffort(e))
+      : [...entry.efforts].reverse().find(lighterLevel)
   if (!lighter) return null
   return { value, name: from, effort: effortOf(room, lighter), from, effortOnly: true }
 }

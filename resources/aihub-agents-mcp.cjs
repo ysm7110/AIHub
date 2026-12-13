@@ -32,6 +32,12 @@ const VERSION = '1.0.0'
 const AGY_MAX_PROMPT = 24000 // agy takes the prompt as an argument: Windows command lines are limited
 const MAX_RUNNING = 2
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
+// Match CC_MODEL_VALUE_RE and CC_EFFORTS_OF from shared/ipc/cc.ts. This script runs standalone.
+const CATALOG_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,80}$/
+const EFFORTS = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+}
 const AGY_OFF_TEXT =
   'Antigravity 도우미가 꺼져 있어요. AI Hub 설정에서 Antigravity 를 켜고, MCP 화면의 [서로 도우미로 쓰기]에서 Antigravity 도우미도 켜야 해요. (The Antigravity helper is off; ask the user to turn it on in AI Hub.)'
 
@@ -42,6 +48,8 @@ const DEFAULTS = {
   maxPromptChars: 20000,
   claudeModel: '',
   codexModel: '',
+  claudeEffort: 'default',
+  codexEffort: 'default',
   antigravityModel: '',
   /** the Antigravity helper switch (also needs Antigravity on in AI Hub Settings) */
   antigravityHelper: false,
@@ -96,9 +104,17 @@ function mergeOptions(...layers) {
     o.timeoutMin = clampInt(l.timeoutMin, 1, 60, o.timeoutMin)
     o.maxAnswerChars = clampInt(l.maxAnswerChars, 1000, 200000, o.maxAnswerChars)
     o.maxPromptChars = clampInt(l.maxPromptChars, 100, 100000, o.maxPromptChars)
-    for (const k of ['claudeModel', 'codexModel', 'antigravityModel']) {
-      if (l[k] === '') o[k] = ''
-      else if (typeof l[k] === 'string' && MODEL_RE.test(l[k])) o[k] = l[k]
+    for (const engine of ['claude', 'codex', 'antigravity']) {
+      const key = engine + 'Model'
+      const model = l[key]
+      const effortKey = engine + 'Effort'
+      if (typeof model === 'string' && (model === '' || MODEL_RE.test(model) || (engine !== 'antigravity' && CATALOG_MODEL_RE.test(model)))) {
+        if (engine !== 'antigravity' && model !== o[key]) o[effortKey] = 'default'
+        o[key] = model
+      }
+      if (engine !== 'antigravity' && (l[effortKey] === 'default' || EFFORTS[engine].includes(l[effortKey]))) {
+        o[effortKey] = l[effortKey]
+      }
     }
     for (const k of ['claudeRole', 'codexRole']) {
       const r = cleanRole(l[k])
@@ -162,8 +178,21 @@ function cut(text, max) {
   return `${t.slice(0, max)}\n\n[... ${t.length - max}자 생략됨 (answer cut at ${max} characters)]`
 }
 
+/** Recheck after a model list update or a manual edit. Only the catalog can enable persistent. */
+function helperEffort(engine, opts, cache) {
+  const effort = opts[engine + 'Effort']
+  if (!EFFORTS[engine].includes(effort)) return null
+  const models = cache?.[engine]?.models
+  const value = opts[engine + 'Model']
+  const entry = Array.isArray(models) && (value && value !== 'default'
+    ? models.find((m) => m?.value === value)
+    : models.find((m) => m?.value === 'default') ?? models.find((m) => m?.isDefault === true))
+  if (!entry) return effort === 'persistent' ? null : effort
+  return Array.isArray(entry.efforts) && entry.efforts.includes(effort) ? effort : null
+}
+
 /** Argument arrays (no prompt inside for claude / codex: it goes through stdin). */
-function claudeArgs(opts) {
+function claudeArgs(opts, cache) {
   const a = ['-p', '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config']
   if (opts.allowEdits) a.push('--permission-mode', 'acceptEdits')
   else {
@@ -171,6 +200,8 @@ function claudeArgs(opts) {
     a.push('--disallowedTools', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell')
   }
   if (opts.claudeModel) a.push('--model', opts.claudeModel)
+  const effort = helperEffort('claude', opts, cache)
+  if (effort) a.push('--effort', effort)
   return a
 }
 
@@ -250,7 +281,7 @@ const withLead = (text, lead) => (lead ? `${lead}\n\n---\n\n${text}` : text)
 const codexSandboxMode = (opts) => (opts.allowEdits ? 'workspace-write' : 'read-only')
 
 /** winSandbox: only the fixed pair from winSandboxArgs is taken (else nothing) */
-function codexArgs(opts, cwd, lastFile, hasSelfEntry, winSandbox) {
+function codexArgs(opts, cwd, lastFile, hasSelfEntry, winSandbox, cache) {
   const a = ['exec', '--sandbox', codexSandboxMode(opts)]
   a.push('-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never')
   if (Array.isArray(winSandbox) && winSandbox.length === 2 && winSandbox[0] === '-c' && winSandbox[1] === 'windows.sandbox="unelevated"') {
@@ -258,6 +289,8 @@ function codexArgs(opts, cwd, lastFile, hasSelfEntry, winSandbox) {
   }
   if (hasSelfEntry) a.push('-c', `mcp_servers.${SERVER_NAME}.enabled=false`)
   if (opts.codexModel) a.push('-m', opts.codexModel)
+  const effort = helperEffort('codex', opts, cache)
+  if (effort) a.push('-c', `model_reasoning_effort="${effort}"`)
   a.push('-C', cwd, '-o', lastFile, '-')
   return a
 }
@@ -509,7 +542,7 @@ function main() {
   async function askClaude(id, input, opts) {
     const exe = checkExe(runtime().claudeExe)
     if (!exe) return ['Claude Code(claude.exe)를 찾지 못했어요. AI Hub 에서 연결을 다시 해 주세요. (claude.exe not found)', true]
-    const args = claudeArgs(opts)
+    const args = claudeArgs(opts, opts.claudeEffort === 'default' ? null : readJson('models.cache.json'))
     assertSafe(args, -1)
     const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 })
     const j = parseClaudeJson(r.stdout)
@@ -530,7 +563,11 @@ function main() {
     }
     const lastFile = path.join(os.tmpdir(), `aihub-codex-${crypto.randomBytes(8).toString('hex')}.txt`)
     const cfgTexts = process.platform === 'win32' ? codexConfigTexts(input.cwd, process.env) : { tomls: [], unreadable: false }
-    const args = codexArgs(opts, input.cwd, lastFile, codexHasSelf(toml), winSandboxArgs(process.platform, cfgTexts.tomls, cfgTexts.unreadable))
+    const args = codexArgs(
+      opts, input.cwd, lastFile, codexHasSelf(toml),
+      winSandboxArgs(process.platform, cfgTexts.tomls, cfgTexts.unreadable),
+      opts.codexEffort === 'default' ? null : readJson('models.cache.json')
+    )
     assertSafe(args, -1)
     // 한글 깨짐 안내 (Windows read-only): the app's default text, the person's subagents.json over it, read live
     const hint = winReadOnlyHint(process.platform, codexSandboxMode(opts), runtime().defaults, readJson('subagents.json'))

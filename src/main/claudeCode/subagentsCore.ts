@@ -1,6 +1,6 @@
 // [cc/subagents] Pure helpers for 서로 도우미로 쓰기 (no electron / fs / child_process: checkable with a plain script).
-import type { CcEngine, CcMcpAddSpec, CcMcpEngine, CcMcpServer, CcSubagentState } from '../../shared/ipc'
-import { SUBAGENT_MODEL_RE } from '../../shared/ipc/cc'
+import type { CcEngine, CcHelperEffort, CcMcpAddSpec, CcMcpEngine, CcMcpServer, CcSubagentState } from '../../shared/ipc'
+import { CC_EFFORTS_OF, CC_MODEL_VALUE_RE, SUBAGENT_MODEL_RE } from '../../shared/ipc/cc'
 
 export const SUBAGENT_NAME = 'aihub-agents'
 
@@ -81,17 +81,32 @@ export interface SubagentOptions {
   claudeRole: string
   codexRole: string
   models: Record<CcEngine, string>
+  efforts: Record<CcEngine, CcHelperEffort>
 }
 
 // Keep this in sync with mergeOptions in resources/aihub-agents-mcp.cjs. An empty string clears an override.
-const isModel = (v: unknown): v is string =>
-  typeof v === 'string' && (v === '' || SUBAGENT_MODEL_RE.test(v))
+const isModel = (helper: CcEngine, v: unknown): v is string =>
+  typeof v === 'string' && (v === '' || SUBAGENT_MODEL_RE.test(v) || (helper !== 'antigravity' && CC_MODEL_VALUE_RE.test(v)))
 
-/** Validate both fields from IPC before forming a subagents.json key. */
-export function helperModelPatch(helper: unknown, model: unknown): Record<string, string> {
+function isEffort(helper: CcEngine, v: unknown): v is CcHelperEffort {
+  if (helper === 'antigravity') return v === 'default'
+  return v === 'persistent' ? helper === 'codex' : CC_EFFORTS_OF[helper].some((e) => v === e)
+}
+
+/** Model and effort are saved together. Model-only clients reset the previous override. */
+export function helperModelPatch(
+  helper: unknown,
+  model: unknown,
+  effort: unknown = 'default',
+  effortsOf?: (engine: CcMcpEngine, model: string) => readonly string[] | undefined
+): Record<string, string> {
   if (helper !== 'claude' && helper !== 'codex' && helper !== 'antigravity') throw new Error('도우미 이름이 올바르지 않아요.')
-  if (!isModel(model)) throw new Error('도우미 모델 이름이 올바르지 않아요.')
-  return { [`${helper}Model`]: model }
+  if (!isModel(helper, model)) throw new Error('도우미 모델 이름이 올바르지 않아요.')
+  if (!isEffort(helper, effort)) throw new Error('도우미 추론 강도가 올바르지 않아요.')
+  if (helper === 'antigravity') return { antigravityModel: model }
+  const supported = effortsOf?.(helper, model)
+  const selected = supported ? supported.includes(effort) : effort !== 'persistent'
+  return { [`${helper}Model`]: model, [`${helper}Effort`]: selected ? effort : 'default' }
 }
 
 /** Same as the script's cleanRole: control characters (except newlines) become spaces, trimmed, max 1000. */
@@ -109,7 +124,8 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
     timeoutMin: 10,
     claudeRole: '',
     codexRole: '',
-    models: { claude: '', codex: '', antigravity: '' }
+    models: { claude: '', codex: '', antigravity: '' },
+    efforts: { claude: 'default', codex: 'default', antigravity: 'default' }
   }
   for (const l of layers) {
     if (!l || typeof l !== 'object') continue
@@ -119,7 +135,12 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
     if (Number.isInteger(r.timeoutMin) && (r.timeoutMin as number) >= 1 && (r.timeoutMin as number) <= 60) o.timeoutMin = r.timeoutMin as number
     for (const helper of ['claude', 'codex', 'antigravity'] as const) {
       const v = r[`${helper}Model`]
-      if (isModel(v)) o.models[helper] = v
+      if (isModel(helper, v) && v !== o.models[helper]) {
+        o.models[helper] = v
+        o.efforts[helper] = 'default'
+      }
+      const effort = r[`${helper}Effort`]
+      if (isEffort(helper, effort)) o.efforts[helper] = effort
     }
     for (const k of ['claudeRole', 'codexRole'] as const) {
       const v = cleanRole(r[k])

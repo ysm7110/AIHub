@@ -31,7 +31,7 @@ const TIMEOUT_MS = 30_000
 /** after a failed background read: wait before trying again by itself (the refresh button always tries) */
 const RETRY_MS = 10 * 60_000
 const MAX_MODELS = 60
-const EFFORT_SET = new Set<string>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const EFFORT_SET = new Set<string>([...CC_EFFORTS_OF.codex, 'persistent'].filter((e) => e !== 'default'))
 
 interface Slot {
   models: CcModelInfo[]
@@ -250,6 +250,7 @@ async function readCodex(): Promise<CcModelInfo[]> {
       if (!models.length) return finish(new Error('모델 목록이 비어 있어요.'))
       finish(null, models)
     }
+    cp.stdin.on('error', (e) => finish(e))
     cp.on('error', (e) => finish(e))
     cp.on('exit', () => finish(new Error('codex 가 먼저 종료됐어요.')))
     cp.stderr.on('data', () => {})
@@ -297,7 +298,7 @@ function snapshot(engine: CcEngine): CcModelCatalog {
         engine,
         models: s.models,
         fetchedAt: s.fetchedAt,
-        source: s.live && Date.now() - s.fetchedAt < FRESH_MS ? 'live' : 'cache'
+        source: s.live && !s.error && Date.now() - s.fetchedAt < FRESH_MS ? 'live' : 'cache'
       }
     : { engine, models: builtin(engine), fetchedAt: null, source: 'builtin' }
   const error = s ? s.error : errors[engine]
@@ -308,6 +309,15 @@ function snapshot(engine: CcEngine): CcModelCatalog {
 
 /** Current list without waiting (memory -> saved file -> built-in). Never starts a CLI. */
 export const getCatalog = (engine: CcEngine): CcModelCatalog => snapshot(engine)
+
+/** Already-open pickers share the result. Don't start unused tools just because one was updated. */
+export function catalogAfterCliChange(engine: Engine): void {
+  if (!lastTry[engine]) return
+  // An outstanding read can still be from the previous executable.
+  const pending = inflight[engine]
+  if (pending) void pending.then(() => refresh(engine))
+  else void refresh(engine)
+}
 
 function refresh(engine: Engine): Promise<void> {
   const running = inflight[engine]

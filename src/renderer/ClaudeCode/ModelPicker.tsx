@@ -49,6 +49,10 @@ function rowOf(cat: CcModelCatalog, m: CcModelInfo, defaultId: string): Row {
 interface Props {
   engine: CcEngine
   catalog: CcModelCatalog | undefined
+  /** Distinguish the pickers when several helpers share a settings panel. */
+  label?: string
+  /** Keep the list source and refresh action visible even when the picker is closed. */
+  showRefresh?: boolean
   /** catalog value; '' or 'default' = default model; anything not in the list = typed id */
   value: string
   /** the user is typing an id (직접 입력) */
@@ -56,7 +60,7 @@ interface Props {
   onPick: (value: string) => void
 }
 
-export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): React.JSX.Element {
+export function ModelPicker({ engine, catalog, label, showRefresh, value, custom, onPick }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [showOld, setShowOld] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -104,8 +108,8 @@ export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): 
     setBusy(true)
     setRefreshError('')
     try {
-      const c = await refreshCatalog(engine)
-      if (c.error) setRefreshError(c.error)
+      // Catalog errors live in the shared snapshot and clear on the next successful read.
+      await refreshCatalog(engine)
     } catch (e) {
       setRefreshError(String((e as Error).message).replace(/^.*Error: /, ''))
     } finally {
@@ -135,11 +139,38 @@ export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): 
     </button>
   )
 
+  const footer = (
+    <>
+      <div className="cc-mp-foot">
+        <small>
+          {catalog?.fetchedAt ? `마지막 확인: ${fmtWhen(catalog.fetchedAt)}` : '아직 확인하지 못했어요'} ·{' '}
+          {SOURCE_NOTE[catalog?.source ?? 'builtin']}
+          {catalog?.refreshing && !busy ? ' · 확인 중…' : ''}
+        </small>
+        <button
+          type="button"
+          className="cx-btn"
+          disabled={busy}
+          title={`${CLI_NAME[engine]} 에서 모델 목록을 다시 읽어요 (질문을 보내지 않아 사용량이 들지 않아요)`}
+          onClick={() => void refresh()}
+        >
+          {busy ? '확인 중… (최대 30초)' : '모델 목록 새로고침'}
+        </button>
+      </div>
+      {(refreshError || catalog?.error) && (
+        <p className="cc-mp-error">
+          목록을 새로 읽지 못해 {SOURCE_NOTE[catalog?.source ?? 'builtin']}을 보여 드려요: {refreshError || catalog?.error}
+        </p>
+      )}
+    </>
+  )
+
   return (
     <div className="cc-mp">
       <button
         type="button"
         className={`cc-mp-current${open ? ' open' : ''}`}
+        aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
         title="눌러서 모델 목록을 펼쳐요"
@@ -159,7 +190,7 @@ export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): 
         </i>
       </button>
       {open && (
-        <div className="cc-mp-list" role="listbox" aria-label="모델">
+        <div className="cc-mp-list" role="listbox" aria-label={label ?? '모델'}>
           {rowButton(view.defaultRow, isDefault)}
           {view.groups.map((g) => {
             const rows = g.rows.filter((r) => !r.old || oldShown)
@@ -187,23 +218,10 @@ export function ModelPicker({ engine, catalog, value, custom, onPick }: Props): 
             <span className="cc-mp-name">직접 입력</span>
             <span className="cc-mp-desc">목록에 없는 모델 ID를 직접 적어요.</span>
           </button>
-          <div className="cc-mp-foot">
-            <small>
-              {catalog?.fetchedAt ? `마지막 확인: ${fmtWhen(catalog.fetchedAt)}` : '아직 확인하지 못했어요'} ·{' '}
-              {SOURCE_NOTE[catalog?.source ?? 'builtin']}
-              {catalog?.refreshing && !busy ? ' · 확인 중…' : ''}
-            </small>
-            <button type="button" className="cx-btn" disabled={busy} title={`${CLI_NAME[engine]} 에서 모델 목록을 다시 읽어요 (질문을 보내지 않아 사용량이 들지 않아요)`} onClick={() => void refresh()}>
-              {busy ? '확인 중… (최대 30초)' : '모델 목록 새로고침'}
-            </button>
-          </div>
-          {(refreshError || catalog?.error) && (
-            <p className="cc-mp-error">
-              목록을 새로 읽지 못해 {SOURCE_NOTE[catalog?.source ?? 'builtin']}을 보여 드려요: {refreshError || catalog?.error}
-            </p>
-          )}
+          {!showRefresh && footer}
         </div>
       )}
+      {showRefresh && footer}
     </div>
   )
 }

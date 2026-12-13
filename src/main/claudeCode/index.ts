@@ -29,7 +29,7 @@ import { safeStatus } from './proc'
 import * as attachments from './attachments'
 import * as changes from './changes'
 import { listCommands, listRoomCommands } from './commands'
-import { catalogFor, onCatalogChange } from './models'
+import { catalogAfterCliChange, catalogFor, onCatalogChange } from './models'
 import { ccModelFields } from '../../shared/ccModels'
 import { saverHints, setModelHintEnabled } from './tokenSaver'
 import { checkCompare, compareSend } from './compare'
@@ -133,6 +133,7 @@ export function registerClaudeCodeIpc(): void {
     const engine = rooms.checkEngine(req?.engine)
     if (engine === 'codex') {
       setCodexExePath(path)
+      catalogAfterCliChange(engine)
       return getCodexStatus()
     }
     if (engine === 'antigravity') {
@@ -140,6 +141,7 @@ export function registerClaudeCodeIpc(): void {
       return getAgyStatus()
     }
     setConfiguredExePath(path)
+    catalogAfterCliChange(engine)
     return getStatus()
   })
 

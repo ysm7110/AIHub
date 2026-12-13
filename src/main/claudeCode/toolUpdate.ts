@@ -36,6 +36,7 @@ import { handle } from '../ipc/handle'
 import { getMainWindow, showMainWindow } from '../windows/mainWindow'
 import { getStatus as getClaudeStatus, resetExeCache } from './exe'
 import { askSmallModel } from './handoff'
+import { catalogAfterCliChange } from './models'
 import { whereAll } from './proc'
 import { activeReviewCount } from './review'
 import * as rooms from './rooms'
@@ -164,9 +165,14 @@ function readState(): ToolUpdateState {
 }
 
 function writeState(f: (s: ToolUpdateState) => void): ToolUpdateState {
-  const next = structuredClone(readState())
+  const prev = readState()
+  const next = structuredClone(prev)
   f(next)
   stCache = next
+  for (const engine of ['claude', 'codex'] as const) {
+    const version = next.tools[engine].current
+    if (version && prev.tools[engine].current !== version) catalogAfterCliChange(engine)
+  }
   try {
     writeAtomic(stateFile(), `${JSON.stringify(next, null, 2)}\n`)
   } catch {

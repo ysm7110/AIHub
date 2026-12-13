@@ -1181,11 +1181,16 @@ export interface CcSubagentStatus {
   roles: Record<CcMcpEngine, string>
   /** Default model of each helper across rooms. Empty means the helper CLI chooses. */
   models: Record<CcEngine, string>
+  /** Only Claude and Codex helpers accept an effort override. */
+  efforts: Record<CcEngine, CcHelperEffort>
   /** where the user can change the options */
   optionsFile: string
 }
 
-/** Exact model ID format accepted by resources/aihub-agents-mcp.cjs. Empty selects the CLI default. */
+/** Codex CLI only, when an installed model explicitly advertises persistent. */
+export type CcHelperEffort = CcEffort | 'persistent'
+
+/** Legacy helper IDs and Antigravity. Claude / Codex also accept CC_MODEL_VALUE_RE catalog IDs. */
 export const SUBAGENT_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
 
 /** Role text limit (same as the MCP script) and quick picks for the 용도 field. */
@@ -1728,7 +1733,7 @@ export interface CcInvoke {
   'cc:subagentDisconnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
   /** Save what a helper is for (helper = the engine that gets CALLED, e.g. 'codex' = ask_codex). '' = general. */
   'cc:subagentSetRole': { req: { helper: CcMcpEngine; role: string }; res: CcSubagentStatus }
-  'cc:subagentSetModel': { req: { helper: CcEngine; model: string }; res: CcSubagentStatus }
+  'cc:subagentSetModel': { req: { helper: CcEngine; model: string; effort?: CcHelperEffort }; res: CcSubagentStatus }
   /** Antigravity 도우미 on / off (subagents.json antigravityHelper). On is refused while Antigravity is off. */
   'cc:subagentSetAgy': { req: { on: boolean }; res: CcSubagentStatus }
   /** [연결 시험]: one tiny read-only `agy -p` (uses a little of the Antigravity quota) to see that login works */

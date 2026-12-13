@@ -3240,13 +3240,52 @@
 }
 .cc-sub-models {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 196px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 272px), 1fr));
   gap: 8px;
+  align-items: start;
 }
-.cc-sub-models > label {
+.cc-sub-model {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.cc-sub-model > legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+.cc-sub-model .cc-mp-name {
+  overflow-wrap: anywhere;
+}
+.cc-sub-model .cc-mp-list {
+  max-height: min(280px, 42vh);
+}
+.cc-sub-model .cc-mp-foot {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.cc-sub-model-input,
+.cc-sub-effort {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.cc-sub-model-input .cx-input,
+.cc-sub-effort .cx-select {
+  flex: 1;
+  min-width: 0;
+}
+.cc-sub-role-head > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cc-sub-role-head > label .cx-select {
   min-width: 0;
 }
 .cc-sub-role {

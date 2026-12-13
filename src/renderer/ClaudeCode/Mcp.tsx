@@ -15,17 +15,19 @@ import type {
   CcMcpScope,
   CcMcpServer,
   CcEngine,
+  CcHelperEffort,
   CcMcpStatus,
   CcRoom,
   CcSubagentState,
   CcSubagentStatus
 } from '../../shared/ipc'
-import { ccEnginesOn, SUBAGENT_MODEL_RE, SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
+import { SUBAGENT_MODEL_RE, SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { Plus, X } from 'lucide-react'
 import { Ic } from './icons'
 import { ENGINE_NAME } from './labels'
-import { useModelCatalogs } from './models'
+import { useHelperCatalogs } from './models'
+import { HelperModelField } from './HelperModelField'
 import { HealthPanel } from './Health'
 import { McpSyncPanel } from './McpSync'
 import '../Settings/settings.css'
@@ -528,9 +530,9 @@ function HelperModels({
 }: {
   st: CcSubagentStatus
   disabled: boolean
-  onPick: (helper: CcEngine, model: string) => void
+  onPick: (helper: CcEngine, model: string, effort: CcHelperEffort) => Promise<boolean>
 }): React.JSX.Element {
-  const catalogs = useModelCatalogs(['claude', 'codex'])
+  const catalogs = useHelperCatalogs()
   const [agy, setAgy] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
   const [note, setNote] = useState('')
@@ -551,35 +553,38 @@ function HelperModels({
   }
   return (
     <div className="cc-sub-roles">
-      <b>도우미 기본 모델</b>
+      <b>도우미 기본 모델과 추론 강도</b>
       <div className="cc-sub-models">
-        {ccEnginesOn(showAgy).map((helper) => {
-          const value = st.models[helper]
-          const rows = helper === 'antigravity'
-            ? agy.map((id) => ({ value: id, name: id }))
-            : (catalogs[helper]?.models ?? []).filter((m) => m.value !== 'default' && SUBAGENT_MODEL_RE.test(m.value))
-          return (
-            <label key={helper}>
-              {ENGINE_NAME[helper]}
-              <select
-                className="cx-select"
-                aria-label={`${ENGINE_NAME[helper]} 도우미 기본 모델`}
-                value={value}
-                disabled={disabled}
-                onChange={(e) => onPick(helper, e.target.value)}
-              >
-                <option value="">기본값 (도우미 설정 따름)</option>
-                {value && !rows.some((r) => r.value === value) && <option value={value}>{value} (저장된 값)</option>}
-                {rows.map((r) => (
-                  <option key={r.value} value={r.value} title={r.value}>{r.name || r.value}</option>
-                ))}
-              </select>
-            </label>
-          )
-        })}
+        {(['claude', 'codex'] as const).map((h) => (
+          <HelperModelField
+            key={h}
+            helper={h}
+            model={st.models[h]}
+            effort={st.efforts[h]}
+            catalog={catalogs[h]}
+            disabled={disabled}
+            onSave={(model, effort) => onPick(h, model, effort)}
+          />
+        ))}
       </div>
       {showAgy && (
         <div className="cc-sub-role-head">
+          <label>
+            Antigravity
+            <select
+              className="cx-select"
+              aria-label="Antigravity 도우미 기본 모델"
+              value={st.models.antigravity}
+              disabled={disabled}
+              onChange={(e) => void onPick('antigravity', e.target.value, 'default')}
+            >
+              <option value="">기본값 (도우미 설정 따름)</option>
+              {st.models.antigravity && !agy.includes(st.models.antigravity) && (
+                <option value={st.models.antigravity}>{st.models.antigravity} (저장된 값)</option>
+              )}
+              {agy.map((id) => <option key={id} value={id}>{id}</option>)}
+            </select>
+          </label>
           <button className="cx-btn" disabled={disabled || loading} onClick={() => void loadAgy()}>
             {loading ? '불러오는 중…' : 'Antigravity 모델 목록 불러오기'}
           </button>
@@ -587,7 +592,8 @@ function HelperModels({
         </div>
       )}
       <p className="cx-hint">
-        선택하면 바로 저장돼요. 모든 방에서 다음 호출부터 적용돼요. 자동 검토 모델을 따로 지정하지 않으면 이 설정을 따라요.
+        선택하면 바로 저장되고 모든 방에서 다음 호출부터 적용돼요. 모델 ID를 직접 입력할 때는 저장을 눌러 주세요.
+        자동 검토는 모델을 따로 정하지 않으면 도우미 모델을 쓰고, 추론 강도는 별도로 설정해요.
       </p>
     </div>
   )
@@ -696,14 +702,20 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
   const [agyTesting, setAgyTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const blocked = disabled || loading || !!busy || agyBusy || agyTesting || saving
-  const saveModel = async (helper: CcEngine, model: string): Promise<void> => {
+  const saveModel = async (helper: CcEngine, model: string, effort: CcHelperEffort): Promise<boolean> => {
     setSaving(true)
     setMsg(null)
     try {
-      setSt(await window.hub.invoke('cc:subagentSetModel', { helper, model }))
-      setMsg({ ok: true, text: `${ENGINE_NAME[helper]} 도우미 모델을 ${model ? '저장했어요' : '기본값으로 되돌렸어요'}.` })
+      const next = await window.hub.invoke('cc:subagentSetModel', { helper, model, effort })
+      setSt(next)
+      const reset = next.efforts[helper] !== effort ||
+        (st && st.models[helper] !== model && st.efforts[helper] !== 'default' && effort === 'default')
+      const info = reset ? ' 새 모델이 지원하지 않는 추론 강도는 기본값으로 바꿨어요.' : ''
+      setMsg({ ok: true, text: `${ENGINE_NAME[helper]} 도우미 설정을 저장했어요.${info}` })
+      return true
     } catch (e) {
       setMsg({ ok: false, text: errMsg(e) })
+      return false
     } finally {
       setSaving(false)
     }
@@ -837,7 +849,7 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
         </label>
       )}
       {msg && <p role="status" className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
-      {st && <HelperModels st={st} disabled={blocked} onPick={(helper, model) => void saveModel(helper, model)} />}
+      {st && <HelperModels st={st} disabled={blocked} onPick={saveModel} />}
       {st && (
         <div className="cc-sub-roles">
           <b>도우미 용도</b>

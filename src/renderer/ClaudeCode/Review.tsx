@@ -388,7 +388,8 @@ export function ReviewModels({
   // keep showing a value that is already saved so the screen never hides what will be used.
   const infoOf = (value: string): CcModelInfo | undefined =>
     value ? cats.codex?.models.find((m) => m.value === value) : cats.codex?.models.find((m) => m.isDefault)
-  const effortsOf = (value: string): string[] => infoOf(value)?.efforts ?? []
+  // The separate review runner has no persistent mode.
+  const effortsOf = (value: string): string[] => infoOf(value)?.efforts.filter((e) => e !== 'persistent') ?? []
   const codexInfo = infoOf(s.codexModel)
   const known = effortsOf(s.codexModel)
   const efforts = s.codexEffort && !known.includes(s.codexEffort) ? [...known, s.codexEffort] : known

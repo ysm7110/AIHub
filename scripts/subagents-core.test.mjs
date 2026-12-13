@@ -31,7 +31,7 @@ for (const [name, id, flag, args] of helpers) {
   const reset = helperModelPatch(name, '')
   assert.deepEqual(mergeSubagentOptions(user, reset).models, { ...opts.models, [name]: '' })
   assert.ok(!args(runner.mergeOptions(user, reset)).includes(flag))
-  for (const bad of [null, 1, {}, '--flag', 'a b', 'a\nb', 'a'.repeat(81)]) {
+  for (const bad of [null, 1, {}, '--flag', 'a b', 'a\nb', 'a'.repeat(name === 'antigravity' ? 81 : 82)]) {
     assert.throws(() => helperModelPatch(name, bad))
     const invalid = { [name + 'Model']: bad }
     assert.equal(mergeSubagentOptions(user, invalid).models[name], id)
@@ -39,4 +39,50 @@ for (const [name, id, flag, args] of helpers) {
   }
 }
 for (const bad of [null, 'other', '__proto__', ['codex']]) assert.throws(() => helperModelPatch(bad, 'm'))
-console.log('subagent models ok')
+assert.deepEqual(opts.efforts, { claude: 'default', codex: 'default', antigravity: 'default' })
+
+const cache = {
+  claude: { models: [{ value: 'opus[1m]', efforts: ['high', 'max'] }, { value: 'haiku', efforts: [] }] },
+  codex: { models: [
+    { value: 'gpt-6.3-astra', isDefault: true, efforts: ['low', 'ultra', 'persistent'] },
+    { value: 'gpt-test', efforts: ['low'] }
+  ] }
+}
+const supported = (engine, model) => cache[engine].models.find((m) => model ? m.value === model : m.isDefault)?.efforts
+const codexArgs = (patch, disk = cache) => runner.codexArgs(runner.mergeOptions(patch), 'folder', 'last.txt', false, [], disk)
+const claudeArgs = (patch) => runner.claudeArgs(runner.mergeOptions(patch), cache)
+const claude = helperModelPatch('claude', 'opus[1m]', 'max', supported)
+const codex = helperModelPatch('codex', 'gpt-6.3-astra', 'persistent', supported)
+const merged = { ...user, ...claude, ...codex }
+assert.deepEqual(mergeSubagentOptions(merged).efforts, { claude: 'max', codex: 'persistent', antigravity: 'default' })
+assert.deepEqual(claudeArgs(merged).slice(-4), ['--model', 'opus[1m]', '--effort', 'max'])
+assert.deepEqual(codexArgs(merged).slice(-9, -5), ['-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="persistent"'])
+runner.assertSafe(claudeArgs(merged), -1)
+runner.assertSafe(codexArgs(merged), -1)
+assert.equal(mergeSubagentOptions(merged, { codexModel: 'gpt-test' }).efforts.codex, 'default')
+assert.equal(runner.mergeOptions(merged, { codexModel: 'gpt-test' }).codexEffort, 'default')
+assert.equal(helperModelPatch('codex', 'gpt-test', 'ultra', supported).codexEffort, 'default')
+assert.equal(helperModelPatch('claude', 'haiku', 'high', supported).claudeEffort, 'default')
+assert.equal(helperModelPatch('codex', 'custom-id', 'persistent', supported).codexEffort, 'default')
+assert.ok(!codexArgs(merged, null).some((v) => v.startsWith('model_reasoning_effort=')))
+assert.ok(!codexArgs({ ...merged, codexModel: 'gpt-test' }).some((v) => v.startsWith('model_reasoning_effort=')))
+assert.ok(!claudeArgs({ ...merged, claudeModel: 'haiku' }).includes('--effort'))
+assert.ok(!claudeArgs({ ...merged, ...helperModelPatch('claude', '') }).includes('--effort'))
+assert.ok(!codexArgs({ ...merged, ...helperModelPatch('codex', '') }).some((v) => v.startsWith('model_reasoning_effort=')))
+const defaultModel = codexArgs(helperModelPatch('codex', '', 'ultra', supported))
+assert.ok(defaultModel.includes('model_reasoning_effort="ultra"'))
+assert.ok(!defaultModel.includes('-m'))
+assert.ok(codexArgs(helperModelPatch('codex', 'custom-id', 'high', supported)).includes('model_reasoning_effort="high"'))
+assert.throws(() => helperModelPatch('antigravity', 'model[1m]'))
+assert.throws(() => helperModelPatch('antigravity', 'model', 'high'))
+assert.throws(() => helperModelPatch('claude', 'opus', 'persistent'))
+assert.throws(() => helperModelPatch('claude', 'opus', 'ultra'))
+for (const bad of ['--model', 'low"', 'high\n', {}, ['low'], 1, null]) {
+  for (const engine of ['claude', 'codex']) {
+    assert.throws(() => helperModelPatch(engine, '', bad))
+    const invalid = { [engine + 'Effort']: bad }
+    assert.equal(mergeSubagentOptions(invalid).efforts[engine], 'default')
+    assert.equal(runner.mergeOptions(invalid)[engine + 'Effort'], 'default')
+  }
+}
+console.log('subagent models and efforts ok')
