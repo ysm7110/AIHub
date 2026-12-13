@@ -7,7 +7,7 @@ import { closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, st
 import { readdir, stat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { CcWatchDoc, CcWatchItem } from '../../shared/ipc'
-import { agentIdOf, isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, safeRelParts, splitLines, tailOf, type Tail } from './watchCore'
+import { agentIdOf, isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, humanAsk, safeRelParts, splitLines, tailInfo, type TailInfo } from './watchCore'
 
 const WIN = process.platform === 'win32'
 const inside = (root: string, target: string): boolean => isInside(root, target, sep, WIN)
@@ -18,7 +18,7 @@ export const FIRST_BYTES = 768 * 1024
 export const CHUNK_BYTES = 1024 * 1024
 /** most items returned by one call */
 export const ITEMS_MAX = 400
-const HEAD_BYTES = 512 * 1024
+export const HEAD_BYTES = 512 * 1024
 const TAIL_BYTES = 256 * 1024
 const TAIL_BYTES_WIDE = 2 * 1024 * 1024
 /** status / journal file: most bytes shown */
@@ -231,27 +231,31 @@ export async function listAgentFiles(dir: string, sessionId: string, max: number
 /** meta file path -> its text for that time + size (a finished agent's file never changes again) */
 const metaCache = new Map<string, { mtime: number; size: number; text: string }>()
 
-/** where the session was started (entrypoint of its first lines), '' = not written */
-export function readEntry(s: SessionFile): string {
+/** where the session was started (entrypoint of its first lines, '' = not written) + the person's first request
+ *  ('' = none yet): both from the one read of the beginning of the file */
+export function readEntry(s: SessionFile): { entry: string; ask: string } {
   const buf = readRange(s.path, 0, Math.min(HEAD_BYTES, s.size))
+  let entry = ''
+  let ask = ''
   for (const l of splitLines(buf, 0).lines) {
-    const e = lineEntry(l.text)
-    if (e) return e
+    if (!entry) entry = lineEntry(l.text) ?? ''
+    if (!ask) ask = humanAsk(l.text)
+    if (entry && ask) break
   }
-  return ''
+  return { entry, ask }
 }
 
-/** what the last conversation line of the file says (reads only the end of the file) */
-export function readTail(s: SessionFile): Tail {
-  const look = (bytes: number): Tail => {
+/** what the last conversation line of the file says + the last request + the last tool (reads only the end of the file) */
+export function readTailInfo(s: SessionFile, extract = true): TailInfo {
+  const look = (bytes: number): TailInfo => {
     const start = Math.max(0, s.size - bytes)
     let lines = splitLines(readRange(s.path, start, s.size - start), start).lines
     if (start > 0) lines = lines.slice(1) // begins in the middle of a line
-    return tailOf(lines.map((l) => l.text))
+    return tailInfo(lines.map((l) => l.text), extract)
   }
   const t = look(TAIL_BYTES)
   // long bookkeeping lines may fill the end of the file
-  return t === 'none' && s.size > TAIL_BYTES ? look(TAIL_BYTES_WIDE) : t
+  return t.tail === 'none' && s.size > TAIL_BYTES ? look(TAIL_BYTES_WIDE) : t
 }
 
 export interface ReadResult {

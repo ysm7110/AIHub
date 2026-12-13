@@ -641,19 +641,24 @@
 .vert .wr-task {
   margin-left: 36px;
 }
+/* 지금 하는 일 + "N분째": 글은 두 줄까지(넘치면 …, 전체 글은 풍선), 시간은 글 옆에 따로 놓여 잘리지 않아요 */
 .wr-msg {
-  display: block;
+  display: flex;
+  align-items: flex-end;
+  align-items: last baseline;
   margin-top: 4px;
-  overflow-wrap: anywhere;
 }
-/* finished card with the first line of the last answer: two lines at most */
-.wr-msg.lined {
+.wr-txt {
+  flex: 0 1 auto;
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .wr-ago {
+  flex: none;
   margin-left: 8px;
   color: var(--text-dim);
   font-size: var(--font-sm);
@@ -680,6 +685,14 @@
 .wr-prog .wr-i {
   width: 14px;
   height: 14px;
+}
+/* "할 일 2/5 · 지금: …": 한 줄, 지금 항목이 길면 … (전체 글은 풍선) */
+.wr-ptxt {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .wr-prog.all {
   color: var(--c);

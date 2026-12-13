@@ -31,11 +31,12 @@ import {
   withNotify,
   type SessionMark,
   type Tail,
+  type TailInfo,
   type WatchConfig,
   type WatchFolderCfg,
   type WatchKind
 } from './watchCore'
-import { grewWithText, listAgentFiles, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTail, realRoot, resolveDoc, type SessionFile } from './watchFs'
+import { HEAD_BYTES, grewWithText, listAgentFiles, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTailInfo, realRoot, resolveDoc, type SessionFile } from './watchFs'
 
 const FOLDERS_MAX = 200
 const USER_FILE_MAX = 1024 * 1024
@@ -92,8 +93,9 @@ function saveUser(change: (cur: Record<string, unknown>) => Record<string, unkno
 
 /** key -> work folder found in a session record */
 const cwdCache = new Map<string, string>()
-/** session file path -> tail judged for that size + time */
-const tailCache = new Map<string, { size: number; mtime: number; tail: Tail }>()
+/** session file path -> tail (+ last request, last tool) judged for that size + time. Sub-agent records are cached
+ *  with the tail only (extract off: there can be hundreds of them). */
+const tailCache = new Map<string, { size: number; mtime: number; extract: boolean; info: TailInfo }>()
 
 function cwdOf(key: string, sessions: SessionFile[]): string {
   const hit = cwdCache.get(key)
@@ -113,34 +115,40 @@ function cwdOf(key: string, sessions: SessionFile[]): string {
   return ''
 }
 
-function tailOfFile(s: SessionFile): Tail {
+/** one read of the end (the same one that judges the run) also gives 맡긴 일 / 지금 도구 when `extract` */
+function tailInfoOfFile(s: SessionFile, extract: boolean): TailInfo {
   const hit = tailCache.get(s.path)
-  if (hit && hit.size === s.size && hit.mtime === s.mtimeMs) return hit.tail
-  let tail: Tail = 'none'
+  if (hit && hit.size === s.size && hit.mtime === s.mtimeMs && (hit.extract || !extract)) return hit.info
+  let info: TailInfo = { tail: 'none', ask: '', doing: '' }
   try {
-    tail = readTail(s)
+    info = readTailInfo(s, extract)
   } catch {
     /* unreadable right now: judged by time only */
   }
   if (tailCache.size > 2000) tailCache.clear()
-  tailCache.set(s.path, { size: s.size, mtime: s.mtimeMs, tail })
-  return tail
+  tailCache.set(s.path, { size: s.size, mtime: s.mtimeMs, extract, info })
+  return info
 }
 
-/** session file path -> entrypoint (cli, claude-vscode, sdk-ts, …); written once at the start, so never re-read */
-const entryCache = new Map<string, string>()
+/** main sessions: extract on, so the list scan, the 소식 감지 look and the reader share one cache entry (one read) */
+const tailOfFile = (s: SessionFile): Tail => tailInfoOfFile(s, true).tail
 
-function entryOf(s: SessionFile): string {
+/** session file path -> entrypoint (cli, claude-vscode, sdk-ts, …) + first request; written once at the start, so never re-read */
+const entryCache = new Map<string, { entry: string; ask: string; size: number }>()
+
+function entryOf(s: SessionFile): { entry: string; ask: string } {
   const hit = entryCache.get(s.path)
-  if (hit !== undefined) return hit
-  let e = ''
+  // a first request not written yet at that look (file smaller than the beginning part that is read) is looked for
+  // again, but only when the file has grown since: the read that is made anyway, never an extra one for an idle file
+  if (hit !== undefined && (hit.ask || hit.size >= HEAD_BYTES || s.size <= hit.size)) return hit
+  let e = { entry: '', ask: '' }
   try {
     e = readEntry(s)
   } catch {
-    return '' // unreadable right now: try again next time
+    return hit ?? e // unreadable right now: try again next time
   }
   if (entryCache.size > 2000) entryCache.clear()
-  if (e) entryCache.set(s.path, e) // not found yet (file just started): look again later
+  if (e.entry) entryCache.set(s.path, { ...e, size: s.size }) // not found yet (file just started): look again later
   return e
 }
 
@@ -163,7 +171,7 @@ async function agentsOf(dir: string, sessions: SessionFile[], skip: Map<string, 
       const meta = parseAgentMeta(f.meta) ?? { type: '', desc: '', finished: false }
       const age = now - f.log.mtimeMs
       // judged by its own record, whatever the time of the session's main record
-      const state = meta.finished ? 'done' : judge(f.log.path ? tailOfFile(f.log) : 'none', age, cfg)
+      const state = meta.finished ? 'done' : judge(f.log.path ? tailInfoOfFile(f.log, false).tail : 'none', age, cfg)
       out.push({ id: f.id, type: meta.type, desc: meta.desc, state, lastAt: f.log.mtimeMs })
     }
   }
@@ -216,6 +224,11 @@ async function scan(): Promise<CcWatchList> {
     const f = folderCfgFor(cfg, key, cwd)
     const docs = docsFor(cfg, key, cwd)
     const roomName = byRoom.get(latest.id)
+    // the same end-of-file read that judges the run also gives the last request and tool; the first request
+    // comes from the one read of the beginning (entryOf) and is used only when the end holds no request of a person
+    const latestInfo = tailInfoOfFile(latest, true)
+    const head = entryOf(latest)
+    const ask = latestInfo.ask || head.ask
     // sub-agents of the recent sessions run outside the app (a room's own agents are shown by its room)
     const agents = await agentsOf(join(r as string, key), sessions, byRoom, now, cfg)
     folders.push({
@@ -224,9 +237,11 @@ async function scan(): Promise<CcWatchList> {
       name: cwd ? folderName(cwd) : key,
       sessionId: latest.id,
       lastAt: latest.mtimeMs,
-      state: judge(tailOfFile(latest), now - latest.mtimeMs, cfg),
+      state: judge(latestInfo.tail, now - latest.mtimeMs, cfg),
       hubRoom: roomName !== undefined,
-      via: entryOf(latest),
+      via: head.entry,
+      ...(ask ? { ask } : {}),
+      ...(latestInfo.doing ? { doing: latestInfo.doing } : {}),
       ...(agents.length ? { agents } : {}),
       ...(roomName !== undefined ? { roomName } : {}),
       notify: !!f?.notify,

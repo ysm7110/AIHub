@@ -305,10 +305,33 @@ export function agoText(node: CcWrNode, now: number, t: Text): { text: string; q
   return { text: span(node.since) || t('ago.now'), quiet: false }
 }
 
-/** 할 일 2/5개 완료 + 40 % bar; everything done: "모두 완료 ✓" without a bar. */
-export function progressView(p: { done: number; total: number }, t: Text): { all: boolean; pct: number; text: string } {
+/** one line of plain words: line breaks and control letters become a space (what is drawn in one line / a tooltip row) */
+const oneLine = (s: string | undefined): string =>
+  (s ?? '')
+    // control letters and every kind of line break / space (\s covers U+2028, U+2029)
+    .replace(/[\p{Cc}\s]+/gu, ' ')
+    .trim()
+
+/** 할 일 2/5개 완료 + 40 % bar; with the item being worked on: "할 일 2/5 · 지금: 저장 버튼 고치는 중" (the line is
+ *  cut with "…" by the card, the whole of it is in its tooltip); everything done: "모두 완료 ✓" without a bar.
+ *  An emptied "progressNow" wording keeps the line as it was. */
+export function progressView(p: { done: number; total: number; now?: string }, t: Text): { all: boolean; pct: number; text: string } {
   const total = Math.max(1, p.total)
   const done = Math.max(0, Math.min(total, p.done))
   const all = done >= total
-  return { all, pct: Math.round((done / total) * 100), text: all ? t('progressAll') : t('progress', { done, total }) }
+  const now = all ? '' : oneLine(p.now)
+  const text = all ? t('progressAll') : (now && t('progressNow', { done, total, now })) || t('progress', { done, total })
+  return { all, pct: Math.round((done / total) * 100), text }
+}
+
+/** The 맡긴 일 line of a card: line = "맡긴 일: …" ('' = not drawn: nothing was asked, or the "task" wording was
+ *  emptied), tip = its tooltip: the whole line, and what the person sent while it ran as a second row ("추가로 보낸
+ *  말: …"; never drawn on the card itself). */
+export function taskView(node: { task?: string; taskMore?: string }, t: Text): { line: string; tip: string } {
+  const task = oneLine(node.task)
+  const line = task ? t('task', { task }) : ''
+  if (!line) return { line: '', tip: '' }
+  const more = oneLine(node.taskMore)
+  const moreLine = more ? t('taskMore', { more }) : ''
+  return { line, tip: moreLine ? `${line}\n${moreLine}` : line }
 }

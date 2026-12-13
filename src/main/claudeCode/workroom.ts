@@ -2,8 +2,11 @@
 // header chip (renderer: wrStore.ts asks, Workroom.tsx / WrAlert.tsx / RoomList.tsx draw).
 // Built from memory only: the running runs (./runCore.ts runs: progress log, 진행판, waiting cards), each room's last
 // ended run of this app session and the room list.
-// No model is called and no conversation text is read. Nothing can be answered through these channels: cards are
-// answered only in the room. Pure parts: ./workroomCore.ts.
+// No model is called. Of the conversation only the first line of what the person sent is read (사용자가 보낸 말의
+// 첫 줄만: the card's "맡긴 일", Run.asked / Run.askedMore); answers, thinking and tool output are not. That line goes
+// out only in the answers of cc:workroom / cc:workroomOutside: it is never put in hubEvents, a notification, the
+// mini window, the phone message or the "내 답 필요" list, and never written to disk (memory only: `lasts`, `asks`).
+// Nothing can be answered through these channels: cards are answered only in the room. Pure parts: ./workroomCore.ts.
 // Settings: config/workroom.default.json + %APPDATA%\ai-hub\workroom.user.json (read on every use).
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,10 +20,11 @@ import * as rooms from './rooms'
 import * as activity from '../activity/state'
 import { getDb } from '../storage/db'
 import { modelErrorHint } from './models'
-import { runs, setAfterRun, type Run } from './runCore'
+import { firstLine } from '../../shared/workroomView'
+import { runs, setAfterRun, type Run, type RunAsk } from './runCore'
 import { watchList } from './watch'
 import { toolPlain } from './watchCore'
-import { buildWorkroom, mergeConfig, outsideRows, type WrConfig, type WrRoomIn, type WrRunIn } from './workroomCore'
+import { buildWorkroom, mergeConfig, outsideRows, type WrAskIn, type WrConfig, type WrRoomIn, type WrRunIn } from './workroomCore'
 
 const USER_FILE_MAX = 256 * 1024
 
@@ -50,12 +54,50 @@ const plain = (tool: string): string => {
   return label === tool ? '' : label // unknown tool: its raw name is not shown
 }
 
-/** what the picture needs of a run (tool names and short input summaries only, as in the progress log) */
+/** each room's last request by a person (its first line; memory only): kept on the card while a run the app
+ *  started by itself (정리하기, 캐시 유지, 검토 뒤 자동 수정) goes on and after it */
+const asks = new Map<string, WrAskIn>()
+const ASKS_MAX = 500
+const ASK_LINE_MAX = 100
+/** (the picture is asked for every few seconds: a message is cut once) */
+const askLines = new WeakMap<RunAsk, WrAskIn>()
+
+/** the first line of a message that has words in it (code blocks, rules and marks passed over); a message of code
+ *  only: its first line with a letter in it */
+function askOf(a: RunAsk): WrAskIn {
+  const hit = askLines.get(a)
+  if (hit) return hit
+  const line = firstLine(a.text, ASK_LINE_MAX) || (a.text.split(/\r?\n/).find((l) => /[\p{L}\p{N}]/u.test(l) && !/^\s*(`{3,}|~{3,})/.test(l)) ?? '').trim().slice(0, ASK_LINE_MAX)
+  const out: WrAskIn = { line, images: a.images, files: a.files }
+  askLines.set(a, out)
+  return out
+}
+
+/** 맡긴 일 of a run: what the person said to start it, else (the app's own run) the room's request before it */
+function askFor(run: Run): WrAskIn | undefined {
+  if (!run.asked) return asks.get(run.roomId)
+  const ask = askOf(run.asked)
+  if (asks.get(run.roomId) !== ask) {
+    asks.delete(run.roomId) // newest at the end
+    asks.set(run.roomId, ask)
+    for (const id of asks.keys()) {
+      if (asks.size <= ASKS_MAX) break
+      asks.delete(id)
+    }
+  }
+  return ask
+}
+
+/** what the picture needs of a run (tool names and short input summaries only, as in the progress log; of what the
+ *  person sent only the first line) */
 function runIn(run: Run, live: boolean): WrRunIn {
   // "오래 소식 없음": the activity area's own rule (src/main/activity/stall.ts), read as it is
   const quiet = live && activity.getTarget(activity.ccKey(run.roomId, run.engine))?.stalled === true
+  const ask = askFor(run)
   return {
     startedAt: run.startedAt,
+    ...(ask ? { ask } : {}),
+    ...(run.askedMore ? { more: askOf(run.askedMore) } : {}),
     // question / plan cards: only that one waits (their content never leaves the room's chat)
     pending: live
       ? [...run.pending.values()].map((p) => {

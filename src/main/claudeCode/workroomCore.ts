@@ -73,6 +73,15 @@ const clip = (s: string, max = LINE_MAX): string => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t
 }
 
+/** control letters, line / paragraph separators, zero-width and text-direction marks: never part of a one-line card */
+// (code points, not a pattern: such letters written into a source file are easily lost or break the line)
+const unseen = (c: number): boolean =>
+  c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0xad || c === 0x61c || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c === 0xfeff
+/** words written by a person or read from a record outside the app, as one short plain line ('' = not a string) */
+const clean = (s: unknown, max: number): string =>
+  typeof s === 'string' ? clip(Array.from(s.slice(0, 4000), (ch) => (unseen(ch.charCodeAt(0)) ? ' ' : ch)).join(''), max) : ''
+const TASK_MAX = 100
+
 /** "{name} 도우미" + { name: 'Codex' } -> "Codex 도우미" (unknown places stay as they are) */
 export function fill(tpl: string, vars: Record<string, string | number> = {}): string {
   return tpl.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
@@ -113,9 +122,14 @@ export function helperTask(target = ''): string {
   return clip(m[1].replace(/\\n/g, ' ').replace(/\\(["\\/])/g, '$1').replace(/…$/, ''), 100)
 }
 
+/** "주의  (C:\\Users\\…\\qa\\README.md)" -> "주의 (README.md)": a search's folder in brackets keeps its last name only
+ *  (the whole path says little in one line and makes the card long) */
+const shortPaths = (s: string): string =>
+  s.replace(/\s*\(((?:[A-Za-z]:)?[\\/][^()]*)\)/g, (_m, p: string) => ` (${p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p})`)
+
 /** One tool call in easy words. plain = tool name -> what it does ("파일 읽기"), given by the caller. */
 function doingTool(t: Text, plain: (tool: string) => string, tool = '', target = ''): string {
-  const tg = clip(target, 70)
+  const tg = clip(shortPaths(target), 70)
   if (AGENT_TOOLS.has(tool)) return t('doing.delegated')
   const helper = helperOf(tool, tg)
   if (helper) return t('doing.helperAsked', { name: t(`name.${helper}`) })
@@ -124,8 +138,43 @@ function doingTool(t: Text, plain: (tool: string) => string, tool = '', target =
   const label = ITEM_PLAIN[tool] ?? plain(tool)
   if (!label) return t('doing.generic')
   // a file tool's target is the file (its name only: the folders before it say little in one line)
-  const shown = FILE_TOOLS.has(tool) && !tg.includes(',') ? (tg.split(/[\\/]/).pop() ?? tg) : tg
+  const shown = FILE_TOOLS.has(tool) && !tg.includes(',') ? (tg.split(/[\\/]/).pop() ?? tg) : shortPaths(tg)
   return shown ? t('doing.toolTarget', { label, target: shown }) : t('doing.tool', { label })
+}
+
+/** A tool call that has ended, as a thing done ("파일 고치기 · a.ts"); '' = a tool without easy words. */
+function didTool(t: Text, plain: (tool: string) => string, tool = '', target = ''): string {
+  const tg = clean(shortPaths(target), 70) // in-app log text is shown as words: no control or unseen letters
+  if (AGENT_TOOLS.has(tool)) return t('did.delegated')
+  const helper = helperOf(tool, tg)
+  if (helper) return t('did.helperAsked', { name: t(`name.${helper}`) })
+  const mcp = /^mcp__(.+?)__/.exec(tool)?.[1] ?? (tool === 'mcp' ? tg.split('.')[0] : '')
+  if (mcp) return t('did.mcp', { server: clean(mcp, 40) })
+  const label = ITEM_PLAIN[tool] ?? plain(tool)
+  if (!label) return ''
+  const shown = FILE_TOOLS.has(tool) && !tg.includes(',') ? (tg.split(/[\\/]/).pop() ?? tg) : shortPaths(tg)
+  return shown ? t('did.toolTarget', { label, target: shown }) : t('did.tool', { label })
+}
+
+/** A card that would only say "일하는 중" (the same words as its state) or "생각하는 중" also says what was done
+ *  last: "방금 한 일: 파일 고치기 · a.ts" / "생각하는 중 · 방금 한 일: …". Every other wording, and a card without
+ *  such a step, stays as it is. */
+function withLast(t: Text, text: string, did: string): string {
+  const last = did ? t('doing.last', { did }) : ''
+  if (!last) return text
+  if (text === t('doing.generic')) return last
+  if (text === t('doing.think')) return t('doing.withLast', { doing: text, last }) || text
+  return text
+}
+
+/** the newest tool call of the log, when it has ended well (one that failed is not "한 일") */
+function lastDid(t: Text, plain: (tool: string) => string, log: WrLogIn[]): string {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i]
+    if (e.kind !== 'tool' || e.status === 'running') continue
+    return e.status === 'ok' ? didTool(t, plain, e.tool, e.target) : ''
+  }
+  return ''
 }
 
 // ---------- input ----------
@@ -143,9 +192,22 @@ export interface WrPendingIn {
   at?: number
 }
 
+/** the first line of something a person sent (cut by the caller: src/shared/workroomView.ts firstLine) + how many
+ *  files came with it */
+export interface WrAskIn {
+  line: string
+  images?: number
+  files?: number
+}
+
 export interface WrRunIn {
   /** epoch ms */
   startedAt: number
+  /** 맡긴 일: what the person said to start this run; when the app started it by itself (정리하기, 캐시 유지, 검토
+   *  뒤 자동 수정) the room's request before it, if any */
+  ask?: WrAskIn
+  /** the newest thing the person sent while the run was going on (the card's tooltip only) */
+  more?: WrAskIn
   pending: WrPendingIn[]
   log: WrLogIn[]
   todos: CcTodo[]
@@ -187,6 +249,24 @@ export interface WrOpts {
 export function progressOf(todos: CcTodo[]): { done: number; total: number } | undefined {
   if (!todos.length) return undefined
   return { done: todos.filter((x) => x.status === 'done').length, total: todos.length }
+}
+
+/** the to-do item being worked on now ('' = none, or everything is done) */
+export function todoNow(todos: CcTodo[]): string {
+  const a = todos.find((x) => x.status === 'active')
+  return a ? clean(a.activeText, TASK_MAX) || clean(a.text, TASK_MAX) : ''
+}
+
+/** 맡긴 일 in one line: the words; when only files were sent, "사진 2장 첨부" / "파일 1개 첨부"; '' = nothing to say. */
+export function askText(cfg: WrConfig, a: WrAskIn | undefined): string {
+  if (!a) return ''
+  const line = clean(a.line, TASK_MAX)
+  if (line) return line
+  const t = texter(cfg)
+  const images = num(a.images, 0, 0, 99)
+  const files = num(a.files, 0, 0, 99)
+  if (images && files) return t('task.imagesFiles', { images, files })
+  return images ? t('task.images', { n: images }) : files ? t('task.files', { n: files }) : ''
 }
 
 const hasKo = (s: string): boolean => /[가-힣]/.test(s)
@@ -236,11 +316,12 @@ function mainDoing(t: Text, plain: (tool: string) => string, run: WrRunIn): { te
     const e = log[i]
     if (e.status !== 'running' || e.kind === 'permission') continue
     const since = run.startedAt + e.at
-    if (e.kind === 'tool') return { text: doingTool(t, plain, e.tool, e.target), since }
-    if (e.kind === 'think' || e.kind === 'write' || e.kind === 'compact' || e.kind === 'input' || e.kind === 'start') return { text: t(`doing.${e.kind}`), since }
+    if (e.kind === 'tool') return { text: withLast(t, doingTool(t, plain, e.tool, e.target), lastDid(t, plain, log)), since }
+    if (e.kind === 'think') return { text: withLast(t, t('doing.think'), lastDid(t, plain, log)), since }
+    if (e.kind === 'write' || e.kind === 'compact' || e.kind === 'input' || e.kind === 'start') return { text: t(`doing.${e.kind}`), since }
   }
   // between two steps: since the last thing it did
-  return { text: t('doing.generic'), since: run.startedAt + (log.length ? log[log.length - 1].at : 0) }
+  return { text: withLast(t, t('doing.generic'), lastDid(t, plain, log)), since: run.startedAt + (log.length ? log[log.length - 1].at : 0) }
 }
 
 /** Helpers the room's own AI asked: every call still going on, and for a helper with none going on its last call.
@@ -310,7 +391,8 @@ function agentNode(t: Text, o: WrOpts, engine: CcEngine, run: WrRunIn, a: CcSubA
   const failed = !ended && a.status === 'error'
   const text = going
     ? a.idle
-      ? t('doing.think')
+      ? // its last tool call stays known while it thinks
+        withLast(t, t('doing.think'), a.tool ? didTool(t, o.plain, a.tool, a.target) : '')
       : a.tool
         ? doingTool(t, o.plain, a.tool, a.target)
         : t('doing.agentStart')
@@ -400,7 +482,10 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
       if (run.quietSince !== undefined) root.quietSince = run.quietSince
     }
     const progress = progressOf(run.todos)
-    if (progress) root.progress = progress
+    if (progress) {
+      const now = todoNow(run.todos)
+      root.progress = now ? { ...progress, now } : progress
+    }
     moreAgents = addBranches(t, o, root, run, false, byAgent)
   } else {
     if (r.fail) {
@@ -430,6 +515,14 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
       if (progress) root.progress = progress
       moreAgents = addBranches(t, o, root, r.last.run, true)
     }
+  }
+  // 맡긴 일: on the card only (never in the "내 답 필요" / "문제" lists); stays after the run ended
+  const asked = run ?? r.last?.run
+  const task = askText(o.cfg, asked?.ask)
+  if (task) {
+    root.task = task
+    const more = askText(o.cfg, asked?.more)
+    if (more) root.taskMore = more
   }
   const counts = countStates(root)
   return {
@@ -528,6 +621,10 @@ export interface WrOutsideIn {
   lastAt?: number
   /** its sub-agents (자동 실행 보기 data) */
   agents?: WrOutsideAgent[]
+  /** 맡긴 일: the first line of what the person asked in the newest session (CcWatchFolder.ask; absent = not found) */
+  ask?: string
+  /** its newest tool in easy words, "파일 고치기 중 · report.md" (CcWatchFolder.doing; absent = not known) */
+  doing?: string
 }
 
 export interface WrOutsideAgent {
@@ -588,6 +685,9 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: 
     // everything ended a short while ago: done
     state: mainBusy ? 'work' : working.some(keepsRun) ? 'ready' : 'done',
     text: head.text,
+    // (a record written outside the app: one plain line, cut. Not the app room's own request when the newest
+    // session is a room's)
+    ...(!f.hubRoom && clean(f.ask, TASK_MAX) ? { task: clean(f.ask, TASK_MAX) } : {}),
     ...(f.state === 'stalled' && f.lastAt ? { quietSince: f.lastAt } : {}),
     children: kids
   }
@@ -605,8 +705,9 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head: 
   }
 }
 
-/** Runs outside the app that are going on (or quiet for long) now, or whose sub-agents still work. Only that they
- *  run and what each sub-agent was asked: what they do is not read. */
+/** Runs outside the app that are going on (or quiet for long) now, or whose sub-agents still work: that they run,
+ *  what each sub-agent was asked, and (when 자동 실행 보기 could read them) the first line of what the person asked
+ *  and the newest tool in easy words. A run that is quiet for long keeps saying so. */
 export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig, now = Date.now()): CcWrOutside[] {
   if (!cfg.outside.enabled) return []
   const t = texter(cfg)
@@ -620,15 +721,19 @@ export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig, now = Date.no
     .map((f) => {
       const place = t(placeKey(f.via)) || t('place.unknown')
       const mainBusy = !f.hubRoom && f.state !== 'done'
-      const text = t(
-        mainBusy
-          ? f.state === 'running'
-            ? 'outside.work'
-            : 'outside.stalled'
-          : (f.agents ?? []).some(keepsRun)
-            ? 'outside.waitAgents'
-            : 'outside.done'
-      )
+      // "일하는 중" says the same as the card's state: the newest tool instead, when it is known
+      const doing = mainBusy && f.state === 'running' ? clean(f.doing, LINE_MAX) : ''
+      const text =
+        doing ||
+        t(
+          mainBusy
+            ? f.state === 'running'
+              ? 'outside.work'
+              : 'outside.stalled'
+            : (f.agents ?? []).some(keepsRun)
+              ? 'outside.waitAgents'
+              : 'outside.done'
+        )
       const name = clip(f.name, 60)
       return {
         key: f.key,

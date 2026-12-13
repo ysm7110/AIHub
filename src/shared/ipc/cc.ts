@@ -1277,6 +1277,10 @@ export interface CcWatchFolder {
   hubRoom: boolean
   /** where the newest session was started: entrypoint of the record (cli = terminal, claude-vscode, sdk-ts, …); '' = unknown */
   via?: string
+  /** 맡긴 일: 사람이 보낸 첫 뜻 있는 줄(100자). 못 찾으면 없음. 앱 화면(작업실)에만 가고 알림·저장에 쓰지 않는다 */
+  ask?: string
+  /** 지금/마지막 도구를 쉬운 말로(예: "파일 고치기 중 · report.md"). 명령 원문은 싣지 않는다 */
+  doing?: string
   /** sub-agents of the newest session (its subagents folder), newest first; only for runs of the last hours */
   agents?: CcWatchAgent[]
   /** that room's name */

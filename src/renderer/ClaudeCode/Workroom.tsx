@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { PanelLeft, PanelLeftClose, X } from 'lucide-react'
 import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState } from '../../shared/ipc'
-import { agoText, allCalm, doneText, fill, foldOf, gridFit, josa, lastAnswerLine, lineMax, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
+import { agoText, allCalm, doneText, fill, foldOf, gridFit, josa, lastAnswerLine, lineMax, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, taskView, treeWide } from '../../shared/workroomView'
 import { Ic } from './icons'
 import { goToRoom } from './nav'
 import { requestJump, useCc } from './store'
@@ -145,12 +145,23 @@ interface TreeCtx {
   cardTitle?: string
 }
 
+/** A line that may be cut with "…" (one line, or two with a line clamp): the whole text becomes its tooltip only
+ *  while it is cut. Not cut = no tooltip of its own, so the card's "누르면 … 가요" shows there as everywhere else. */
+const tipIfCut =
+  (full: string) =>
+  (e: React.MouseEvent<HTMLElement>): void => {
+    const el = e.currentTarget
+    if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) el.title = full
+    else el.removeAttribute('title')
+  }
+
 function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; ctx: TreeCtx }): React.JSX.Element {
   const { t, room } = ctx
   const ago = agoText(node, ctx.now, t)
   const prog = node.progress ? progressView(node.progress, t) : null
   const go = (): void => ctx.onGo(room)
   const msg = doneText(node, ctx.doneLine, ctx.text)
+  const task = taskView(node, t)
   return (
     <div
       className={`wr-card st-${node.state}${ctx.just.has(`${room.roomId}/${node.id}`) ? ' just' : ''}`}
@@ -178,20 +189,26 @@ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; 
         </span>
       </div>
       {parent && <div className="wr-by">{t('by', { name: parent.name, josa: josa(parent.name) })}</div>}
-      {node.task && (
-        <div className="wr-task" title={node.task}>
-          {t('task', { task: node.task })}
+      {/* 맡긴 일: one line; what was sent while it ran is only in the tooltip */}
+      {task.line && (
+        <div className="wr-task" title={task.tip}>
+          {task.line}
         </div>
       )}
-      {/* with the answer's first line the words never take more than two lines (narrow cards); the whole line is in the tooltip */}
-      <div className={`wr-msg${msg !== node.text ? ' lined' : ''}`} title={msg !== node.text ? msg : undefined}>
-        {msg}
+      {/* 지금 하는 일: two lines at most on every card (the whole of it in the tooltip when cut); "N분째" stands
+          next to the words, not inside them, so the cut never takes it away */}
+      <div className="wr-msg">
+        <span className="wr-txt" onMouseEnter={tipIfCut(msg)}>
+          {msg}
+        </span>
         {ago.text && <span className={`wr-ago${ago.quiet ? ' quiet' : ''}`}>{ago.text}</span>}
       </div>
       {prog && (
         <div className={`wr-prog${prog.all ? ' all' : ''}`}>
           <WrIcon name="todo" />
-          <span>{prog.text}</span>
+          <span className="wr-ptxt" onMouseEnter={tipIfCut(prog.text)}>
+            {prog.text}
+          </span>
           {!prog.all && (
             <span className="wr-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={prog.pct}>
               <i style={{ width: `${prog.pct}%` }} />

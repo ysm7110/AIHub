@@ -1,0 +1,1281 @@
+아래 diff 를 코드 검토해 줘. 파일은 읽을 수 없으니 diff 만 보고 답해라. 코드는 고치지 마라.
+앱: Electron 데스크톱 앱(AI Hub). 사용자는 개발자가 아닌 한 사람, 방(대화)을 여러 개 동시에 돌림.
+이번 변경의 뜻: 작업실 카드에 "맡긴 일"(그 실행을 시작한 사람 말의 첫 줄)과 "지금 하는 일"(방금 한 일, 할 일의 지금 항목)을 보이기. 방 안 실행은 Run 에 보낸 말을 기억(run.asked / askedMore), 앱 밖 실행은 이미 읽는 기록(끝 256KB, 앞 512KB)에서 사람 말과 마지막 도구를 뽑아 CcWatchFolder.ask/doing 에. AI 요약 없음.
+규칙: 맡긴 일·명령 글은 작업실 화면 응답으로만 나가고 알림·휴대폰·미니 창·hubEvents·"내 답 필요" 목록·디스크에는 싣지 않는다. 앱 밖 실행의 명령 원문은 싣지 않는다(비밀 값). 읽는 파일 수·크기를 늘리지 않는다.
+물을 것: 틀린 동작, 빠진 경우, 위 규칙을 어기는 곳(비밀 값·사용자 글이 새는 길), 메모리가 계속 느는 곳, 남이 쓴 기록(신뢰할 수 없는 글)을 다루는 부분의 구멍(제어 문자, 아주 긴 줄, 깨진 JSON, 정규식 폭주), 성능. 취향 지적은 빼라.
+답 형식: "통과 / 고치면 통과(고칠 것 목록: 파일·무엇·왜) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+===== diff =====
+diff --git a/config/workroom.default.json b/config/workroom.default.json
+index 4dd1500..e491e69 100644
+--- a/config/workroom.default.json
++++ b/config/workroom.default.json
+@@ -14,7 +14,8 @@
+     "outsideDoneAgentMinutes: 앱 밖 실행의 보조 Agent 가 일을 끝낸 뒤에도 가지에 남겨 둘 시간(분, 0~1440). 일하는 중인 Agent 는 늘 보여요.",
+     "agentIcons: 보조 Agent 이름 → 이름 왼쪽 아이콘. 여기 없는 Agent 는 AI 종류 그림(Claude / Codex / Antigravity)이 나와요. 쓸 수 있는 아이콘: compass(나침반), palette(팔레트), bars(막대 그래프), search(돋보기), bot(로봇), window(창), globe(지구), chat(말풍선), code(코드), list(목록), wrench(공구), box(상자), coin(동전). 아이콘을 빼려면 값을 \"\" 로 적으세요.",
+     "text: 화면에 나오는 문구. {name} 같은 중괄호 자리는 그대로 두세요.",
+-    "text 의 done.withLine / list.lastLine / done.lineMax: 일을 끝낸 방은 '맡은 일을 끝냈어요' 뒤(작업실 카드)와 방 목록 풍선에 그 방 마지막 답의 첫 줄을 잘라 보여 줘요. AI 에게 요약을 시키지 않고 답의 첫 줄을 그대로 쓰는 것이라 토큰이 들지 않아요. done.lineMax 는 몇 글자에서 자를지 (10~120, 숫자를 따옴표 안에 적어요). 이번에 앱을 켠 뒤 한 번도 열지 않은 방은 첫 줄 없이 지금처럼 보여요."
++    "text 의 done.withLine / list.lastLine / done.lineMax: 일을 끝낸 방은 '맡은 일을 끝냈어요' 뒤(작업실 카드)와 방 목록 풍선에 그 방 마지막 답의 첫 줄을 잘라 보여 줘요. AI 에게 요약을 시키지 않고 답의 첫 줄을 그대로 쓰는 것이라 토큰이 들지 않아요. done.lineMax 는 몇 글자에서 자를지 (10~120, 숫자를 따옴표 안에 적어요). 이번에 앱을 켠 뒤 한 번도 열지 않은 방은 첫 줄 없이 지금처럼 보여요.",
++    "text 의 doing.last / doing.withLast / did.*: 카드가 '일하는 중'·'생각하는 중'만 말할 때 방금 끝낸 일을 붙여요 ('방금 한 일: 파일 고치기 · a.ts'). doing.last 를 \"\" 로 비우면 붙이지 않아요. task.images / task.files / task.imagesFiles: 글 없이 첨부만 보냈을 때의 '맡긴 일' 문구예요. 맡긴 일은 내가 보낸 말의 첫 줄만 쓰고(AI 에게 요약을 시키지 않아요), 작업실 카드에만 보여요."
+   ],
+   "view": {
+     "wideAt": 560,
+@@ -86,6 +87,7 @@
+     "lessIdle": "쉬는 방 숨기기",
+     "moreAgents": "보조 Agent {n}명은 표시하지 않았어요",
+     "progress": "할 일 {done}/{total}개 완료",
++    "progressNow": "할 일 {done}/{total} · 지금: {now}",
+     "progressAll": "모두 완료 ✓",
+     "cardTitle": "누르면 이 방에서 이 AI 가 일하는 곳으로 가요",
+     "outsideTitle": "앱 밖 실행",
+@@ -126,6 +128,13 @@
+     "doing.helperAsked": "{name} 도우미의 답을 기다리는 중",
+     "doing.helper": "부탁받은 일을 하는 중",
+     "doing.agentStart": "맡은 일을 시작하는 중",
++    "doing.last": "방금 한 일: {did}",
++    "doing.withLast": "{doing} · {last}",
++    "did.tool": "{label}",
++    "did.toolTarget": "{label} · {target}",
++    "did.mcp": "연결 도구({server}) 쓰기",
++    "did.delegated": "보조 Agent 의 결과 받기",
++    "did.helperAsked": "{name} 도우미의 답 받기",
+ 
+     "wait.tool": "허락을 기다려요: {summary}",
+     "wait.toolPlain": "허락을 기다려요",
+@@ -146,6 +155,10 @@
+     "done.past": "지난 대화가 있어요 · 쉬는 중",
+ 
+     "task": "맡긴 일: {task}",
++    "taskMore": "추가로 보낸 말: {more}",
++    "task.images": "사진 {n}장 첨부",
++    "task.files": "파일 {n}개 첨부",
++    "task.imagesFiles": "사진 {images}장 · 파일 {files}개 첨부",
+     "agent.ok": "맡은 일을 끝냈어요",
+     "agent.error": "맡은 일을 끝내지 못했어요",
+     "agent.stopped": "멈췄어요",
+diff --git a/scripts/watch-core.test.mjs b/scripts/watch-core.test.mjs
+new file mode 100644
+index 0000000..8d33340
+--- /dev/null
++++ b/scripts/watch-core.test.mjs
+@@ -0,0 +1,86 @@
++// 자동 실행 보기: 맡긴 일·지금 도구 뽑기 시험 (앱 없이): node scripts/watch-core.test.mjs
++import assert from 'node:assert/strict'
++import { askLine, doingOf, humanAsk, safeLine, tailInfo } from '../src/main/claudeCode/watchCore.ts'
++
++const J = (o) => JSON.stringify(o)
++const user = (content, extra = {}) => J({ type: 'user', message: { role: 'user', content }, ...extra })
++const tool = (name, input, extra = {}) => J({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name, input }] }, ...extra })
++let n = 0
++const test = (name, fn) => {
++  fn()
++  n++
++  console.log(`ok - ${name}`)
++}
++
++test('사람 말: 문자열·글 블록', () => {
++  assert.equal(humanAsk(user('주간 보고서를 만들어 주세요')), '주간 보고서를 만들어 주세요')
++  assert.equal(humanAsk(user([{ type: 'text', text: '로그인 화면 글자가 잘려요, 고쳐 주세요' }])), '로그인 화면 글자가 잘려요, 고쳐 주세요')
++})
++
++test('사람 말 아님: 도구 결과·알림·앱이 넣은 글·부가 줄', () => {
++  assert.equal(humanAsk(user([{ type: 'tool_result', tool_use_id: 'x', content: 'ok 파일 3개' }])), '')
++  assert.equal(humanAsk(user('결과', { toolUseResult: { a: 1 } })), '')
++  assert.equal(humanAsk(user('<system-reminder>비밀 규칙 많은 글</system-reminder>')), '')
++  assert.equal(humanAsk(user('<local-command-stdout>출력 글자들 많음</local-command-stdout>')), '')
++  assert.equal(humanAsk(user('<command-name>/model</command-name>')), '')
++  assert.equal(humanAsk(user('안녕하세요 일 시작', { isMeta: true })), '')
++  assert.equal(humanAsk(user('앞부분 요약입니다 길게', { isCompactSummary: true })), '')
++  assert.equal(humanAsk(user('서브 에이전트 프롬프트 글', { isSidechain: true })), '')
++  assert.equal(humanAsk(user('[Request interrupted by user]')), '')
++  assert.equal(humanAsk(tool('Read', { file_path: 'a.md' })), '')
++  assert.equal(humanAsk('{깨진 줄 "user"'), '')
++})
++
++test('알림 블록이 앞에 붙은 사람 말은 사람 글만', () => {
++  assert.equal(humanAsk(user('<system-reminder>규칙 글</system-reminder>\nREADME 를 읽고 알려 줘')), 'README 를 읽고 알려 줘')
++  assert.equal(humanAsk(user([{ type: 'text', text: '<system-reminder>x</system-reminder>' }, { type: 'text', text: '표로 바꿔 줘 부탁해요' }])), '표로 바꿔 줘 부탁해요')
++})
++
++test('첫 뜻 있는 줄: 코드 블록·표시만 있는 줄 건너뜀, 짧으면 이어 붙임, 100자', () => {
++  assert.equal(askLine('```\nrm -rf x\n```\n\n## 요청\n로그인 버그를 고쳐 주세요.'), '요청 · 로그인 버그를 고쳐 주세요.')
++  assert.equal(askLine('---\n\n  - 파일을 정리해 주세요 지금 바로'), '파일을 정리해 주세요 지금 바로')
++  const long = askLine('가'.repeat(300))
++  assert.equal([...long].length, 100)
++  assert.ok(long.endsWith('…'))
++})
++
++test('줄바꿈·제어 문자 제거', () => {
++  assert.equal(safeLine('a\u0000b\u202ec\r\nd\te', 50), 'a b c d e')
++  assert.ok(!/[\u0000-\u001f]/.test(humanAsk(user('안녕\u0007하세요 오늘 일'))))
++})
++
++test('지금 도구: 쉬운 말', () => {
++  assert.equal(doingOf(tool('Edit', { file_path: 'C:\\w\\proj\\report.md' })), '파일 고치기 중 · proj\\report.md')
++  assert.equal(doingOf(tool('Read', { file_path: '/a/b/c.ts' })), '파일 읽기 중 · b\\c.ts')
++  assert.equal(doingOf(tool('Grep', { pattern: 'foo' })), '글자 찾기 중 · foo')
++})
++
++test('명령: 한국어 설명만, 없으면 "명령 실행 중"만 (원문 안 실음)', () => {
++  assert.equal(doingOf(tool('Bash', { command: 'curl -H "Authorization: Bearer sk-SECRET" x', description: '시험 돌리기' })), '명령 실행 중 · 시험 돌리기')
++  const noKo = doingOf(tool('Bash', { command: 'curl -H "Authorization: Bearer sk-SECRET" x', description: 'Run tests' }))
++  assert.equal(noKo, '명령 실행 중')
++  assert.equal(doingOf(tool('PowerShell', { command: '$env:TOKEN="abc"' })), '명령 실행 중')
++})
++
++test('웹 주소는 호스트만, 연결·모르는 도구는 이름만(입력 안 읽음)', () => {
++  assert.equal(doingOf(tool('WebFetch', { url: 'https://example.com/a?token=SECRET' })), '웹 페이지 읽기 중 · example.com')
++  assert.equal(doingOf(tool('mcp__srv__do', { command: 'SECRET' })), '연결 도구 (srv) 중')
++  assert.equal(doingOf(tool('Weird', { command: 'SECRET' })), 'Weird 중')
++  assert.equal(doingOf(tool('Agent', { subagent_type: 'qa', description: '점검', prompt: 'SECRET' })), '보조 Agent 에게 맡기기 중 · qa · 점검')
++  assert.equal(doingOf(tool('Edit', { file_path: 'a.ts' }, { isSidechain: true })), '')
++})
++
++test('tailInfo: 마지막 사람 말·마지막 도구·끝 상태를 한 번에', () => {
++  const lines = [
++    user('처음 요청입니다 아주 중요'),
++    tool('Read', { file_path: 'a.md' }),
++    user([{ type: 'tool_result', tool_use_id: 't1', content: '내용' }], { toolUseResult: {} }),
++    user('표로 바꿔 줘 부탁해요'),
++    tool('Edit', { file_path: 'b.md' })
++  ]
++  assert.deepEqual(tailInfo(lines), { tail: 'open', ask: '표로 바꿔 줘 부탁해요', doing: '파일 고치기 중 · b.md' })
++  assert.deepEqual(tailInfo([tool('Read', { file_path: 'a.md' })], false), { tail: 'open', ask: '', doing: '' })
++  assert.deepEqual(tailInfo([J({ type: 'queue-operation' })]), { tail: 'none', ask: '', doing: '' })
++})
++
++console.log(`\n${n} tests passed`)
+diff --git a/scripts/workroom-core.test.mjs b/scripts/workroom-core.test.mjs
+index 981e6c4..e9ef551 100644
+--- a/scripts/workroom-core.test.mjs
++++ b/scripts/workroom-core.test.mjs
+@@ -2,8 +2,8 @@
+ // Node 22.18+ / 23.6+ 는 .ts 파일을 바로 읽어요(타입만 지움). 두 파일 모두 실행 시 import 가 없어요.
+ import assert from 'node:assert/strict'
+ import { readFileSync } from 'node:fs'
+-import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
+-import { agoText, allCalm, doneText, fill, firstLine, foldOf, gridFit, groupMark, josa, lastAnswerLine, lineMax, listMark, listMarks, markAlert, markTodo, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
++import { askText, buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf, todoNow } from '../src/main/claudeCode/workroomCore.ts'
++import { agoText, allCalm, doneText, fill, firstLine, foldOf, gridFit, groupMark, josa, lastAnswerLine, lineMax, listMark, listMarks, markAlert, markTodo, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, taskView, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
+ 
+ const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
+ const cfg = mergeConfig(defaults, null)
+@@ -116,11 +116,11 @@ test('일하는 방: 가장 최근의 진행 중 단계를 쉬운 말로, 그 
+ test('진행 막대: 할 일 목록이 있을 때만, 답을 기다려도 비율 유지, 다 끝나면 "모두 완료 ✓"', () => {
+   assert.equal(progressOf([]), undefined)
+   const todos = ['done', 'done', 'active', 'pending', 'pending'].map((status, i) => ({ id: String(i), text: 'x', status }))
+-  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 2, total: 5 })
++  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 2, total: 5, now: 'x' })
+   assert.equal(buildRoom(room('a', { run: run() }), opts()).root.progress, undefined)
+   const waiting = buildRoom(room('a', { run: run({ todos, pending: [{ requestId: 'p', summary: 'x' }] }) }), opts()).root
+   assert.equal(waiting.state, 'wait')
+-  assert.deepEqual(progressView(waiting.progress, t), { all: false, pct: 40, text: '할 일 2/5개 완료' })
++  assert.deepEqual(progressView(waiting.progress, t), { all: false, pct: 40, text: '할 일 2/5 · 지금: x' })
+   assert.deepEqual(progressView({ done: 5, total: 5 }, t), { all: true, pct: 100, text: '모두 완료 ✓' })
+   // 끝난 실행도 목록이 있었으면 그대로
+   const ended = buildRoom(room('a', { last: { run: run({ todos: todos.map((x) => ({ ...x, status: 'done' })) }), endedAt: 1 } }), opts()).root
+@@ -182,7 +182,7 @@ test('보조 Agent 가지: 맡긴 AI 아래에, 끝나면 완료, 실패하면 
+   assert.equal(t1.children[0].children[0].state, 'work')
+   assert.equal(t3.state, 'error')
+   assert.equal(t3.text, '맡은 일을 끝내지 못했어요')
+-  assert.equal(t4.text, '생각하는 중')
++  assert.equal(t4.text, '생각하는 중 · 방금 한 일: 글자 찾기 · x') // 쉬는 동안에도 마지막 도구는 남아 있어요
+   assert.equal(t5.state, 'done')
+   assert.equal(t5.icon, 'search')
+   assert.deepEqual(b.counts, C({ work: 5, error: 1, done: 1 }))
+@@ -684,4 +684,154 @@ test('끝난 방 한 줄: 내 마지막 말 뒤에 쓴 마지막 답만, 판정
+   assert.equal(doneText(agent, '고쳤어요.', cfg.text), '맡은 일을 끝냈어요')
+ })
+ 
++// ---------- 맡긴 일 · 지금 하는 일 (main 쪽: workroomCore.ts) ----------
++
++test('맡긴 일(main): 실행을 시작한 말의 첫 줄, 끼워 넣은 말은 taskMore 로만, 끝난 카드에도 남고 목록에는 안 실려요', () => {
++  const ask = { line: '로그인 화면 글자가 잘려요, 고쳐 주세요' }
++  const live = buildRoom(room('a', { run: run({ ask, more: { line: '표로 바꿔 줘' }, log: [log(0, 'think')] }) }), opts()).root
++  assert.equal(live.task, '로그인 화면 글자가 잘려요, 고쳐 주세요')
++  assert.equal(live.taskMore, '표로 바꿔 줘')
++  // 끼워 넣은 말이 없으면 taskMore 없음, 맡긴 일이 없으면(앱이 스스로 보낸 말 + 직전 요청 없음) 둘 다 없음
++  assert.equal(buildRoom(room('a', { run: run({ ask }) }), opts()).root.taskMore, undefined)
++  const none = buildRoom(room('a', { run: run({ more: { line: '표로' } }) }), opts()).root
++  assert.deepEqual([none.task, none.taskMore], [undefined, undefined])
++  assert.equal(buildRoom(room('a'), opts()).root.task, undefined)
++  // 끝난 카드(완료·멈춤·오류)에도 남아요
++  for (const f of [{}, { stopped: true }, { failed: true }]) {
++    assert.equal(buildRoom(room('a', { last: { run: run({ ask }), endedAt: 1, ...f } }), opts()).root.task, ask.line)
++  }
++  assert.equal(buildRoom(room('a', { fail: { at: 1, reason: '' }, last: { run: run({ ask }), endedAt: 1, failed: true } }), opts()).root.task, ask.line)
++  // 허락을 기다리는 동안에도 카드에는 있고, "내 답 필요"·"문제" 목록에는 싣지 않아요
++  const secret = { line: '비밀 요청 XYZ' }
++  const w = buildWorkroom(
++    [
++      room('w', { run: run({ ask: secret, more: secret, pending: [{ requestId: 'p', summary: 'rm' }] }) }),
++      room('e', { fail: { at: 1, reason: '' }, last: { run: run({ ask: secret }), endedAt: 1, failed: true } })
++    ],
++    opts()
++  )
++  assert.equal(w.rooms.every((r) => r.root.task === secret.line), true)
++  assert.deepEqual([w.waits.length, w.problems.length], [1, 1])
++  assert.equal(JSON.stringify([w.waits, w.problems]).includes('XYZ'), false)
++})
++
++test('맡긴 일(main): 줄바꿈·제어 문자 제거, 100자, 글 없이 첨부만이면 "사진 2장 첨부"', () => {
++  assert.equal(askText(cfg, { line: `첫째\r\n둘째\u0007${String.fromCharCode(0x202e)}셋째${String.fromCharCode(0x2028)}넷째${String.fromCharCode(0x200b)}` }), '첫째 둘째 셋째 넷째')
++  const long = askText(cfg, { line: '가'.repeat(300) })
++  assert.equal(long.length, 100)
++  assert.equal(long.endsWith('…'), true)
++  assert.equal(askText(cfg, { line: '', images: 2 }), '사진 2장 첨부')
++  assert.equal(askText(cfg, { line: ' \n ', files: 1 }), '파일 1개 첨부')
++  assert.equal(askText(cfg, { line: '', images: 1, files: 3 }), '사진 1장 · 파일 3개 첨부')
++  assert.equal(askText(cfg, { line: '이 사진 봐 줘', images: 2 }), '이 사진 봐 줘') // 글이 있으면 글
++  assert.equal(askText(cfg, { line: '' }), '')
++  assert.equal(askText(cfg, { line: 5, images: 'x' }), '') // 잘못된 값
++  assert.equal(askText(cfg, undefined), '')
++  assert.equal(buildRoom(room('a', { run: run({ ask: { line: '', images: 2 } }) }), opts()).root.task, '사진 2장 첨부')
++})
++
++test('지금 하는 일(main): "일하는 중"·"생각하는 중"뿐이면 방금 끝난 마지막 도구를 붙여요', () => {
++  const text = (e, o = opts()) => buildRoom(room('a', { run: run({ log: e }) }), o).root.text
++  const edit = log(1, 'tool', { tool: 'Edit', target: 'src\\a.ts', status: 'ok' })
++  // 단계 사이("일하는 중" 자리): 방금 한 일만
++  assert.equal(text([edit]), '방금 한 일: 파일 고치기 · a.ts')
++  // 생각하는 중: 뒤에 붙임
++  assert.equal(text([log(0, 'tool', { tool: 'Bash', target: '시험 돌리기', status: 'ok' }), log(2, 'think')]), '생각하는 중 · 방금 한 일: 명령 실행 · 시험 돌리기')
++  // 대상이 없는 도구, 연결 도구, 보조 Agent, 도우미
++  assert.equal(text([log(1, 'tool', { tool: 'Grep', status: 'ok' })]), '방금 한 일: 글자 찾기')
++  assert.equal(text([log(1, 'tool', { tool: 'mcp__serena__find_symbol', status: 'ok' })]), '방금 한 일: 연결 도구(serena) 쓰기')
++  assert.equal(text([log(1, 'tool', { tool: 'Agent', target: '조사', status: 'ok' })]), '방금 한 일: 보조 Agent 의 결과 받기')
++  assert.equal(text([log(1, 'tool', { tool: 'mcp__aihub-agents__ask_codex', status: 'ok' })]), '방금 한 일: Codex 도우미의 답 받기')
++  // 지금 도구를 쓰는 중·답을 쓰는 중이면 그 글 그대로
++  assert.equal(text([edit, log(2, 'tool', { tool: 'Read', target: 'b.ts' })]), '파일 읽기 중 · b.ts')
++  assert.equal(text([edit, log(2, 'write')]), '답을 쓰는 중')
++  // 모르는 도구를 쓰는 중("일하는 중")이면 방금 한 일로
++  assert.equal(text([edit, log(2, 'tool', { tool: 'Mystery' })]), '방금 한 일: 파일 고치기 · a.ts')
++  // 가장 최근 도구가 실패했거나, 쉬운 말이 없는 도구이거나, 도구를 쓴 적이 없으면 지금 그대로
++  assert.equal(text([edit, log(2, 'tool', { tool: 'Bash', target: 'x', status: 'error' })]), '일하는 중')
++  assert.equal(text([log(1, 'tool', { tool: 'Mystery', status: 'ok' })]), '일하는 중')
++  assert.equal(text([log(0, 'think')]), '생각하는 중')
++  assert.equal(text([log(0, 'start', { status: 'ok' })]), '일하는 중')
++  // 문구 doing.last 를 비우면 붙이지 않아요
++  const off = opts({ cfg: mergeConfig(defaults, { text: { 'doing.last': '' } }) })
++  assert.equal(text([edit], off), '일하는 중')
++  assert.equal(text([edit, log(2, 'think')], off), '생각하는 중')
++  // 보조 Agent 도 같은 규칙: 생각하는 동안 마지막 도구, 도구를 쓴 적 없으면 그대로, 끝나면 붙이지 않음
++  const agent = (f) => buildRoom(room('a', { run: run({ agents: [{ id: 'k', name: '일', status: 'running', startedAt: 0, steps: 1, ...f }] }) }), opts()).root.children[0].text
++  assert.equal(agent({ idle: true, tool: 'Bash', target: '시험 돌리기' }), '생각하는 중 · 방금 한 일: 명령 실행 · 시험 돌리기')
++  assert.equal(agent({ idle: true }), '생각하는 중')
++  assert.equal(agent({ idle: true, tool: 'Mystery' }), '생각하는 중')
++  assert.equal(agent({ tool: 'Bash', target: '시험 돌리기' }), '명령 실행 중 · 시험 돌리기')
++  assert.equal(agent({ status: 'ok', endedAt: 5, idle: true, tool: 'Bash' }), '맡은 일을 끝냈어요')
++})
++
++test('할 일의 지금 항목(main): 실행 중에만, "~하는 중" 글 우선, 한 줄로', () => {
++  const todos = [
++    { id: '1', text: '조사', status: 'done' },
++    { id: '2', text: '저장 버튼 고치기', activeText: '저장 버튼\n고치는 중\u0007', status: 'active' },
++    { id: '3', text: '시험', status: 'pending' }
++  ]
++  assert.equal(todoNow(todos), '저장 버튼 고치는 중')
++  assert.equal(todoNow([{ id: '2', text: '저장 버튼 고치기', status: 'active' }]), '저장 버튼 고치기')
++  assert.equal(todoNow([{ id: '1', text: '조사', status: 'done' }]), '')
++  assert.equal(todoNow([{ id: '1', text: '가'.repeat(300), status: 'active' }]).length, 100)
++  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 1, total: 3, now: '저장 버튼 고치는 중' })
++  // 지금 항목이 없으면 칸도 없음, 끝난 실행에는 싣지 않음
++  assert.deepEqual(buildRoom(room('a', { run: run({ todos: todos.filter((x) => x.status !== 'active') }) }), opts()).root.progress, { done: 1, total: 2 })
++  assert.deepEqual(buildRoom(room('a', { last: { run: run({ todos }), endedAt: 1 } }), opts()).root.progress, { done: 1, total: 3 })
++})
++
++test('앱 밖 실행(main): 자동 실행 보기가 실어 준 맡긴 일·지금 도구를 쓰고, 없으면 지금 그대로', () => {
++  const now = 10_000_000
++  const f = (x) => ({ key: 'k', name: 'ClaudeApp', state: 'running', hubRoom: false, via: 'cli', ...x })
++  const [row] = outsideRows([f({ ask: '주간 보고서\n만들기\u0007', doing: '파일 고치기 중 · report.md' })], cfg, now)
++  assert.equal(row.text, '파일 고치기 중 · report.md')
++  assert.equal(row.tree.root.task, '주간 보고서 만들기')
++  assert.equal(row.tree.root.text, 'ClaudeApp 폴더 · 파일 고치기 중 · report.md')
++  // 값이 없거나 글이 아니면 지금 글, 맡긴 일 줄 없음
++  const plain = outsideRows([f({})], cfg, now)[0]
++  assert.deepEqual([plain.text, plain.tree.root.text, plain.tree.root.task], ['일하는 중', 'ClaudeApp 폴더 · 일하는 중', undefined])
++  const bad = outsideRows([f({ ask: 5, doing: { a: 1 } })], cfg, now)[0]
++  assert.deepEqual([bad.text, bad.tree.root.task], ['일하는 중', undefined])
++  // 오래 소식이 없으면 그 말이 먼저(맡긴 일은 남음), 길면 자름
++  const quiet = outsideRows([f({ state: 'stalled', ask: '보고서', doing: '파일 고치기 중' })], cfg, now)[0]
++  assert.deepEqual([quiet.text, quiet.tree.root.task], ['오래 소식이 없어요', '보고서'])
++  const long = outsideRows([f({ ask: '가'.repeat(500), doing: '나'.repeat(500) })], cfg, now)[0]
++  assert.deepEqual([long.tree.root.task.length, long.text.length], [100, 120])
++  // 주 AI 는 끝나고 보조 Agent 만 일하는 중: 맡긴 일은 남고 글은 "기다려요"
++  const agents = [{ id: 'x', type: '', desc: '일', state: 'running', lastAt: now - 1000 }]
++  const wait = outsideRows([f({ state: 'done', ask: '보고서', doing: '파일 고치기 중', agents })], cfg, now)[0]
++  assert.deepEqual([wait.text, wait.tree.root.task], ['보조 Agent 가 일을 마치길 기다려요', '보고서'])
++  // 그 폴더의 최신 실행이 앱의 방이면 그 방의 말을 앱 밖 카드에 쓰지 않아요
++  const hub = outsideRows([f({ hubRoom: true, ask: '방에서 한 말', doing: '파일 고치기 중', agents })], cfg, now)[0]
++  assert.deepEqual([hub.text, hub.tree.root.task], ['보조 Agent 가 일을 마치길 기다려요', undefined])
++})
++
++test('카드(화면): 할 일 줄에 지금 하는 항목, 맡긴 일 줄과 풍선의 "추가로 보낸 말"', () => {
++  // 지금 항목이 있으면 "개 완료" 대신 "· 지금: …", 없으면 지금 그대로
++  assert.deepEqual(progressView({ done: 2, total: 5, now: '저장 버튼 고치는 중' }, t), { all: false, pct: 40, text: '할 일 2/5 · 지금: 저장 버튼 고치는 중' })
++  assert.equal(progressView({ done: 2, total: 5 }, t).text, '할 일 2/5개 완료')
++  assert.equal(progressView({ done: 2, total: 5, now: '  \n ' }, t).text, '할 일 2/5개 완료')
++  // 줄바꿈·제어 문자는 한 칸으로 (한 줄로 그리는 글)
++  assert.equal(progressView({ done: 0, total: 3, now: '첫째\n둘째\u0007' }, t).text, '할 일 0/3 · 지금: 첫째 둘째')
++  // 다 끝났으면 지금 항목이 와도 "모두 완료 ✓"
++  assert.equal(progressView({ done: 5, total: 5, now: 'x' }, t).text, '모두 완료 ✓')
++  // 사용자가 progressNow 문구를 비우면 예전 줄
++  const noNow = (key, vars) => (key === 'progressNow' ? '' : t(key, vars))
++  assert.equal(progressView({ done: 2, total: 5, now: '저장' }, noNow).text, '할 일 2/5개 완료')
++
++  // 맡긴 일: 카드에는 한 줄, 추가로 보낸 말은 풍선에만
++  assert.deepEqual(taskView({ task: '로그인 화면 글자가 잘려요' }, t), { line: '맡긴 일: 로그인 화면 글자가 잘려요', tip: '맡긴 일: 로그인 화면 글자가 잘려요' })
++  assert.deepEqual(taskView({ task: '보고서 만들기', taskMore: '표로 바꿔 줘\n부탁' }, t), {
++    line: '맡긴 일: 보고서 만들기',
++    tip: '맡긴 일: 보고서 만들기\n추가로 보낸 말: 표로 바꿔 줘 부탁'
++  })
++  // 맡긴 일이 없으면 줄도 풍선도 없음 (추가로 보낸 말만으로는 안 그려요)
++  assert.deepEqual(taskView({}, t), { line: '', tip: '' })
++  assert.deepEqual(taskView({ task: ' ', taskMore: '표로' }, t), { line: '', tip: '' })
++  // 사용자가 task 문구를 비우면 빈 줄을 그리지 않아요
++  const noTask = (key, vars) => (key === 'task' ? '' : t(key, vars))
++  assert.deepEqual(taskView({ task: '보고서', taskMore: '표로' }, noTask), { line: '', tip: '' })
++})
++
+ console.log(`\n${n}개 시험 통과`)
+diff --git a/src/main/claudeCode/runCore.ts b/src/main/claudeCode/runCore.ts
+index d4b436c..70206f4 100644
+--- a/src/main/claudeCode/runCore.ts
++++ b/src/main/claudeCode/runCore.ts
+@@ -150,6 +150,24 @@ export interface Run {
+   /** Claude: when the latest model call of this run started (its stream's message_start). The prompt cache was last
+    *  used then, so its hour counts from here, not from the end of a long answer. */
+   lastCallAt?: number
++  // ---- 작업실 카드의 "맡긴 일" (./workroom.ts) ----
++  /** what the person said to start this run (absent = the app sent it by itself: 정리하기, 캐시 유지, 검토 뒤 자동
++   *  수정). Memory only: read by ./workroom.ts for the card's first line, never saved, logged or sent in an event. */
++  asked?: RunAsk
++  /** the newest message the person sent while this run was going on (same rules as `asked`) */
++  askedMore?: RunAsk
++}
++
++/** the start of a message a person sent + how many files came with it (see Run.asked) */
++export interface RunAsk {
++  text: string
++  images: number
++  files: number
++}
++const RUN_ASK_MAX = 4000
++export function runAsk(text: string, infos: readonly { kind: string }[] = []): RunAsk {
++  const images = infos.filter((a) => a.kind === 'image').length
++  return { text: text.slice(0, RUN_ASK_MAX), images, files: infos.length - images }
+ }
+ 
+ export const runs = new Map<string, Run>()
+diff --git a/src/main/claudeCode/runner.ts b/src/main/claudeCode/runner.ts
+index b52ed35..152c35d 100644
+--- a/src/main/claudeCode/runner.ts
++++ b/src/main/claudeCode/runner.ts
+@@ -60,6 +60,7 @@ import {
+   pushDelta,
+   requestedModel,
+   resolvePending,
++  runAsk,
+   runs,
+   send,
+   sendLog,
+@@ -1059,6 +1060,8 @@ export async function startRun(
+       ...(opts.keepAlive ? { keepAlive: true } : {})
+     })
+     if (um) run.userMsgId = um.id
++    // 작업실 "맡긴 일": only what a person asked for (a schedule's own words count; the app's own messages do not)
++    if (!opts.keepAlive && !opts.reviewFix) run.asked = runAsk(text, att?.infos)
+   }
+   rooms.touchRoom(roomId)
+   run.startedAt = Date.now()
+@@ -1170,6 +1173,7 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments
+   }
+   run.live = ''
+   persist(roomId, 'user', text, undefined, att?.infos, { midRun: deny ? 'deny' : 'steer' })
++  run.askedMore = runAsk(text, att?.infos) // 작업실: "추가로 보낸 말" (the card's 맡긴 일 stays what started the run)
+   rooms.touchRoom(roomId)
+   run.resultSinceInput = false
+   clearTimeout(run.inputCloseTimer)
+diff --git a/src/main/claudeCode/watch.ts b/src/main/claudeCode/watch.ts
+index 88a7c03..a4caf10 100644
+--- a/src/main/claudeCode/watch.ts
++++ b/src/main/claudeCode/watch.ts
+@@ -31,11 +31,12 @@ import {
+   withNotify,
+   type SessionMark,
+   type Tail,
++  type TailInfo,
+   type WatchConfig,
+   type WatchFolderCfg,
+   type WatchKind
+ } from './watchCore'
+-import { grewWithText, listAgentFiles, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTail, realRoot, resolveDoc, type SessionFile } from './watchFs'
++import { grewWithText, listAgentFiles, listKeys, listSessions, listSessionsAsync, projectDir, readCwd, readDoc, readEntry, readItems, readTailInfo, realRoot, resolveDoc, type SessionFile } from './watchFs'
+ 
+ const FOLDERS_MAX = 200
+ const USER_FILE_MAX = 1024 * 1024
+@@ -92,8 +93,9 @@ function saveUser(change: (cur: Record<string, unknown>) => Record<string, unkno
+ 
+ /** key -> work folder found in a session record */
+ const cwdCache = new Map<string, string>()
+-/** session file path -> tail judged for that size + time */
+-const tailCache = new Map<string, { size: number; mtime: number; tail: Tail }>()
++/** session file path -> tail (+ last request, last tool) judged for that size + time. Sub-agent records are cached
++ *  with the tail only (extract off: there can be hundreds of them). */
++const tailCache = new Map<string, { size: number; mtime: number; extract: boolean; info: TailInfo }>()
+ 
+ function cwdOf(key: string, sessions: SessionFile[]): string {
+   const hit = cwdCache.get(key)
+@@ -113,34 +115,38 @@ function cwdOf(key: string, sessions: SessionFile[]): string {
+   return ''
+ }
+ 
+-function tailOfFile(s: SessionFile): Tail {
++/** one read of the end (the same one that judges the run) also gives 맡긴 일 / 지금 도구 when `extract` */
++function tailInfoOfFile(s: SessionFile, extract: boolean): TailInfo {
+   const hit = tailCache.get(s.path)
+-  if (hit && hit.size === s.size && hit.mtime === s.mtimeMs) return hit.tail
+-  let tail: Tail = 'none'
++  if (hit && hit.size === s.size && hit.mtime === s.mtimeMs && (hit.extract || !extract)) return hit.info
++  let info: TailInfo = { tail: 'none', ask: '', doing: '' }
+   try {
+-    tail = readTail(s)
++    info = readTailInfo(s, extract)
+   } catch {
+     /* unreadable right now: judged by time only */
+   }
+   if (tailCache.size > 2000) tailCache.clear()
+-  tailCache.set(s.path, { size: s.size, mtime: s.mtimeMs, tail })
+-  return tail
++  tailCache.set(s.path, { size: s.size, mtime: s.mtimeMs, extract, info })
++  return info
+ }
+ 
+-/** session file path -> entrypoint (cli, claude-vscode, sdk-ts, …); written once at the start, so never re-read */
+-const entryCache = new Map<string, string>()
++/** main sessions: extract on, so the list scan, the 소식 감지 look and the reader share one cache entry (one read) */
++const tailOfFile = (s: SessionFile): Tail => tailInfoOfFile(s, true).tail
+ 
+-function entryOf(s: SessionFile): string {
++/** session file path -> entrypoint (cli, claude-vscode, sdk-ts, …) + first request; written once at the start, so never re-read */
++const entryCache = new Map<string, { entry: string; ask: string }>()
++
++function entryOf(s: SessionFile): { entry: string; ask: string } {
+   const hit = entryCache.get(s.path)
+   if (hit !== undefined) return hit
+-  let e = ''
++  let e = { entry: '', ask: '' }
+   try {
+     e = readEntry(s)
+   } catch {
+-    return '' // unreadable right now: try again next time
++    return e // unreadable right now: try again next time
+   }
+   if (entryCache.size > 2000) entryCache.clear()
+-  if (e) entryCache.set(s.path, e) // not found yet (file just started): look again later
++  if (e.entry) entryCache.set(s.path, e) // not found yet (file just started): look again later
+   return e
+ }
+ 
+@@ -163,7 +169,7 @@ async function agentsOf(dir: string, sessions: SessionFile[], skip: Map<string,
+       const meta = parseAgentMeta(f.meta) ?? { type: '', desc: '', finished: false }
+       const age = now - f.log.mtimeMs
+       // judged by its own record, whatever the time of the session's main record
+-      const state = meta.finished ? 'done' : judge(f.log.path ? tailOfFile(f.log) : 'none', age, cfg)
++      const state = meta.finished ? 'done' : judge(f.log.path ? tailInfoOfFile(f.log, false).tail : 'none', age, cfg)
+       out.push({ id: f.id, type: meta.type, desc: meta.desc, state, lastAt: f.log.mtimeMs })
+     }
+   }
+@@ -216,6 +222,11 @@ async function scan(): Promise<CcWatchList> {
+     const f = folderCfgFor(cfg, key, cwd)
+     const docs = docsFor(cfg, key, cwd)
+     const roomName = byRoom.get(latest.id)
++    // the same end-of-file read that judges the run also gives the last request and tool; the first request
++    // comes from the one read of the beginning (entryOf) and is used only when the end holds no request of a person
++    const latestInfo = tailInfoOfFile(latest, true)
++    const head = entryOf(latest)
++    const ask = latestInfo.ask || head.ask
+     // sub-agents of the recent sessions run outside the app (a room's own agents are shown by its room)
+     const agents = await agentsOf(join(r as string, key), sessions, byRoom, now, cfg)
+     folders.push({
+@@ -224,9 +235,11 @@ async function scan(): Promise<CcWatchList> {
+       name: cwd ? folderName(cwd) : key,
+       sessionId: latest.id,
+       lastAt: latest.mtimeMs,
+-      state: judge(tailOfFile(latest), now - latest.mtimeMs, cfg),
++      state: judge(latestInfo.tail, now - latest.mtimeMs, cfg),
+       hubRoom: roomName !== undefined,
+-      via: entryOf(latest),
++      via: head.entry,
++      ...(ask ? { ask } : {}),
++      ...(latestInfo.doing ? { doing: latestInfo.doing } : {}),
+       ...(agents.length ? { agents } : {}),
+       ...(roomName !== undefined ? { roomName } : {}),
+       notify: !!f?.notify,
+diff --git a/src/main/claudeCode/watchCore.ts b/src/main/claudeCode/watchCore.ts
+index 067b8b1..3a7ebee 100644
+--- a/src/main/claudeCode/watchCore.ts
++++ b/src/main/claudeCode/watchCore.ts
+@@ -472,6 +472,181 @@ export function tailOf(lines: string[]): Tail {
+   return 'none'
+ }
+ 
++// ---------- 맡긴 일 · 지금 하는 일 (작업실 카드; 이미 읽은 줄에서 함께 뽑음) ----------
++
++export const ASK_MAX = 100
++export const DOING_MAX = 100
++
++/** tags Claude Code / editors put around a person's text by themselves (not written by the person) */
++const AUTO_TAGS = '(?:system-reminder|local-command-stdout|local-command-stderr|local-command-caveat|command-name|command-message|command-args|task-notification|user-prompt-submit-hook|ide_[a-z_]+|bash-input|bash-stdout|bash-stderr)'
++const AUTO_BLOCK_RE = new RegExp(`<(${AUTO_TAGS})\\b[^>]*>[\\s\\S]*?</\\1>`, 'gi')
++const AUTO_OPEN_RE = new RegExp(`^\\s*<${AUTO_TAGS}\\b`, 'i')
++const CTRL_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
++
++/** text from someone else's record as one safe line: no line breaks / control characters, cut to `max` letters */
++export function safeLine(s: string, max: number): string {
++  const one = s.replace(CTRL_RE, ' ').replace(/\s+/g, ' ').trim()
++  const chars = [...one]
++  return chars.length > max ? `${chars.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…` : one
++}
++
++/** first meaningful line(s) of a person's message: code blocks and marks-only lines passed over, a very short line
++ *  goes on with the next one (same idea as the room screens' firstLine) */
++export function askLine(text: string, max = ASK_MAX): string {
++  const got: string[] = []
++  let fence = ''
++  for (const raw of text.split(/\r?\n/)) {
++    const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
++    if (fence) {
++      if (mark && mark[0] === fence[0] && mark.length >= fence.length && /^\s*[`~]+\s*$/.test(raw)) fence = ''
++      continue
++    }
++    if (mark) {
++      fence = mark
++      continue
++    }
++    const s = raw
++      .replace(CTRL_RE, ' ')
++      .trim()
++      .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)+/, '')
++      .replace(/`+|\*{2,}/g, '')
++      .replace(/\s+/g, ' ')
++      .trim()
++    if (!s || !/[\p{L}\p{N}]/u.test(s)) continue
++    got.push(s)
++    if (got.length >= 3 || [...got.join(' · ')].length >= 12 || /[.!?。…]$/.test(s)) break
++  }
++  return safeLine(got.join(' · '), max)
++}
++
++/** what a person wrote in one record line ('' = this line is not a person's message: a tool result, a system
++ *  notice, text the app or editor added, a side chain, a summary) */
++export function humanAsk(line: string): string {
++  if (!line.includes('"user"')) return ''
++  const o = parse(line)
++  if (!o || o.type !== 'user' || o.isSidechain === true || o.isMeta === true || o.isCompactSummary === true) return ''
++  if (o.toolUseResult !== undefined || o.sourceToolUseID !== undefined) return ''
++  const content = obj(o.message).content
++  const texts: string[] = []
++  if (typeof content === 'string') texts.push(content)
++  else if (Array.isArray(content)) {
++    for (const b of content) {
++      const blk = obj(b)
++      if (blk.type === 'tool_result') return '' // an answer to a tool call, not a person
++      if (blk.type === 'text' && typeof blk.text === 'string') texts.push(blk.text)
++    }
++  }
++  for (const t of texts) {
++    const rest = t.replace(AUTO_BLOCK_RE, '').trim()
++    if (!rest || AUTO_OPEN_RE.test(rest)) continue
++    if (/^(\[Request interrupted by user|Caveat:|\[Image[: #])/.test(rest)) continue
++    const a = askLine(rest)
++    if (a) return a
++  }
++  return ''
++}
++
++const URL_HOST_RE = /^https?:\/\/([^/\s?#:]+)/i
++
++/**
++ * The tool call of an assistant line in easy words, e.g. "파일 고치기 중 · report.md". '' = no tool call in this line.
++ * A command is never shown: only its Korean one-line description when there is one, else just "명령 실행 중"
++ * (a command another program ran may hold a secret). Web addresses show the host only; unknown / connected tools
++ * show their name only (their input is not read).
++ */
++export function doingOf(line: string): string {
++  if (!line.includes('"tool_use"')) return ''
++  const o = parse(line)
++  if (!o || o.type !== 'assistant' || o.isSidechain === true) return ''
++  const content = obj(o.message).content
++  if (!Array.isArray(content)) return ''
++  let last: Json | null = null
++  for (const b of content) {
++    const blk = obj(b)
++    if (blk.type === 'tool_use') last = blk
++  }
++  if (!last) return ''
++  const name = typeof last.name === 'string' ? last.name.slice(0, 80) : ''
++  const input = obj(last.input)
++  const str = (k: string): string => (typeof input[k] === 'string' ? (input[k] as string) : '')
++  let label: string
++  let text = ''
++  switch (name) {
++    case 'Bash':
++    case 'PowerShell': {
++      label = '명령 실행'
++      const d = oneLine(str('description'))
++      if (/[가-힣]/.test(d)) text = d
++      break
++    }
++    case 'Task':
++    case 'Agent':
++      label = '보조 Agent 에게 맡기기'
++      text = [str('subagent_type'), str('description')].filter(Boolean).join(' · ')
++      break
++    case 'WebFetch': {
++      label = '웹 페이지 읽기'
++      text = URL_HOST_RE.exec(str('url').trim())?.[1] ?? ''
++      break
++    }
++    case 'Read':
++    case 'Write':
++    case 'Edit':
++    case 'MultiEdit':
++    case 'NotebookEdit':
++    case 'Glob':
++    case 'Grep':
++    case 'WebSearch':
++    case 'Skill':
++    case 'TodoWrite':
++    case 'TaskCreate':
++    case 'TaskUpdate': {
++      const p = toolPlain(name, input, DOING_MAX)
++      label = p.label
++      text = p.text
++      break
++    }
++    default: {
++      const m = /^mcp__(.+?)__/.exec(name)
++      label = m ? `연결 도구 (${m[1]})` : name || '도구'
++    }
++  }
++  const head = safeLine(`${label} 중`, 60)
++  const tail = text ? safeLine(text, DOING_MAX) : ''
++  return safeLine(tail ? `${head} · ${tail}` : head, DOING_MAX)
++}
++
++export interface TailInfo {
++  tail: Tail
++  /** the person's last message in these lines ('' = none) */
++  ask: string
++  /** the last tool call in these lines in easy words ('' = none) */
++  doing: string
++}
++
++/** tail + 맡긴 일 + 지금 도구 of the last lines of a file (oldest first), from one pass over lines already read.
++ *  Lines are looked at from the end. extract=false (sub-agent records: many files) = the tail only. */
++export function tailInfo(lines: string[], extract = true): TailInfo {
++  let tail: Tail = 'none'
++  let ask = ''
++  let doing = ''
++  let gotTail = false
++  for (let i = lines.length - 1; i >= 0 && !(gotTail && (!extract || (ask && doing))); i--) {
++    const l = lines[i]
++    if (!gotTail) {
++      const t = lineTail(l)
++      if (t) {
++        tail = t
++        gotTail = true
++      }
++    }
++    if (!extract) continue
++    if (!ask) ask = humanAsk(l)
++    if (!doing) doing = doingOf(l)
++  }
++  return { tail, ask, doing }
++}
++
+ /** how long an answer without an end mark (or a file with no conversation line yet) still counts as running */
+ export const SOFT_RUNNING_MS = 2 * 60_000
+ 
+diff --git a/src/main/claudeCode/watchFs.ts b/src/main/claudeCode/watchFs.ts
+index 5bbc47b..8a5d88b 100644
+--- a/src/main/claudeCode/watchFs.ts
++++ b/src/main/claudeCode/watchFs.ts
+@@ -7,7 +7,7 @@ import { closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync, st
+ import { readdir, stat } from 'node:fs/promises'
+ import { join, sep } from 'node:path'
+ import type { CcWatchDoc, CcWatchItem } from '../../shared/ipc'
+-import { agentIdOf, isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, safeRelParts, splitLines, tailOf, type Tail } from './watchCore'
++import { agentIdOf, isInside, isKey, isSessionId, isTextName, lineCwd, lineEntry, lineToItems, humanAsk, safeRelParts, splitLines, tailInfo, type TailInfo } from './watchCore'
+ 
+ const WIN = process.platform === 'win32'
+ const inside = (root: string, target: string): boolean => isInside(root, target, sep, WIN)
+@@ -231,27 +231,31 @@ export async function listAgentFiles(dir: string, sessionId: string, max: number
+ /** meta file path -> its text for that time + size (a finished agent's file never changes again) */
+ const metaCache = new Map<string, { mtime: number; size: number; text: string }>()
+ 
+-/** where the session was started (entrypoint of its first lines), '' = not written */
+-export function readEntry(s: SessionFile): string {
++/** where the session was started (entrypoint of its first lines, '' = not written) + the person's first request
++ *  ('' = none yet): both from the one read of the beginning of the file */
++export function readEntry(s: SessionFile): { entry: string; ask: string } {
+   const buf = readRange(s.path, 0, Math.min(HEAD_BYTES, s.size))
++  let entry = ''
++  let ask = ''
+   for (const l of splitLines(buf, 0).lines) {
+-    const e = lineEntry(l.text)
+-    if (e) return e
++    if (!entry) entry = lineEntry(l.text) ?? ''
++    if (!ask) ask = humanAsk(l.text)
++    if (entry && ask) break
+   }
+-  return ''
++  return { entry, ask }
+ }
+ 
+-/** what the last conversation line of the file says (reads only the end of the file) */
+-export function readTail(s: SessionFile): Tail {
+-  const look = (bytes: number): Tail => {
++/** what the last conversation line of the file says + the last request + the last tool (reads only the end of the file) */
++export function readTailInfo(s: SessionFile, extract = true): TailInfo {
++  const look = (bytes: number): TailInfo => {
+     const start = Math.max(0, s.size - bytes)
+     let lines = splitLines(readRange(s.path, start, s.size - start), start).lines
+     if (start > 0) lines = lines.slice(1) // begins in the middle of a line
+-    return tailOf(lines.map((l) => l.text))
++    return tailInfo(lines.map((l) => l.text), extract)
+   }
+   const t = look(TAIL_BYTES)
+   // long bookkeeping lines may fill the end of the file
+-  return t === 'none' && s.size > TAIL_BYTES ? look(TAIL_BYTES_WIDE) : t
++  return t.tail === 'none' && s.size > TAIL_BYTES ? look(TAIL_BYTES_WIDE) : t
+ }
+ 
+ export interface ReadResult {
+diff --git a/src/main/claudeCode/workroom.ts b/src/main/claudeCode/workroom.ts
+index 28589a2..14ab64b 100644
+--- a/src/main/claudeCode/workroom.ts
++++ b/src/main/claudeCode/workroom.ts
+@@ -2,8 +2,11 @@
+ // header chip (renderer: wrStore.ts asks, Workroom.tsx / WrAlert.tsx / RoomList.tsx draw).
+ // Built from memory only: the running runs (./runCore.ts runs: progress log, 진행판, waiting cards), each room's last
+ // ended run of this app session and the room list.
+-// No model is called and no conversation text is read. Nothing can be answered through these channels: cards are
+-// answered only in the room. Pure parts: ./workroomCore.ts.
++// No model is called. Of the conversation only the first line of what the person sent is read (사용자가 보낸 말의
++// 첫 줄만: the card's "맡긴 일", Run.asked / Run.askedMore); answers, thinking and tool output are not. That line goes
++// out only in the answers of cc:workroom / cc:workroomOutside: it is never put in hubEvents, a notification, the
++// mini window, the phone message or the "내 답 필요" list, and never written to disk (memory only: `lasts`, `asks`).
++// Nothing can be answered through these channels: cards are answered only in the room. Pure parts: ./workroomCore.ts.
+ // Settings: config/workroom.default.json + %APPDATA%\ai-hub\workroom.user.json (read on every use).
+ import { existsSync, readFileSync, statSync } from 'node:fs'
+ import { join } from 'node:path'
+@@ -17,10 +20,11 @@ import * as rooms from './rooms'
+ import * as activity from '../activity/state'
+ import { getDb } from '../storage/db'
+ import { modelErrorHint } from './models'
+-import { runs, setAfterRun, type Run } from './runCore'
++import { firstLine } from '../../shared/workroomView'
++import { runs, setAfterRun, type Run, type RunAsk } from './runCore'
+ import { watchList } from './watch'
+ import { toolPlain } from './watchCore'
+-import { buildWorkroom, mergeConfig, outsideRows, type WrConfig, type WrRoomIn, type WrRunIn } from './workroomCore'
++import { buildWorkroom, mergeConfig, outsideRows, type WrAskIn, type WrConfig, type WrRoomIn, type WrRunIn } from './workroomCore'
+ 
+ const USER_FILE_MAX = 256 * 1024
+ 
+@@ -50,12 +54,50 @@ const plain = (tool: string): string => {
+   return label === tool ? '' : label // unknown tool: its raw name is not shown
+ }
+ 
+-/** what the picture needs of a run (tool names and short input summaries only, as in the progress log) */
++/** each room's last request by a person (its first line; memory only): kept on the card while a run the app
++ *  started by itself (정리하기, 캐시 유지, 검토 뒤 자동 수정) goes on and after it */
++const asks = new Map<string, WrAskIn>()
++const ASKS_MAX = 500
++const ASK_LINE_MAX = 100
++/** (the picture is asked for every few seconds: a message is cut once) */
++const askLines = new WeakMap<RunAsk, WrAskIn>()
++
++/** the first line of a message that has words in it (code blocks, rules and marks passed over); a message of code
++ *  only: its first line with a letter in it */
++function askOf(a: RunAsk): WrAskIn {
++  const hit = askLines.get(a)
++  if (hit) return hit
++  const line = firstLine(a.text, ASK_LINE_MAX) || (a.text.split(/\r?\n/).find((l) => /[\p{L}\p{N}]/u.test(l) && !/^\s*(`{3,}|~{3,})/.test(l)) ?? '').trim().slice(0, ASK_LINE_MAX)
++  const out: WrAskIn = { line, images: a.images, files: a.files }
++  askLines.set(a, out)
++  return out
++}
++
++/** 맡긴 일 of a run: what the person said to start it, else (the app's own run) the room's request before it */
++function askFor(run: Run): WrAskIn | undefined {
++  if (!run.asked) return asks.get(run.roomId)
++  const ask = askOf(run.asked)
++  if (asks.get(run.roomId) !== ask) {
++    asks.delete(run.roomId) // newest at the end
++    asks.set(run.roomId, ask)
++    for (const id of asks.keys()) {
++      if (asks.size <= ASKS_MAX) break
++      asks.delete(id)
++    }
++  }
++  return ask
++}
++
++/** what the picture needs of a run (tool names and short input summaries only, as in the progress log; of what the
++ *  person sent only the first line) */
+ function runIn(run: Run, live: boolean): WrRunIn {
+   // "오래 소식 없음": the activity area's own rule (src/main/activity/stall.ts), read as it is
+   const quiet = live && activity.getTarget(activity.ccKey(run.roomId, run.engine))?.stalled === true
++  const ask = askFor(run)
+   return {
+     startedAt: run.startedAt,
++    ...(ask ? { ask } : {}),
++    ...(run.askedMore ? { more: askOf(run.askedMore) } : {}),
+     // question / plan cards: only that one waits (their content never leaves the room's chat)
+     pending: live
+       ? [...run.pending.values()].map((p) => {
+diff --git a/src/main/claudeCode/workroomCore.ts b/src/main/claudeCode/workroomCore.ts
+index 1a965a4..1c93938 100644
+--- a/src/main/claudeCode/workroomCore.ts
++++ b/src/main/claudeCode/workroomCore.ts
+@@ -73,6 +73,15 @@ const clip = (s: string, max = LINE_MAX): string => {
+   return t.length > max ? `${t.slice(0, max - 1)}…` : t
+ }
+ 
++/** control letters, line / paragraph separators, zero-width and text-direction marks: never part of a one-line card */
++// (code points, not a pattern: such letters written into a source file are easily lost or break the line)
++const unseen = (c: number): boolean =>
++  c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0xad || c === 0x61c || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c === 0xfeff
++/** words written by a person or read from a record outside the app, as one short plain line ('' = not a string) */
++const clean = (s: unknown, max: number): string =>
++  typeof s === 'string' ? clip(Array.from(s.slice(0, 4000), (ch) => (unseen(ch.charCodeAt(0)) ? ' ' : ch)).join(''), max) : ''
++const TASK_MAX = 100
++
+ /** "{name} 도우미" + { name: 'Codex' } -> "Codex 도우미" (unknown places stay as they are) */
+ export function fill(tpl: string, vars: Record<string, string | number> = {}): string {
+   return tpl.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
+@@ -128,6 +137,41 @@ function doingTool(t: Text, plain: (tool: string) => string, tool = '', target =
+   return shown ? t('doing.toolTarget', { label, target: shown }) : t('doing.tool', { label })
+ }
+ 
++/** A tool call that has ended, as a thing done ("파일 고치기 · a.ts"); '' = a tool without easy words. */
++function didTool(t: Text, plain: (tool: string) => string, tool = '', target = ''): string {
++  const tg = clip(target, 70)
++  if (AGENT_TOOLS.has(tool)) return t('did.delegated')
++  const helper = helperOf(tool, tg)
++  if (helper) return t('did.helperAsked', { name: t(`name.${helper}`) })
++  const mcp = /^mcp__(.+?)__/.exec(tool)?.[1] ?? (tool === 'mcp' ? tg.split('.')[0] : '')
++  if (mcp) return t('did.mcp', { server: mcp })
++  const label = ITEM_PLAIN[tool] ?? plain(tool)
++  if (!label) return ''
++  const shown = FILE_TOOLS.has(tool) && !tg.includes(',') ? (tg.split(/[\\/]/).pop() ?? tg) : tg
++  return shown ? t('did.toolTarget', { label, target: shown }) : t('did.tool', { label })
++}
++
++/** A card that would only say "일하는 중" (the same words as its state) or "생각하는 중" also says what was done
++ *  last: "방금 한 일: 파일 고치기 · a.ts" / "생각하는 중 · 방금 한 일: …". Every other wording, and a card without
++ *  such a step, stays as it is. */
++function withLast(t: Text, text: string, did: string): string {
++  const last = did ? t('doing.last', { did }) : ''
++  if (!last) return text
++  if (text === t('doing.generic')) return last
++  if (text === t('doing.think')) return t('doing.withLast', { doing: text, last }) || text
++  return text
++}
++
++/** the newest tool call of the log, when it has ended well (one that failed is not "한 일") */
++function lastDid(t: Text, plain: (tool: string) => string, log: WrLogIn[]): string {
++  for (let i = log.length - 1; i >= 0; i--) {
++    const e = log[i]
++    if (e.kind !== 'tool' || e.status === 'running') continue
++    return e.status === 'ok' ? didTool(t, plain, e.tool, e.target) : ''
++  }
++  return ''
++}
++
+ // ---------- input ----------
+ 
+ export type WrLogIn = Pick<CcLogEntry, 'id' | 'at' | 'kind' | 'tool' | 'target' | 'status'>
+@@ -143,9 +187,22 @@ export interface WrPendingIn {
+   at?: number
+ }
+ 
++/** the first line of something a person sent (cut by the caller: src/shared/workroomView.ts firstLine) + how many
++ *  files came with it */
++export interface WrAskIn {
++  line: string
++  images?: number
++  files?: number
++}
++
+ export interface WrRunIn {
+   /** epoch ms */
+   startedAt: number
++  /** 맡긴 일: what the person said to start this run; when the app started it by itself (정리하기, 캐시 유지, 검토
++   *  뒤 자동 수정) the room's request before it, if any */
++  ask?: WrAskIn
++  /** the newest thing the person sent while the run was going on (the card's tooltip only) */
++  more?: WrAskIn
+   pending: WrPendingIn[]
+   log: WrLogIn[]
+   todos: CcTodo[]
+@@ -189,6 +246,24 @@ export function progressOf(todos: CcTodo[]): { done: number; total: number } | u
+   return { done: todos.filter((x) => x.status === 'done').length, total: todos.length }
+ }
+ 
++/** the to-do item being worked on now ('' = none, or everything is done) */
++export function todoNow(todos: CcTodo[]): string {
++  const a = todos.find((x) => x.status === 'active')
++  return a ? clean(a.activeText, TASK_MAX) || clean(a.text, TASK_MAX) : ''
++}
++
++/** 맡긴 일 in one line: the words; when only files were sent, "사진 2장 첨부" / "파일 1개 첨부"; '' = nothing to say. */
++export function askText(cfg: WrConfig, a: WrAskIn | undefined): string {
++  if (!a) return ''
++  const line = clean(a.line, TASK_MAX)
++  if (line) return line
++  const t = texter(cfg)
++  const images = num(a.images, 0, 0, 99)
++  const files = num(a.files, 0, 0, 99)
++  if (images && files) return t('task.imagesFiles', { images, files })
++  return images ? t('task.images', { n: images }) : files ? t('task.files', { n: files }) : ''
++}
++
+ const hasKo = (s: string): boolean => /[가-힣]/.test(s)
+ 
+ function waitText(t: Text, plain: (tool: string) => string, p: WrPendingIn): string {
+@@ -236,11 +311,12 @@ function mainDoing(t: Text, plain: (tool: string) => string, run: WrRunIn): { te
+     const e = log[i]
+     if (e.status !== 'running' || e.kind === 'permission') continue
+     const since = run.startedAt + e.at
+-    if (e.kind === 'tool') return { text: doingTool(t, plain, e.tool, e.target), since }
+-    if (e.kind === 'think' || e.kind === 'write' || e.kind === 'compact' || e.kind === 'input' || e.kind === 'start') return { text: t(`doing.${e.kind}`), since }
++    if (e.kind === 'tool') return { text: withLast(t, doingTool(t, plain, e.tool, e.target), lastDid(t, plain, log)), since }
++    if (e.kind === 'think') return { text: withLast(t, t('doing.think'), lastDid(t, plain, log)), since }
++    if (e.kind === 'write' || e.kind === 'compact' || e.kind === 'input' || e.kind === 'start') return { text: t(`doing.${e.kind}`), since }
+   }
+   // between two steps: since the last thing it did
+-  return { text: t('doing.generic'), since: run.startedAt + (log.length ? log[log.length - 1].at : 0) }
++  return { text: withLast(t, t('doing.generic'), lastDid(t, plain, log)), since: run.startedAt + (log.length ? log[log.length - 1].at : 0) }
+ }
+ 
+ /** Helpers the room's own AI asked: every call still going on, and for a helper with none going on its last call.
+@@ -310,7 +386,8 @@ function agentNode(t: Text, o: WrOpts, engine: CcEngine, run: WrRunIn, a: CcSubA
+   const failed = !ended && a.status === 'error'
+   const text = going
+     ? a.idle
+-      ? t('doing.think')
++      ? // its last tool call stays known while it thinks
++        withLast(t, t('doing.think'), a.tool ? didTool(t, o.plain, a.tool, a.target) : '')
+       : a.tool
+         ? doingTool(t, o.plain, a.tool, a.target)
+         : t('doing.agentStart')
+@@ -400,7 +477,10 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
+       if (run.quietSince !== undefined) root.quietSince = run.quietSince
+     }
+     const progress = progressOf(run.todos)
+-    if (progress) root.progress = progress
++    if (progress) {
++      const now = todoNow(run.todos)
++      root.progress = now ? { ...progress, now } : progress
++    }
+     moreAgents = addBranches(t, o, root, run, false, byAgent)
+   } else {
+     if (r.fail) {
+@@ -431,6 +511,14 @@ export function buildRoom(r: WrRoomIn, o: WrOpts): CcWrRoom {
+       moreAgents = addBranches(t, o, root, r.last.run, true)
+     }
+   }
++  // 맡긴 일: on the card only (never in the "내 답 필요" / "문제" lists); stays after the run ended
++  const asked = run ?? r.last?.run
++  const task = askText(o.cfg, asked?.ask)
++  if (task) {
++    root.task = task
++    const more = askText(o.cfg, asked?.more)
++    if (more) root.taskMore = more
++  }
+   const counts = countStates(root)
+   return {
+     roomId: r.id,
+@@ -528,6 +616,10 @@ export interface WrOutsideIn {
+   lastAt?: number
+   /** its sub-agents (자동 실행 보기 data) */
+   agents?: WrOutsideAgent[]
++  /** 맡긴 일: the first line of what the person asked in the newest session (CcWatchFolder.ask; absent = not found) */
++  ask?: string
++  /** its newest tool in easy words, "파일 고치기 중 · report.md" (CcWatchFolder.doing; absent = not known) */
++  doing?: string
+ }
+ 
+ export interface WrOutsideAgent {
+@@ -588,6 +680,9 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head:
+     // everything ended a short while ago: done
+     state: mainBusy ? 'work' : working.some(keepsRun) ? 'ready' : 'done',
+     text: head.text,
++    // (a record written outside the app: one plain line, cut. Not the app room's own request when the newest
++    // session is a room's)
++    ...(!f.hubRoom && clean(f.ask, TASK_MAX) ? { task: clean(f.ask, TASK_MAX) } : {}),
+     ...(f.state === 'stalled' && f.lastAt ? { quietSince: f.lastAt } : {}),
+     children: kids
+   }
+@@ -605,8 +700,9 @@ function outsideTree(f: WrOutsideIn, cfg: WrConfig, t: Text, now: number, head:
+   }
+ }
+ 
+-/** Runs outside the app that are going on (or quiet for long) now, or whose sub-agents still work. Only that they
+- *  run and what each sub-agent was asked: what they do is not read. */
++/** Runs outside the app that are going on (or quiet for long) now, or whose sub-agents still work: that they run,
++ *  what each sub-agent was asked, and (when 자동 실행 보기 could read them) the first line of what the person asked
++ *  and the newest tool in easy words. A run that is quiet for long keeps saying so. */
+ export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig, now = Date.now()): CcWrOutside[] {
+   if (!cfg.outside.enabled) return []
+   const t = texter(cfg)
+@@ -620,15 +716,19 @@ export function outsideRows(folders: WrOutsideIn[], cfg: WrConfig, now = Date.no
+     .map((f) => {
+       const place = t(placeKey(f.via)) || t('place.unknown')
+       const mainBusy = !f.hubRoom && f.state !== 'done'
+-      const text = t(
+-        mainBusy
+-          ? f.state === 'running'
+-            ? 'outside.work'
+-            : 'outside.stalled'
+-          : (f.agents ?? []).some(keepsRun)
+-            ? 'outside.waitAgents'
+-            : 'outside.done'
+-      )
++      // "일하는 중" says the same as the card's state: the newest tool instead, when it is known
++      const doing = mainBusy && f.state === 'running' ? clean(f.doing, LINE_MAX) : ''
++      const text =
++        doing ||
++        t(
++          mainBusy
++            ? f.state === 'running'
++              ? 'outside.work'
++              : 'outside.stalled'
++            : (f.agents ?? []).some(keepsRun)
++              ? 'outside.waitAgents'
++              : 'outside.done'
++        )
+       const name = clip(f.name, 60)
+       return {
+         key: f.key,
+diff --git a/src/renderer/ClaudeCode/Workroom.tsx b/src/renderer/ClaudeCode/Workroom.tsx
+index b53f426..3530577 100644
+--- a/src/renderer/ClaudeCode/Workroom.tsx
++++ b/src/renderer/ClaudeCode/Workroom.tsx
+@@ -15,7 +15,7 @@
+ import { useEffect, useRef, useState } from 'react'
+ import { PanelLeft, PanelLeftClose, X } from 'lucide-react'
+ import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState } from '../../shared/ipc'
+-import { agoText, allCalm, doneText, fill, foldOf, gridFit, josa, lastAnswerLine, lineMax, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
++import { agoText, allCalm, doneText, fill, foldOf, gridFit, josa, lastAnswerLine, lineMax, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, taskView, treeWide } from '../../shared/workroomView'
+ import { Ic } from './icons'
+ import { goToRoom } from './nav'
+ import { requestJump, useCc } from './store'
+@@ -145,12 +145,23 @@ interface TreeCtx {
+   cardTitle?: string
+ }
+ 
++/** A line that may be cut with "…" (one line, or two with a line clamp): the whole text becomes its tooltip only
++ *  while it is cut. Not cut = no tooltip of its own, so the card's "누르면 … 가요" shows there as everywhere else. */
++const tipIfCut =
++  (full: string) =>
++  (e: React.MouseEvent<HTMLElement>): void => {
++    const el = e.currentTarget
++    if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) el.title = full
++    else el.removeAttribute('title')
++  }
++
+ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; ctx: TreeCtx }): React.JSX.Element {
+   const { t, room } = ctx
+   const ago = agoText(node, ctx.now, t)
+   const prog = node.progress ? progressView(node.progress, t) : null
+   const go = (): void => ctx.onGo(room)
+   const msg = doneText(node, ctx.doneLine, ctx.text)
++  const task = taskView(node, t)
+   return (
+     <div
+       className={`wr-card st-${node.state}${ctx.just.has(`${room.roomId}/${node.id}`) ? ' just' : ''}`}
+@@ -178,20 +189,26 @@ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null;
+         </span>
+       </div>
+       {parent && <div className="wr-by">{t('by', { name: parent.name, josa: josa(parent.name) })}</div>}
+-      {node.task && (
+-        <div className="wr-task" title={node.task}>
+-          {t('task', { task: node.task })}
++      {/* 맡긴 일: one line; what was sent while it ran is only in the tooltip */}
++      {task.line && (
++        <div className="wr-task" title={task.tip}>
++          {task.line}
+         </div>
+       )}
+-      {/* with the answer's first line the words never take more than two lines (narrow cards); the whole line is in the tooltip */}
+-      <div className={`wr-msg${msg !== node.text ? ' lined' : ''}`} title={msg !== node.text ? msg : undefined}>
+-        {msg}
++      {/* 지금 하는 일: two lines at most on every card (the whole of it in the tooltip when cut); "N분째" stands
++          next to the words, not inside them, so the cut never takes it away */}
++      <div className="wr-msg">
++        <span className="wr-txt" onMouseEnter={tipIfCut(msg)}>
++          {msg}
++        </span>
+         {ago.text && <span className={`wr-ago${ago.quiet ? ' quiet' : ''}`}>{ago.text}</span>}
+       </div>
+       {prog && (
+         <div className={`wr-prog${prog.all ? ' all' : ''}`}>
+           <WrIcon name="todo" />
+-          <span>{prog.text}</span>
++          <span className="wr-ptxt" onMouseEnter={tipIfCut(prog.text)}>
++            {prog.text}
++          </span>
+           {!prog.all && (
+             <span className="wr-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={prog.pct}>
+               <i style={{ width: `${prog.pct}%` }} />
+diff --git a/src/renderer/ClaudeCode/workroom.css b/src/renderer/ClaudeCode/workroom.css
+index daa9fae..5f6506b 100644
+--- a/src/renderer/ClaudeCode/workroom.css
++++ b/src/renderer/ClaudeCode/workroom.css
+@@ -641,19 +641,24 @@
+ .vert .wr-task {
+   margin-left: 36px;
+ }
++/* 지금 하는 일 + "N분째": 글은 두 줄까지(넘치면 …, 전체 글은 풍선), 시간은 글 옆에 따로 놓여 잘리지 않아요 */
+ .wr-msg {
+-  display: block;
++  display: flex;
++  align-items: flex-end;
++  align-items: last baseline;
+   margin-top: 4px;
+-  overflow-wrap: anywhere;
+ }
+-/* finished card with the first line of the last answer: two lines at most */
+-.wr-msg.lined {
++.wr-txt {
++  flex: 0 1 auto;
++  min-width: 0;
+   display: -webkit-box;
+   -webkit-box-orient: vertical;
+   -webkit-line-clamp: 2;
+   overflow: hidden;
++  overflow-wrap: anywhere;
+ }
+ .wr-ago {
++  flex: none;
+   margin-left: 8px;
+   color: var(--text-dim);
+   font-size: var(--font-sm);
+@@ -681,6 +686,14 @@
+   width: 14px;
+   height: 14px;
+ }
++/* "할 일 2/5 · 지금: …": 한 줄, 지금 항목이 길면 … (전체 글은 풍선) */
++.wr-ptxt {
++  flex: 1 1 0;
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
+ .wr-prog.all {
+   color: var(--c);
+ }
+diff --git a/src/shared/ipc/cc.ts b/src/shared/ipc/cc.ts
+index 333d4ea..4270889 100644
+--- a/src/shared/ipc/cc.ts
++++ b/src/shared/ipc/cc.ts
+@@ -1277,6 +1277,10 @@ export interface CcWatchFolder {
+   hubRoom: boolean
+   /** where the newest session was started: entrypoint of the record (cli = terminal, claude-vscode, sdk-ts, …); '' = unknown */
+   via?: string
++  /** 맡긴 일: 사람이 보낸 첫 뜻 있는 줄(100자). 못 찾으면 없음. 앱 화면(작업실)에만 가고 알림·저장에 쓰지 않는다 */
++  ask?: string
++  /** 지금/마지막 도구를 쉬운 말로(예: "파일 고치기 중 · report.md"). 명령 원문은 싣지 않는다 */
++  doing?: string
+   /** sub-agents of the newest session (its subagents folder), newest first; only for runs of the last hours */
+   agents?: CcWatchAgent[]
+   /** that room's name */
+diff --git a/src/shared/ipc/workroom.ts b/src/shared/ipc/workroom.ts
+index 1ed13bb..773169e 100644
+--- a/src/shared/ipc/workroom.ts
++++ b/src/shared/ipc/workroom.ts
+@@ -25,16 +25,22 @@ export interface CcWrNode {
+   state: CcWrState
+   /** what it is doing now, one line of easy Korean ('' = nothing to say) */
+   text: string
+-  /** sub-agent / helper: what it was asked to do (the short description the asking AI wrote) */
++  /** 맡긴 일. sub-agent / helper: what it was asked to do (the short description the asking AI wrote). Main AI: the
++   *  first line of what the person said to start this run (only files sent: "사진 2장 첨부"); it stays after the run
++   *  ended; absent when the app started the run by itself and the room has no request before it. Drawn on the
++   *  작업실 card only: never in CcWrTodo, an event, a notification, the mini window or on disk. */
+   task?: string
++  /** main AI: the first line of the newest thing the person sent while the run was going on (the card's tooltip
++   *  only; `task` stays what started the run) */
++  taskMore?: string
+   /** when this AI started working (epoch ms; only while state is 'work'): the "지금" line picks the newest */
+   startedAt?: number
+   /** when what the card says now began (epoch ms): the step it is on, the card it waits with, the failure */
+   since?: number
+   /** the app's own "오래 멈춘 작업" rule says this run has shown no movement for long; since when (epoch ms) */
+   quietSince?: number
+-  /** only when this AI made a to-do list itself */
+-  progress?: { done: number; total: number }
++  /** only when this AI made a to-do list itself. now = the item it works on now (while the run goes on) */
++  progress?: { done: number; total: number; now?: string }
+   children: CcWrNode[]
+ }
+ 
+@@ -111,8 +117,9 @@ export interface CcWorkroom {
+ }
+ 
+ export interface WorkroomInvoke {
+-  /** the whole picture, made from memory only (no conversation is read, no model is called). looking = the rooms
+-   *  whose chat is on the screen now (their ended run counts as seen) */
++  /** the whole picture, made from memory only (no model is called; of the conversation only the first line of what
++   *  the person sent: CcWrNode.task). looking = the rooms whose chat is on the screen now (their ended run counts
++   *  as seen) */
+   'cc:workroom': { req: { looking?: string[] } | void; res: CcWorkroom }
+   /** the person went to that room (작업실 card, chip list row, room list row): its "문제 생김" (last run failed) note
+    *  is cleared */
+diff --git a/src/shared/workroomView.ts b/src/shared/workroomView.ts
+index 70edfe1..5b91a19 100644
+--- a/src/shared/workroomView.ts
++++ b/src/shared/workroomView.ts
+@@ -305,10 +305,33 @@ export function agoText(node: CcWrNode, now: number, t: Text): { text: string; q
+   return { text: span(node.since) || t('ago.now'), quiet: false }
+ }
+ 
+-/** 할 일 2/5개 완료 + 40 % bar; everything done: "모두 완료 ✓" without a bar. */
+-export function progressView(p: { done: number; total: number }, t: Text): { all: boolean; pct: number; text: string } {
++/** one line of plain words: line breaks and control letters become a space (what is drawn in one line / a tooltip row) */
++const oneLine = (s: string | undefined): string =>
++  (s ?? '')
++    // control letters and every kind of line break / space (\s covers U+2028, U+2029)
++    .replace(/[\p{Cc}\s]+/gu, ' ')
++    .trim()
++
++/** 할 일 2/5개 완료 + 40 % bar; with the item being worked on: "할 일 2/5 · 지금: 저장 버튼 고치는 중" (the line is
++ *  cut with "…" by the card, the whole of it is in its tooltip); everything done: "모두 완료 ✓" without a bar.
++ *  An emptied "progressNow" wording keeps the line as it was. */
++export function progressView(p: { done: number; total: number; now?: string }, t: Text): { all: boolean; pct: number; text: string } {
+   const total = Math.max(1, p.total)
+   const done = Math.max(0, Math.min(total, p.done))
+   const all = done >= total
+-  return { all, pct: Math.round((done / total) * 100), text: all ? t('progressAll') : t('progress', { done, total }) }
++  const now = all ? '' : oneLine(p.now)
++  const text = all ? t('progressAll') : (now && t('progressNow', { done, total, now })) || t('progress', { done, total })
++  return { all, pct: Math.round((done / total) * 100), text }
++}
++
++/** The 맡긴 일 line of a card: line = "맡긴 일: …" ('' = not drawn: nothing was asked, or the "task" wording was
++ *  emptied), tip = its tooltip: the whole line, and what the person sent while it ran as a second row ("추가로 보낸
++ *  말: …"; never drawn on the card itself). */
++export function taskView(node: { task?: string; taskMore?: string }, t: Text): { line: string; tip: string } {
++  const task = oneLine(node.task)
++  const line = task ? t('task', { task }) : ''
++  if (!line) return { line: '', tip: '' }
++  const more = oneLine(node.taskMore)
++  const moreLine = more ? t('taskMore', { more }) : ''
++  return { line, tip: moreLine ? `${line}\n${moreLine}` : line }
+ }

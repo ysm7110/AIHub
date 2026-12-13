@@ -472,6 +472,257 @@ export function tailOf(lines: string[]): Tail {
   return 'none'
 }
 
+// ---------- 맡긴 일 · 지금 하는 일 (작업실 카드; 이미 읽은 줄에서 함께 뽑음) ----------
+
+export const ASK_MAX = 100
+export const DOING_MAX = 100
+
+/** tags Claude Code / editors put around a person's text by themselves (not written by the person) */
+const AUTO_TAGS = '(?:system-reminder|local-command-stdout|local-command-stderr|local-command-caveat|command-name|command-message|command-args|task-notification|user-prompt-submit-hook|ide_[a-z_]+|bash-input|bash-stdout|bash-stderr)'
+const AUTO_TAG_AT_RE = new RegExp(`<(${AUTO_TAGS})\\b[^>]{0,200}>`, 'iy')
+/** most letters of one message looked at (the text is someone else's: keep every scan short) */
+export const ASK_SCAN_MAX = 20_000
+
+/** the text without the blocks the CLI / editor added by themselves. Sequential search (no backtracking): an opening
+ *  tag with no closing tag drops the rest of the text. */
+export function stripAuto(text: string): string {
+  const src = text.slice(0, ASK_SCAN_MAX)
+  const low = src.toLowerCase()
+  let out = ''
+  let at = 0
+  for (;;) {
+    const lt = src.indexOf('<', at)
+    if (lt < 0) return out + src.slice(at)
+    AUTO_TAG_AT_RE.lastIndex = lt
+    const m = AUTO_TAG_AT_RE.exec(src)
+    if (!m) {
+      out += src.slice(at, lt + 1)
+      at = lt + 1
+      continue
+    }
+    out += src.slice(at, lt)
+    const close = low.indexOf(`</${m[1].toLowerCase()}>`, lt + m[0].length)
+    if (close < 0) return out // never closed: the rest is not the person's
+    at = close + m[1].length + 3
+  }
+}
+const AUTO_OPEN_RE = new RegExp(`^\\s*<${AUTO_TAGS}\\b`, 'i')
+const CTRL_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
+
+/** text from someone else's record as one safe line: no line breaks / control characters, cut to `max` letters */
+export function safeLine(s: string, max: number): string {
+  const one = s.replace(CTRL_RE, ' ').replace(/\s+/g, ' ').trim()
+  const chars = [...one]
+  return chars.length > max ? `${chars.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…` : one
+}
+
+/** first meaningful line(s) of a person's message: code blocks and marks-only lines passed over, a very short line
+ *  goes on with the next one (same idea as the room screens' firstLine) */
+export function askLine(text: string, max = ASK_MAX): string {
+  const got: string[] = []
+  let fence = ''
+  for (const raw of text.split(/\r?\n/)) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
+    if (fence) {
+      if (mark && mark[0] === fence[0] && mark.length >= fence.length && /^\s*[`~]+\s*$/.test(raw)) fence = ''
+      continue
+    }
+    if (mark) {
+      fence = mark
+      continue
+    }
+    const s = raw
+      .replace(CTRL_RE, ' ')
+      .trim()
+      .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)+/, '')
+      .replace(/`+|\*{2,}/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!s || !/[\p{L}\p{N}]/u.test(s)) continue
+    got.push(s)
+    if (got.length >= 3 || [...got.join(' · ')].length >= 12 || /[.!?。…]$/.test(s)) break
+  }
+  return safeLine(got.join(' · '), max)
+}
+
+/** what a person wrote in one record line ('' = this line is not a person's message: a tool result, a system
+ *  notice, text the app or editor added, a side chain, a summary) */
+export function humanAsk(line: string): string {
+  if (!line.includes('"user"')) return ''
+  const o = parse(line)
+  if (!o || o.type !== 'user' || o.isSidechain === true || o.isMeta === true || o.isCompactSummary === true) return ''
+  if (o.toolUseResult !== undefined || o.sourceToolUseID !== undefined) return ''
+  const content = obj(o.message).content
+  const texts: string[] = []
+  if (typeof content === 'string') texts.push(content)
+  else if (Array.isArray(content)) {
+    for (const b of content) {
+      const blk = obj(b)
+      if (blk.type === 'tool_result') return '' // an answer to a tool call, not a person
+      if (blk.type === 'text' && typeof blk.text === 'string') texts.push(blk.text)
+    }
+  }
+  for (const t of texts) {
+    const rest = stripAuto(t).trim()
+    if (!rest || AUTO_OPEN_RE.test(rest)) continue
+    if (/^(\[Request interrupted by user|Caveat:|\[Image[: #])/.test(rest)) continue
+    const a = rest.startsWith('[이어받은 맥락]') ? handoffAsk(rest) : askLine(rest)
+    if (a) return a
+  }
+  return ''
+}
+
+/** AI Hub's "새 방으로 이어가기" text ("[이어받은 맥락] …" + a long summary): the first meaningful line under its
+ *  "이어서 할 일" heading is the request; no such heading, or nothing under it = '' (not a person's request) */
+export function handoffAsk(text: string): string {
+  const head = /^#{1,6}[ \t]*이어서 할 일[ \t]*$/m.exec(text)
+  if (!head) return ''
+  const after = text.slice(head.index + head[0].length)
+  const next = /^#{1,6}[ \t]/m.exec(after)
+  return askLine(next ? after.slice(0, next.index) : after)
+}
+
+/** host name only (no user:password@, port, path, query); '' = not a web address */
+export function hostOf(url: string): string {
+  try {
+    const u = new URL(url.trim().slice(0, 2000))
+    return u.protocol === 'http:' || u.protocol === 'https:' ? safeLine(u.hostname, 80) : ''
+  } catch {
+    return ''
+  }
+}
+
+/** a command's own description is shown only when it reads like a sentence: Korean, short, and nothing that looks like
+ *  a command or a secret (flags, "curl ", "=", a long run of letters and digits) */
+export function plainDescription(d: string): string {
+  const t = oneLine(d.replace(CTRL_RE, ' '))
+  if (!t || [...t].length > 80 || !/[가-힣]/.test(t)) return ''
+  if (/(^|\s)-{1,2}[A-Za-z]/.test(t) || /(^|\s)(curl|wget|ssh|scp|git|npm|npx|node|python|pip|sudo|bash|sh|powershell|pwsh|cmd|echo|export|set|cat|rm|del)\s/i.test(t)) return ''
+  if (/[=|&;$`<>\\]|:\/\/|--/.test(t) || /[A-Za-z0-9_+/-]{20,}/.test(t)) return ''
+  return t
+}
+
+/**
+ * The tool call of an assistant line in easy words, e.g. "파일 고치기 중 · report.md". '' = no tool call in this line.
+ * A command is never shown: only its Korean one-line description when there is one, else just "명령 실행 중"
+ * (a command another program ran may hold a secret). Web addresses show the host only; unknown / connected tools
+ * show their name only (their input is not read).
+ */
+export const doingOf = (line: string): string => doingParts(line).at(-1)?.text ?? ''
+
+/** every tool call of an assistant line (a parallel call has several), oldest first, with its id (to see whether its
+ *  result is already in the record). [] = no tool call in this line. */
+export function doingParts(line: string): { text: string; id: string }[] {
+  if (!line.includes('"tool_use"')) return []
+  const o = parse(line)
+  if (!o || o.type !== 'assistant' || o.isSidechain === true) return []
+  const content = obj(o.message).content
+  if (!Array.isArray(content)) return []
+  const out: { text: string; id: string }[] = []
+  for (const b of content) {
+    const blk = obj(b)
+    if (blk.type === 'tool_use') out.push({ text: toolText(blk), id: typeof blk.id === 'string' ? blk.id.slice(0, 80) : '' })
+  }
+  return out
+}
+
+function toolText(last: Json): string {
+  const name = typeof last.name === 'string' ? last.name.slice(0, 80) : ''
+  const input = obj(last.input)
+  const str = (k: string): string => (typeof input[k] === 'string' ? (input[k] as string) : '')
+  let label: string
+  let text = ''
+  switch (name) {
+    case 'Bash':
+    case 'PowerShell': {
+      label = '명령 실행'
+      text = plainDescription(str('description'))
+      break
+    }
+    case 'Task':
+    case 'Agent':
+      label = '보조 Agent 에게 맡기기'
+      text = [str('subagent_type'), str('description')].filter(Boolean).join(' · ')
+      break
+    case 'WebFetch': {
+      label = '웹 페이지 읽기'
+      text = hostOf(str('url'))
+      break
+    }
+    case 'Read':
+    case 'Write':
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+    case 'Glob':
+    case 'Grep':
+    case 'WebSearch':
+    case 'Skill':
+    case 'TodoWrite':
+    case 'TaskCreate':
+    case 'TaskUpdate': {
+      const p = toolPlain(name, input, DOING_MAX)
+      label = p.label
+      text = p.text
+      break
+    }
+    default: {
+      const m = /^mcp__(.+?)__/.exec(name)
+      label = m ? `연결 도구 (${m[1]})` : name || '도구'
+    }
+  }
+  const head = safeLine(`${label} 중`, 60)
+  const tail = text ? safeLine(text, DOING_MAX) : ''
+  return safeLine(tail ? `${head} · ${tail}` : head, DOING_MAX)
+}
+
+export interface TailInfo {
+  tail: Tail
+  /** the person's last message in these lines ('' = none) */
+  ask: string
+  /** the last tool call in these lines in easy words ('' = none) */
+  doing: string
+}
+
+/** tail + 맡긴 일 + 지금 도구 of the last lines of a file (oldest first), from one pass over lines already read.
+ *  Lines are looked at from the end. extract=false (sub-agent records: many files) = the tail only. */
+export function tailInfo(lines: string[], extract = true): TailInfo {
+  let tail: Tail = 'none'
+  let ask = ''
+  let doing = ''
+  let gotTail = false
+  // doing = the latest tool call after the person's last message whose result is not in the record yet; empty when a
+  // request came after the calls or all of them are finished
+  let doingDecided = false
+  const finished = new Set<string>()
+  for (let i = lines.length - 1; i >= 0 && !(gotTail && (!extract || (ask && doingDecided))); i--) {
+    const l = lines[i]
+    if (!gotTail) {
+      const t = lineTail(l)
+      if (t) {
+        tail = t
+        gotTail = true
+      }
+    }
+    if (!extract) continue
+    if (!ask) {
+      ask = humanAsk(l)
+      if (ask) doingDecided = true // tool calls before this message are older than the request
+    }
+    if (doingDecided || !l.includes('"tool_')) continue
+    if (l.includes('"tool_result"')) for (const m of l.matchAll(/"tool_use_id"\s*:\s*"([^"]{1,80})"/g)) finished.add(m[1])
+    // the latest call whose result is not in the record yet (parallel calls: some may be finished already)
+    const calls = doingParts(l)
+    for (let k = calls.length - 1; k >= 0; k--) {
+      if (calls[k].id && finished.has(calls[k].id)) continue
+      doing = calls[k].text
+      doingDecided = true
+      break
+    }
+  }
+  return { tail, ask, doing }
+}
+
 /** how long an answer without an end mark (or a file with no conversation line yet) still counts as running */
 export const SOFT_RUNNING_MS = 2 * 60_000
 

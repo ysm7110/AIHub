@@ -60,6 +60,7 @@ import {
   pushDelta,
   requestedModel,
   resolvePending,
+  runAsk,
   runs,
   send,
   sendLog,
@@ -1059,6 +1060,8 @@ export async function startRun(
       ...(opts.keepAlive ? { keepAlive: true } : {})
     })
     if (um) run.userMsgId = um.id
+    // 작업실 "맡긴 일": only what a person asked for (a schedule's own words count; the app's own messages do not)
+    if (!opts.keepAlive && !opts.reviewFix) run.asked = runAsk(text, att?.infos)
   }
   rooms.touchRoom(roomId)
   run.startedAt = Date.now()
@@ -1170,6 +1173,7 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   }
   run.live = ''
   persist(roomId, 'user', text, undefined, att?.infos, { midRun: deny ? 'deny' : 'steer' })
+  run.askedMore = runAsk(text, att?.infos) // 작업실: "추가로 보낸 말" (the card's 맡긴 일 stays what started the run)
   rooms.touchRoom(roomId)
   run.resultSinceInput = false
   clearTimeout(run.inputCloseTimer)

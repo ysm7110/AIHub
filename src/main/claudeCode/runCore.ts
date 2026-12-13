@@ -150,6 +150,32 @@ export interface Run {
   /** Claude: when the latest model call of this run started (its stream's message_start). The prompt cache was last
    *  used then, so its hour counts from here, not from the end of a long answer. */
   lastCallAt?: number
+  // ---- 작업실 카드의 "맡긴 일" (./workroom.ts) ----
+  /** what the person said to start this run (absent = the app sent it by itself: 정리하기, 캐시 유지, 검토 뒤 자동
+   *  수정). Memory only: read by ./workroom.ts for the card's first line, never saved, logged or sent in an event. */
+  asked?: RunAsk
+  /** the newest message the person sent while this run was going on (same rules as `asked`) */
+  askedMore?: RunAsk
+}
+
+/** the start of a message a person sent + how many files came with it (see Run.asked) */
+export interface RunAsk {
+  text: string
+  images: number
+  files: number
+}
+const RUN_ASK_MAX = 4000
+export function runAsk(text: string, infos: readonly { kind: string }[] = []): RunAsk {
+  const images = infos.filter((a) => a.kind === 'image').length
+  // a message made by [새 방으로 이어가기] (./handoff.ts): what the person asks for is under its last heading, not
+  // the app's opening line (when nothing was written there, the opening line stays)
+  let said = text
+  if (text.startsWith('[이어받은 맥락]')) {
+    const at = text.lastIndexOf('## 이어서 할 일')
+    const own = at >= 0 ? text.slice(at + '## 이어서 할 일'.length) : ''
+    if (/[\p{L}\p{N}]/u.test(own)) said = own
+  }
+  return { text: said.trimStart().slice(0, RUN_ASK_MAX), images, files: infos.length - images }
 }
 
 export const runs = new Map<string, Run>()

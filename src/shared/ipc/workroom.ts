@@ -25,16 +25,22 @@ export interface CcWrNode {
   state: CcWrState
   /** what it is doing now, one line of easy Korean ('' = nothing to say) */
   text: string
-  /** sub-agent / helper: what it was asked to do (the short description the asking AI wrote) */
+  /** 맡긴 일. sub-agent / helper: what it was asked to do (the short description the asking AI wrote). Main AI: the
+   *  first line of what the person said to start this run (only files sent: "사진 2장 첨부"); it stays after the run
+   *  ended; absent when the app started the run by itself and the room has no request before it. Drawn on the
+   *  작업실 card only: never in CcWrTodo, an event, a notification, the mini window or on disk. */
   task?: string
+  /** main AI: the first line of the newest thing the person sent while the run was going on (the card's tooltip
+   *  only; `task` stays what started the run) */
+  taskMore?: string
   /** when this AI started working (epoch ms; only while state is 'work'): the "지금" line picks the newest */
   startedAt?: number
   /** when what the card says now began (epoch ms): the step it is on, the card it waits with, the failure */
   since?: number
   /** the app's own "오래 멈춘 작업" rule says this run has shown no movement for long; since when (epoch ms) */
   quietSince?: number
-  /** only when this AI made a to-do list itself */
-  progress?: { done: number; total: number }
+  /** only when this AI made a to-do list itself. now = the item it works on now (while the run goes on) */
+  progress?: { done: number; total: number; now?: string }
   children: CcWrNode[]
 }
 
@@ -111,8 +117,9 @@ export interface CcWorkroom {
 }
 
 export interface WorkroomInvoke {
-  /** the whole picture, made from memory only (no conversation is read, no model is called). looking = the rooms
-   *  whose chat is on the screen now (their ended run counts as seen) */
+  /** the whole picture, made from memory only (no model is called; of the conversation only the first line of what
+   *  the person sent: CcWrNode.task). looking = the rooms whose chat is on the screen now (their ended run counts
+   *  as seen) */
   'cc:workroom': { req: { looking?: string[] } | void; res: CcWorkroom }
   /** the person went to that room (작업실 card, chip list row, room list row): its "문제 생김" (last run failed) note
    *  is cleared */

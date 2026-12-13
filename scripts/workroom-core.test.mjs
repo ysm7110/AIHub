@@ -2,8 +2,8 @@
 // Node 22.18+ / 23.6+ 는 .ts 파일을 바로 읽어요(타입만 지움). 두 파일 모두 실행 시 import 가 없어요.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
-import { agoText, allCalm, doneText, fill, firstLine, foldOf, gridFit, groupMark, josa, lastAnswerLine, lineMax, listMark, listMarks, markAlert, markTodo, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
+import { askText, buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf, todoNow } from '../src/main/claudeCode/workroomCore.ts'
+import { agoText, allCalm, doneText, fill, firstLine, foldOf, gridFit, groupMark, josa, lastAnswerLine, lineMax, listMark, listMarks, markAlert, markTodo, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, taskView, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
 
 const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
 const cfg = mergeConfig(defaults, null)
@@ -116,11 +116,11 @@ test('일하는 방: 가장 최근의 진행 중 단계를 쉬운 말로, 그 �
 test('진행 막대: 할 일 목록이 있을 때만, 답을 기다려도 비율 유지, 다 끝나면 "모두 완료 ✓"', () => {
   assert.equal(progressOf([]), undefined)
   const todos = ['done', 'done', 'active', 'pending', 'pending'].map((status, i) => ({ id: String(i), text: 'x', status }))
-  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 2, total: 5 })
+  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 2, total: 5, now: 'x' })
   assert.equal(buildRoom(room('a', { run: run() }), opts()).root.progress, undefined)
   const waiting = buildRoom(room('a', { run: run({ todos, pending: [{ requestId: 'p', summary: 'x' }] }) }), opts()).root
   assert.equal(waiting.state, 'wait')
-  assert.deepEqual(progressView(waiting.progress, t), { all: false, pct: 40, text: '할 일 2/5개 완료' })
+  assert.deepEqual(progressView(waiting.progress, t), { all: false, pct: 40, text: '할 일 2/5 · 지금: x' })
   assert.deepEqual(progressView({ done: 5, total: 5 }, t), { all: true, pct: 100, text: '모두 완료 ✓' })
   // 끝난 실행도 목록이 있었으면 그대로
   const ended = buildRoom(room('a', { last: { run: run({ todos: todos.map((x) => ({ ...x, status: 'done' })) }), endedAt: 1 } }), opts()).root
@@ -182,7 +182,7 @@ test('보조 Agent 가지: 맡긴 AI 아래에, 끝나면 완료, 실패하면 �
   assert.equal(t1.children[0].children[0].state, 'work')
   assert.equal(t3.state, 'error')
   assert.equal(t3.text, '맡은 일을 끝내지 못했어요')
-  assert.equal(t4.text, '생각하는 중')
+  assert.equal(t4.text, '생각하는 중 · 방금 한 일: 글자 찾기 · x') // 쉬는 동안에도 마지막 도구는 남아 있어요
   assert.equal(t5.state, 'done')
   assert.equal(t5.icon, 'search')
   assert.deepEqual(b.counts, C({ work: 5, error: 1, done: 1 }))
@@ -682,6 +682,156 @@ test('끝난 방 한 줄: 내 마지막 말 뒤에 쓴 마지막 답만, 판정 
   }
   const agent = { kind: 'agent', state: 'done', text: t('agent.ok') }
   assert.equal(doneText(agent, '고쳤어요.', cfg.text), '맡은 일을 끝냈어요')
+})
+
+// ---------- 맡긴 일 · 지금 하는 일 (main 쪽: workroomCore.ts) ----------
+
+test('맡긴 일(main): 실행을 시작한 말의 첫 줄, 끼워 넣은 말은 taskMore 로만, 끝난 카드에도 남고 목록에는 안 실려요', () => {
+  const ask = { line: '로그인 화면 글자가 잘려요, 고쳐 주세요' }
+  const live = buildRoom(room('a', { run: run({ ask, more: { line: '표로 바꿔 줘' }, log: [log(0, 'think')] }) }), opts()).root
+  assert.equal(live.task, '로그인 화면 글자가 잘려요, 고쳐 주세요')
+  assert.equal(live.taskMore, '표로 바꿔 줘')
+  // 끼워 넣은 말이 없으면 taskMore 없음, 맡긴 일이 없으면(앱이 스스로 보낸 말 + 직전 요청 없음) 둘 다 없음
+  assert.equal(buildRoom(room('a', { run: run({ ask }) }), opts()).root.taskMore, undefined)
+  const none = buildRoom(room('a', { run: run({ more: { line: '표로' } }) }), opts()).root
+  assert.deepEqual([none.task, none.taskMore], [undefined, undefined])
+  assert.equal(buildRoom(room('a'), opts()).root.task, undefined)
+  // 끝난 카드(완료·멈춤·오류)에도 남아요
+  for (const f of [{}, { stopped: true }, { failed: true }]) {
+    assert.equal(buildRoom(room('a', { last: { run: run({ ask }), endedAt: 1, ...f } }), opts()).root.task, ask.line)
+  }
+  assert.equal(buildRoom(room('a', { fail: { at: 1, reason: '' }, last: { run: run({ ask }), endedAt: 1, failed: true } }), opts()).root.task, ask.line)
+  // 허락을 기다리는 동안에도 카드에는 있고, "내 답 필요"·"문제" 목록에는 싣지 않아요
+  const secret = { line: '비밀 요청 XYZ' }
+  const w = buildWorkroom(
+    [
+      room('w', { run: run({ ask: secret, more: secret, pending: [{ requestId: 'p', summary: 'rm' }] }) }),
+      room('e', { fail: { at: 1, reason: '' }, last: { run: run({ ask: secret }), endedAt: 1, failed: true } })
+    ],
+    opts()
+  )
+  assert.equal(w.rooms.every((r) => r.root.task === secret.line), true)
+  assert.deepEqual([w.waits.length, w.problems.length], [1, 1])
+  assert.equal(JSON.stringify([w.waits, w.problems]).includes('XYZ'), false)
+})
+
+test('맡긴 일(main): 줄바꿈·제어 문자 제거, 100자, 글 없이 첨부만이면 "사진 2장 첨부"', () => {
+  assert.equal(askText(cfg, { line: `첫째\r\n둘째\u0007${String.fromCharCode(0x202e)}셋째${String.fromCharCode(0x2028)}넷째${String.fromCharCode(0x200b)}` }), '첫째 둘째 셋째 넷째')
+  const long = askText(cfg, { line: '가'.repeat(300) })
+  assert.equal(long.length, 100)
+  assert.equal(long.endsWith('…'), true)
+  assert.equal(askText(cfg, { line: '', images: 2 }), '사진 2장 첨부')
+  assert.equal(askText(cfg, { line: ' \n ', files: 1 }), '파일 1개 첨부')
+  assert.equal(askText(cfg, { line: '', images: 1, files: 3 }), '사진 1장 · 파일 3개 첨부')
+  assert.equal(askText(cfg, { line: '이 사진 봐 줘', images: 2 }), '이 사진 봐 줘') // 글이 있으면 글
+  assert.equal(askText(cfg, { line: '' }), '')
+  assert.equal(askText(cfg, { line: 5, images: 'x' }), '') // 잘못된 값
+  assert.equal(askText(cfg, undefined), '')
+  assert.equal(buildRoom(room('a', { run: run({ ask: { line: '', images: 2 } }) }), opts()).root.task, '사진 2장 첨부')
+})
+
+test('지금 하는 일(main): "일하는 중"·"생각하는 중"뿐이면 방금 끝난 마지막 도구를 붙여요', () => {
+  const text = (e, o = opts()) => buildRoom(room('a', { run: run({ log: e }) }), o).root.text
+  const edit = log(1, 'tool', { tool: 'Edit', target: 'src\\a.ts', status: 'ok' })
+  // 단계 사이("일하는 중" 자리): 방금 한 일만
+  assert.equal(text([edit]), '방금 한 일: 파일 고치기 · a.ts')
+  // 생각하는 중: 뒤에 붙임
+  assert.equal(text([log(0, 'tool', { tool: 'Bash', target: '시험 돌리기', status: 'ok' }), log(2, 'think')]), '생각하는 중 · 방금 한 일: 명령 실행 · 시험 돌리기')
+  // 대상이 없는 도구, 연결 도구, 보조 Agent, 도우미
+  assert.equal(text([log(1, 'tool', { tool: 'Grep', status: 'ok' })]), '방금 한 일: 글자 찾기')
+  assert.equal(text([log(1, 'tool', { tool: 'mcp__serena__find_symbol', status: 'ok' })]), '방금 한 일: 연결 도구(serena) 쓰기')
+  assert.equal(text([log(1, 'tool', { tool: 'Agent', target: '조사', status: 'ok' })]), '방금 한 일: 보조 Agent 의 결과 받기')
+  assert.equal(text([log(1, 'tool', { tool: 'mcp__aihub-agents__ask_codex', status: 'ok' })]), '방금 한 일: Codex 도우미의 답 받기')
+  // 지금 도구를 쓰는 중·답을 쓰는 중이면 그 글 그대로
+  assert.equal(text([edit, log(2, 'tool', { tool: 'Read', target: 'b.ts' })]), '파일 읽기 중 · b.ts')
+  assert.equal(text([edit, log(2, 'write')]), '답을 쓰는 중')
+  // 모르는 도구를 쓰는 중("일하는 중")이면 방금 한 일로
+  assert.equal(text([edit, log(2, 'tool', { tool: 'Mystery' })]), '방금 한 일: 파일 고치기 · a.ts')
+  // 가장 최근 도구가 실패했거나, 쉬운 말이 없는 도구이거나, 도구를 쓴 적이 없으면 지금 그대로
+  assert.equal(text([edit, log(2, 'tool', { tool: 'Bash', target: 'x', status: 'error' })]), '일하는 중')
+  assert.equal(text([log(1, 'tool', { tool: 'Mystery', status: 'ok' })]), '일하는 중')
+  assert.equal(text([log(0, 'think')]), '생각하는 중')
+  assert.equal(text([log(0, 'start', { status: 'ok' })]), '일하는 중')
+  // 문구 doing.last 를 비우면 붙이지 않아요
+  const off = opts({ cfg: mergeConfig(defaults, { text: { 'doing.last': '' } }) })
+  assert.equal(text([edit], off), '일하는 중')
+  assert.equal(text([edit, log(2, 'think')], off), '생각하는 중')
+  // 보조 Agent 도 같은 규칙: 생각하는 동안 마지막 도구, 도구를 쓴 적 없으면 그대로, 끝나면 붙이지 않음
+  const agent = (f) => buildRoom(room('a', { run: run({ agents: [{ id: 'k', name: '일', status: 'running', startedAt: 0, steps: 1, ...f }] }) }), opts()).root.children[0].text
+  assert.equal(agent({ idle: true, tool: 'Bash', target: '시험 돌리기' }), '생각하는 중 · 방금 한 일: 명령 실행 · 시험 돌리기')
+  assert.equal(agent({ idle: true }), '생각하는 중')
+  assert.equal(agent({ idle: true, tool: 'Mystery' }), '생각하는 중')
+  assert.equal(agent({ tool: 'Bash', target: '시험 돌리기' }), '명령 실행 중 · 시험 돌리기')
+  assert.equal(agent({ status: 'ok', endedAt: 5, idle: true, tool: 'Bash' }), '맡은 일을 끝냈어요')
+})
+
+test('할 일의 지금 항목(main): 실행 중에만, "~하는 중" 글 우선, 한 줄로', () => {
+  const todos = [
+    { id: '1', text: '조사', status: 'done' },
+    { id: '2', text: '저장 버튼 고치기', activeText: '저장 버튼\n고치는 중\u0007', status: 'active' },
+    { id: '3', text: '시험', status: 'pending' }
+  ]
+  assert.equal(todoNow(todos), '저장 버튼 고치는 중')
+  assert.equal(todoNow([{ id: '2', text: '저장 버튼 고치기', status: 'active' }]), '저장 버튼 고치기')
+  assert.equal(todoNow([{ id: '1', text: '조사', status: 'done' }]), '')
+  assert.equal(todoNow([{ id: '1', text: '가'.repeat(300), status: 'active' }]).length, 100)
+  assert.deepEqual(buildRoom(room('a', { run: run({ todos }) }), opts()).root.progress, { done: 1, total: 3, now: '저장 버튼 고치는 중' })
+  // 지금 항목이 없으면 칸도 없음, 끝난 실행에는 싣지 않음
+  assert.deepEqual(buildRoom(room('a', { run: run({ todos: todos.filter((x) => x.status !== 'active') }) }), opts()).root.progress, { done: 1, total: 2 })
+  assert.deepEqual(buildRoom(room('a', { last: { run: run({ todos }), endedAt: 1 } }), opts()).root.progress, { done: 1, total: 3 })
+})
+
+test('앱 밖 실행(main): 자동 실행 보기가 실어 준 맡긴 일·지금 도구를 쓰고, 없으면 지금 그대로', () => {
+  const now = 10_000_000
+  const f = (x) => ({ key: 'k', name: 'ClaudeApp', state: 'running', hubRoom: false, via: 'cli', ...x })
+  const [row] = outsideRows([f({ ask: '주간 보고서\n만들기\u0007', doing: '파일 고치기 중 · report.md' })], cfg, now)
+  assert.equal(row.text, '파일 고치기 중 · report.md')
+  assert.equal(row.tree.root.task, '주간 보고서 만들기')
+  assert.equal(row.tree.root.text, 'ClaudeApp 폴더 · 파일 고치기 중 · report.md')
+  // 값이 없거나 글이 아니면 지금 글, 맡긴 일 줄 없음
+  const plain = outsideRows([f({})], cfg, now)[0]
+  assert.deepEqual([plain.text, plain.tree.root.text, plain.tree.root.task], ['일하는 중', 'ClaudeApp 폴더 · 일하는 중', undefined])
+  const bad = outsideRows([f({ ask: 5, doing: { a: 1 } })], cfg, now)[0]
+  assert.deepEqual([bad.text, bad.tree.root.task], ['일하는 중', undefined])
+  // 오래 소식이 없으면 그 말이 먼저(맡긴 일은 남음), 길면 자름
+  const quiet = outsideRows([f({ state: 'stalled', ask: '보고서', doing: '파일 고치기 중' })], cfg, now)[0]
+  assert.deepEqual([quiet.text, quiet.tree.root.task], ['오래 소식이 없어요', '보고서'])
+  const long = outsideRows([f({ ask: '가'.repeat(500), doing: '나'.repeat(500) })], cfg, now)[0]
+  assert.deepEqual([long.tree.root.task.length, long.text.length], [100, 120])
+  // 주 AI 는 끝나고 보조 Agent 만 일하는 중: 맡긴 일은 남고 글은 "기다려요"
+  const agents = [{ id: 'x', type: '', desc: '일', state: 'running', lastAt: now - 1000 }]
+  const wait = outsideRows([f({ state: 'done', ask: '보고서', doing: '파일 고치기 중', agents })], cfg, now)[0]
+  assert.deepEqual([wait.text, wait.tree.root.task], ['보조 Agent 가 일을 마치길 기다려요', '보고서'])
+  // 그 폴더의 최신 실행이 앱의 방이면 그 방의 말을 앱 밖 카드에 쓰지 않아요
+  const hub = outsideRows([f({ hubRoom: true, ask: '방에서 한 말', doing: '파일 고치기 중', agents })], cfg, now)[0]
+  assert.deepEqual([hub.text, hub.tree.root.task], ['보조 Agent 가 일을 마치길 기다려요', undefined])
+})
+
+test('카드(화면): 할 일 줄에 지금 하는 항목, 맡긴 일 줄과 풍선의 "추가로 보낸 말"', () => {
+  // 지금 항목이 있으면 "개 완료" 대신 "· 지금: …", 없으면 지금 그대로
+  assert.deepEqual(progressView({ done: 2, total: 5, now: '저장 버튼 고치는 중' }, t), { all: false, pct: 40, text: '할 일 2/5 · 지금: 저장 버튼 고치는 중' })
+  assert.equal(progressView({ done: 2, total: 5 }, t).text, '할 일 2/5개 완료')
+  assert.equal(progressView({ done: 2, total: 5, now: '  \n ' }, t).text, '할 일 2/5개 완료')
+  // 줄바꿈·제어 문자는 한 칸으로 (한 줄로 그리는 글)
+  assert.equal(progressView({ done: 0, total: 3, now: '첫째\n둘째\u0007' }, t).text, '할 일 0/3 · 지금: 첫째 둘째')
+  // 다 끝났으면 지금 항목이 와도 "모두 완료 ✓"
+  assert.equal(progressView({ done: 5, total: 5, now: 'x' }, t).text, '모두 완료 ✓')
+  // 사용자가 progressNow 문구를 비우면 예전 줄
+  const noNow = (key, vars) => (key === 'progressNow' ? '' : t(key, vars))
+  assert.equal(progressView({ done: 2, total: 5, now: '저장' }, noNow).text, '할 일 2/5개 완료')
+
+  // 맡긴 일: 카드에는 한 줄, 추가로 보낸 말은 풍선에만
+  assert.deepEqual(taskView({ task: '로그인 화면 글자가 잘려요' }, t), { line: '맡긴 일: 로그인 화면 글자가 잘려요', tip: '맡긴 일: 로그인 화면 글자가 잘려요' })
+  assert.deepEqual(taskView({ task: '보고서 만들기', taskMore: '표로 바꿔 줘\n부탁' }, t), {
+    line: '맡긴 일: 보고서 만들기',
+    tip: '맡긴 일: 보고서 만들기\n추가로 보낸 말: 표로 바꿔 줘 부탁'
+  })
+  // 맡긴 일이 없으면 줄도 풍선도 없음 (추가로 보낸 말만으로는 안 그려요)
+  assert.deepEqual(taskView({}, t), { line: '', tip: '' })
+  assert.deepEqual(taskView({ task: ' ', taskMore: '표로' }, t), { line: '', tip: '' })
+  // 사용자가 task 문구를 비우면 빈 줄을 그리지 않아요
+  const noTask = (key, vars) => (key === 'task' ? '' : t(key, vars))
+  assert.deepEqual(taskView({ task: '보고서', taskMore: '표로' }, noTask), { line: '', tip: '' })
 })
 
 console.log(`\n${n}개 시험 통과`)
