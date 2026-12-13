@@ -3743,6 +3743,10 @@
   border-color: var(--accent);
   background: var(--accent-weak);
 }
+/* the floating row is fixed at its right end: "복사했어요" comes out on the left so the buttons do not move */
+.cc-ans:not(.last) .cc-qa .cc-qa-note {
+  order: -1;
+}
 .cc-ans:not(.last) .cc-qa.open {
   opacity: 1;
   pointer-events: auto;

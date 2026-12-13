@@ -628,13 +628,16 @@ test('접힌 줄: 지난 일이 (이미 본) 오류로 끝난 방은 "모두 쉼
 
 test('끝난 방 한 줄: 마지막 답의 첫 줄 (코드 블록·빈 줄·줄 긋기는 건너뛰고, 머리표는 떼고, 길면 말줄임)', () => {
   assert.equal(firstLine('수정을 마쳤습니다.\n\n- a.ts 고침'), '수정을 마쳤습니다.')
-  assert.equal(firstLine('\n\n```ts\nconst a = 1\n```\n\n## 결과\n본문'), '결과')
+  assert.equal(firstLine('\n\n```ts\nconst a = 1\n```\n\n## 결과\n본문'), '결과 · 본문')
   assert.equal(firstLine('~~~\n```\n코드 안\n~~~\n- [x] **빌드** 통과 (`npm run build`)'), '빌드 통과 (npm run build)')
   assert.equal(firstLine('---\n> 1. [문서](https://example.com) 를 고쳤어요'), '문서 를 고쳤어요')
   assert.equal(firstLine('값은 2 * 3 이고 2*3 도 같아요'), '값은 2 * 3 이고 2*3 도 같아요')
   assert.equal(firstLine('A | B 중 *하나*를 골라요 <https://example.com>'), 'A | B 중 하나를 골라요 https://example.com')
   assert.equal(firstLine('| 이름 | 값 |'), '이름 값')
-  assert.equal(firstLine('| 파일 | 줄 |\n|---|---|\n| a.ts | 3 |'), '파일 줄')
+  assert.equal(firstLine('## 요약\n\n저장 기능을 고치고 시험을 돌렸습니다.\n다음 줄'), '요약 · 저장 기능을 고치고 시험을 돌렸습니다.')
+  assert.equal(firstLine('1\n2\n3\n4'), '1 · 2 · 3')
+  assert.equal(firstLine('끝'), '끝')
+  assert.equal(firstLine('| 파일 | 줄 |\n|---|---|\n| a.ts | 3 |'), '파일 줄 · a.ts 3')
   assert.equal(firstLine('![그림](a.png)\n<b>굵게</b> my_file_name.ts 와 _기울임_'), '굵게 my_file_name.ts 와 기울임')
   // 닫히지 않은 코드 블록뿐 / 글자가 없음
   assert.equal(firstLine('```\ncode'), '')
@@ -655,9 +658,9 @@ test('끝난 방 한 줄: 마지막 답의 첫 줄 (코드 블록·빈 줄·줄 
 test('끝난 방 한 줄: 내 마지막 말 뒤에 쓴 마지막 답만, 판정 글자("맡은 일을 끝냈어요") 뒤에 덧붙임', () => {
   const msg = (role, text = '') => ({ role, text })
   const chat = [msg('user', '고쳐 줘'), msg('assistant', '먼저 살펴볼게요.'), msg('tool'), msg('assistant', '## 끝\n고쳤어요.'), msg('log')]
-  assert.equal(lastAnswerLine(chat), '끝')
-  assert.equal(lastAnswerLine(chat), '끝') // 같은 목록은 기억해 둔 값
-  assert.equal(lastAnswerLine(chat, 10), '끝')
+  assert.equal(lastAnswerLine(chat), '끝 · 고쳤어요.')
+  assert.equal(lastAnswerLine(chat), '끝 · 고쳤어요.') // 같은 목록은 기억해 둔 값
+  assert.equal(lastAnswerLine(chat, 10), '끝 · 고쳤어요.')
   // 마지막 실행이 답을 쓰지 않았으면 예전 답을 끌어오지 않아요
   assert.equal(lastAnswerLine([msg('assistant', '예전 답'), msg('user', '다시'), msg('log')]), '')
   assert.equal(lastAnswerLine([]), '')

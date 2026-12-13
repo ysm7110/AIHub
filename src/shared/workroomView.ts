@@ -213,9 +213,14 @@ function plainLine(line: string): string {
   return /[\p{L}\p{N}]/u.test(s) ? s : ''
 }
 
+/** a first line shorter than this goes on with the next one(s), at most SHORT_JOIN_LINES lines in all */
+const SHORT_LINE = 12
+const SHORT_JOIN_LINES = 3
+
 /** The first line of an answer that has words in it: code blocks, empty lines and rules are passed over, the marks
  *  in front of a line (#, -, 1., >) and inside it (**, `) are taken off, a long line ends with "…". '' = none. */
 export function firstLine(md: string, max: number = LINE_MAX_DEFAULT): string {
+  const got: string[] = []
   let fence = ''
   for (const raw of md.split(/\r?\n/)) {
     const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
@@ -230,10 +235,13 @@ export function firstLine(md: string, max: number = LINE_MAX_DEFAULT): string {
     }
     const s = plainLine(raw)
     if (!s) continue
-    const letters = [...s]
-    return letters.length > max ? `${letters.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…` : s
+    // a line that says too little by itself (a heading like "요약", a lone "1") goes on with the next lines
+    got.push(s)
+    // a whole sentence ("수정을 마쳤습니다.") is enough however short it is
+    if (got.length >= SHORT_JOIN_LINES || [...got.join(' · ')].length >= SHORT_LINE || /[.!?。…]$/.test(s)) break
   }
-  return ''
+  const letters = [...got.join(' · ')]
+  return letters.length > max ? `${letters.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…` : letters.join('')
 }
 
 interface MsgLike {
