@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-13 | 이 방(총괄) | 작업실 카드에 맡긴 일·지금 하는 일 보이기(주 AI·보조 Agent·앱 밖 실행) | src/main/claudeCode/workroom*.ts, src/shared/workroomView.ts, src/renderer/ClaudeCode/Workroom.tsx, workroom.css, config/workroom.default.json, scripts/workroom-core.test.mjs |
