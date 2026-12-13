@@ -86,6 +86,18 @@ export function isNpmGlobalExe(exe: string, npmRoot: string): boolean {
   return e.startsWith(`${r}\\`) && e.slice(r.length).startsWith('\\@openai\\')
 }
 
+/**
+ * Codex processes that keep the npm install's files locked: only those started from inside `npm root -g`\@openai.
+ * Other codex.exe programs (the Codex app's own daemon under ~/.codex/packages, a codex.exe set in settings) do not
+ * block `npm i -g`. A path that could not be read (another user's / an elevated process) counts, to be safe.
+ */
+export function countNpmCodex(exePaths: string[], npmRoot: string): number {
+  return exePaths.filter((p) => {
+    const e = p.trim().replace(/^\\\\\?\\/, '')
+    return !e || isNpmGlobalExe(e, npmRoot)
+  }).length
+}
+
 /** `tasklist /FO CSV /NH`: how many processes of these images run (only CSV rows starting with a wanted image
  *  name count; the rest of the output may be localized) */
 export function countTasks(stdout: string, images: string | string[]): number {

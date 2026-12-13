@@ -1,0 +1,98 @@
+코드 검토 부탁해요(작은 수정). 사용자: 개발자가 아닌 한 사람, Windows.
+상황: AI Hub(Electron) 의 "AI 도구 자동 업데이트"가 Codex 를 `node npm-cli.js i -g @openai/codex@<버전>` 로 올린다.
+Windows 는 실행 중인 exe 를 못 바꾸므로, 예전엔 PC 전체의 codex.exe 등 프로세스 수(tasklist)를 세서 1개 이상이면 설치를 막았다.
+문제: 사용자 PC 에 Codex 데스크톱 앱의 백그라운드 프로그램 C:\Users\guest00\.codex\packages\app-server-daemon\releases\0.177.4-x86_64-pc-windows-msvc\bin\codex.exe 가 2개 늘 돌아서
+"실행 중인 프로그램이 2개 있어요"로 업데이트가 영영 막혔다. npm 전역 설치 위치는 C:\Users\guest00\AppData\Roaming\npm\node_modules.
+수정: npm root -g 안(\@openai\ 아래)에서 실행된 것만 센다(PowerShell Get-CimInstance 로 ExecutablePath 읽기). 경로를 못 읽은 프로세스는 안전하게 센다. npm/PowerShell 이 안 되면 예전 방식.
+실제로 돌려 확인: 데몬 2개 → 0개.
+
+물을 것: 틀린 동작, 빠진 경우(예: npm 설치본이 다른 곳의 프로세스로 잠기는 경우, codex 가 node 로 실행되는 경우), 명령 주입·인용 구멍. 취향 지적은 빼 주세요.
+답은 "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+=== diff ===
+diff --git a/src/main/claudeCode/toolUpdate.ts b/src/main/claudeCode/toolUpdate.ts
+index 6d5de6d..4e39623 100644
+--- a/src/main/claudeCode/toolUpdate.ts
++++ b/src/main/claudeCode/toolUpdate.ts
+@@ -75,6 +75,7 @@ import {
+   changelogSection,
+   channelOf,
+   cleanSummary,
++  countNpmCodex,
+   countTasks,
+   decideTool,
+   emptyToolState,
+@@ -262,8 +263,39 @@ async function npm(args: string[], timeoutMs: number): Promise<ToolProc> {
+ /** programs of the npm Codex package (vendor folder) that keep its files locked while they run */
+ const CODEX_IMAGES = ['codex.exe', 'codex-code-mode-host.exe', 'codex-command-runner.exe']
+ 
+-/** those processes on the PC (terminals, 도우미 MCP, other apps); -1 = could not tell */
++/** `npm root -g`, looked up once per app run ('' = unknown) */
++let npmRootCache: string | null = null
++async function npmGlobalRoot(): Promise<string> {
++  if (npmRootCache !== null) return npmRootCache
++  const root = await npm(['root', '-g'], 30_000)
++  const line = root.code === 0 ? root.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '' : ''
++  if (line) npmRootCache = line
++  return line
++}
++
++/**
++ * Those processes of the npm install on the PC (terminals, 도우미 MCP, other apps); -1 = could not tell.
++ * Only programs started from the npm install folder count: the Codex app's own background program
++ * (~/.codex/packages/app-server-daemon) is another copy and does not lock the files npm replaces.
++ */
+ async function codexProcesses(): Promise<number> {
++  const root = await npmGlobalRoot()
++  if (root) {
++    const filter = CODEX_IMAGES.map((i) => `Name='${i}'`).join(' OR ')
++    const r = await runProc(
++      'powershell.exe',
++      ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { [string]$_.ExecutablePath + '|' }`],
++      20_000
++    )
++    if (r.code === 0) {
++      const paths = r.stdout
++        .split(/\r?\n/)
++        .filter((l) => l.trim().endsWith('|'))
++        .map((l) => l.trim().slice(0, -1))
++      return countNpmCodex(paths, root)
++    }
++  }
++  // npm or PowerShell not usable: every codex program counts (the old, safe way)
+   const r = await runProc('tasklist.exe', ['/FO', 'CSV', '/NH'], 15_000)
+   return r.code === 0 ? countTasks(r.stdout, CODEX_IMAGES) : -1
+ }
+diff --git a/src/main/claudeCode/toolUpdateCore.ts b/src/main/claudeCode/toolUpdateCore.ts
+index d4b53f5..ba60549 100644
+--- a/src/main/claudeCode/toolUpdateCore.ts
++++ b/src/main/claudeCode/toolUpdateCore.ts
+@@ -86,6 +86,18 @@ export function isNpmGlobalExe(exe: string, npmRoot: string): boolean {
+   return e.startsWith(`${r}\\`) && e.slice(r.length).startsWith('\\@openai\\')
+ }
+ 
++/**
++ * Codex processes that keep the npm install's files locked: only those started from inside `npm root -g`\@openai.
++ * Other codex.exe programs (the Codex app's own daemon under ~/.codex/packages, a codex.exe set in settings) do not
++ * block `npm i -g`. A path that could not be read (another user's / an elevated process) counts, to be safe.
++ */
++export function countNpmCodex(exePaths: string[], npmRoot: string): number {
++  return exePaths.filter((p) => {
++    const e = p.trim().replace(/^\\\\\?\\/, '')
++    return !e || isNpmGlobalExe(e, npmRoot)
++  }).length
++}
++
+ /** `tasklist /FO CSV /NH`: how many processes of these images run (only CSV rows starting with a wanted image
+  *  name count; the rest of the output may be localized) */
+ export function countTasks(stdout: string, images: string | string[]): number {
+=== 참고: isNpmGlobalExe ===
+/** Does this codex.exe belong to the npm global install? (exe inside `npm root -g`, under @openai) */
+export function isNpmGlobalExe(exe: string, npmRoot: string): boolean {
+  if (!exe || !npmRoot) return false
+  const norm = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  const e = norm(exe)
+  const r = norm(npmRoot)
+  return e.startsWith(`${r}\\`) && e.slice(r.length).startsWith('\\@openai\\')
+}
+=== 참고: runProc 는 spawn(file,args,{shell:false}) ===

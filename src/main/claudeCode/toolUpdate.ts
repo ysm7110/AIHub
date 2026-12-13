@@ -22,7 +22,7 @@
 // State: userData/tool-update.json. Settings: config/tool-update.default.json + userData/tool-update.user.json.
 // Pure parts: ./toolUpdateCore.ts
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize } from 'node:path'
 import { app, dialog } from 'electron'
@@ -75,6 +75,7 @@ import {
   changelogSection,
   channelOf,
   cleanSummary,
+  countNpmCodex,
   countTasks,
   decideTool,
   emptyToolState,
@@ -262,8 +263,50 @@ async function npm(args: string[], timeoutMs: number): Promise<ToolProc> {
 /** programs of the npm Codex package (vendor folder) that keep its files locked while they run */
 const CODEX_IMAGES = ['codex.exe', 'codex-code-mode-host.exe', 'codex-command-runner.exe']
 
-/** those processes on the PC (terminals, 도우미 MCP, other apps); -1 = could not tell */
+/** `npm root -g`, looked up once per app run ('' = unknown) */
+let npmRootCache: string | null = null
+async function npmGlobalRoot(): Promise<string> {
+  if (npmRootCache !== null) return npmRootCache
+  const root = await npm(['root', '-g'], 30_000)
+  const line = root.code === 0 ? root.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '' : ''
+  if (line) npmRootCache = line
+  return line
+}
+
+/**
+ * Those processes of the npm install on the PC (terminals, 도우미 MCP, other apps); -1 = could not tell.
+ * Only programs started from the npm install folder count: the Codex app's own background program
+ * (~/.codex/packages/app-server-daemon) is another copy and does not lock the files npm replaces.
+ */
 async function codexProcesses(): Promise<number> {
+  const root = await npmGlobalRoot()
+  if (root) {
+    const filter = CODEX_IMAGES.map((i) => `Name='${i}'`).join(' OR ')
+    // -ErrorAction Stop + an end mark: a query that failed quietly (empty output, exit 0) must not read as "none run"
+    const r = await runProc(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { [string]$_.ExecutablePath + '|' }; 'AIHUB-END'`
+      ],
+      20_000
+    )
+    const lines = r.stdout.split(/\r?\n/).map((l) => l.trim())
+    if (r.code === 0 && lines.includes('AIHUB-END')) {
+      const paths = lines.filter((l) => l.endsWith('|')).map((l) => l.slice(0, -1))
+      // the npm folder may be reached through a link (junction): a program inside its real place counts too
+      let real = ''
+      try {
+        real = realpathSync.native(root)
+      } catch {
+        /* keep the plain path */
+      }
+      return paths.filter((p) => countNpmCodex([p], root) > 0 || (!!real && countNpmCodex([p], real) > 0)).length
+    }
+  }
+  // npm or PowerShell not usable: every codex program counts (the old, safe way)
   const r = await runProc('tasklist.exe', ['/FO', 'CSV', '/NH'], 15_000)
   return r.code === 0 ? countTasks(r.stdout, CODEX_IMAGES) : -1
 }
