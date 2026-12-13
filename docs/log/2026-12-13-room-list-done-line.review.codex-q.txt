@@ -1,0 +1,558 @@
+아래 diff 를 코드 검토해 줘. 파일은 읽을 수 없으니 diff 만 보고 답해라. 코드는 고치지 마라.
+앱: Electron 데스크톱 앱(AI Hub). 사용자는 개발자가 아닌 한 사람, 방(대화)을 여러 개 동시에 돌림.
+이번 변경의 뜻: (1) 방 목록에서 방 이름 옆 토큰 숫자를 빼고 풍선에만, "방금 끝남" 방에 "끝남" 글자, [할 일 있는 방만] 거르기에 포함 (2) 작업실 카드 "맡은 일을 끝냈어요" 뒤와 방 목록 풍선에 마지막 답의 첫 줄(AI 요약 없이 글 자르기) (3) 작업실 접힌 줄: 이미 본 오류로 끝난 방은 "모두 쉼" 대신 "지난 일은 오류로 끝남" (4) 예전 답변의 뜨는 [복사][⋯] 줄을 오른쪽 끝으로(CSS).
+물을 것: 틀린 동작, 빠진 경우(첫 줄 자르기의 이상한 입력, 문구 비교로 상태를 가리는 부분이 깨지는 경우, 거르기에서 마지막 방이 빠질 때), 성능(작업실이 대화 전체를 구독해 스트리밍 중 자주 다시 그리는 것). 취향 지적은 빼라.
+답 형식: "통과 / 고치면 통과(고칠 것 목록: 파일·무엇·왜) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+===== diff =====
+diff --git a/config/workroom.default.json b/config/workroom.default.json
+index 87b0d2d..4dd1500 100644
+--- a/config/workroom.default.json
++++ b/config/workroom.default.json
+@@ -13,7 +13,8 @@
+     "outside.enabled: 앱 밖에서 돌린 Claude Code(자동 실행 보기 목록)도 '앱 밖 실행' 묶음으로 보여 줄지. outside.pollSeconds: 몇 초마다 확인할지 (10~600).",
+     "outsideDoneAgentMinutes: 앱 밖 실행의 보조 Agent 가 일을 끝낸 뒤에도 가지에 남겨 둘 시간(분, 0~1440). 일하는 중인 Agent 는 늘 보여요.",
+     "agentIcons: 보조 Agent 이름 → 이름 왼쪽 아이콘. 여기 없는 Agent 는 AI 종류 그림(Claude / Codex / Antigravity)이 나와요. 쓸 수 있는 아이콘: compass(나침반), palette(팔레트), bars(막대 그래프), search(돋보기), bot(로봇), window(창), globe(지구), chat(말풍선), code(코드), list(목록), wrench(공구), box(상자), coin(동전). 아이콘을 빼려면 값을 \"\" 로 적으세요.",
+-    "text: 화면에 나오는 문구. {name} 같은 중괄호 자리는 그대로 두세요."
++    "text: 화면에 나오는 문구. {name} 같은 중괄호 자리는 그대로 두세요.",
++    "text 의 done.withLine / list.lastLine / done.lineMax: 일을 끝낸 방은 '맡은 일을 끝냈어요' 뒤(작업실 카드)와 방 목록 풍선에 그 방 마지막 답의 첫 줄을 잘라 보여 줘요. AI 에게 요약을 시키지 않고 답의 첫 줄을 그대로 쓰는 것이라 토큰이 들지 않아요. done.lineMax 는 몇 글자에서 자를지 (10~120, 숫자를 따옴표 안에 적어요). 이번에 앱을 켠 뒤 한 번도 열지 않은 방은 첫 줄 없이 지금처럼 보여요."
+   ],
+   "view": {
+     "wideAt": 560,
+@@ -62,10 +63,12 @@
+ 
+     "list.wait": "답 필요",
+     "list.error": "문제",
++    "list.done": "끝남",
+     "list.recentDone": "방금 끝남",
++    "list.lastLine": "마지막 답: 「{line}」",
+     "list.todoOnly": "할 일 있는 방만",
+-    "list.todoOnlyTip": "내 답이 필요하거나 문제가 생긴 방만 보여요. 다시 누르면 모든 방이 보여요.",
+-    "list.todoNone": "지금은 내 답이 필요하거나 문제가 생긴 방이 없어요.",
++    "list.todoOnlyTip": "내 답이 필요한 방, 문제가 생긴 방, 방금 끝나서 아직 안 본 방만 보여요. 다시 누르면 모든 방이 보여요.",
++    "list.todoNone": "지금은 내 답이 필요하거나, 문제가 생겼거나, 방금 끝난 방이 없어요.",
+     "working": "AI {n}명 작업 중",
+     "workingOutside": "앱 밖 {n}명",
+     "nowNoneOutside": "방 안에서 일하는 AI 는 없어요 (앱 밖에서만 일하는 중)",
+@@ -78,6 +81,7 @@
+     "foldOpen": "끝난 AI 접기 ▴",
+     "roomsNone": "아직 방이 없어요.",
+     "allIdle": "모두 쉼",
++    "allIdleFailed": "지난 일은 오류로 끝남",
+     "moreIdle": "쉬는 방 {n}개 보기",
+     "lessIdle": "쉬는 방 숨기기",
+     "moreAgents": "보조 Agent {n}명은 표시하지 않았어요",
+@@ -136,6 +140,8 @@
+     "ready.none": "아직 시킨 일이 없어요",
+     "ready.failedSeen": "지난 일은 오류로 끝내지 못했어요",
+     "done.ok": "맡은 일을 끝냈어요",
++    "done.withLine": "{done} · 「{line}」",
++    "done.lineMax": "60",
+     "done.stopped": "멈춰 달라고 해서 멈췄어요",
+     "done.past": "지난 대화가 있어요 · 쉬는 중",
+ 
+diff --git a/scripts/workroom-core.test.mjs b/scripts/workroom-core.test.mjs
+index 42641c0..0e83b57 100644
+--- a/scripts/workroom-core.test.mjs
++++ b/scripts/workroom-core.test.mjs
+@@ -3,7 +3,7 @@
+ import assert from 'node:assert/strict'
+ import { readFileSync } from 'node:fs'
+ import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
+-import { agoText, allCalm, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
++import { agoText, allCalm, doneText, fill, firstLine, foldOf, gridFit, groupMark, josa, lastAnswerLine, lineMax, listMark, listMarks, markAlert, markTodo, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
+ 
+ const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
+ const cfg = mergeConfig(defaults, null)
+@@ -558,10 +558,26 @@ test('방 목록 표시: 작업실과 같은 그림에서, 답 필요·문제만
+   assert.deepEqual(m.old, { state: 'done', mark: null })
+   assert.deepEqual(m.new, { state: 'ready', mark: null })
+   assert.deepEqual(listMark(w.rooms.find((r) => r.roomId === 'old'), true), { state: 'done', mark: 'done' })
+-  // 칩의 숫자와 목록의 "할 일 있는 방"은 같은 그림에서 나와요
++  // [할 일 있는 방만]: 답 필요·문제에 더해 방금 끝나 아직 안 본 방도 (예전에 끝난 방·새 방은 아님)
+   const todo = Object.keys(m).filter((id) => markTodo(m[id])).sort()
+-  assert.deepEqual(todo, ['both', 'cut', 'err', 'wait'])
+-  assert.deepEqual([...new Set([...w.waits, ...w.problems].map((x) => x.roomId))].sort(), todo)
++  assert.deepEqual(todo, ['both', 'cut', 'err', 'just', 'wait'])
++  // 칩의 숫자("내 답 필요 · 문제")는 그대로: 방금 끝난 방은 세지 않아요. 같은 그림에서 나와요
++  const alert = Object.keys(m).filter((id) => markAlert(m[id])).sort()
++  assert.deepEqual(alert, ['both', 'cut', 'err', 'wait'])
++  assert.deepEqual([...new Set([...w.waits, ...w.problems].map((x) => x.roomId))].sort(), alert)
++  // 방을 보고 나면(seen) 표시도, 거르기에서도 빠져요
++  const seen = listMarks(buildWorkroom([room('just', { last: { run: run(), endedAt: now - 60_000, seen: true } })], opts({ now })))
++  assert.deepEqual(seen.just, { state: 'done', mark: null })
++  assert.equal(markTodo(seen.just), false)
++  // 멈춘 방·오류로 끝난(이미 본) 방은 "끝남"이 아니에요
++  const notDone = listMarks(
++    buildWorkroom(
++      [room('stop', { last: { run: run(), endedAt: now - 60_000, stopped: true } }), room('bad', { last: { run: run(), endedAt: now - 60_000, failed: true } })],
++      opts({ now })
++    )
++  )
++  assert.equal(markTodo(notDone.stop), false)
++  assert.equal(markTodo(notDone.bad), false)
+   assert.equal(w.waits.length, 2)
+   assert.equal(w.problems.length, 3) // err, cut, both 의 실패한 보조 Agent
+   // 질문 카드 내용은 방 밖으로 나가지 않아요
+@@ -582,4 +598,84 @@ test('[할 일 있는 방만]: 해당 방이 없으면 저절로 꺼짐', () =>
+   assert.equal(todoFilterOn(false, 2), false)
+ })
+ 
++test('접힌 줄: 지난 일이 (이미 본) 오류로 끝난 방은 "모두 쉼"이 아니라 사실대로, 문제 수·저절로 펴기·머리 한 줄은 그대로', () => {
++  const now = T0 + 60 * 60_000
++  const w = buildWorkroom(
++    [
++      room('bad', { last: { run: run(), endedAt: now - 60_000, failed: true, seen: true } }),
++      room('past', { hasSession: true, pastFailed: true }),
++      room('ok', { last: { run: run(), endedAt: now - 60_000 } }),
++      room('stop', { last: { run: run(), endedAt: now - 60_000, stopped: true } }),
++      room('new')
++    ],
++    opts({ now })
++  )
++  const by = Object.fromEntries(w.rooms.map((r) => [r.roomId, r]))
++  assert.equal(by.bad.root.text, '지난 일은 오류로 끝내지 못했어요')
++  assert.deepEqual(['bad', 'past', 'ok', 'stop', 'new'].map((id) => restKind(by[id], cfg.text)), ['failed', 'failed', 'idle', 'idle', 'idle'])
++  assert.equal(t('allIdleFailed'), '지난 일은 오류로 끝남')
++  // 이미 본 오류는 조르지 않아요: 문제로 세지 않고, 쉬는 방이라 접힌 채 시작하고, 머리는 "모두 쉬고 있어요"
++  assert.equal(w.problems.length, 0)
++  assert.equal(roomResting(by.bad), true)
++  assert.equal(roomOpen(by.bad, undefined), false)
++  assert.equal(allCalm(w, 0), true)
++  // 아직 안 본 오류는 문제 (쉬는 방이 아님)
++  const fresh = buildWorkroom([room('e', { fail: { at: 1, reason: '' } })], opts({ now })).rooms[0]
++  assert.equal(roomResting(fresh), false)
++  // 문구가 비어 있으면 가려내지 않아요
++  assert.equal(restKind(by.bad, {}), 'idle')
++})
++
++test('끝난 방 한 줄: 마지막 답의 첫 줄 (코드 블록·빈 줄·줄 긋기는 건너뛰고, 머리표는 떼고, 길면 말줄임)', () => {
++  assert.equal(firstLine('수정을 마쳤습니다.\n\n- a.ts 고침'), '수정을 마쳤습니다.')
++  assert.equal(firstLine('\n\n```ts\nconst a = 1\n```\n\n## 결과\n본문'), '결과')
++  assert.equal(firstLine('~~~\n```\n코드 안\n~~~\n- [x] **빌드** 통과 (`npm run build`)'), '빌드 통과 (npm run build)')
++  assert.equal(firstLine('---\n> 1. [문서](https://example.com) 를 고쳤어요'), '문서 를 고쳤어요')
++  assert.equal(firstLine('| 파일 | 줄 |\n|---|---|\n| a.ts | 3 |'), '파일 줄')
++  assert.equal(firstLine('![그림](a.png)\n<b>굵게</b> my_file_name.ts 와 _기울임_'), '굵게 my_file_name.ts 와 기울임')
++  // 닫히지 않은 코드 블록뿐 / 글자가 없음
++  assert.equal(firstLine('```\ncode'), '')
++  assert.equal(firstLine('\n  \n***\n'), '')
++  assert.equal(firstLine(''), '')
++  // 길면 자르고 말줄임 (글자 수 기준, 끝 공백 없이)
++  assert.equal(firstLine('가나다라마바사아자차카타파하', 10), '가나다라마바사아자…')
++  assert.equal(firstLine('가나다 라마바 사아자차', 8), '가나다 라마바…')
++  assert.equal(firstLine('가나다라마', 5), '가나다라마')
++  // 자를 길이는 설정 문구에서 (범위를 벗어나면 맞춤, 못 읽으면 기본)
++  assert.equal(lineMax(cfg.text), 60)
++  assert.equal(lineMax({ 'done.lineMax': '5' }), 10)
++  assert.equal(lineMax({ 'done.lineMax': '999' }), 120)
++  assert.equal(lineMax({ 'done.lineMax': 'x' }), 60)
++  assert.equal(lineMax({}), 60)
++})
++
++test('끝난 방 한 줄: 내 마지막 말 뒤에 쓴 마지막 답만, 판정 글자("맡은 일을 끝냈어요") 뒤에 덧붙임', () => {
++  const msg = (role, text = '') => ({ role, text })
++  const chat = [msg('user', '고쳐 줘'), msg('assistant', '먼저 살펴볼게요.'), msg('tool'), msg('assistant', '## 끝\n고쳤어요.'), msg('log')]
++  assert.equal(lastAnswerLine(chat), '끝')
++  assert.equal(lastAnswerLine(chat), '끝') // 같은 목록은 기억해 둔 값
++  assert.equal(lastAnswerLine(chat, 10), '끝')
++  // 마지막 실행이 답을 쓰지 않았으면 예전 답을 끌어오지 않아요
++  assert.equal(lastAnswerLine([msg('assistant', '예전 답'), msg('user', '다시'), msg('log')]), '')
++  assert.equal(lastAnswerLine([]), '')
++  // 카드 문구
++  const done = buildRoom(room('a', { last: { run: run(), endedAt: 1 } }), opts()).root
++  assert.equal(done.text, '맡은 일을 끝냈어요')
++  assert.equal(doneText(done, '고쳤어요.', cfg.text), '맡은 일을 끝냈어요 · 「고쳤어요.」')
++  assert.equal(doneText(done, '', cfg.text), '맡은 일을 끝냈어요') // 마지막 답이 없으면 지금 그대로
++  // 끝냈다는 판정이 아닌 카드에는 붙이지 않아요: 멈춤, 오류, 지난 대화, 일하는 중, 보조 Agent
++  for (const r of [
++    room('s', { last: { run: run(), endedAt: 1, stopped: true } }),
++    room('f', { last: { run: run(), endedAt: 1, failed: true } }),
++    room('p', { hasSession: true }),
++    room('w', { run: run() }),
++    room('n')
++  ]) {
++    const root = buildRoom(r, opts()).root
++    assert.equal(doneText(root, '고쳤어요.', cfg.text), root.text)
++  }
++  const agent = { kind: 'agent', state: 'done', text: t('agent.ok') }
++  assert.equal(doneText(agent, '고쳤어요.', cfg.text), '맡은 일을 끝냈어요')
++})
++
+ console.log(`\n${n}개 시험 통과`)
+diff --git a/src/renderer/ClaudeCode/QuickActions.tsx b/src/renderer/ClaudeCode/QuickActions.tsx
+index c11a0cc..d1c9b36 100644
+--- a/src/renderer/ClaudeCode/QuickActions.tsx
++++ b/src/renderer/ClaudeCode/QuickActions.tsx
+@@ -1,8 +1,9 @@
+ // [cc] 답변 아래 버튼 줄: [복사] [⋯]. [⋯] 안에 더 쉽게 / 더 짧게 / 예시 추가 / 그림으로 / 이어서.
+ // The list comes from main (cc:quickActions: config/quick-actions.default.json + quick-actions.user.json).
+ // A click sends the button's prompt as a normal message of the room (cc:send); while a run is in progress it
+-// waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer, on hover / keyboard focus
+-// under older ones.
++// waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer; on older ones a floating
++// row on hover / keyboard focus, at the right end so it does not cover the 진행 로그 line's words (claude-code.css
++// .cc-ans:not(.last) .cc-qa).
+ // The menu looks and behaves like the room list's [⋯] (ListMenu.tsx): .cc-menu drawn on document.body, kept inside
+ // the pane, useOverlay(open) because it can reach over another pane's web view. Keys: Enter / Space / ↓ open it,
+ // ↑ ↓ Home End move, Esc closes and gives the focus back to the button.
+diff --git a/src/renderer/ClaudeCode/RoomList.tsx b/src/renderer/ClaudeCode/RoomList.tsx
+index e514cdd..15a38cb 100644
+--- a/src/renderer/ClaudeCode/RoomList.tsx
++++ b/src/renderer/ClaudeCode/RoomList.tsx
+@@ -3,10 +3,13 @@
+ // Also used by the AI 회의 tab (engine 'team'): meetings are passed as room-shaped rows (Team.tsx teamAsRoom) and the
+ // engine-only menu items (handoff, schedules) are hidden.
+ // Engine tabs: each row shows the room's state from the shared 작업실 picture (wrStore.ts; the same source as the
+-// 작업실 view and the "내 답 필요 · 문제" chip): icon + colour, with words only for "답 필요" and "문제" (the other
+-// states are in the tooltip). The order of the rooms never changes because of it. [할 일 있는 방만] above the list
+-// shows only the rooms that wait for the person or have a problem (also the ones in folded groups); it switches
+-// itself off when no such room is left. The AI 회의 tab keeps its activity dots and has no such button.
++// 작업실 view and the "내 답 필요 · 문제" chip): icon + colour, with a short word for "답 필요", "문제" and "끝남"
++// (ended a moment ago, not looked at yet: gone once the room is opened or after recentDoneMinutes); working is
++// the icon alone, the rest is in the tooltip. The order of the rooms never changes because of it. [할 일 있는 방만]
++// above the list shows only those three kinds of rooms (also the ones in folded groups); it switches itself off
++// when no such room is left. The AI 회의 tab keeps its activity dots and has no such button.
++// A row has no token count (it is in the tooltip); the tooltip of a finished room also has the first line of its
++// last answer when this app session has that room's chat (workroomView.ts lastAnswerLine; no AI is asked).
+ // 보기 방식 / 새 섹션 / 예약 모두 보기 are in the "⋯" menu of the list head (ListMenu.tsx), drawn into the head's slot
+ // element (menuSlot) through a portal: the state stays here, the list has no row of its own for them.
+ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+@@ -23,7 +26,7 @@ import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
+ import { setSectionCollapsed, useCc } from './store'
+ import { exact, fmtTok, periodStart } from './usage'
+ import { AlarmClock, Check, ChevronDown, ChevronRight, Ellipsis, Plus, TriangleAlert } from 'lucide-react'
+-import { groupMark, markTodo, todoFilterOn, type WrListMark } from '../../shared/workroomView'
++import { groupMark, lastAnswerLine, lineMax, markTodo, todoFilterOn, type WrListMark } from '../../shared/workroomView'
+ import { Ic } from './icons'
+ import { WrIcon } from './wrParts'
+ import { useWrMarks, useWrText } from './wrStore'
+@@ -262,6 +265,7 @@ export function RoomList({
+         <WrIcon name={mark} />
+         {withWord && mark === 'wait' && <span>{wt('list.wait', '답 필요')}</span>}
+         {withWord && mark === 'error' && <span>{wt('list.error', '문제')}</span>}
++        {withWord && mark === 'done' && <span>{wt('list.done', '끝남')}</span>}
+       </span>
+     ) : null
+   const sections = useMemo(() => cc.sections.filter((s) => s.engine === engine), [cc.sections, engine])
+@@ -496,13 +500,17 @@ export function RoomList({
+     const tok = u ? u.in + u.out : 0
+     const sec = r.sectionId ? sections.find((s) => s.id === r.sectionId) : undefined
+     const sch = nextOfRoom(cc.schedules, r.id)
++    // a room whose work is finished: the first line of its last answer (only when its chat was loaded in this app
++    // session; else the tooltip stays as it was)
++    const chat = wm?.state === 'done' && !r.running ? cc.chats[r.id] : undefined
++    const line = chat?.loaded && !chat.running ? lastAnswerLine(chat.messages, lineMax({ 'done.lineMax': wt('done.lineMax', '') })) : ''
+     return (
+       <button
+         key={r.id}
+         className={`cc-room${r.id === currentId ? ' on' : ''}`}
+         title={`${r.name}\n${tipOf ? tipOf(r) : `${r.cwd}\n모델:${modelTip(r)}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
+           actLabel ? `\n${actLabel}` : ''
+-        }${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
++        }${line ? `\n${wt('list.lastLine', '마지막 답: 「{line}」', { line })}` : ''}${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
+         draggable={canDrag}
+         onDragStart={(e) => {
+           if (!canDrag) return
+@@ -542,8 +550,7 @@ export function RoomList({
+             <Ic icon={AlarmClock} size="xs" />
+           </span>
+         )}
+-        {/* a row that says "답 필요" / "문제" leaves the token count to the tooltip (the name keeps its room) */}
+-        {u && tok > 0 && !todo && <span className="cc-room-tok">{fmtTok(tok)}</span>}
++        {/* no token count on the row: it is in the tooltip (누적 토큰) */}
+       </button>
+     )
+   }
+@@ -612,7 +619,8 @@ export function RoomList({
+     )
+   }
+ 
+-  // [할 일 있는 방만]: only rooms that wait for the person or have a problem, in their usual order and groups
++  // [할 일 있는 방만]: only rooms that wait for the person, have a problem or just ended (not looked at yet), in
++  // their usual order and groups
+   const shownRoomsList = todoOnly ? rooms.filter((r) => markTodo(allMarks[r.id])) : rooms
+   const shownGroups =
+     groups && todoOnly
+@@ -816,7 +824,11 @@ export function RoomList({
+             className={`cc-todo-only${todoOnly ? ' on' : ''}`}
+             aria-pressed={todoOnly}
+             disabled={todoCount === 0}
+-            title={todoCount === 0 ? wt('list.todoNone', '지금은 내 답이 필요하거나 문제가 생긴 방이 없어요.') : wt('list.todoOnlyTip', '내 답이 필요하거나 문제가 생긴 방만 보여요. 다시 누르면 모든 방이 보여요.')}
++            title={
++              todoCount === 0
++                ? wt('list.todoNone', '지금은 내 답이 필요하거나, 문제가 생겼거나, 방금 끝난 방이 없어요.')
++                : wt('list.todoOnlyTip', '내 답이 필요한 방, 문제가 생긴 방, 방금 끝나서 아직 안 본 방만 보여요. 다시 누르면 모든 방이 보여요.')
++            }
+             onClick={() => setTodoWanted(!todoOnly)}
+           >
+             <WrIcon name="todo" />
+diff --git a/src/renderer/ClaudeCode/Workroom.tsx b/src/renderer/ClaudeCode/Workroom.tsx
+index 8c98677..412bb4a 100644
+--- a/src/renderer/ClaudeCode/Workroom.tsx
++++ b/src/renderer/ClaudeCode/Workroom.tsx
+@@ -15,10 +15,10 @@
+ import { useEffect, useRef, useState } from 'react'
+ import { PanelLeft, PanelLeftClose, X } from 'lucide-react'
+ import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState } from '../../shared/ipc'
+-import { agoText, allCalm, fill, foldOf, gridFit, josa, pickHead, progressView, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
++import { agoText, allCalm, doneText, fill, foldOf, gridFit, josa, lastAnswerLine, lineMax, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
+ import { Ic } from './icons'
+ import { goToRoom } from './nav'
+-import { requestJump } from './store'
++import { requestJump, useCc } from './store'
+ import { WrAlertChip } from './WrAlert'
+ import { Avatar, WrIcon, type T } from './wrParts'
+ import { markRoomSeen, useWorkroomSnap, useWorkroomViewOpen } from './wrStore'
+@@ -130,6 +130,10 @@ function useLights(snap: CcWorkroom | null): { flow: Set<string>; just: Set<stri
+ interface TreeCtx {
+   room: CcWrRoom
+   t: T
++  /** the wording map itself (workroomView.ts doneText tells the "맡은 일을 끝냈어요" card by it) */
++  text: Record<string, string>
++  /** cut first line of the room's last answer ('' = none / its chat is not loaded): added to the finished card */
++  doneLine: string
+   now: number
+   foldAt: number
+   flow: Set<string>
+@@ -179,7 +183,7 @@ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null;
+         </div>
+       )}
+       <div className="wr-msg">
+-        {node.text}
++        {doneText(node, ctx.doneLine, ctx.text)}
+         {ago.text && <span className={`wr-ago${ago.quiet ? ' quiet' : ''}`}>{ago.text}</span>}
+       </div>
+       {prog && (
+@@ -221,10 +225,14 @@ function Branch({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null
+   )
+ }
+ 
+-/** "일하는 중 2 · 내 답을 기다림 1" (없으면 "모두 쉼") */
+-function Counts({ room, t }: { room: CcWrRoom; t: T }): React.JSX.Element {
++/** "일하는 중 2 · 내 답을 기다림 1" (없으면 "모두 쉼"; 지난 일이 이미 본 오류로 끝난 방은 "지난 일은 오류로 끝남") */
++function Counts({ room, t, text }: { room: CcWrRoom; t: T; text: Record<string, string> }): React.JSX.Element {
+   const shown = (['work', 'wait', 'error'] as CcWrState[]).filter((s) => room.counts[s] > 0)
+-  if (!shown.length) return <span className="wr-cnt st-ready">{t('allIdle')}</span>
++  if (!shown.length) {
++    // same colour as every resting room (대기 중): said as it is, without asking for attention again
++    const failed = restKind(room, text) === 'failed'
++    return <span className="wr-cnt st-ready">{(failed && t('allIdleFailed')) || t('allIdle')}</span>
++  }
+   return (
+     <>
+       {shown.map((s, i) => (
+@@ -270,6 +278,13 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+   }, [])
+   const text = snap?.ui.text
+   const t: T = (key, vars) => fill(text?.[key] ?? '', vars)
++  // the chats this app session has loaded: a finished room's card gets the first line of its last answer from
++  // them (nothing is asked from main or from an AI for it)
++  const chats = useCc().chats
++  const doneLineOf = (roomId: string): string => {
++    const c = chats[roomId]
++    return c?.loaded && !c.running ? lastAnswerLine(c.messages, lineMax(text ?? {})) : ''
++  }
+ 
+   // Esc closes the view; not while Korean is being composed, a dialog / menu / the chip's list is open, a text box
+   // has the focus (search, section name: they use Esc themselves), or the focus is in another pane
+@@ -393,6 +408,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+                 const ctx: TreeCtx = {
+                   room: r,
+                   t,
++                  text: snap.ui.text,
++                  doneLine: open ? doneLineOf(r.roomId) : '',
+                   now,
+                   foldAt: snap.ui.foldAt,
+                   flow,
+@@ -415,7 +432,7 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+                       <b title={r.name}>{r.name}</b>
+                       {r.roomId === selRoomId && <span className="wr-tag">{t('viewing')}</span>}
+                       <span className="wr-rc">
+-                        <Counts room={r} t={t} />
++                        <Counts room={r} t={t} text={snap.ui.text} />
+                       </span>
+                     </button>
+                     {open && (
+@@ -444,6 +461,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
+                       const ctx: TreeCtx = {
+                         room: o.tree,
+                         t,
++                        text: snap.ui.text,
++                        doneLine: '',
+                         now,
+                         foldAt: snap.ui.foldAt,
+                         flow,
+diff --git a/src/renderer/ClaudeCode/claude-code.css b/src/renderer/ClaudeCode/claude-code.css
+index 83a6fa0..d50e218 100644
+--- a/src/renderer/ClaudeCode/claude-code.css
++++ b/src/renderer/ClaudeCode/claude-code.css
+@@ -166,15 +166,6 @@
+   flex-shrink: 0;
+   animation: cc-pulse 1.2s ease-in-out infinite;
+ }
+-/* room's all-time token total (dim, right side) */
+-.cc-room-tok {
+-  flex-shrink: 0;
+-  font-size: var(--font-xs, 11px);
+-  color: var(--text-dim);
+-  opacity: 0.75;
+-  font-variant-numeric: tabular-nums;
+-}
+-
+ /* ---------- token usage card (pinned to the bottom of the room sidebar, always open) ---------- */
+ .cc-usage {
+   /* 막대 색: 입력 = 강조색, 출력 = 흐린 글자색 (테마를 따라가요) */
+@@ -3688,11 +3679,16 @@
+ .cc-ans.last .cc-qa {
+   margin-top: 6px;
+ }
+-/* older answers: a small floating row just below the answer (takes no space in the list) */
++/* older answers: a small floating row (takes no space in the list, so nothing moves when it shows). It sits at the
++   RIGHT end so it never covers the words of the line under the answer: next to a 진행 로그 line it hangs just below
++   the answer, over that line's empty right side (its words start at the left); before anything else (나's name tag
++   and bubble are at the right) it stays inside the answer's own bottom right corner. */
+ .cc-ans:not(.last) .cc-qa {
+   position: absolute;
+-  left: 0;
+-  top: calc(100% - 4px);
++  right: 0;
++  bottom: 0;
++  flex-wrap: nowrap;
++  max-width: 100%;
+   z-index: 3;
+   padding: 3px;
+   border: 1px solid var(--border);
+@@ -3703,6 +3699,10 @@
+   pointer-events: none;
+   transition: opacity var(--ease, 120ms ease);
+ }
++.cc-ans:not(.last):has(+ .cc-log) .cc-qa {
++  bottom: auto;
++  top: calc(100% - 4px);
++}
+ .cc-ans:not(.last):hover .cc-qa,
+ .cc-ans:not(.last) .cc-qa:focus-within {
+   opacity: 1;
+diff --git a/src/shared/workroomView.ts b/src/shared/workroomView.ts
+index 3a4d0e5..8c6067c 100644
+--- a/src/shared/workroomView.ts
++++ b/src/shared/workroomView.ts
+@@ -96,6 +96,12 @@ export function treeWide(root: CcWrNode, bodyWidth: number, wideAt: number, fold
+ /** nobody of the room works, waits or has a problem (its title is dimmed, "모두 쉼") */
+ export const roomResting = (room: CcWrRoom): boolean => !room.counts.work && !room.counts.wait && !room.counts.error
+ 
++/** What the folded line of a resting room says. 'failed' = its last work ended with an error the person already went
++ *  to see: no longer counted as a problem and never unfolded by itself, but not called "모두 쉼" either (the card
++ *  inside says "지난 일은 오류로 끝내지 못했어요"). Told by the card's own wording: both come from the same text map. */
++export const restKind = (room: CcWrRoom, text: Record<string, string>): 'failed' | 'idle' =>
++  room.root.state === 'ready' && !!text['ready.failedSeen'] && room.root.text === text['ready.failedSeen'] ? 'failed' : 'idle'
++
+ /** Open at first: every room where something goes on (work, a card that waits for the person, a problem). A resting
+  *  room starts as one folded line, the looked-at room too. What the person folded / unfolded stays. */
+ export const roomOpen = (room: CcWrRoom, manual: boolean | undefined): boolean => manual ?? !roomResting(room)
+@@ -157,8 +163,12 @@ export function listMarks(snap: Pick<CcWorkroom, 'rooms' | 'recentDone'>): Recor
+   return out
+ }
+ 
+-/** the room has something for the person to do ([할 일 있는 방만]) */
+-export const markTodo = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error'
++/** the room has something for the person to do or to look at ([할 일 있는 방만], and the rows that carry a word):
++ *  답 필요, 문제, and 방금 끝남 (ended a moment ago and not looked at yet; gone once the room is opened) */
++export const markTodo = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error' || m?.mark === 'done'
++
++/** the room is in the "내 답 필요 · 문제" chip (방금 끝남 is in the list's filter, but nothing the chip counts) */
++export const markAlert = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error'
+ 
+ /** the strongest mark of a group of rooms (section head): 답 필요 > 문제 > 일하는 중 (> 방금 끝남 when asked) */
+ export function groupMark(marks: (WrListMark | undefined)[], withDone: boolean): WrListMark['mark'] {
+@@ -169,6 +179,90 @@ export function groupMark(marks: (WrListMark | undefined)[], withDone: boolean):
+ /** [할 일 있는 방만] stays on only while a room has something to do (the list is never left empty by it). */
+ export const todoFilterOn = (wanted: boolean, todoRooms: number): boolean => wanted && todoRooms > 0
+ 
++// ---------- 끝난 방 한 줄 ----------
++// The first line of the room's last answer, cut short. No AI is asked for a summary (no tokens): it is only what the
++// answer itself starts with, so it is always shown AFTER the verdict words ("맡은 일을 끝냈어요 · 「…」"), never
++// instead of them.
++
++const LINE_MAX_DEFAULT = 60
++
++/** how long the cut line may be: text "done.lineMax" of config/workroom.default.json (10~120 letters) */
++export function lineMax(text: Record<string, string>): number {
++  const n = Number.parseInt(text['done.lineMax'] ?? '', 10)
++  return Number.isFinite(n) ? Math.max(10, Math.min(120, n)) : LINE_MAX_DEFAULT
++}
++
++/** one line of Markdown as plain words ('' = nothing to read in it: a rule, a table's dash row, an image alone) */
++function plainLine(line: string): string {
++  let s = line.trim()
++  if (/^([-*_=]\s*){3,}$/.test(s) || /^\|?[\s:|-]+\|?$/.test(s)) return ''
++  // heading marks, quote marks, list marks ("- ", "1. ", "- [x] ")
++  s = s.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)+/, '')
++  s = s
++    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
++    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
++    .replace(/<\/?[a-zA-Z][^>]{0,200}>/g, ' ')
++    .replace(/[`*~]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, '')
++    .replace(/\|/g, ' ')
++    .replace(/\s+/g, ' ')
++    .trim()
++  return /[\p{L}\p{N}]/u.test(s) ? s : ''
++}
++
++/** The first line of an answer that has words in it: code blocks, empty lines and rules are passed over, the marks
++ *  in front of a line (#, -, 1., >) and inside it (**, `) are taken off, a long line ends with "…". '' = none. */
++export function firstLine(md: string, max: number = LINE_MAX_DEFAULT): string {
++  let fence = ''
++  for (const raw of md.split(/\r?\n/)) {
++    const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
++    if (fence) {
++      // a code block ends with the same mark (at least as long as the one that opened it)
++      if (mark && mark[0] === fence[0] && mark.length >= fence.length && /^\s*[`~]+\s*$/.test(raw)) fence = ''
++      continue
++    }
++    if (mark) {
++      fence = mark
++      continue
++    }
++    const s = plainLine(raw)
++    if (!s) continue
++    const letters = [...s]
++    return letters.length > max ? `${letters.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…` : s
++  }
++  return ''
++}
++
++interface MsgLike {
++  role: string
++  text: string
++}
++const lineMemo = new WeakMap<readonly MsgLike[], { max: number; line: string }>()
++
++/** The cut first line of the room's last answer: the newest answer written after the person's newest message (an
++ *  older answer is not the result of the last work). '' = no such answer. Remembered per message list. */
++export function lastAnswerLine(messages: readonly MsgLike[], max: number = LINE_MAX_DEFAULT): string {
++  const hit = lineMemo.get(messages)
++  if (hit && hit.max === max) return hit.line
++  let line = ''
++  for (let i = messages.length - 1; i >= 0; i--) {
++    const m = messages[i]
++    if (m.role === 'user') break
++    if (m.role === 'assistant') {
++      line = firstLine(m.text, max)
++      break
++    }
++  }
++  lineMemo.set(messages, { max, line })
++  return line
++}
++
++/** The card of a room's AI that finished its work: its verdict words + the answer's first line. Every other card
++ *  (working, stopped, failed, "지난 대화가 있어요") and a room without such a line keeps its words as they are. */
++export function doneText(node: Pick<CcWrNode, 'kind' | 'state' | 'text'>, line: string, text: Record<string, string>): string {
++  if (!line || node.kind !== 'main' || node.state !== 'done' || !text['done.ok'] || node.text !== text['done.ok']) return node.text
++  return fill(text['done.withLine'] || '{done} · 「{line}」', { done: node.text, line })
++}
++
+ // ---------- 끝난 AI 접기 ----------
+ 
+ const allDone = (n: CcWrNode): boolean => n.state === 'done' && n.children.every(allDone)

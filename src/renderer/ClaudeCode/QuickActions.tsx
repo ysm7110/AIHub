@@ -1,8 +1,9 @@
 // [cc] 답변 아래 버튼 줄: [복사] [⋯]. [⋯] 안에 더 쉽게 / 더 짧게 / 예시 추가 / 그림으로 / 이어서.
 // The list comes from main (cc:quickActions: config/quick-actions.default.json + quick-actions.user.json).
 // A click sends the button's prompt as a normal message of the room (cc:send); while a run is in progress it
-// waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer, on hover / keyboard focus
-// under older ones.
+// waits in the room's queue ("끝나면 보내기"). Always shown under the room's last answer; on older ones a floating
+// row on hover / keyboard focus, at the right end so it does not cover the 진행 로그 line's words (claude-code.css
+// .cc-ans:not(.last) .cc-qa).
 // The menu looks and behaves like the room list's [⋯] (ListMenu.tsx): .cc-menu drawn on document.body, kept inside
 // the pane, useOverlay(open) because it can reach over another pane's web view. Keys: Enter / Space / ↓ open it,
 // ↑ ↓ Home End move, Esc closes and gives the focus back to the button.

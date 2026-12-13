@@ -3,10 +3,13 @@
 // Also used by the AI 회의 tab (engine 'team'): meetings are passed as room-shaped rows (Team.tsx teamAsRoom) and the
 // engine-only menu items (handoff, schedules) are hidden.
 // Engine tabs: each row shows the room's state from the shared 작업실 picture (wrStore.ts; the same source as the
-// 작업실 view and the "내 답 필요 · 문제" chip): icon + colour, with words only for "답 필요" and "문제" (the other
-// states are in the tooltip). The order of the rooms never changes because of it. [할 일 있는 방만] above the list
-// shows only the rooms that wait for the person or have a problem (also the ones in folded groups); it switches
-// itself off when no such room is left. The AI 회의 tab keeps its activity dots and has no such button.
+// 작업실 view and the "내 답 필요 · 문제" chip): icon + colour, with a short word for "답 필요", "문제" and "끝남"
+// (ended a moment ago, not looked at yet: gone once the room is opened or after recentDoneMinutes); working is
+// the icon alone, the rest is in the tooltip. The order of the rooms never changes because of it. [할 일 있는 방만]
+// above the list shows only those three kinds of rooms (also the ones in folded groups); it switches itself off
+// when no such room is left. The AI 회의 tab keeps its activity dots and has no such button.
+// A row has no token count (it is in the tooltip); the tooltip of a finished room also has the first line of its
+// last answer when this app session has that room's chat (workroomView.ts lastAnswerLine; no AI is asked).
 // 보기 방식 / 새 섹션 / 예약 모두 보기 are in the "⋯" menu of the list head (ListMenu.tsx), drawn into the head's slot
 // element (menuSlot) through a portal: the state stays here, the list has no row of its own for them.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -23,7 +26,7 @@ import { fmtWhen, nextOfRoom, ruleText } from './Schedules'
 import { setSectionCollapsed, useCc } from './store'
 import { exact, fmtTok, periodStart } from './usage'
 import { AlarmClock, Check, ChevronDown, ChevronRight, Ellipsis, Plus, TriangleAlert } from 'lucide-react'
-import { groupMark, markTodo, todoFilterOn, type WrListMark } from '../../shared/workroomView'
+import { groupMark, lastAnswerLine, lineMax, markTodo, todoFilterOn, type WrListMark } from '../../shared/workroomView'
 import { Ic } from './icons'
 import { WrIcon } from './wrParts'
 import { useWrMarks, useWrText } from './wrStore'
@@ -262,6 +265,7 @@ export function RoomList({
         <WrIcon name={mark} />
         {withWord && mark === 'wait' && <span>{wt('list.wait', '답 필요')}</span>}
         {withWord && mark === 'error' && <span>{wt('list.error', '문제')}</span>}
+        {withWord && mark === 'done' && <span>{wt('list.done', '끝남')}</span>}
       </span>
     ) : null
   const sections = useMemo(() => cc.sections.filter((s) => s.engine === engine), [cc.sections, engine])
@@ -496,13 +500,17 @@ export function RoomList({
     const tok = u ? u.in + u.out : 0
     const sec = r.sectionId ? sections.find((s) => s.id === r.sectionId) : undefined
     const sch = nextOfRoom(cc.schedules, r.id)
+    // a room whose work is finished: the first line of its last answer (only when its chat was loaded in this app
+    // session; else the tooltip stays as it was)
+    const chat = wm?.state === 'done' && !r.running ? cc.chats[r.id] : undefined
+    const line = chat?.loaded && !chat.running ? lastAnswerLine(chat.messages, lineMax({ 'done.lineMax': wt('done.lineMax', '') })) : ''
     return (
       <button
         key={r.id}
         className={`cc-room${r.id === currentId ? ' on' : ''}`}
         title={`${r.name}\n${tipOf ? tipOf(r) : `${r.cwd}\n모델:${modelTip(r)}\n권한: ${permLabel(r.engine, r.permission)}`}${sec ?`\n섹션: ${sec.name}` : ''}${
           actLabel ? `\n${actLabel}` : ''
-        }${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
+        }${line ? `\n${wt('list.lastLine', '마지막 답: 「{line}」', { line })}` : ''}${u && tok > 0 ? `\n누적 토큰: ${exact(tok)} (입력 ${fmtTok(u.in)} · 출력 ${fmtTok(u.out)}, ${u.runs}회)` : ''}`}
         draggable={canDrag}
         onDragStart={(e) => {
           if (!canDrag) return
@@ -542,8 +550,7 @@ export function RoomList({
             <Ic icon={AlarmClock} size="xs" />
           </span>
         )}
-        {/* a row that says "답 필요" / "문제" leaves the token count to the tooltip (the name keeps its room) */}
-        {u && tok > 0 && !todo && <span className="cc-room-tok">{fmtTok(tok)}</span>}
+        {/* no token count on the row: it is in the tooltip (누적 토큰) */}
       </button>
     )
   }
@@ -612,7 +619,8 @@ export function RoomList({
     )
   }
 
-  // [할 일 있는 방만]: only rooms that wait for the person or have a problem, in their usual order and groups
+  // [할 일 있는 방만]: only rooms that wait for the person, have a problem or just ended (not looked at yet), in
+  // their usual order and groups
   const shownRoomsList = todoOnly ? rooms.filter((r) => markTodo(allMarks[r.id])) : rooms
   const shownGroups =
     groups && todoOnly
@@ -816,7 +824,11 @@ export function RoomList({
             className={`cc-todo-only${todoOnly ? ' on' : ''}`}
             aria-pressed={todoOnly}
             disabled={todoCount === 0}
-            title={todoCount === 0 ? wt('list.todoNone', '지금은 내 답이 필요하거나 문제가 생긴 방이 없어요.') : wt('list.todoOnlyTip', '내 답이 필요하거나 문제가 생긴 방만 보여요. 다시 누르면 모든 방이 보여요.')}
+            title={
+              todoCount === 0
+                ? wt('list.todoNone', '지금은 내 답이 필요하거나, 문제가 생겼거나, 방금 끝난 방이 없어요.')
+                : wt('list.todoOnlyTip', '내 답이 필요한 방, 문제가 생긴 방, 방금 끝나서 아직 안 본 방만 보여요. 다시 누르면 모든 방이 보여요.')
+            }
             onClick={() => setTodoWanted(!todoOnly)}
           >
             <WrIcon name="todo" />

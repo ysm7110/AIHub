@@ -166,15 +166,6 @@
   flex-shrink: 0;
   animation: cc-pulse 1.2s ease-in-out infinite;
 }
-/* room's all-time token total (dim, right side) */
-.cc-room-tok {
-  flex-shrink: 0;
-  font-size: var(--font-xs, 11px);
-  color: var(--text-dim);
-  opacity: 0.75;
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---------- token usage card (pinned to the bottom of the room sidebar, always open) ---------- */
 .cc-usage {
   /* 막대 색: 입력 = 강조색, 출력 = 흐린 글자색 (테마를 따라가요) */
@@ -3688,11 +3679,16 @@
 .cc-ans.last .cc-qa {
   margin-top: 6px;
 }
-/* older answers: a small floating row just below the answer (takes no space in the list) */
+/* older answers: a small floating row (takes no space in the list, so nothing moves when it shows). It sits at the
+   RIGHT end so it never covers the words of the line under the answer: next to a 진행 로그 line it hangs just below
+   the answer, over that line's empty right side (its words start at the left); before anything else (나's name tag
+   and bubble are at the right) it stays inside the answer's own bottom right corner. */
 .cc-ans:not(.last) .cc-qa {
   position: absolute;
-  left: 0;
-  top: calc(100% - 4px);
+  right: 0;
+  bottom: 0;
+  flex-wrap: nowrap;
+  max-width: 100%;
   z-index: 3;
   padding: 3px;
   border: 1px solid var(--border);
@@ -3702,6 +3698,10 @@
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--ease, 120ms ease);
+}
+.cc-ans:not(.last):has(+ .cc-log) .cc-qa {
+  bottom: auto;
+  top: calc(100% - 4px);
 }
 .cc-ans:not(.last):hover .cc-qa,
 .cc-ans:not(.last) .cc-qa:focus-within {

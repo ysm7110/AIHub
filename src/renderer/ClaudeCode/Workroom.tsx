@@ -15,10 +15,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { PanelLeft, PanelLeftClose, X } from 'lucide-react'
 import type { CcEngine, CcWorkroom, CcWrNode, CcWrOutside, CcWrRoom, CcWrState } from '../../shared/ipc'
-import { agoText, allCalm, fill, foldOf, gridFit, josa, pickHead, progressView, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
+import { agoText, allCalm, doneText, fill, foldOf, gridFit, josa, lastAnswerLine, lineMax, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, treeWide } from '../../shared/workroomView'
 import { Ic } from './icons'
 import { goToRoom } from './nav'
-import { requestJump } from './store'
+import { requestJump, useCc } from './store'
 import { WrAlertChip } from './WrAlert'
 import { Avatar, WrIcon, type T } from './wrParts'
 import { markRoomSeen, useWorkroomSnap, useWorkroomViewOpen } from './wrStore'
@@ -130,6 +130,10 @@ function useLights(snap: CcWorkroom | null): { flow: Set<string>; just: Set<stri
 interface TreeCtx {
   room: CcWrRoom
   t: T
+  /** the wording map itself (workroomView.ts doneText tells the "맡은 일을 끝냈어요" card by it) */
+  text: Record<string, string>
+  /** cut first line of the room's last answer ('' = none / its chat is not loaded): added to the finished card */
+  doneLine: string
   now: number
   foldAt: number
   flow: Set<string>
@@ -146,6 +150,7 @@ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; 
   const ago = agoText(node, ctx.now, t)
   const prog = node.progress ? progressView(node.progress, t) : null
   const go = (): void => ctx.onGo(room)
+  const msg = doneText(node, ctx.doneLine, ctx.text)
   return (
     <div
       className={`wr-card st-${node.state}${ctx.just.has(`${room.roomId}/${node.id}`) ? ' just' : ''}`}
@@ -178,8 +183,9 @@ function Card({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null; 
           {t('task', { task: node.task })}
         </div>
       )}
-      <div className="wr-msg">
-        {node.text}
+      {/* with the answer's first line the words never take more than two lines (narrow cards); the whole line is in the tooltip */}
+      <div className={`wr-msg${msg !== node.text ? ' lined' : ''}`} title={msg !== node.text ? msg : undefined}>
+        {msg}
         {ago.text && <span className={`wr-ago${ago.quiet ? ' quiet' : ''}`}>{ago.text}</span>}
       </div>
       {prog && (
@@ -221,10 +227,14 @@ function Branch({ node, parent, ctx }: { node: CcWrNode; parent: CcWrNode | null
   )
 }
 
-/** "일하는 중 2 · 내 답을 기다림 1" (없으면 "모두 쉼") */
-function Counts({ room, t }: { room: CcWrRoom; t: T }): React.JSX.Element {
+/** "일하는 중 2 · 내 답을 기다림 1" (없으면 "모두 쉼"; 지난 일이 이미 본 오류로 끝난 방은 "지난 일은 오류로 끝남") */
+function Counts({ room, t, text }: { room: CcWrRoom; t: T; text: Record<string, string> }): React.JSX.Element {
   const shown = (['work', 'wait', 'error'] as CcWrState[]).filter((s) => room.counts[s] > 0)
-  if (!shown.length) return <span className="wr-cnt st-ready">{t('allIdle')}</span>
+  if (!shown.length) {
+    // same colour as every resting room (대기 중): said as it is, without asking for attention again
+    const failed = restKind(room, text) === 'failed'
+    return <span className="wr-cnt st-ready">{(failed && t('allIdleFailed')) || t('allIdle')}</span>
+  }
   return (
     <>
       {shown.map((s, i) => (
@@ -270,6 +280,13 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
   }, [])
   const text = snap?.ui.text
   const t: T = (key, vars) => fill(text?.[key] ?? '', vars)
+  // the chats this app session has loaded: a finished room's card gets the first line of its last answer from
+  // them (nothing is asked from main or from an AI for it)
+  const chats = useCc().chats
+  const doneLineOf = (roomId: string): string => {
+    const c = chats[roomId]
+    return c?.loaded && !c.running ? lastAnswerLine(c.messages, lineMax(text ?? {})) : ''
+  }
 
   // Esc closes the view; not while Korean is being composed, a dialog / menu / the chip's list is open, a text box
   // has the focus (search, section name: they use Esc themselves), or the focus is in another pane
@@ -393,6 +410,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
                 const ctx: TreeCtx = {
                   room: r,
                   t,
+                  text: snap.ui.text,
+                  doneLine: open ? doneLineOf(r.roomId) : '',
                   now,
                   foldAt: snap.ui.foldAt,
                   flow,
@@ -415,7 +434,7 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
                       <b title={r.name}>{r.name}</b>
                       {r.roomId === selRoomId && <span className="wr-tag">{t('viewing')}</span>}
                       <span className="wr-rc">
-                        <Counts room={r} t={t} />
+                        <Counts room={r} t={t} text={snap.ui.text} />
                       </span>
                     </button>
                     {open && (
@@ -444,6 +463,8 @@ export function WorkroomView({ engine, selRoomId, listOpen, onToggleList, onClos
                       const ctx: TreeCtx = {
                         room: o.tree,
                         t,
+                        text: snap.ui.text,
+                        doneLine: '',
                         now,
                         foldAt: snap.ui.foldAt,
                         flow,

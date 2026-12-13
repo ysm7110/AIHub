@@ -13,7 +13,8 @@
     "outside.enabled: 앱 밖에서 돌린 Claude Code(자동 실행 보기 목록)도 '앱 밖 실행' 묶음으로 보여 줄지. outside.pollSeconds: 몇 초마다 확인할지 (10~600).",
     "outsideDoneAgentMinutes: 앱 밖 실행의 보조 Agent 가 일을 끝낸 뒤에도 가지에 남겨 둘 시간(분, 0~1440). 일하는 중인 Agent 는 늘 보여요.",
     "agentIcons: 보조 Agent 이름 → 이름 왼쪽 아이콘. 여기 없는 Agent 는 AI 종류 그림(Claude / Codex / Antigravity)이 나와요. 쓸 수 있는 아이콘: compass(나침반), palette(팔레트), bars(막대 그래프), search(돋보기), bot(로봇), window(창), globe(지구), chat(말풍선), code(코드), list(목록), wrench(공구), box(상자), coin(동전). 아이콘을 빼려면 값을 \"\" 로 적으세요.",
-    "text: 화면에 나오는 문구. {name} 같은 중괄호 자리는 그대로 두세요."
+    "text: 화면에 나오는 문구. {name} 같은 중괄호 자리는 그대로 두세요.",
+    "text 의 done.withLine / list.lastLine / done.lineMax: 일을 끝낸 방은 '맡은 일을 끝냈어요' 뒤(작업실 카드)와 방 목록 풍선에 그 방 마지막 답의 첫 줄을 잘라 보여 줘요. AI 에게 요약을 시키지 않고 답의 첫 줄을 그대로 쓰는 것이라 토큰이 들지 않아요. done.lineMax 는 몇 글자에서 자를지 (10~120, 숫자를 따옴표 안에 적어요). 이번에 앱을 켠 뒤 한 번도 열지 않은 방은 첫 줄 없이 지금처럼 보여요."
   ],
   "view": {
     "wideAt": 560,
@@ -62,10 +63,12 @@
 
     "list.wait": "답 필요",
     "list.error": "문제",
+    "list.done": "끝남",
     "list.recentDone": "방금 끝남",
+    "list.lastLine": "마지막 답: 「{line}」",
     "list.todoOnly": "할 일 있는 방만",
-    "list.todoOnlyTip": "내 답이 필요하거나 문제가 생긴 방만 보여요. 다시 누르면 모든 방이 보여요.",
-    "list.todoNone": "지금은 내 답이 필요하거나 문제가 생긴 방이 없어요.",
+    "list.todoOnlyTip": "내 답이 필요한 방, 문제가 생긴 방, 방금 끝나서 아직 안 본 방만 보여요. 다시 누르면 모든 방이 보여요.",
+    "list.todoNone": "지금은 내 답이 필요하거나, 문제가 생겼거나, 방금 끝난 방이 없어요.",
     "working": "AI {n}명 작업 중",
     "workingOutside": "앱 밖 {n}명",
     "nowNoneOutside": "방 안에서 일하는 AI 는 없어요 (앱 밖에서만 일하는 중)",
@@ -78,6 +81,7 @@
     "foldOpen": "끝난 AI 접기 ▴",
     "roomsNone": "아직 방이 없어요.",
     "allIdle": "모두 쉼",
+    "allIdleFailed": "지난 일은 오류로 끝남",
     "moreIdle": "쉬는 방 {n}개 보기",
     "lessIdle": "쉬는 방 숨기기",
     "moreAgents": "보조 Agent {n}명은 표시하지 않았어요",
@@ -136,6 +140,8 @@
     "ready.none": "아직 시킨 일이 없어요",
     "ready.failedSeen": "지난 일은 오류로 끝내지 못했어요",
     "done.ok": "맡은 일을 끝냈어요",
+    "done.withLine": "{done} · 「{line}」",
+    "done.lineMax": "60",
     "done.stopped": "멈춰 달라고 해서 멈췄어요",
     "done.past": "지난 대화가 있어요 · 쉬는 중",
 

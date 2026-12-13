@@ -96,6 +96,12 @@ export function treeWide(root: CcWrNode, bodyWidth: number, wideAt: number, fold
 /** nobody of the room works, waits or has a problem (its title is dimmed, "모두 쉼") */
 export const roomResting = (room: CcWrRoom): boolean => !room.counts.work && !room.counts.wait && !room.counts.error
 
+/** What the folded line of a resting room says. 'failed' = its last work ended with an error the person already went
+ *  to see: no longer counted as a problem and never unfolded by itself, but not called "모두 쉼" either (the card
+ *  inside says "지난 일은 오류로 끝내지 못했어요"). Told by the card's own wording: both come from the same text map. */
+export const restKind = (room: CcWrRoom, text: Record<string, string>): 'failed' | 'idle' =>
+  room.root.state === 'ready' && !!text['ready.failedSeen'] && room.root.text === text['ready.failedSeen'] ? 'failed' : 'idle'
+
 /** Open at first: every room where something goes on (work, a card that waits for the person, a problem). A resting
  *  room starts as one folded line, the looked-at room too. What the person folded / unfolded stays. */
 export const roomOpen = (room: CcWrRoom, manual: boolean | undefined): boolean => manual ?? !roomResting(room)
@@ -157,8 +163,12 @@ export function listMarks(snap: Pick<CcWorkroom, 'rooms' | 'recentDone'>): Recor
   return out
 }
 
-/** the room has something for the person to do ([할 일 있는 방만]) */
-export const markTodo = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error'
+/** the room has something for the person to do or to look at ([할 일 있는 방만], and the rows that carry a word):
+ *  답 필요, 문제, and 방금 끝남 (ended a moment ago and not looked at yet; gone once the room is opened) */
+export const markTodo = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error' || m?.mark === 'done'
+
+/** the room is in the "내 답 필요 · 문제" chip (방금 끝남 is in the list's filter, but nothing the chip counts) */
+export const markAlert = (m: WrListMark | undefined): boolean => m?.mark === 'wait' || m?.mark === 'error'
 
 /** the strongest mark of a group of rooms (section head): 답 필요 > 문제 > 일하는 중 (> 방금 끝남 when asked) */
 export function groupMark(marks: (WrListMark | undefined)[], withDone: boolean): WrListMark['mark'] {
@@ -168,6 +178,94 @@ export function groupMark(marks: (WrListMark | undefined)[], withDone: boolean):
 
 /** [할 일 있는 방만] stays on only while a room has something to do (the list is never left empty by it). */
 export const todoFilterOn = (wanted: boolean, todoRooms: number): boolean => wanted && todoRooms > 0
+
+// ---------- 끝난 방 한 줄 ----------
+// The first line of the room's last answer, cut short. No AI is asked for a summary (no tokens): it is only what the
+// answer itself starts with, so it is always shown AFTER the verdict words ("맡은 일을 끝냈어요 · 「…」"), never
+// instead of them.
+
+const LINE_MAX_DEFAULT = 60
+
+/** how long the cut line may be: text "done.lineMax" of config/workroom.default.json (10~120 letters) */
+export function lineMax(text: Record<string, string>): number {
+  const n = Number.parseInt(text['done.lineMax'] ?? '', 10)
+  return Number.isFinite(n) ? Math.max(10, Math.min(120, n)) : LINE_MAX_DEFAULT
+}
+
+/** one line of Markdown as plain words ('' = nothing to read in it: a rule, a table's dash row, an image alone) */
+function plainLine(line: string): string {
+  let s = line.trim()
+  const table = s.startsWith('|')
+  if (/^([-*_=]\s*){3,}$/.test(s) || /^\|?[\s:|-]+\|?$/.test(s)) return ''
+  // heading marks, quote marks, list marks ("- ", "1. ", "- [x] ")
+  s = s.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)+/, '')
+  s = s
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<(https?:\/\/[^>\s]+)>/g, '$1') // an address in <> is words, not a tag
+    .replace(/<\/?[a-zA-Z][^>]{0,200}>/g, ' ')
+    // emphasis and code marks only: a lone * or ~ between words ("2 * 3", "2*3") is part of what the line says
+    .replace(/`+|\*{2,}|~{2,}|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, '')
+    .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*\n]*\S)?)\*/gu, '$1') // *기울임* ("*하나*를" too)
+    .replace(/\|/g, (bar) => (table ? ' ' : bar)) // the bars of a table row; "A | B" in a sentence stays
+    .replace(/\s+/g, ' ')
+    .trim()
+  return /[\p{L}\p{N}]/u.test(s) ? s : ''
+}
+
+/** The first line of an answer that has words in it: code blocks, empty lines and rules are passed over, the marks
+ *  in front of a line (#, -, 1., >) and inside it (**, `) are taken off, a long line ends with "…". '' = none. */
+export function firstLine(md: string, max: number = LINE_MAX_DEFAULT): string {
+  let fence = ''
+  for (const raw of md.split(/\r?\n/)) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
+    if (fence) {
+      // a code block ends with the same mark (at least as long as the one that opened it)
+      if (mark && mark[0] === fence[0] && mark.length >= fence.length && /^\s*[`~]+\s*$/.test(raw)) fence = ''
+      continue
+    }
+    if (mark) {
+      fence = mark
+      continue
+    }
+    const s = plainLine(raw)
+    if (!s) continue
+    const letters = [...s]
+    return letters.length > max ? `${letters.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…` : s
+  }
+  return ''
+}
+
+interface MsgLike {
+  role: string
+  text: string
+}
+const lineMemo = new WeakMap<readonly MsgLike[], { max: number; line: string }>()
+
+/** The cut first line of the room's last answer: the newest answer written after the person's newest message (an
+ *  older answer is not the result of the last work). '' = no such answer. Remembered per message list. */
+export function lastAnswerLine(messages: readonly MsgLike[], max: number = LINE_MAX_DEFAULT): string {
+  const hit = lineMemo.get(messages)
+  if (hit && hit.max === max) return hit.line
+  let line = ''
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'user') break
+    if (m.role === 'assistant') {
+      line = firstLine(m.text, max)
+      break
+    }
+  }
+  lineMemo.set(messages, { max, line })
+  return line
+}
+
+/** The card of a room's AI that finished its work: its verdict words + the answer's first line. Every other card
+ *  (working, stopped, failed, "지난 대화가 있어요") and a room without such a line keeps its words as they are. */
+export function doneText(node: Pick<CcWrNode, 'kind' | 'state' | 'text'>, line: string, text: Record<string, string>): string {
+  if (!line || node.kind !== 'main' || node.state !== 'done' || !text['done.ok'] || node.text !== text['done.ok']) return node.text
+  return fill(text['done.withLine'] || '{done} · 「{line}」', { done: node.text, line })
+}
 
 // ---------- 끝난 AI 접기 ----------
 

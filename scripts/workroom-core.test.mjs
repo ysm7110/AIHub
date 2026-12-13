@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildRoom, buildWorkroom, helperOf, helperTask, mergeConfig, outsideRows, pickAgents, progressOf } from '../src/main/claudeCode/workroomCore.ts'
-import { agoText, allCalm, fill, foldOf, gridFit, groupMark, josa, listMark, listMarks, markTodo, pickHead, progressView, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
+import { agoText, allCalm, doneText, fill, firstLine, foldOf, gridFit, groupMark, josa, lastAnswerLine, lineMax, listMark, listMarks, markAlert, markTodo, pickHead, progressView, restKind, roomOpen, roomResting, shownRooms, todoFilterOn, treeWide } from '../src/shared/workroomView.ts'
 
 const defaults = JSON.parse(readFileSync(new URL('../config/workroom.default.json', import.meta.url), 'utf8'))
 const cfg = mergeConfig(defaults, null)
@@ -558,10 +558,26 @@ test('방 목록 표시: 작업실과 같은 그림에서, 답 필요·문제만
   assert.deepEqual(m.old, { state: 'done', mark: null })
   assert.deepEqual(m.new, { state: 'ready', mark: null })
   assert.deepEqual(listMark(w.rooms.find((r) => r.roomId === 'old'), true), { state: 'done', mark: 'done' })
-  // 칩의 숫자와 목록의 "할 일 있는 방"은 같은 그림에서 나와요
+  // [할 일 있는 방만]: 답 필요·문제에 더해 방금 끝나 아직 안 본 방도 (예전에 끝난 방·새 방은 아님)
   const todo = Object.keys(m).filter((id) => markTodo(m[id])).sort()
-  assert.deepEqual(todo, ['both', 'cut', 'err', 'wait'])
-  assert.deepEqual([...new Set([...w.waits, ...w.problems].map((x) => x.roomId))].sort(), todo)
+  assert.deepEqual(todo, ['both', 'cut', 'err', 'just', 'wait'])
+  // 칩의 숫자("내 답 필요 · 문제")는 그대로: 방금 끝난 방은 세지 않아요. 같은 그림에서 나와요
+  const alert = Object.keys(m).filter((id) => markAlert(m[id])).sort()
+  assert.deepEqual(alert, ['both', 'cut', 'err', 'wait'])
+  assert.deepEqual([...new Set([...w.waits, ...w.problems].map((x) => x.roomId))].sort(), alert)
+  // 방을 보고 나면(seen) 표시도, 거르기에서도 빠져요
+  const seen = listMarks(buildWorkroom([room('just', { last: { run: run(), endedAt: now - 60_000, seen: true } })], opts({ now })))
+  assert.deepEqual(seen.just, { state: 'done', mark: null })
+  assert.equal(markTodo(seen.just), false)
+  // 멈춘 방·오류로 끝난(이미 본) 방은 "끝남"이 아니에요
+  const notDone = listMarks(
+    buildWorkroom(
+      [room('stop', { last: { run: run(), endedAt: now - 60_000, stopped: true } }), room('bad', { last: { run: run(), endedAt: now - 60_000, failed: true } })],
+      opts({ now })
+    )
+  )
+  assert.equal(markTodo(notDone.stop), false)
+  assert.equal(markTodo(notDone.bad), false)
   assert.equal(w.waits.length, 2)
   assert.equal(w.problems.length, 3) // err, cut, both 의 실패한 보조 Agent
   // 질문 카드 내용은 방 밖으로 나가지 않아요
@@ -580,6 +596,89 @@ test('[할 일 있는 방만]: 해당 방이 없으면 저절로 꺼짐', () => 
   assert.equal(todoFilterOn(true, 2), true)
   assert.equal(todoFilterOn(true, 0), false)
   assert.equal(todoFilterOn(false, 2), false)
+})
+
+test('접힌 줄: 지난 일이 (이미 본) 오류로 끝난 방은 "모두 쉼"이 아니라 사실대로, 문제 수·저절로 펴기·머리 한 줄은 그대로', () => {
+  const now = T0 + 60 * 60_000
+  const w = buildWorkroom(
+    [
+      room('bad', { last: { run: run(), endedAt: now - 60_000, failed: true, seen: true } }),
+      room('past', { hasSession: true, pastFailed: true }),
+      room('ok', { last: { run: run(), endedAt: now - 60_000 } }),
+      room('stop', { last: { run: run(), endedAt: now - 60_000, stopped: true } }),
+      room('new')
+    ],
+    opts({ now })
+  )
+  const by = Object.fromEntries(w.rooms.map((r) => [r.roomId, r]))
+  assert.equal(by.bad.root.text, '지난 일은 오류로 끝내지 못했어요')
+  assert.deepEqual(['bad', 'past', 'ok', 'stop', 'new'].map((id) => restKind(by[id], cfg.text)), ['failed', 'failed', 'idle', 'idle', 'idle'])
+  assert.equal(t('allIdleFailed'), '지난 일은 오류로 끝남')
+  // 이미 본 오류는 조르지 않아요: 문제로 세지 않고, 쉬는 방이라 접힌 채 시작하고, 머리는 "모두 쉬고 있어요"
+  assert.equal(w.problems.length, 0)
+  assert.equal(roomResting(by.bad), true)
+  assert.equal(roomOpen(by.bad, undefined), false)
+  assert.equal(allCalm(w, 0), true)
+  // 아직 안 본 오류는 문제 (쉬는 방이 아님)
+  const fresh = buildWorkroom([room('e', { fail: { at: 1, reason: '' } })], opts({ now })).rooms[0]
+  assert.equal(roomResting(fresh), false)
+  // 문구가 비어 있으면 가려내지 않아요
+  assert.equal(restKind(by.bad, {}), 'idle')
+})
+
+test('끝난 방 한 줄: 마지막 답의 첫 줄 (코드 블록·빈 줄·줄 긋기는 건너뛰고, 머리표는 떼고, 길면 말줄임)', () => {
+  assert.equal(firstLine('수정을 마쳤습니다.\n\n- a.ts 고침'), '수정을 마쳤습니다.')
+  assert.equal(firstLine('\n\n```ts\nconst a = 1\n```\n\n## 결과\n본문'), '결과')
+  assert.equal(firstLine('~~~\n```\n코드 안\n~~~\n- [x] **빌드** 통과 (`npm run build`)'), '빌드 통과 (npm run build)')
+  assert.equal(firstLine('---\n> 1. [문서](https://example.com) 를 고쳤어요'), '문서 를 고쳤어요')
+  assert.equal(firstLine('값은 2 * 3 이고 2*3 도 같아요'), '값은 2 * 3 이고 2*3 도 같아요')
+  assert.equal(firstLine('A | B 중 *하나*를 골라요 <https://example.com>'), 'A | B 중 하나를 골라요 https://example.com')
+  assert.equal(firstLine('| 이름 | 값 |'), '이름 값')
+  assert.equal(firstLine('| 파일 | 줄 |\n|---|---|\n| a.ts | 3 |'), '파일 줄')
+  assert.equal(firstLine('![그림](a.png)\n<b>굵게</b> my_file_name.ts 와 _기울임_'), '굵게 my_file_name.ts 와 기울임')
+  // 닫히지 않은 코드 블록뿐 / 글자가 없음
+  assert.equal(firstLine('```\ncode'), '')
+  assert.equal(firstLine('\n  \n***\n'), '')
+  assert.equal(firstLine(''), '')
+  // 길면 자르고 말줄임 (글자 수 기준, 끝 공백 없이)
+  assert.equal(firstLine('가나다라마바사아자차카타파하', 10), '가나다라마바사아자…')
+  assert.equal(firstLine('가나다 라마바 사아자차', 8), '가나다 라마바…')
+  assert.equal(firstLine('가나다라마', 5), '가나다라마')
+  // 자를 길이는 설정 문구에서 (범위를 벗어나면 맞춤, 못 읽으면 기본)
+  assert.equal(lineMax(cfg.text), 60)
+  assert.equal(lineMax({ 'done.lineMax': '5' }), 10)
+  assert.equal(lineMax({ 'done.lineMax': '999' }), 120)
+  assert.equal(lineMax({ 'done.lineMax': 'x' }), 60)
+  assert.equal(lineMax({}), 60)
+})
+
+test('끝난 방 한 줄: 내 마지막 말 뒤에 쓴 마지막 답만, 판정 글자("맡은 일을 끝냈어요") 뒤에 덧붙임', () => {
+  const msg = (role, text = '') => ({ role, text })
+  const chat = [msg('user', '고쳐 줘'), msg('assistant', '먼저 살펴볼게요.'), msg('tool'), msg('assistant', '## 끝\n고쳤어요.'), msg('log')]
+  assert.equal(lastAnswerLine(chat), '끝')
+  assert.equal(lastAnswerLine(chat), '끝') // 같은 목록은 기억해 둔 값
+  assert.equal(lastAnswerLine(chat, 10), '끝')
+  // 마지막 실행이 답을 쓰지 않았으면 예전 답을 끌어오지 않아요
+  assert.equal(lastAnswerLine([msg('assistant', '예전 답'), msg('user', '다시'), msg('log')]), '')
+  assert.equal(lastAnswerLine([]), '')
+  // 카드 문구
+  const done = buildRoom(room('a', { last: { run: run(), endedAt: 1 } }), opts()).root
+  assert.equal(done.text, '맡은 일을 끝냈어요')
+  assert.equal(doneText(done, '고쳤어요.', cfg.text), '맡은 일을 끝냈어요 · 「고쳤어요.」')
+  assert.equal(doneText(done, '', cfg.text), '맡은 일을 끝냈어요') // 마지막 답이 없으면 지금 그대로
+  // 끝냈다는 판정이 아닌 카드에는 붙이지 않아요: 멈춤, 오류, 지난 대화, 일하는 중, 보조 Agent
+  for (const r of [
+    room('s', { last: { run: run(), endedAt: 1, stopped: true } }),
+    room('f', { last: { run: run(), endedAt: 1, failed: true } }),
+    room('p', { hasSession: true }),
+    room('w', { run: run() }),
+    room('n')
+  ]) {
+    const root = buildRoom(r, opts()).root
+    assert.equal(doneText(root, '고쳤어요.', cfg.text), root.text)
+  }
+  const agent = { kind: 'agent', state: 'done', text: t('agent.ok') }
+  assert.equal(doneText(agent, '고쳤어요.', cfg.text), '맡은 일을 끝냈어요')
 })
 
 console.log(`\n${n}개 시험 통과`)
