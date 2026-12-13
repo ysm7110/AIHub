@@ -3227,7 +3227,7 @@
 .cc-mcp-sub:not(.cx-modal) > p {
   margin: 0;
 }
-/* 서로 도우미로 쓰기: 도우미 용도 */
+/* 서로 도우미로 쓰기: 도우미 기본 모델과 용도 */
 .cc-sub-roles {
   display: flex;
   flex-direction: column;
@@ -3237,6 +3237,17 @@
 }
 .cc-sub-roles > p {
   margin: 0;
+}
+.cc-sub-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 196px), 1fr));
+  gap: 8px;
+}
+.cc-sub-models > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 .cc-sub-role {
   display: flex;

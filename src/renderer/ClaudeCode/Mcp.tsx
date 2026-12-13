@@ -20,10 +20,12 @@ import type {
   CcSubagentState,
   CcSubagentStatus
 } from '../../shared/ipc'
-import { SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
+import { ccEnginesOn, SUBAGENT_MODEL_RE, SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { Plus, X } from 'lucide-react'
 import { Ic } from './icons'
+import { ENGINE_NAME } from './labels'
+import { useModelCatalogs } from './models'
 import { HealthPanel } from './Health'
 import { McpSyncPanel } from './McpSync'
 import '../Settings/settings.css'
@@ -518,6 +520,79 @@ function agyRowState(st: CcSubagentStatus): { text: string; dot: CcMcpStatus; de
   return { text: `설정됨 · 로그인 미확인${ver}`, dot: 'pending', detail: `${where} [연결 시험]으로 로그인까지 확인할 수 있어요.` }
 }
 
+/** Model defaults belong to the helper being called and apply across rooms. */
+function HelperModels({
+  st,
+  disabled,
+  onPick
+}: {
+  st: CcSubagentStatus
+  disabled: boolean
+  onPick: (helper: CcEngine, model: string) => void
+}): React.JSX.Element {
+  const catalogs = useModelCatalogs(['claude', 'codex'])
+  const [agy, setAgy] = useState<string[]>([])
+  const [loading, setLoading] = useState(false)
+  const [note, setNote] = useState('')
+  const showAgy = st.antigravityOn && st.antigravityHelper
+  const loadAgy = async (): Promise<void> => {
+    setLoading(true)
+    setNote('')
+    try {
+      const result = await window.hub.invoke('cc:models', { engine: 'antigravity' })
+      const list = result.models.filter((id) => SUBAGENT_MODEL_RE.test(id))
+      setAgy(list)
+      setNote(result.error || (list.length ? '' : '선택할 수 있는 Antigravity 모델이 없어요.'))
+    } catch (e) {
+      setNote(errMsg(e))
+    } finally {
+      setLoading(false)
+    }
+  }
+  return (
+    <div className="cc-sub-roles">
+      <b>도우미 기본 모델</b>
+      <div className="cc-sub-models">
+        {ccEnginesOn(showAgy).map((helper) => {
+          const value = st.models[helper]
+          const rows = helper === 'antigravity'
+            ? agy.map((id) => ({ value: id, name: id }))
+            : (catalogs[helper]?.models ?? []).filter((m) => m.value !== 'default' && SUBAGENT_MODEL_RE.test(m.value))
+          return (
+            <label key={helper}>
+              {ENGINE_NAME[helper]}
+              <select
+                className="cx-select"
+                aria-label={`${ENGINE_NAME[helper]} 도우미 기본 모델`}
+                value={value}
+                disabled={disabled}
+                onChange={(e) => onPick(helper, e.target.value)}
+              >
+                <option value="">기본값 (도우미 설정 따름)</option>
+                {value && !rows.some((r) => r.value === value) && <option value={value}>{value} (저장된 값)</option>}
+                {rows.map((r) => (
+                  <option key={r.value} value={r.value} title={r.value}>{r.name || r.value}</option>
+                ))}
+              </select>
+            </label>
+          )
+        })}
+      </div>
+      {showAgy && (
+        <div className="cc-sub-role-head">
+          <button className="cx-btn" disabled={disabled || loading} onClick={() => void loadAgy()}>
+            {loading ? '불러오는 중…' : 'Antigravity 모델 목록 불러오기'}
+          </button>
+          {note && <span className="cx-warn">{note}</span>}
+        </div>
+      )}
+      <p className="cx-hint">
+        선택하면 바로 저장돼요. 모든 방에서 다음 호출부터 적용돼요. 자동 검토 모델을 따로 지정하지 않으면 이 설정을 따라요.
+      </p>
+    </div>
+  )
+}
+
 /** One helper's 용도: quick picks + free text, saved with the button (not on every key). */
 function RoleField({
   label,
@@ -619,6 +694,20 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
   }
 
   const [agyTesting, setAgyTesting] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const blocked = disabled || loading || !!busy || agyBusy || agyTesting || saving
+  const saveModel = async (helper: CcEngine, model: string): Promise<void> => {
+    setSaving(true)
+    setMsg(null)
+    try {
+      setSt(await window.hub.invoke('cc:subagentSetModel', { helper, model }))
+      setMsg({ ok: true, text: `${ENGINE_NAME[helper]} 도우미 모델을 ${model ? '저장했어요' : '기본값으로 되돌렸어요'}.` })
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setSaving(false)
+    }
+  }
   const testAgy = async (): Promise<void> => {
     if (agyTesting) return
     setAgyTesting(true)
@@ -661,7 +750,7 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
       <div className="cc-mcp-name">
         <b>서로 도우미로 쓰기</b>
         <span style={{ flex: 1 }} />
-        <button className="cx-btn" disabled={loading || !!busy} onClick={() => void load(true)}>
+        <button className="cx-btn" disabled={blocked} onClick={() => void load(true)}>
           {loading ? '확인 중…' : '상태 확인'}
         </button>
       </div>
@@ -687,13 +776,13 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
             <div className="cc-mcp-actions">
               <button
                 className="cx-btn primary"
-                disabled={disabled || !!busy || !st || t?.cliFound === false || t?.state === 'ok'}
+                disabled={blocked || !st || t?.cliFound === false || t?.state === 'ok'}
                 onClick={() => void run(e, true)}
               >
                 {busy === e ? '처리 중…' : t?.state === 'stale' ? '다시 연결' : t?.state === 'ok' ? '연결됨' : '연결'}
               </button>
               {on && (
-                <button className="cx-btn" disabled={disabled || !!busy} onClick={() => void run(e, false)}>
+                <button className="cx-btn" disabled={blocked} onClick={() => void run(e, false)}>
                   해제
                 </button>
               )}
@@ -718,7 +807,7 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
               <div className="cc-mcp-actions">
                 <button
                   className="cx-btn"
-                  disabled={disabled || agyTesting}
+                  disabled={blocked}
                   title="아주 짧은 읽기 전용 질문을 한 번 보내 봐요 (Antigravity 이용 한도를 조금 써요)"
                   onClick={() => void testAgy()}
                 >
@@ -734,7 +823,7 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
           <input
             type="checkbox"
             checked={st.antigravityOn && st.antigravityHelper}
-            disabled={disabled || agyBusy || (!st.antigravityOn && !st.antigravityHelper)}
+            disabled={blocked || (!st.antigravityOn && !st.antigravityHelper)}
             onChange={(e) => void setAgy(e.target.checked)}
           />
           <span>
@@ -747,7 +836,8 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
           </span>
         </label>
       )}
-      {msg && <p className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
+      {msg && <p role="status" className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
+      {st && <HelperModels st={st} disabled={blocked} onPick={(helper, model) => void saveModel(helper, model)} />}
       {st && (
         <div className="cc-sub-roles">
           <b>도우미 용도</b>
@@ -760,13 +850,16 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
               key={h}
               label={`${CLI[h]} 의 용도 (${CLI[h === 'codex' ? 'claude' : 'codex']} 가 부를 때)`}
               value={st.roles[h]}
-              disabled={disabled}
+              disabled={blocked}
               onSave={async (role) => {
+                setSaving(true)
                 try {
                   setSt(await window.hub.invoke('cc:subagentSetRole', { helper: h, role }))
                   setMsg({ ok: true, text: `${CLI[h]} 의 용도를 ${role ? '저장' : '비우기'}했어요.` })
                 } catch (e) {
                   setMsg({ ok: false, text: errMsg(e) })
+                } finally {
+                  setSaving(false)
                 }
               }}
             />

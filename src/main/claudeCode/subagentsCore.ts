@@ -1,5 +1,6 @@
 // [cc/subagents] Pure helpers for 서로 도우미로 쓰기 (no electron / fs / child_process: checkable with a plain script).
-import type { CcMcpAddSpec, CcMcpEngine, CcMcpServer, CcSubagentState } from '../../shared/ipc'
+import type { CcEngine, CcMcpAddSpec, CcMcpEngine, CcMcpServer, CcSubagentState } from '../../shared/ipc'
+import { SUBAGENT_MODEL_RE } from '../../shared/ipc/cc'
 
 export const SUBAGENT_NAME = 'aihub-agents'
 
@@ -79,6 +80,18 @@ export interface SubagentOptions {
   timeoutMin: number
   claudeRole: string
   codexRole: string
+  models: Record<CcEngine, string>
+}
+
+// Keep this in sync with mergeOptions in resources/aihub-agents-mcp.cjs. An empty string clears an override.
+const isModel = (v: unknown): v is string =>
+  typeof v === 'string' && (v === '' || SUBAGENT_MODEL_RE.test(v))
+
+/** Validate both fields from IPC before forming a subagents.json key. */
+export function helperModelPatch(helper: unknown, model: unknown): Record<string, string> {
+  if (helper !== 'claude' && helper !== 'codex' && helper !== 'antigravity') throw new Error('도우미 이름이 올바르지 않아요.')
+  if (!isModel(model)) throw new Error('도우미 모델 이름이 올바르지 않아요.')
+  return { [`${helper}Model`]: model }
 }
 
 /** Same as the script's cleanRole: control characters (except newlines) become spaces, trimmed, max 1000. */
@@ -90,13 +103,24 @@ export function cleanRole(v: unknown): string | null {
 
 /** Same rules as the script's mergeOptions (only the fields the screen shows). */
 export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
-  const o: SubagentOptions = { allowEdits: false, antigravityHelper: false, timeoutMin: 10, claudeRole: '', codexRole: '' }
+  const o: SubagentOptions = {
+    allowEdits: false,
+    antigravityHelper: false,
+    timeoutMin: 10,
+    claudeRole: '',
+    codexRole: '',
+    models: { claude: '', codex: '', antigravity: '' }
+  }
   for (const l of layers) {
     if (!l || typeof l !== 'object') continue
     const r = l as Record<string, unknown>
     if (typeof r.allowEdits === 'boolean') o.allowEdits = r.allowEdits
     if (typeof r.antigravityHelper === 'boolean') o.antigravityHelper = r.antigravityHelper
     if (Number.isInteger(r.timeoutMin) && (r.timeoutMin as number) >= 1 && (r.timeoutMin as number) <= 60) o.timeoutMin = r.timeoutMin as number
+    for (const helper of ['claude', 'codex', 'antigravity'] as const) {
+      const v = r[`${helper}Model`]
+      if (isModel(v)) o.models[helper] = v
+    }
     for (const k of ['claudeRole', 'codexRole'] as const) {
       const v = cleanRole(r[k])
       if (v !== null) o[k] = v

@@ -25,6 +25,7 @@ import {
   SUBAGENT_NAME,
   helpersFor,
   cleanRole,
+  helperModelPatch,
   mergeSubagentOptions,
   subagentAddSpec,
   subagentState,
@@ -35,6 +36,7 @@ import {
 const SCRIPT = 'aihub-agents-mcp.cjs'
 const RUNTIME_FILE = 'subagents.runtime.json'
 const USER_FILE = 'subagents.json'
+const MAX_JSON_BYTES = 1024 * 1024
 
 /** resources/ is asarUnpack-ed: a real file next to app.asar in the installed app, the project folder in dev. */
 function paths(): SubagentPaths {
@@ -44,7 +46,7 @@ function paths(): SubagentPaths {
 
 function readJson(p: string): unknown {
   try {
-    if (!existsSync(p) || statSync(p).size > 1024 * 1024) return null
+    if (!existsSync(p) || statSync(p).size > MAX_JSON_BYTES) return null
     return JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as unknown
   } catch {
     return null // broken user file: defaults (the user fixes the file)
@@ -57,6 +59,18 @@ function writeAtomic(p: string, text: string): void {
   const tmp = `${p}.${process.pid}.tmp`
   writeFileSync(tmp, text, 'utf8')
   renameSync(tmp, p)
+}
+
+/** Merge into the latest file. Only a missing file may start empty; never replace unreadable user settings. */
+function saveOptions(patch: Record<string, string | boolean>): void {
+  const file = userFile()
+  const current = statSync(file, { throwIfNoEntry: false }) ? readJson(file) : {}
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    throw new Error('subagents.json을 읽을 수 없어 저장하지 않았어요. 파일 형식과 크기를 확인해 주세요.')
+  }
+  const text = `${JSON.stringify({ ...current, ...patch }, null, 2)}\n`
+  if (Buffer.byteLength(text) > MAX_JSON_BYTES) throw new Error('subagents.json이 1MB를 넘어 저장하지 않았어요.')
+  writeAtomic(file, text)
 }
 
 /** Paths the script may run. Only what the app's own lookups found. agy: only while Antigravity is on AND its
@@ -124,6 +138,7 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
     allowEdits: opts.allowEdits,
     timeoutMin: opts.timeoutMin,
     roles: { claude: opts.claudeRole, codex: opts.codexRole },
+    models: opts.models,
     optionsFile: userFile()
   }
 }
@@ -132,10 +147,13 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
 export async function setRole(helper: CcMcpEngine, role: unknown): Promise<CcSubagentStatus> {
   const text = cleanRole(role)
   if (text === null) throw new Error('용도는 글자로 적어 주세요.')
-  const cur = readJson(userFile())
-  const obj: Record<string, unknown> = cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {}
-  obj[helper === 'claude' ? 'claudeRole' : 'codexRole'] = text
-  writeAtomic(userFile(), `${JSON.stringify(obj, null, 2)}\n`)
+  saveOptions({ [helper === 'claude' ? 'claudeRole' : 'codexRole']: text })
+  return status(false)
+}
+
+/** The helper server reads subagents.json again on each tool call. */
+export async function setModel(helper: unknown, model: unknown): Promise<CcSubagentStatus> {
+  saveOptions(helperModelPatch(helper, model))
   return status(false)
 }
 
@@ -196,11 +214,7 @@ export async function testAgy(): Promise<CcSubagentStatus> {
 export async function setAgyHelper(on: unknown): Promise<CcSubagentStatus> {
   if (typeof on !== 'boolean') throw new Error('켜기 / 끄기 값이 올바르지 않아요.')
   if (on && !agyAllowed()) throw new Error('먼저 설정 화면에서 Antigravity 를 켜 주세요.')
-  const cur = readJson(userFile())
-  const obj: Record<string, unknown> = cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, unknown>) } : {}
-  obj.antigravityHelper = on
-  writeAtomic(userFile(), `${JSON.stringify(obj, null, 2)}
-`)
+  saveOptions({ antigravityHelper: on })
   await runtimeQuiet() // agy path in (or out of) the runtime file
   return status(false)
 }
@@ -246,6 +260,7 @@ export function registerSubagentIpc(): void {
   handle(CcChannels.subagentConnect, (req) => safe(() => connect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentDisconnect, (req) => safe(() => disconnect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentSetRole, (req) => setRole(checkMcpEngine(req?.helper), req?.role))
+  handle(CcChannels.subagentSetModel, (req) => setModel(req?.helper, req?.model))
   handle(CcChannels.subagentSetAgy, (req) => setAgyHelper(req?.on))
   handle(CcChannels.subagentTestAgy, () => testAgy())
   // keep the script's paths fresh after start (only if the user ever connected)

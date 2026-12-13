@@ -1143,8 +1143,7 @@ export interface CcMcpPreset {
 // AI Hub registers its own small stdio MCP server (resources/aihub-agents-mcp.cjs, name "aihub-agents") in the
 // user's Claude Code / Codex config. Claude gets ask_codex, Codex gets ask_claude; both also get ask_antigravity
 // (read-only, one fresh `agy -p --mode plan` run per call) only while Antigravity is on in Settings AND the user
-// turned the Antigravity helper on (subagents.json antigravityHelper, default off). The renderer only says
-// connect / disconnect / on / off: every path is decided in main.
+// turned the Antigravity helper on (subagents.json antigravityHelper, default off). Main decides every path.
 
 /** missing = not registered, ok = registered with this app's current paths, stale = registered with old paths
  *  (app moved / updated: connect again), unknown = the CLI list could not be read */
@@ -1180,9 +1179,14 @@ export interface CcSubagentStatus {
   timeoutMin: number
   /** what each helper is for (subagents.json claudeRole / codexRole, '' = general). Keyed by the HELPER engine. */
   roles: Record<CcMcpEngine, string>
+  /** Default model of each helper across rooms. Empty means the helper CLI chooses. */
+  models: Record<CcEngine, string>
   /** where the user can change the options */
   optionsFile: string
 }
+
+/** Exact model ID format accepted by resources/aihub-agents-mcp.cjs. Empty selects the CLI default. */
+export const SUBAGENT_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/
 
 /** Role text limit (same as the MCP script) and quick picks for the 용도 field. */
 export const SUBAGENT_ROLE_MAX = 1000
@@ -1469,6 +1473,7 @@ export const CcChannels = {
   subagentConnect: 'cc:subagentConnect',
   subagentDisconnect: 'cc:subagentDisconnect',
   subagentSetRole: 'cc:subagentSetRole',
+  subagentSetModel: 'cc:subagentSetModel',
   subagentSetAgy: 'cc:subagentSetAgy',
   subagentTestAgy: 'cc:subagentTestAgy',
   explainPermission: 'cc:explainPermission',
@@ -1723,6 +1728,7 @@ export interface CcInvoke {
   'cc:subagentDisconnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
   /** Save what a helper is for (helper = the engine that gets CALLED, e.g. 'codex' = ask_codex). '' = general. */
   'cc:subagentSetRole': { req: { helper: CcMcpEngine; role: string }; res: CcSubagentStatus }
+  'cc:subagentSetModel': { req: { helper: CcEngine; model: string }; res: CcSubagentStatus }
   /** Antigravity 도우미 on / off (subagents.json antigravityHelper). On is refused while Antigravity is off. */
   'cc:subagentSetAgy': { req: { on: boolean }; res: CcSubagentStatus }
   /** [연결 시험]: one tiny read-only `agy -p` (uses a little of the Antigravity quota) to see that login works */
