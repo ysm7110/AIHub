@@ -53,6 +53,10 @@ export interface Run {
   human: boolean
   /** Explicit Claude review, followed by a single read-only Codex turn. */
   claudeReviewOnce?: boolean
+  /** Codex: Claude 협업 applies to this run (../codex/collabCore.ts): ask_claude is pre-approved in this mode */
+  collab?: 'review' | 'dev'
+  /** Codex: Claude answered an ask_claude call in this run (자동 교차 검토 is skipped: Claude was already asked) */
+  collabUsed?: boolean
   /** Claude: the run is in the CLI's plan mode until its plan card is answered with 이대로 진행 */
   planMode?: boolean
   /** scheduled runs: approval requests denied automatically */

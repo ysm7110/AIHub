@@ -77,7 +77,7 @@ function saveOptions(patch: Record<string, string | boolean>): void {
 
 /** Paths the script may run. Only what the app's own lookups found. agy: only while Antigravity is on AND its
  *  helper switch is on (otherwise null; the script also re-checks both switches before every call). */
-async function writeRuntime(): Promise<void> {
+async function writeRuntime(): Promise<{ claudeExe: string | null }> {
   const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
   const wantAgy = agyAllowed() && opts.antigravityHelper
   const [claudeExe, codexExe, agy] = await Promise.all([
@@ -87,9 +87,31 @@ async function writeRuntime(): Promise<void> {
   ])
   const data = { version: 1, claudeExe, codexExe, agy: wantAgy && agyAllowed() ? agy : null, defaults: subagentDefaults }
   writeAtomic(join(app.getPath('userData'), RUNTIME_FILE), `${JSON.stringify(data, null, 2)}\n`)
+  return { claudeExe }
 }
 
-const runtimeQuiet = (): Promise<void> => writeRuntime().catch(() => undefined)
+const runtimeQuiet = (): Promise<void> => writeRuntime().then(() => undefined, () => undefined)
+
+/**
+ * Claude 협업 (../codex/collabCore.ts): what a collab Codex run needs from here. The same exe / script / data paths
+ * the registration uses, the runtime file freshly written (the script finds claude.exe only through it) and the
+ * person's options. `problem` = why collab cannot be used in this run (Korean, shown in the room).
+ */
+export async function collabSetup(): Promise<
+  { ok: true; paths: SubagentPaths; claudeExe: string; maxCalls: number; timeoutSec: number } | { ok: false; problem: string }
+> {
+  const p = paths()
+  if (!existsSync(p.script)) return { ok: false, problem: '도우미 파일을 찾지 못했어요.' }
+  let claudeExe: string | null = null
+  try {
+    claudeExe = (await writeRuntime()).claudeExe
+  } catch {
+    return { ok: false, problem: '도우미 설정 파일을 쓰지 못했어요.' }
+  }
+  if (!claudeExe) return { ok: false, problem: 'Claude Code(claude.exe)를 찾지 못했어요.' }
+  const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
+  return { ok: true, paths: p, claudeExe, maxCalls: opts.collabMaxCalls, timeoutSec: opts.timeoutMin * 60 + 60 }
+}
 
 function codexConfigFile(): string {
   const h = process.env.CODEX_HOME

@@ -4,6 +4,8 @@
   "timeoutMin": 10,
   "maxAnswerChars": 20000,
   "maxPromptChars": 20000,
+  "_collabMaxCalls": "Claude 협업(Codex 방 설정에서 허용한 방): Codex 가 한 번의 답변(턴) 안에서 Claude 를 부를 수 있는 횟수. 1~10, 성공·실패 모두 셉니다.",
+  "collabMaxCalls": 3,
   "claudeModel": "",
   "codexModel": "",
   "claudeEffort": "default",

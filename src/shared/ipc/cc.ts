@@ -156,6 +156,9 @@ export interface CcRoom {
   /** 자동 교차 검토 (Claude Code + Codex rooms; 0020): on = always, off = never, absent = follow the global switch
    *  (settings claudeCode.autoReview, default on) */
   reviewMode?: 'on' | 'off'
+  /** Claude 협업 (Codex rooms only; 0023): Codex may call ask_claude by itself in this room's runs. absent = off.
+   *  review = Claude reads only; dev = Claude may edit files in the room folder (only while the room is 'edit'). */
+  collab?: 'review' | 'dev'
   /** 캐시 만료 전 안내 switched off for this room (Claude Code rooms; 0022; absent = on) */
   cacheWarnOff?: boolean
 }
@@ -165,6 +168,12 @@ export interface CcRoom {
 /** room setting: auto = follow the global switch */
 export type CcReviewMode = 'auto' | 'on' | 'off'
 export const CC_REVIEW_MODES: CcReviewMode[] = ['auto', 'on', 'off']
+
+// ---------- Claude 협업 (Codex 방이 스스로 Claude 를 부름: src/main/codex/collabCore.ts) ----------
+
+/** room setting (default off). dev is refused unless the room's permission is 'edit'. */
+export type CcCollabMode = 'off' | 'review' | 'dev'
+export const CC_COLLAB_MODES: CcCollabMode[] = ['off', 'review', 'dev']
 /** who reviews: a Claude room is reviewed by Codex, a Codex room by Claude */
 export type CcReviewer = 'claude' | 'codex'
 
@@ -1487,6 +1496,7 @@ export const CcChannels = {
   reviewApply: 'cc:reviewApply',
   reviewDismiss: 'cc:reviewDismiss',
   setReviewMode: 'cc:setReviewMode',
+  setCollab: 'cc:setCollab',
   reviewSettings: 'cc:reviewSettings',
   planReviewText: 'cc:planReviewText'
 } as const
@@ -1788,6 +1798,8 @@ export interface CcInvoke {
   'cc:reviewDismiss': { req: { roomId: string; messageId: number }; res: void }
   /** room override (Claude Code + Codex rooms) */
   'cc:setReviewMode': { req: { roomId: string; mode: CcReviewMode }; res: CcRoom }
+  /** Claude 협업 room setting (Codex rooms only; 'dev' is refused unless the room's permission is 'edit') */
+  'cc:setCollab': { req: { roomId: string; mode: CcCollabMode }; res: CcRoom }
   /** read the review settings; fields given = save them first (models / effort / focus go to review.user.json) */
   'cc:reviewSettings': { req: CcReviewSettingsPatch | void; res: CcReviewSettings }
   /** 계획 검토 [이 의견으로 고칠 점 보내기]: main builds the 고칠 점 text from the stored plan review (the card's

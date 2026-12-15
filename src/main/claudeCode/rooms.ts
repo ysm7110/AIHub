@@ -17,6 +17,7 @@ import {
   CC_SECTION_SCOPES,
   CC_SECTIONS_MAX,
   CODEX_PERMISSIONS,
+  type CcCollabMode,
   type CcEffort,
   type CcAttachmentInfo,
   type CcEngine,
@@ -41,6 +42,7 @@ import {
   type CcUnityCheckInfo
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
+import { roomCollab } from '../codex/collabCore'
 import { supportedEffort } from './models'
 import { cleanReviewInfo } from './reviewCore'
 import { cleanUnityCheck } from './unityCheckCore'
@@ -70,6 +72,8 @@ interface RoomRow {
   unity_hint?: number | null
   /** 0020: 자동 교차 검토 'auto' | 'on' | 'off' */
   review_mode?: string | null
+  /** 0023: Claude 협업 'off' | 'review' | 'dev' (Codex rooms) */
+  collab?: string | null
   /** 0022: 캐시 만료 전 안내 (Claude rooms; 0 = off) */
   cache_warn?: number | null
   session_id: string | null
@@ -291,6 +295,7 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   ...((engine === 'claude' || engine === 'codex') && (r.review_mode === 'on' || r.review_mode === 'off')
     ? { reviewMode: r.review_mode }
     : {}),
+  ...(roomCollab(engine, r.collab) ? { collab: roomCollab(engine, r.collab) } : {}),
   ...(claude && r.cache_warn === 0 ? { cacheWarnOff: true } : {})
   }
 }
@@ -429,6 +434,11 @@ export function setUnityHint(id: string, on: boolean): void {
 /** 자동 교차 검토 room override (the caller checked the engine and the value). */
 export function setReviewMode(id: string, mode: CcReviewMode): void {
   getDb().prepare('UPDATE cc_rooms SET review_mode = ? WHERE id = ?').run(mode, id)
+}
+
+/** Claude 협업 room setting (the caller checked the engine, the value and that 'dev' has an 'edit' room). */
+export function setCollab(id: string, mode: CcCollabMode): void {
+  getDb().prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(mode, id)
 }
 
 /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */

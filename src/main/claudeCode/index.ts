@@ -6,11 +6,13 @@ import { isAbsolute } from 'node:path'
 import {
   AGY_OFF_MSG,
   CC_ATTACH_LIMITS,
+  CC_COLLAB_MODES,
   CC_COMPACT_NOTE_MAX,
   CC_SECTIONS_MAX,
   CC_SEND_MODES,
   CcChannels,
   type CcAiExplain,
+  type CcCollabMode,
   type CcDecision,
   type CcEffort,
   type CcModel,
@@ -177,6 +179,21 @@ export function registerClaudeCodeIpc(): void {
     }
     sendRoom(id)
     return room
+  })
+  // Claude 협업 (../codex/collabCore.ts): a Codex room may call ask_claude by itself. Applies from the next run.
+  handle(CcChannels.setCollab, (req) => {
+    const id = notTeamRoom(rooms.checkId(req?.roomId))
+    const room = rooms.getRoom(id)
+    if (!room) throw new Error('방을 찾을 수 없어요.')
+    if (room.engine !== 'codex') throw new Error('Claude 협업은 Codex 방에서만 쓸 수 있어요.')
+    const mode = req.mode as CcCollabMode
+    if (typeof mode !== 'string' || !CC_COLLAB_MODES.includes(mode)) throw new Error('잘못된 값')
+    if (mode === 'dev' && room.permission !== 'edit') {
+      throw new Error('개발 맡기기는 방 권한이 수정 허용일 때만 고를 수 있어요. 방 권한을 먼저 바꿔 주세요.')
+    }
+    rooms.setCollab(id, mode)
+    sendRoom(id)
+    return rooms.getRoom(id)!
   })
   handle(CcChannels.deleteRoom, (req) => {
     const id = notTeamRoom(rooms.checkId(req?.id))

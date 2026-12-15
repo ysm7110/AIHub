@@ -86,3 +86,13 @@ for (const bad of ['--model', 'low"', 'high\n', {}, ['low'], 1, null]) {
   }
 }
 console.log('subagent models and efforts ok')
+
+// Claude 협업 호출 한도(collabMaxCalls): 1~10 의 정수만, 아니면 앞 값 유지
+assert.equal(mergeSubagentOptions({}).collabMaxCalls, 3)
+assert.equal(mergeSubagentOptions({ collabMaxCalls: 5 }).collabMaxCalls, 5)
+assert.equal(mergeSubagentOptions({ collabMaxCalls: 5 }, { collabMaxCalls: 10 }).collabMaxCalls, 10)
+for (const bad of [0, 11, 2.5, '4', null, true]) assert.equal(mergeSubagentOptions({ collabMaxCalls: 5 }, { collabMaxCalls: bad }).collabMaxCalls, 5)
+// 협업 환경값이 없을 때 스크립트의 도구·인자·환경은 그대로
+assert.deepEqual(runner.toolNames('codex', 0, true), ['ask_claude', 'ask_antigravity'])
+assert.deepEqual(runner.claudeArgs(runner.mergeOptions({ allowEdits: true })).slice(-2), ['--permission-mode', 'acceptEdits'])
+assert.equal(runner.childEnv({ ANTHROPIC_API_KEY: 'k' }, 0).ANTHROPIC_API_KEY, 'k')

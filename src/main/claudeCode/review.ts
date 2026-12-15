@@ -378,6 +378,38 @@ export async function reviewClaudeOnce(roomId: string, request: string, signal: 
   }
 }
 
+// ---------- Claude 협업 (../codex/collabCore.ts): subscription login check before a collab run ----------
+
+/** must equal COLLAB_ENV_STRIP in resources/aihub-agents-mcp.cjs (what the script removes from Claude's env) */
+const COLLAB_ENV_STRIP_RE = /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY))$/i
+const COLLAB_AUTH_OK_MS = 5 * 60_000
+const COLLAB_AUTH_FAIL_MS = 30_000
+const collabAuth = new Map<string, { at: number; why: string }>()
+
+/**
+ * '' = the Claude CLI in `cwd` is signed in with a subscription (same fail-closed rule as the one-off review:
+ * claudeOnceAuthError), otherwise the Korean reason. Run with the env the collab script gives Claude (API key /
+ * other provider variables removed). No user content is sent; the output is never shown or logged.
+ * Remembered for a few minutes so that not every run waits for it.
+ */
+export async function claudeCollabAuthProblem(exe: string, cwd: string): Promise<string> {
+  const key = `${exe.toLowerCase()}\n${cwd.toLowerCase()}`
+  const hit = collabAuth.get(key)
+  if (hit && Date.now() - hit.at < (hit.why ? COLLAB_AUTH_FAIL_MS : COLLAB_AUTH_OK_MS)) return hit.why
+  const env = childEnv(exe, 'claude')
+  for (const k of Object.keys(env)) if (COLLAB_ENV_STRIP_RE.test(k)) delete env[k]
+  const args = ['auth', 'status', '--json']
+  assertReviewArgs(args)
+  const why = await new Promise<string>((resolve) => {
+    execFile(exe, args, { cwd, env, timeout: 15_000, windowsHide: true, maxBuffer: 256 * 1024 }, (_err, stdout) => {
+      // a signed-out CLI may exit non-zero and still print the JSON: the JSON decides, anything unreadable fails
+      resolve(claudeOnceAuthError(String(stdout ?? '')))
+    })
+  })
+  collabAuth.set(key, { at: Date.now(), why })
+  return why
+}
+
 // ---------- review of one run ----------
 
 const line = (roomId: string, text: string): void => {
@@ -518,7 +550,8 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
 
 /** runCore calls this once every run has ended (see setAfterRun). Never throws. */
 function onRunEnded(run: Run): void {
-  if (quitting || run.claudeReviewOnce) return
+  // collabUsed: Codex already asked Claude itself in this run (Claude 협업): no second Claude review on top
+  if (quitting || run.claudeReviewOnce || run.collabUsed) return
   const room = rooms.getRoom(run.roomId)
   if (!room) return
   const cfg = reviewConfig()

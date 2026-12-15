@@ -93,7 +93,7 @@ export const RULES_FOLD_TIP = '도구를 쓸 때 허용할지, 물어볼지, 거
 export const weightFoldLabel = (tokens: number): string => `지침 파일 약 ${tokens.toLocaleString()} 토큰 (추정)`
 export const weightFoldOver = (warnTokens: number): string => `기준 ${warnTokens.toLocaleString()} 넘음`
 export const WEIGHT_FOLD_TIP = '요청마다 함께 읽히는 지침 파일(CLAUDE.md·메모리)의 크기예요. 눌러서 파일 목록을 봐요'
-/** 바로 저장되는 이 방 칸(캐시 만료 전 안내 · 자동 검토 · Unity 확인)을 모은 줄. n = 기본값과 다르게 정해 둔 칸 수 */
+/** 바로 저장되는 이 방 칸(캐시 만료 전 안내 · 자동 검토 · Claude 협업 · Unity 확인)을 모은 줄. n = 기본값과 다르게 정해 둔 칸 수 */
 export const nowFoldLabel = (n: number): string =>
   n > 0 ? `바꾸면 바로 적용되는 설정 · 이 방만 다르게 정한 것 ${n}개` : '바꾸면 바로 적용되는 설정'
 export const NOW_FOLD_TIP = '[저장]을 누르지 않아도 고르는 즉시 이 방에 적용되는 설정이에요. 눌러서 보고 고쳐요'
@@ -118,6 +118,29 @@ export const reviewRoomState = (on: boolean, plan: boolean | undefined, timeoutM
   !on
     ? '지금 이 방은 검토하지 않아요'
     : `지금 이 방은 검토해요${plan === undefined ? '' : plan ? ' · 계획도 검토해요' : ' · 계획은 검토하지 않아요'} (최대 ${timeoutMin}분)`
+
+// ---------- Codex 방의 Claude 협업 (Review.tsx CollabRoomOption) ----------
+
+export const COLLAB_ROOM_TITLE = 'Claude 협업'
+export const COLLAB_ROOM_HELP =
+  '허용하면 이 방에서 Codex 가 나에게 묻지 않고 Claude 에게 검토나 작업을 맡겨요. 이 폴더의 내용이 Claude 계정으로도 전달되고, 두 서비스의 사용량이 함께 들어요. 회사 자료가 있는 폴더라면 두 계정 모두에 보내도 되는 내용인지 먼저 확인해 주세요.'
+export const COLLAB_ROOM_PICK = '이 방:'
+export const COLLAB_MODE_LABEL: Record<'off' | 'review' | 'dev', string> = {
+  off: '끔',
+  review: '검토만 (Claude 가 읽기만)',
+  dev: '개발 맡기기 (Claude 가 이 폴더 파일을 고침)'
+}
+/** 방 권한이 수정 허용이 아닐 때 "개발 맡기기"를 고를 수 없는 이유 */
+export const COLLAB_DEV_NEEDS_EDIT =
+  '"개발 맡기기"는 이 방의 권한 단계를 "작업 폴더 수정 허용"으로 저장한 뒤에 고를 수 있어요.'
+/** 개발 맡기기로 둔 채 방 권한을 읽기로 내렸을 때 */
+export const COLLAB_DEV_LOWERED = '방 권한이 읽기라 검토만으로 동작해요.'
+export const collabRoomState = (mode: 'off' | 'review' | 'dev'): string =>
+  mode === 'off'
+    ? '지금 이 방에서는 Codex 가 Claude 를 직접 부르지 못해요'
+    : mode === 'review'
+      ? '지금 이 방에서는 Claude 가 읽기만 하면서 검토해요'
+      : '지금 이 방에서는 Claude 가 이 폴더의 파일을 고칠 수 있어요'
 
 // ---------- 방 설정 → 앱 설정의 "방 공통 설정" (RoomDialog.tsx, CommonSettings.tsx) ----------
 

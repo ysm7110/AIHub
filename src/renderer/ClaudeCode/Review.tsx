@@ -3,7 +3,9 @@
 // only ever sends ids.
 import { useEffect, useRef, useState } from 'react'
 import {
+  CC_COLLAB_MODES,
   CC_REVIEW_FOCUS_MAX,
+  type CcCollabMode,
   type CcMessage,
   type CcModelInfo,
   type CcReviewLive,
@@ -14,7 +16,20 @@ import {
 } from '../../shared/ipc'
 import { Check, ChevronDown, ChevronRight, ScanSearch, Send, Square, X } from 'lucide-react'
 import { Ic } from './icons'
-import { REVIEW_ROOM_PICK, REVIEW_ROOM_TITLE, reviewModeLabel, reviewRoomHelp, reviewRoomState } from './labels'
+import {
+  COLLAB_DEV_LOWERED,
+  COLLAB_DEV_NEEDS_EDIT,
+  COLLAB_MODE_LABEL,
+  COLLAB_ROOM_HELP,
+  COLLAB_ROOM_PICK,
+  COLLAB_ROOM_TITLE,
+  collabRoomState,
+  REVIEW_ROOM_PICK,
+  REVIEW_ROOM_TITLE,
+  reviewModeLabel,
+  reviewRoomHelp,
+  reviewRoomState
+} from './labels'
 import { useModelCatalogs } from './models'
 import { upsertRoom } from './store'
 
@@ -331,6 +346,47 @@ export function ReviewRoomOption({ room, reread }: { room: CcRoom; reread: numbe
         </select>
         {s && <small>{reviewRoomState(effective, plan, s.timeoutMin)}</small>}
       </label>
+      {error && <p className="cx-warn">{error}</p>}
+    </div>
+  )
+}
+
+/** Room dialog, Codex rooms only: may Codex call Claude by itself in this room (끔 / 검토만 / 개발 맡기기).
+ *  Saved at once. room = the room as the store has it (its saved permission decides whether 개발 맡기기 can be
+ *  picked; main checks the same and lowers dev to review while the room is read-only). */
+export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element | null {
+  const saved: CcCollabMode = room.collab ?? 'off'
+  const [mode, setMode] = useState<CcCollabMode>(saved)
+  const [error, setError] = useState('')
+  useEffect(() => setMode(saved), [saved])
+  if (room.engine !== 'codex') return null
+  const canDev = room.permission === 'edit'
+  const saveMode = (v: CcCollabMode): void => {
+    setError('')
+    setMode(v)
+    window.hub.invoke('cc:setCollab', { roomId: room.id, mode: v }).then(upsertRoom, (e) => {
+      setError(errText(e))
+      setMode(saved)
+    })
+  }
+  // 개발 맡기기 was picked, then the room went back to read-only: it runs as 검토만
+  const lowered = mode === 'dev' && !canDev
+  return (
+    <div className="cc-field cc-review-opts">
+      <span>{COLLAB_ROOM_TITLE}</span>
+      <small className="cx-hint">{COLLAB_ROOM_HELP}</small>
+      <label className="cc-review-mode">
+        {COLLAB_ROOM_PICK}
+        <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcCollabMode)}>
+          {CC_COLLAB_MODES.map((k) => (
+            <option key={k} value={k} disabled={k === 'dev' && !canDev}>
+              {COLLAB_MODE_LABEL[k]}
+            </option>
+          ))}
+        </select>
+        <small>{lowered ? COLLAB_DEV_LOWERED : collabRoomState(mode)}</small>
+      </label>
+      {!canDev && !lowered && <small className="cx-hint">{COLLAB_DEV_NEEDS_EDIT}</small>}
       {error && <p className="cx-warn">{error}</p>}
     </div>
   )

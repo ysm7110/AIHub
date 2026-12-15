@@ -78,6 +78,8 @@ export interface SubagentOptions {
   /** Antigravity 도우미 switch (default off; also needs Antigravity on in Settings) */
   antigravityHelper: boolean
   timeoutMin: number
+  /** Claude 협업: ask_claude calls Codex may make in one turn (1..10) */
+  collabMaxCalls: number
   claudeRole: string
   codexRole: string
   models: Record<CcEngine, string>
@@ -122,6 +124,7 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
     allowEdits: false,
     antigravityHelper: false,
     timeoutMin: 10,
+    collabMaxCalls: 3,
     claudeRole: '',
     codexRole: '',
     models: { claude: '', codex: '', antigravity: '' },
@@ -133,6 +136,9 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
     if (typeof r.allowEdits === 'boolean') o.allowEdits = r.allowEdits
     if (typeof r.antigravityHelper === 'boolean') o.antigravityHelper = r.antigravityHelper
     if (Number.isInteger(r.timeoutMin) && (r.timeoutMin as number) >= 1 && (r.timeoutMin as number) <= 60) o.timeoutMin = r.timeoutMin as number
+    if (Number.isInteger(r.collabMaxCalls) && (r.collabMaxCalls as number) >= 1 && (r.collabMaxCalls as number) <= 10) {
+      o.collabMaxCalls = r.collabMaxCalls as number
+    }
     for (const helper of ['claude', 'codex', 'antigravity'] as const) {
       const v = r[`${helper}Model`]
       if (isModel(helper, v) && v !== o.models[helper]) {

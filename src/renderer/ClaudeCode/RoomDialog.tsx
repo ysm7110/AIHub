@@ -29,7 +29,7 @@ import {
 } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
-import { ReviewRoomOption } from './Review'
+import { CollabRoomOption, ReviewRoomOption } from './Review'
 import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
 import { UnityRoomCheckOption, useUnityRoomCheck } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
@@ -144,6 +144,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   const ownCount =
     (engine === 'claude' && liveRoom?.cacheWarnOff ? 1 : 0) +
     ((liveRoom?.reviewMode ?? 'auto') !== 'auto' ? 1 : 0) +
+    (codex && liveRoom?.collab ? 1 : 0) +
     (unity.s?.autoCheck && unity.s.roomOff ? 1 : 0)
 
   useEffect(() => {
@@ -318,6 +319,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
                 <div className="cc-fold-stack">
                   <CacheWarnOption room={room} />
                   <ReviewRoomOption room={room} reread={reread} />
+                  {codex && <CollabRoomOption room={liveRoom ?? room} />}
                   <UnityRoomCheckOption check={unity} />
                 </div>
               </Fold>

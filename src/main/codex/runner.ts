@@ -14,7 +14,8 @@ import {
 import type { CcRoom } from '../../shared/ipc'
 import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
 import { codexTodos } from '../claudeCode/board'
-import { reviewClaudeOnce } from '../claudeCode/review'
+import { claudeCollabAuthProblem, reviewClaudeOnce } from '../claudeCode/review'
+import { collabSetup } from '../claudeCode/subagents'
 import * as rooms from '../claudeCode/rooms'
 import {
   boardChanged,
@@ -31,12 +32,27 @@ import {
   setRunContext,
   type Run
 } from '../claudeCode/runCore'
+import {
+  COLLAB_OFF_LINE,
+  COLLAB_SERVER,
+  COLLAB_TOOL,
+  codexConfigProblem,
+  collabConfig,
+  collabCallFailed,
+  collabFailKind,
+  collabFailLine,
+  collabLead,
+  collabModeFor,
+  collabResultText,
+  mergeCodexConfig,
+  type CollabConfig
+} from './collabCore'
 import { readCodexContext } from './context'
 import { codexPathDirs } from './exe'
 import { postCodexImages, postComposedImages, postLinkedImages } from './genImages'
 import { hideConsoleFor } from './hideConsole'
 import { codexWinHint, winSandboxConfigFor } from './winSandbox'
-import { isWinSandboxConfig, withLead } from './winSandboxCore'
+import { withLead } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
 
 const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
@@ -49,16 +65,19 @@ export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions): void 
   if (!t.sandboxMode || !SAFE_SANDBOX.has(t.sandboxMode)) throw new Error(`blocked sandboxMode ${t.sandboxMode}`)
   if (t.approvalPolicy !== 'never') throw new Error(`blocked approvalPolicy ${t.approvalPolicy}`)
   // raw config could override sandbox_mode / approval_policy; an API key / base URL is never ours to set.
-  // The one config allowed is the Windows sandbox switch (./winSandboxCore.ts): exactly that object, nothing else.
+  // The only configs allowed: the Windows sandbox switch (./winSandboxCore.ts), the Claude 협업 object
+  // (./collabCore.ts: one pre-approved tool, every key and value checked) or the two together. Nothing else.
+  // (The word scan below does not look inside config: a folder name may hold any word; the exact check replaces it.)
   if (c.configOverrides !== undefined) throw new Error('blocked config overrides')
-  if (c.config !== undefined && !isWinSandboxConfig(c.config)) throw new Error('blocked config')
+  const problem = codexConfigProblem(c.config, t.sandboxMode, t.workingDirectory)
+  if (problem) throw new Error(problem)
   if (c.apiKey !== undefined || c.baseUrl !== undefined) throw new Error('blocked apiKey/baseUrl')
   const scan = (o: object, what: string): void => {
     for (const [k, v] of Object.entries(o)) {
       if (UNSAFE_RE.test(k) || (typeof v === 'string' && UNSAFE_RE.test(v))) throw new Error(`blocked ${what} ${k}`)
     }
   }
-  scan({ ...c, env: undefined }, 'option')
+  scan({ ...c, env: undefined, config: undefined }, 'option')
   scan(t, 'thread option')
 }
 
@@ -192,11 +211,27 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     case 'mcp_tool_call': {
       const e = entryFor(run, item, 'mcp', oneLine(`${item.server}.${item.tool}`, 100))
       if (!done && item.status === 'in_progress') return
-      const failed = item.status === 'failed' || !!item.error
-      const denied = item.tool === 'ask_claude' && /requires approval.*policy is never/i.test(item.error?.message ?? '')
-      logEnd(run, e, failed ? 'error' : 'ok', { result: denied
-        ? '현재 승인 정책으로 직접 호출할 수 없어요. 답변의 ⋯ → Claude 검토 또는 /claude-review 로 한 번 요청할 수 있어요.'
-        : item.error?.message?.slice(0, 300) })
+      if (item.server !== COLLAB_SERVER || item.tool !== COLLAB_TOOL) {
+        const failed = item.status === 'failed' || !!item.error
+        logEnd(run, e, failed ? 'error' : 'ok', { result: item.error?.message?.slice(0, 300) })
+        return
+      }
+      // ask_claude (Claude 협업, ./collabCore.ts). A tool-level error (isError) may arrive as status 'failed' with
+      // the script's text in result.content instead of error.message: both are read.
+      const answer = collabResultText(item.result)
+      if (collabCallFailed(item.status, item.error?.message, answer)) {
+        const kind = collabFailKind(`${item.error?.message ?? ''}\n${answer}`)
+        // a room without Claude 협업: Codex refuses the call itself (approval policy never)
+        logEnd(run, e, 'error', { result: !run.collab && kind === 'off' ? COLLAB_OFF_LINE : collabFailLine(kind) })
+        return
+      }
+      logEnd(run, e, 'ok')
+      // Claude's original answer stays visible in the room; it is never parsed as an action. Only in a run the
+      // app itself set up for Claude 협업 (somebody's own config.toml approval is left as an ordinary tool call).
+      if (run.collab && answer) {
+        run.collabUsed = true
+        persist(run.roomId, 'system', `Claude 답변\n${answer.slice(0, 200_000)}`)
+      }
       return
     }
     case 'error': {
@@ -209,6 +244,49 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     }
     default:
       return
+  }
+}
+
+// ---------- Claude 협업 ----------
+
+/**
+ * The collab config for this run, or undefined (no collab). Refusals that the person should know about (Claude not
+ * found, not signed in with a subscription) become one grey line in the room and the run goes on without collab.
+ */
+const collabTold = new Set<string>()
+
+async function collabFor(run: Run, room: CcRoom): Promise<{ config: CollabConfig; lead: string } | undefined> {
+  const mode = collabModeFor({
+    engine: room.engine,
+    collab: room.collab,
+    permission: room.permission,
+    human: run.human,
+    scheduled: run.scheduled,
+    claudeReviewOnce: !!run.claudeReviewOnce,
+    compacting: !!run.compacting,
+    teamRoom: !!room.teamId,
+    compareRoom: !!room.compareGroupId
+  })
+  if (!mode) return undefined
+  const without = (why: string): undefined => {
+    // the same reason is told once per room in this app session (not before every message)
+    const key = `${run.roomId}\n${why}`
+    if (!collabTold.has(key)) {
+      collabTold.add(key)
+      persist(run.roomId, 'system', `${why} Claude 협업 없이 진행해요. (해결될 때까지 이 방의 다음 실행도 같아요)`)
+    }
+    return undefined
+  }
+  const setup = await collabSetup().catch(() => ({ ok: false as const, problem: 'Claude 협업을 준비하지 못했어요.' }))
+  if (!setup.ok) return without(setup.problem)
+  const authProblem = await claudeCollabAuthProblem(setup.claudeExe, room.cwd).catch(() => 'Claude Code 로그인을 확인하지 못했어요.')
+  if (authProblem) return without(authProblem)
+  if (run.stopping) return undefined
+  for (const k of [...collabTold]) if (k.startsWith(`${run.roomId}\n`)) collabTold.delete(k) // works again: tell anew next time
+  run.collab = mode
+  return {
+    config: collabConfig(setup.paths, mode, room.cwd, setup.maxCalls, setup.timeoutSec),
+    lead: collabLead(mode, setup.maxCalls)
   }
 }
 
@@ -332,9 +410,12 @@ export async function driveCodex(
   // Windows: without Codex's sandbox every command is refused ("blocked by policy") under approvalPolicy 'never'
   // (never over a Windows sandbox somebody already chose in a config file: ./winSandboxCore.ts)
   const winSandbox = winSandboxConfigFor(room.cwd)
-  if (winSandbox) codexOpts.config = winSandbox
 
   try {
+    // Claude 협업: only this run gets ask_claude pre-approved (nothing is written to ~/.codex/config.toml)
+    const collab = await collabFor(run, room)
+    const config = mergeCodexConfig(winSandbox, collab?.config)
+    if (config) codexOpts.config = config as NonNullable<CodexOptions['config']>
     assertSafeCodexOptions(codexOpts, threadOpts)
     if (run.claudeReviewOnce) {
       if (threadOpts.sandboxMode !== 'read-only') return fail(run, '읽기 전용으로만 검토할 수 있어요.')
@@ -358,7 +439,9 @@ export async function driveCodex(
     // Unity 연결 AI 안내: before the first message of a thread (or the first after it was switched on)
     // 한글 깨짐 안내 (Windows read-only): before EVERY message, never stored in the room. Not once per thread: rooms
     // made earlier, a thread Codex compacted, an app restart and a 수정 허용 -> 읽기만 switch all need it again.
-    const lead = run.claudeReviewOnce ? '' : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode)].filter(Boolean).join('\n\n')
+    const lead = run.claudeReviewOnce
+      ? ''
+      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? ''].filter(Boolean).join('\n\n')
     const input = codexInput(withLead(text, lead), att)
     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
     for await (const ev of events) handleEvent(run, ev)
