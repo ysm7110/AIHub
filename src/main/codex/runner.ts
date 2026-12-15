@@ -2,6 +2,7 @@
 // Maps Codex thread events into the shared CcMessage / CcLogEntry shapes (see ../claudeCode/runCore.ts).
 // Codex exec mode has no interactive approvals: approvalPolicy is always 'never' and the sandbox decides
 // what is allowed (read-only, or workspace-write for 'edit' rooms). danger-full-access is never used.
+import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
   Codex,
@@ -27,6 +28,7 @@ import {
   logEnd,
   persist,
   pushDelta,
+  runs,
   send,
   sendLog,
   setRunContext,
@@ -36,6 +38,7 @@ import {
   COLLAB_OFF_LINE,
   COLLAB_SERVER,
   COLLAB_TOOL,
+  collabBusyLine,
   codexConfigProblem,
   collabConfig,
   collabCallFailed,
@@ -45,6 +48,7 @@ import {
   collabModeFor,
   collabResultText,
   mergeCodexConfig,
+  writerInFolder,
   type CollabConfig
 } from './collabCore'
 import { readCodexContext } from './context'
@@ -255,8 +259,26 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
  */
 const collabTold = new Set<string>()
 
+/** links resolved, so that two paths to one folder are seen as the same; unreadable = as written */
+const realFolder = (p: string): string => {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return p
+  }
+}
+
+/** 개발 맡기기: another room that is running now and may change files in this room's folder */
+function otherWriter(run: Run, cwd: string): string | null {
+  const running = [...runs.values()].flatMap((r) => {
+    const o = r.roomId === run.roomId ? null : rooms.getRoom(r.roomId)
+    return o ? [{ roomId: r.roomId, name: o.name, cwd: realFolder(r.cwd ?? o.cwd), permission: r.permission }] : []
+  })
+  return writerInFolder(run.roomId, realFolder(cwd), running)?.name ?? null
+}
+
 async function collabFor(run: Run, room: CcRoom): Promise<{ config: CollabConfig; lead: string } | undefined> {
-  const mode = collabModeFor({
+  let mode = collabModeFor({
     engine: room.engine,
     collab: room.collab,
     permission: room.permission,
@@ -283,6 +305,12 @@ async function collabFor(run: Run, room: CcRoom): Promise<{ config: CollabConfig
   if (authProblem) return without(authProblem)
   if (run.stopping) return undefined
   for (const k of [...collabTold]) if (k.startsWith(`${run.roomId}\n`)) collabTold.delete(k) // works again: tell anew next time
+  // checked last (after the waits above), right before Codex starts. Rooms that start later are not stopped.
+  const busy = mode === 'dev' ? otherWriter(run, room.cwd) : null
+  if (busy !== null) {
+    mode = 'review'
+    persist(run.roomId, 'system', collabBusyLine(busy))
+  }
   run.collab = mode
   return {
     config: collabConfig(setup.paths, mode, room.cwd, setup.maxCalls, setup.timeoutSec),

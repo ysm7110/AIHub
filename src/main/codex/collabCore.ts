@@ -7,7 +7,7 @@
 // approved (never default_tools_approval_mode), nothing is written to ~/.codex/config.toml.
 // The same override pins the server to THIS app's exe + script + data folder and tells the script (through env) the
 // mode, the room folder and the call limit; resources/aihub-agents-mcp.cjs enforces them (collab mode).
-import { isAbsolute } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import type { CcEngine, CcPermission } from '../../shared/ipc'
 import { isWinSandboxConfig } from './winSandboxCore'
 
@@ -57,6 +57,35 @@ export function collabModeFor(t: CollabTarget): CollabMode | null {
   if (!t.human || t.scheduled || t.claudeReviewOnce || t.compacting || t.teamRoom || t.compareRoom) return null
   return t.collab === 'dev' && t.permission === 'edit' ? 'dev' : 'review'
 }
+
+// ---------- other rooms working in the same folder ----------
+
+/** Is one folder the other one, or inside it? (Windows: upper / lower case does not matter) */
+export function foldersOverlap(a: string, b: string): boolean {
+  const inside = (from: string, to: string): boolean => {
+    const r = relative(from, to)
+    return r === '' || !(r === '..' || r.startsWith(`..${sep}`) || isAbsolute(r))
+  }
+  return inside(a, b) || inside(b, a)
+}
+
+/** a run going on in some room (cwd = its folder with links resolved) */
+export interface RunningRoom {
+  roomId: string
+  name: string
+  cwd: string
+  permission: CcPermission
+}
+
+/** The first OTHER running room that may change files in (a part of) `cwd`, or null. 'ask' rooms count: an approved
+ *  edit changes files too. */
+export function writerInFolder(roomId: string, cwd: string, running: readonly RunningRoom[]): RunningRoom | null {
+  return running.find((r) => r.roomId !== roomId && r.permission !== 'read' && foldersOverlap(cwd, r.cwd)) ?? null
+}
+
+/** grey line in the room when 개발 맡기기 is lowered for one run */
+export const collabBusyLine = (name: string): string =>
+  `'${name}' 방이 같은 폴더에서 일하는 중이라, 파일이 겹쳐 바뀌지 않게 이번에는 Claude 에게 검토만 맡길 수 있어요. 그 방이 끝난 뒤 보내면 다시 개발을 맡길 수 있어요.`
 
 // ---------- the config object ----------
 

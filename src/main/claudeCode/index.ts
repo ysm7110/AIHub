@@ -172,9 +172,10 @@ export function registerClaudeCodeIpc(): void {
     // the engine is fixed at creation; input.engine is ignored here
     const input = rooms.checkRoomInput(req, prev.engine)
     const sectionId = rooms.checkSectionRef(req?.sectionId, prev.engine)
-    const { room, cwdChanged } = rooms.updateRoom(id, { ...input, sectionId })
+    const { room, cwdChanged, collabReset } = rooms.updateRoom(id, { ...input, sectionId })
     if (cwdChanged) {
-      const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}`)
+      const off = collabReset ? '\nClaude 협업은 이전 폴더에서만 허용한 것이라 껐어요. 새 폴더에서도 쓰려면 방 설정에서 다시 켜 주세요.' : ''
+      const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}${off}`)
       getMainWindow()?.webContents.send('cc:event', { roomId: id, type: 'message', message: m })
     }
     sendRoom(id)

@@ -40,6 +40,28 @@ const clone = (o) => JSON.parse(JSON.stringify(o))
 const server = (c) => c.mcp_servers['aihub-agents']
 
 try {
+  // ---------- 같은 폴더에서 일하는 다른 방 ----------
+
+  await test('같은 폴더를 고칠 수 있는 다른 방 찾기', () => {
+    const r = (roomId, cwd, permission = 'edit') => ({ roomId, name: roomId, cwd, permission })
+    const hit = (...list) => core.writerInFolder('me', roomDir, list)?.roomId ?? null
+    assert.equal(hit(), null)
+    assert.equal(hit(r('me', roomDir)), null) // 자기 방
+    assert.equal(hit(r('a', roomDir)), 'a')
+    assert.equal(hit(r('a', roomDir, 'ask')), 'a') // 승인하면 고칠 수 있음
+    assert.equal(hit(r('a', roomDir, 'read')), null)
+    assert.equal(hit(r('a', subDir)), 'a') // 하위 폴더
+    assert.equal(hit(r('a', tmp)), 'a') // 상위 폴더
+    assert.equal(hit(r('a', sibling), r('b', otherDir)), null) // 이름만 비슷한 폴더
+    assert.equal(hit(r('a', join(roomDir, '..x'))), 'a') // 점으로 시작하는 하위 폴더
+    assert.equal(hit(r('a', otherDir), r('b', roomDir)), 'b')
+    if (process.platform === 'win32') {
+      assert.equal(hit(r('a', roomDir.toUpperCase())), 'a')
+      assert.equal(core.foldersOverlap('C:\\work', 'D:\\work'), false)
+    }
+    assert.match(core.collabBusyLine('방1'), /'방1'.*검토만/)
+  })
+
   // ---------- 설정 객체 ----------
 
   await test('협업 설정 객체의 모양', () => {

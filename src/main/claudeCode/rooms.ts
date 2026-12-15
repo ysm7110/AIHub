@@ -358,8 +358,9 @@ export function isTeamRoom(id: string): boolean {
   return !!getRoom(id)?.teamId
 }
 
-/** Returns the updated room and whether the work folder changed (session must restart). */
-export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean } {
+/** Returns the updated room and whether the work folder changed (session must restart). Claude 협업 was allowed for
+ *  the old folder only: another folder switches it off (collabReset = it was on). */
+export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean } {
   const prev = getRoom(id)
   if (!prev) throw new Error('방을 찾을 수 없어요.')
   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
@@ -369,6 +370,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
        last_model = CASE WHEN ? THEN '' ELSE last_model END,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END,
        context = CASE WHEN ? THEN NULL ELSE context END,
+       collab = CASE WHEN ? THEN 'off' ELSE collab END,
        plan_first = CASE WHEN ? THEN ? ELSE plan_first END,
        concise = CASE WHEN ? THEN ? ELSE concise END,
        trim_output = CASE WHEN ? THEN ? ELSE trim_output END,
@@ -385,6 +387,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
       cwdChanged ? 1 : 0,
       cwdChanged ? 1 : 0,
+      cwdChanged ? 1 : 0,
       input.planFirst !== undefined ? 1 : 0,
       input.planFirst ? 1 : 0,
       input.concise !== undefined ? 1 : 0,
@@ -395,7 +398,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.sectionId ?? null,
       id
     )
-  return { room: getRoom(id)!, cwdChanged }
+  return { room: getRoom(id)!, cwdChanged, collabReset: cwdChanged && !!prev.collab }
 }
 
 /** Model / effort only (header chip, compare send). Keeps the session and the list order. */

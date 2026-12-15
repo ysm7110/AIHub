@@ -46,6 +46,8 @@ export interface Run {
   engine: CcEngine
   /** permission level used by this run (the room's, or a compare send's override) */
   permission: CcPermission
+  /** folder this run works in (the room's folder may be changed while it runs) */
+  cwd?: string
   /** started by a schedule: nobody can answer approval cards, so they are denied automatically */
   scheduled: boolean
   /** a person started this run in the room's own chat and can answer its cards there (not a schedule, not a compare

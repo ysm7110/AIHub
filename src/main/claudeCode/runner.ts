@@ -1019,6 +1019,7 @@ export async function startRun(
     }
   }
   const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
+  run.cwd = room.cwd
   if (opts.claudeReviewOnce) run.claudeReviewOnce = true
   // a person sent this in the room's own chat (cc:send, 이어서 하기): cards can be answered there. A schedule, a
   // compare send (its result window shows no cards) and an AI 회의 participant (opts.override) have nobody.
