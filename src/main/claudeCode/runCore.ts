@@ -51,6 +51,8 @@ export interface Run {
   /** a person started this run in the room's own chat and can answer its cards there (not a schedule, not a compare
    *  send, not an AI 회의 participant): only then may Claude ask questions (질문 카드) or wait with a plan (계획 카드) */
   human: boolean
+  /** Explicit Claude review, followed by a single read-only Codex turn. */
+  claudeReviewOnce?: boolean
   /** Claude: the run is in the CLI's plan mode until its plan card is answered with 이대로 진행 */
   planMode?: boolean
   /** scheduled runs: approval requests denied automatically */

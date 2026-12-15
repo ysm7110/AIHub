@@ -20,6 +20,20 @@ import { upsertRoom } from './store'
 
 const NAME = { claude: 'Claude', codex: 'Codex' } as const
 
+export function canRequestClaudeReview(room: CcRoom): boolean {
+  return room.engine === 'codex' && !room.teamId && !room.compareGroupId
+}
+
+/** One request only. This does not change the room's automatic review or tool permissions. */
+export function confirmClaudeReview(target: string): boolean {
+  return window.confirm(
+    'Claude Code에 이번 한 번만 검토를 요청할까요?\n\n' +
+      'Claude는 다른 대화나 도구에 접근하지 않고, Codex는 이 방에서 읽기 전용으로 결과를 정리해요.\n' +
+      '두 계정의 사용량이 소모돼요. 계정에서 유료 추가 사용을 켜 뒀다면 비용이 발생할 수 있어요.\n\n' +
+      '공유할 내용은 ' + target + '입니다.'
+  )
+}
+
 function fmtDur(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
   if (s < 60) return `${s}초`

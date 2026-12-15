@@ -337,6 +337,15 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
       if (m.undoId) return <RevertLine m={m} />
       if (m.review) return <ReviewCard m={m} />
       if (m.unityCheck) return <UnityCheckCard m={m} />
+      // Long review replies need normal text size and alignment. Keep the returned content inert.
+      if (m.text.startsWith('Claude 검토 결과\n')) {
+        return (
+          <div className="cc-msg">
+            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 검토 결과</b>
+            <PlainText text={m.text.slice('Claude 검토 결과\n'.length)} />
+          </div>
+        )
+      }
       return <div className="cc-msg cc-system">{m.text}</div>
   }
 })

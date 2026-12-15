@@ -281,7 +281,7 @@ const fence = (s: string): string => {
  * Re-check and read the staged files for one send. Throws (Korean message) if any id is unknown,
  * belongs to another room, or the file changed beyond the limits.
  */
-export function prepare(roomId: string, ids: unknown): { ids: string[]; prepared: PreparedAttachments | null } {
+export function prepare(roomId: string, ids: unknown, forReview = false): { ids: string[]; prepared: PreparedAttachments | null } {
   if (ids === undefined || ids === null) return { ids: [], prepared: null }
   if (!Array.isArray(ids) || ids.length > CC_ATTACH_LIMITS.maxFiles) throw new Error(`첨부는 ${CC_ATTACH_LIMITS.maxFiles}개까지예요.`)
   const list: Staged[] = []
@@ -296,6 +296,7 @@ export function prepare(roomId: string, ids: unknown): { ids: string[]; prepared
   const textParts: string[] = []
   let inlined = 0
   for (const s of list) {
+    if (forReview && s.kind !== 'text') throw new Error('Claude 검토에는 UTF-8 텍스트 파일만 첨부해 주세요.')
     let data: Buffer
     try {
       if (statSync(s.path).size > (s.kind === 'image' ? CC_ATTACH_LIMITS.imageBytes : CC_ATTACH_LIMITS.textBytes)) {
@@ -323,12 +324,17 @@ export function prepare(roomId: string, ids: unknown): { ids: string[]; prepared
     } catch {
       text = null // not UTF-8 (e.g. CP949): send the path only
     }
-    const header = `[첨부 파일] ${s.name} (${s.path})`
+    const header = `[첨부 파일] ${s.name}` + (forReview ? '' : ` (${s.path})`)
     if (text !== null && text.length <= INLINE_FILE_CHARS && inlined + text.length <= INLINE_TOTAL_CHARS) {
       inlined += text.length
       const f = fence(text)
       textParts.push(`${header}\n${f}\n${text}\n${f}`)
     } else {
+      if (forReview) {
+        throw new Error(text === null
+          ? `${s.name} 파일을 UTF-8로 저장한 뒤 다시 첨부해 주세요.`
+          : `Claude 검토는 파일당 ${INLINE_FILE_CHARS.toLocaleString()}자, 첨부 합계 ${INLINE_TOTAL_CHARS.toLocaleString()}자까지 가능해요.`)
+      }
       const why = text === null ? 'UTF-8 이 아니라' : '파일이 커서'
       textParts.push(`${header}\n(${why} 내용은 붙이지 않았어요. 필요하면 위 경로의 파일을 직접 읽어 주세요.)`)
     }

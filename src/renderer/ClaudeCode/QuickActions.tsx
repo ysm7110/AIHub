@@ -10,9 +10,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { CcEngine, CcMessage, CcQuickAction } from '../../shared/ipc'
-import { Copy, Ellipsis } from 'lucide-react'
+import { Copy, Ellipsis, ScanSearch } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import { Ic } from './icons'
+import { confirmClaudeReview } from './Review'
 import { ANSWER_COST_TIP, ANSWER_MORE_LABEL, ANSWER_MORE_TIP, answerCostText } from './labels'
 
 /** re-read at most this often (picks up edits of quick-actions.user.json without a restart) */
@@ -90,6 +91,7 @@ interface Props {
   roomId: string
   m: CcMessage
   actions: CcQuickAction[]
+  allowClaudeReview?: boolean
   /** the room's newest answer ("방금 답" in the prompts means this one) */
   last: boolean
   running: boolean
@@ -100,7 +102,7 @@ interface Props {
   onSend: () => void
 }
 
-export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, last, running, costUsd, onSend }: Props): React.JSX.Element {
+export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, allowClaudeReview, last, running, costUsd, onSend }: Props): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -112,17 +114,19 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
   }
 
   const shown = last ? actions : actions.filter((a) => !a.lastOnly)
+  const canReview = allowClaudeReview && !running && m.id > 0 && !!m.text.trim()
+  const hasMenu = shown.length > 0 || !!canReview
 
   // ----- [⋯] menu -----
   const btnRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight?: number; maxWidth: number } | null>(null)
-  useOverlay(open && shown.length > 0)
+  useOverlay(open && hasMenu)
   // nothing left to offer (the answer stopped being the newest one): do not leave an empty menu open
   useEffect(() => {
-    if (!shown.length) setOpen(false)
-  }, [shown.length])
+    if (!hasMenu) setOpen(false)
+  }, [hasMenu])
   const close = useCallback((refocus: boolean) => {
     setOpen(false)
     setPos(null)
@@ -142,7 +146,7 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
     }
     const maxWidth = Math.max(0, pane.right - pane.left - EDGE * 2)
     setPos({ ...placeMenu(btn.getBoundingClientRect(), Math.min(el.offsetWidth, maxWidth), el.offsetHeight, pane), maxWidth })
-  }, [open])
+  }, [open, canReview])
   // once it is placed (visible): the first item gets the focus, so ↑ ↓ start from it
   const placed = pos !== null
   useEffect(() => {
@@ -204,17 +208,22 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
     const s = snippet(m.text)
     return s ? `[앞에서 한 답 "${s}" 에 대해] ${a.prompt}` : a.prompt
   }
-  const run = async (a: CcQuickAction): Promise<void> => {
+  const run = async (a: CcQuickAction | 'claude-review'): Promise<void> => {
     if (busy) return
+    // A configured quick action can only send a normal prompt. Only the built-in item sets the review flag.
+    if (a === 'claude-review' && (!canReview || !confirmClaudeReview('선택한 답변의 원문 전체(링크 주소 포함)와 검토 요청'))) return
     setBusy(true)
     onSend()
     try {
-      const r = await window.hub.invoke('cc:send', {
-        roomId,
-        text: textOf(a),
-        // a run is in progress: wait for it instead of cutting in
-        ...(running ? { mode: 'queue' as const } : {})
-      })
+      const r = await window.hub.invoke('cc:send', a === 'claude-review'
+        ? {
+            roomId,
+            text: '선택한 Codex 답변을 독립적으로 검토하고, 놓친 위험이나 개선할 점을 근거와 함께 알려 주세요.',
+            claudeReviewOnce: true,
+            reviewMessageId: m.id
+          }
+        : { roomId, text: textOf(a), ...(running ? { mode: 'queue' as const } : {}) }
+      )
       if (!r.ok) flash(r.error ?? '보내지 못했어요.', true)
       else if (r.how === 'queued') flash('지금 실행이 끝나면 보내요')
     } catch (e) {
@@ -238,7 +247,7 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
         <Ic icon={Copy} size="xs" />
         복사
       </button>
-      {shown.length > 0 && (
+      {hasMenu && (
         <button
           ref={btnRef}
           className={`cc-qa-chip cc-qa-more${open ? ' on' : ''}`}
@@ -292,6 +301,21 @@ export const AnswerActions = memo(function AnswerActions({ roomId, m, actions, l
                 <span className="cc-menu-label">{a.label}</span>
               </button>
             ))}
+            {canReview && (
+              <button
+                className="cc-menu-item"
+                role="menuitem"
+                title="이 답변만 Claude에게 검토받고 이 방에서 Codex가 정리해요. 문서는 입력창에서 /claude-review 명령으로 검토할 수 있어요."
+                disabled={busy}
+                onClick={() => {
+                  close(true)
+                  void run('claude-review')
+                }}
+              >
+                <span className="cc-menu-check" aria-hidden><Ic icon={ScanSearch} /></span>
+                <span className="cc-menu-label">Claude 검토</span>
+              </button>
+            )}
           </div>,
           document.body
         )}

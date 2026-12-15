@@ -955,6 +955,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
 // ---------- public API ----------
 
 export interface StartOptions {
+  /** User-confirmed one-shot review, never inherited by a later run. */
+  claudeReviewOnce?: true
   /** this run only (compare send): permission / model / effort instead of the room's */
   override?: Partial<Pick<CcRoom, 'permission' | 'model' | 'modelSlug' | 'effort'>>
   /** started by a schedule (⏰ user message, approvals auto-denied) */
@@ -987,6 +989,14 @@ export async function startRun(
   const override = { ...opts.override }
   if (override.permission && !rooms.permsOf(saved.engine).includes(override.permission)) delete override.permission
   const room: CcRoom = { ...saved, ...override }
+  if (opts.claudeReviewOnce) {
+    if (saved.engine !== 'codex' || saved.teamId || saved.compareGroupId || opts.override || opts.scheduled ||
+        opts.compact || opts.keepAlive || opts.reviewFix || !opts.prompt)
+      return { ok: false, error: '이 작업에서는 Claude 검토를 요청할 수 없어요.' }
+    const block = toolStartBlock('claude')
+    if (block) return { ok: false, error: block }
+    room.permission = 'read'
+  }
   // an effort this model does not list (catalog) is never sent: the model's own default is used instead
   const eff = supportedEffort(room, room.effort)
   room.effort = eff.effort
@@ -1009,6 +1019,7 @@ export async function startRun(
     }
   }
   const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
+  if (opts.claudeReviewOnce) run.claudeReviewOnce = true
   // a person sent this in the room's own chat (cc:send, 이어서 하기): cards can be answered there. A schedule, a
   // compare send (its result window shows no cards) and an AI 회의 participant (opts.override) have nobody.
   run.human = !opts.scheduled && !opts.override && !saved.teamId
@@ -1077,14 +1088,15 @@ export async function startRun(
   logAdd(run, 'start', { status: 'running', target: startTarget(run, run.model, settingLabel(room, ownModel ? room.lastModel : '')) })
   // 끊긴 작업: marked from here until the run ends by itself (cc_run_marks). A run the user started closes the room's
   // older notice; a scheduled run leaves it for the user to see.
-  if (!opts.compact) beginMark(run, prompt, !!att)
-  if (!opts.scheduled) clearInterrupted(roomId)
+  if (!opts.compact && !run.claudeReviewOnce) beginMark(run, prompt, !!att)
+  if (!opts.scheduled && !run.claudeReviewOnce) clearInterrupted(roomId)
   if (eff.dropped) persist(roomId, 'system', `이 모델은 추론 강도 '${eff.dropped}' 을(를) 지원하지 않아서, 이번에는 모델의 기본 강도로 실행해요.`)
   hubEvents.emit('cc:run-start', { roomId, roomName: room.name, engine: room.engine })
   emitRoom(roomId)
   void (async () => {
     // changed-files tracking: snapshot the work folder before the CLI can touch it (every engine)
-    await beginChanges(run, room.cwd)
+    // A one-time review has no editing phase. Leave undo history and project files untouched.
+    if (!run.claudeReviewOnce) await beginChanges(run, room.cwd)
     if (run.stopping) {
       persist(roomId, 'system', '중지했어요.')
       await endRun(run)

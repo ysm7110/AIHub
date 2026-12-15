@@ -25,7 +25,7 @@ import { RunBoard } from './Board'
 import { RunChanges } from './Changes'
 import { Composer } from './Composer'
 import { QueueChips } from './QueueChips'
-import { PlanReviewBox, ReviewLiveLine } from './Review'
+import { canRequestClaudeReview, PlanReviewBox, ReviewLiveLine } from './Review'
 import { addFiles } from './drafts'
 import { retryTarget } from './errorExplain'
 import { ErrorItem, useErrorExplain } from './ErrorRetry'
@@ -517,6 +517,7 @@ export function ChatView({
                     roomId={room.id}
                     m={m}
                     actions={quick}
+                    allowClaudeReview={canRequestClaudeReview(room) && !chat.review}
                     last={m.id === lastAnswerId}
                     running={chat.running}
                     // the last run's cost belongs to the newest answer, once that run is over (a run that ended without an
@@ -601,6 +602,7 @@ export function ChatView({
 
       <Composer
         room={room}
+        reviewing={!!chat.review}
         running={chat.running}
         messages={chat.messages}
         pendingCount={chat.pending.length}

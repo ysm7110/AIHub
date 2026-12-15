@@ -26,6 +26,7 @@ import { ContextHint } from './ContextMeter'
 import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, setPrefill, takePrefill, useDraft } from './drafts'
 import { ccModelFields } from '../../shared/ccModels'
 import { startHandoff } from './Handoff'
+import { canRequestClaudeReview, confirmClaudeReview } from './Review'
 import { useModelCatalogs } from './models'
 import { goToRoom } from './nav'
 import { upsertRoom } from './store'
@@ -45,6 +46,7 @@ const MODEL_HINT_HELP =
 interface Props {
   room: CcRoom
   running: boolean
+  reviewing: boolean
   /** the room's messages (한도 안내: did the last run stop with a limit error?) */
   messages: CcMessage[]
   /** approval cards waiting (Claude): sending with 바로 끼워 넣기 refuses them with the message */
@@ -64,6 +66,12 @@ const COMPARE_CMD: CcCommand = {
   template: '/compare {{input}}'
 }
 const COMPARE_RE = /^\/compare(?:\s+([\s\S]*))?$/i
+const CLAUDE_REVIEW_CMD: CcCommand = {
+  name: 'claude-review',
+  description: 'Claude 검토 · 요청과 첨부 문서를 한 번 검토받고 이 방에서 Codex가 정리해요',
+  template: '/claude-review {{input}}'
+}
+const CLAUDE_REVIEW_RE = /^\/claude-review(?:\s+([\s\S]*))?$/i
 
 /** "/rev some text" -> { token: 'rev', rest: 'some text' }; null when the input isn't a command */
 function parseSlash(text: string): { token: string; rest: string } | null {
@@ -142,7 +150,7 @@ function folderTitle(c: CcCommand): string {
 /** one row of the / popup */
 type Entry = { kind: 'cmd'; cmd: CcCommand } | { kind: 'prompt'; prompt: PromptItem }
 
-export function Composer({ room, running, messages, pendingCount, pendingKind, onSend, onCompare }: Props): React.JSX.Element {
+export function Composer({ room, running, reviewing, messages, pendingCount, pendingKind, onSend, onCompare }: Props): React.JSX.Element {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -152,7 +160,12 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
   /** the / list together with the room (and its work folder) it was read for: another room's list is never shown */
   const [loaded, setLoaded] = useState<{ key: string; list: CcCommand[] }>({ key: '', list: [] })
   const cmdKey = `${room.id}\n${room.engine}\n${room.cwd}`
-  const commands = useMemo(() => (loaded.key === cmdKey ? loaded.list : []), [loaded, cmdKey])
+  const reviewAllowed = canRequestClaudeReview(room)
+  const commands = useMemo(() => {
+    const list = loaded.key === cmdKey ? loaded.list : []
+    if (!reviewAllowed) return list
+    return [...list.filter((c) => c.name.toLowerCase() !== CLAUDE_REVIEW_CMD.name), CLAUDE_REVIEW_CMD]
+  }, [loaded, cmdKey, reviewAllowed])
   const [prompts, setPrompts] = useState<PromptItem[]>([])
   /** {{변수}} of the prompt that was put into the box and are still there unfilled */
   const [openVars, setOpenVars] = useState<string[]>([])
@@ -215,6 +228,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
 
   // ---- slash commands ----
   const slash = parseSlash(text)
+  const review = CLAUDE_REVIEW_RE.exec(text.trimStart())
   const startsSlash = text.startsWith('/')
   // (re)load the list each time the input starts with '/' (picks up commands.user.json edits) and when the room
   // changes (폴더 명령 belong to the room's folder); a late answer for the room before is dropped (alive)
@@ -248,7 +262,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
   // group headers are drawn before these rows; they are not rows themselves, so sel stays an index into matches
   const firstFolder = matches.findIndex((m) => m.kind === 'cmd' && isFolderCmd(m.cmd))
   const firstPrompt = matches.findIndex((m) => m.kind === 'prompt')
-  const popupOpen = !!slash && !dismissed && matches.length > 0
+  const popupOpen = !!slash && !dismissed && matches.length > 0 && !(review && (review[1] !== undefined || draft.items.length))
   // back to the first row when what was typed changes or a list arrives (the rows under the old index moved)
   useEffect(() => setSel(0), [slash?.token, commands, prompts])
   /** the chosen row; an index past the end (the list got shorter before the effect above ran) counts as the first */
@@ -306,7 +320,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
   const modes = modesOf(room.engine)
   const defMode = ccDefaultSendMode(room.engine)
   const altMode = modes[1]
-  const canSend = !sending && !draft.busy && (!!text.trim() || draft.items.length > 0)
+  const canSend = !sending && !draft.busy && (!!text.trim() || draft.items.length > 0) && !(review && (running || reviewing))
   const openCompare = (t: string): void => onCompare(t, () => setText(''))
   /** mode: only used while running (absent = engine default) */
   const send = async (mode?: CcSendMode): Promise<void> => {
@@ -326,7 +340,13 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
     }
     // 모델 제안: a short question to a big-model room, once per room (a second send goes as it is). Not while running
     // (끼워 넣기 / 끝나면 보내기), and never a model change by itself.
-    if (!running && saverHints && !modelHinted.has(room.id) && !limitLineAdvises(catalogs[room.engine]?.models)) {
+    if (review) {
+      if (!reviewAllowed) return setError('Claude 검토는 일반 Codex 방에서만 사용할 수 있어요.')
+      if (!review[1]?.trim() && !draft.items.length) return setError('명령어 뒤에 검토할 내용을 적거나 문서를 첨부해 주세요.')
+      if (draft.items.some((a) => a.kind !== 'text')) return setError('Claude 검토에는 UTF-8 텍스트 문서만 첨부할 수 있어요.')
+      const files = draft.items.map((a) => a.name)
+      if (!confirmClaudeReview(files.length ? '입력한 요청과 첨부 문서 전체 (' + files.join(', ') + ')' : '입력한 요청')) return
+    } else if (!running && saverHints && !modelHinted.has(room.id) && !limitLineAdvises(catalogs[room.engine]?.models)) {
       const s = suggestModel(text, draft.items.length, room, catalogs[room.engine], saverHints.modelHint)
       if (s) {
         modelHinted.add(room.id)
@@ -344,9 +364,9 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
     try {
       const r = await window.hub.invoke('cc:send', {
         roomId: room.id,
-        text: sent.trim(),
+        text: review ? (review[1] ?? '').trim() : sent.trim(),
         attachments: ids.length ? ids : undefined,
-        ...(running ? { mode: mode ?? defMode } : {})
+        ...(review ? { claudeReviewOnce: true } : running ? { mode: mode ?? defMode } : {})
       })
       if (r.ok) {
         // keep anything typed while the send was on its way
@@ -479,14 +499,14 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
       <div className="cc-col cc-composer">
         <LimitAdvisor
           room={room}
-          text={text}
+          text={review ? '' : text}
           hasAttach={draft.items.length > 0}
           onScheduled={() => setText('')}
           messages={messages}
           running={running}
         />
         <ContextHint room={room} running={running} />
-        {suggest && !limitLineAdvises(catalogs[room.engine]?.models) && (
+        {suggest && !review && !limitLineAdvises(catalogs[room.engine]?.models) && (
           <div className="cc-ctxhint cc-modelhint" role="status">
             <div className="cc-ctxhint-row">
               <span className="cc-ctxhint-text" title={MODEL_HINT_HELP}>
@@ -511,6 +531,13 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
           </div>
         )}
         {error && <div className="cc-input-error">{error}</div>}
+        {review && reviewAllowed && (
+          <div className="cc-input-hint">
+            {running || reviewing
+              ? '지금 작업이 끝난 뒤 Claude 검토를 요청해 주세요. 자동으로 보내지 않아요.'
+              : '명령어 뒤에 요청을 적거나 UTF-8 텍스트 문서를 첨부하세요. 경로만으로는 문서를 읽을 수 없어요.'}
+          </div>
+        )}
         {draft.note && (
           <div className="cc-input-error cc-att-note" onClick={() => clearNote(room.id)} title="눌러서 닫기">
             {draft.note}
@@ -652,6 +679,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
           />
           <button
             className="cx-btn cc-compare-btn"
+            disabled={!!review}
             title="비교 보내기: 같은 질문을 여러 AI에 한 번에 보내고 나란히 비교해요 (/compare)" aria-label="비교 보내기"
             onClick={() => openCompare(text.trim().replace(COMPARE_RE, '$1').trim())}
           >
@@ -687,7 +715,7 @@ export function Composer({ room, running, messages, pendingCount, pendingKind, o
             </>
           ) : (
             <button className="cx-btn primary cc-send" disabled={!canSend} onClick={() => void send()}>
-              보내기
+              {review ? 'Claude 검토' : '보내기'}
             </button>
           )}
         </div>

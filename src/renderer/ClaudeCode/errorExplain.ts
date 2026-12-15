@@ -72,6 +72,8 @@ export function retryTarget(messages: CcMessage[]): RetryTarget | null {
     if (m.role === 'log') return null
     if (m.role === 'user' && !m.midRun) {
       const text = m.text.trim()
+      // Retrying a one-shot review as plain text would drop the selected answer and read-only constraints.
+      if (text.startsWith('[Claude 검토] ')) return null
       return text ? { errorId: messages[e].id, text, hadAttachments: !!m.attachments?.length, changed } : null
     }
   }

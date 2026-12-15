@@ -1539,7 +1539,16 @@ export interface CcInvoke {
      *  mode: what to do when the room is running (absent = ccDefaultSendMode(engine)). steer on an engine that
      *  can't take input mid-run is queued instead. steer while approval cards are open (Claude) refuses them and
      *  gives the text to Claude as the reason. */
-    req: { roomId: string; text: string; attachments?: string[]; mode?: CcSendMode }
+    req: {
+      roomId: string
+      text: string
+      attachments?: string[]
+      mode?: CcSendMode
+      /** Explicit, one-time Claude review in a Codex room. Never queued or inferred from model output. */
+      claudeReviewOnce?: true
+      /** Only a previous assistant message in the same room, instead of attachments. */
+      reviewMessageId?: number
+    }
     /** how it went: started = new run, steered = pushed into the running run, denied = given as the refusal
      *  reason of the open card(s), queued = waiting for the run to end, restarting = stopping the run first */
     res: { ok: boolean; error?: string; how?: 'started' | 'steered' | 'denied' | 'queued' | 'restarting' }

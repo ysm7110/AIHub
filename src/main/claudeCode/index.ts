@@ -218,16 +218,22 @@ export function registerClaudeCodeIpc(): void {
     if (rooms.isTeamRoom(id)) return { ok: false, error: TEAM_ROOM }
     const text = typeof req?.text === 'string' ? req.text.trim() : ''
     if (text.length > MAX_TEXT) return { ok: false, error: '메시지가 너무 길어요.' }
+    const review = req.claudeReviewOnce === true
+    if ((req.claudeReviewOnce !== undefined && !review) || (!review && req.reviewMessageId !== undefined) ||
+        (review && req.mode !== undefined)) return { ok: false, error: '잘못된 검토 요청이에요.' }
+    if (review && reviewLive(id)) return { ok: false, error: '진행 중인 검토가 끝난 뒤 요청해 주세요.' }
     let att: ReturnType<typeof attachments.prepare>
     try {
-      att = attachments.prepare(id, req?.attachments)
+      att = attachments.prepare(id, req?.attachments, review)
     } catch (e) {
       return { ok: false, error: (e as Error).message }
     }
     if (!text && !att.prepared) return { ok: false, error: '보낼 내용을 입력해 주세요.' }
     if (req.mode !== undefined && !CC_SEND_MODES.includes(req.mode)) return { ok: false, error: '잘못된 보내기 방식' }
     // files are read now (queued messages keep the read copy)
-    const r = await midrun.sendMessage(id, text, att.prepared, req.mode as CcSendMode | undefined)
+    const r = review
+      ? await midrun.sendClaudeReview(id, text, att.prepared, req.reviewMessageId)
+      : await midrun.sendMessage(id, text, att.prepared, req.mode as CcSendMode | undefined)
     if (r.ok) attachments.consume(att.ids)
     return r
   })

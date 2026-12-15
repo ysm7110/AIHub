@@ -13,7 +13,7 @@
 //    ending stops it quietly. Shares the per-room slot and MAX_RUNNING with 결과 검토 (never replaces one).
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rm, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, renameSync, rm, rmdir, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
@@ -53,6 +53,10 @@ import {
   assertReviewArgs,
   buildPlanReviewPrompt,
   buildReviewPrompt,
+  claudeOnceArgs,
+  claudeOnceAuthArgs,
+  claudeOnceAuthError,
+  claudeOnceResult,
   planFixText,
   planSkipReason,
   claudeReviewArgs,
@@ -66,6 +70,7 @@ import {
   reviewerOf,
   skipReason,
   type DiffFile,
+  type OnceResult,
   type ReviewConfig
 } from './reviewCore'
 
@@ -78,14 +83,16 @@ const MAX_STDERR = 256 * 1024
 /** answered = 계획 검토 whose plan card was answered / cancelled (stopped quietly) */
 type EndWhy = 'user' | 'replaced' | 'deleted' | 'quit' | 'answered'
 
-interface Active {
-  live: CcReviewLive
+interface ReviewSlot {
+  /** A manual review is part of the foreground run, with its own progress and stop button. */
+  live: CcReviewLive | null
   /** set once the child exists; before that a cancel is only remembered */
   kill: (() => void) | null
   cancelled: EndWhy | null
 }
 
-const active = new Map<string, Active>()
+type Active = ReviewSlot & { live: CcReviewLive }
+const active = new Map<string, ReviewSlot>()
 /** "CLI not found" told once per room and reviewer in this app session */
 const told = new Set<string>()
 let quitting = false
@@ -210,7 +217,7 @@ interface ChildResult {
 }
 
 /** Fixed exe + argument array, shell off, console hidden, prompt through stdin. Never rejects. */
-function runChild(a: Active, exe: string, args: string[], cwd: string, stdin: string, timeoutMs: number, env: NodeJS.ProcessEnv): Promise<ChildResult> {
+function runChild(a: ReviewSlot, exe: string, args: string[], cwd: string, stdin: string, timeoutMs: number, env: NodeJS.ProcessEnv): Promise<ChildResult> {
   return new Promise((resolve) => {
     let stdout = ''
     let stderr = ''
@@ -220,6 +227,7 @@ function runChild(a: Active, exe: string, args: string[], cwd: string, stdin: st
     const finish = (code: number | null): void => {
       if (settled) return
       settled = true
+      a.kill = null
       clearTimeout(timer)
       resolve({ code, stdout, stderr, timedOut })
     }
@@ -322,6 +330,54 @@ async function runReviewer(
   }
 }
 
+/** An explicit text-only review inside a single read-only Codex turn, independent of file changes.
+ * The caller owns the messages. Neither an approval failure nor a model response can trigger this. */
+export async function reviewClaudeOnce(roomId: string, request: string, signal: AbortSignal): Promise<OnceResult> {
+  const run = runs.get(roomId)
+  const failed = (reason: string): OnceResult => ({ ok: false, reason })
+  const stopped = failed('Claude 검토를 멈췄어요.')
+  if (quitting || signal.aborted || run?.stopping) return stopped
+  if (!run?.claudeReviewOnce || run.engine !== 'codex' || run.permission !== 'read' || !run.human || run.scheduled ||
+      run.abort.signal !== signal || !request.trim()) return failed('이 대화에서는 Claude 검토를 시작할 수 없어요.')
+  const block = toolStartBlock('claude')
+  if (block) return failed(block)
+  if (active.has(roomId)) return failed('이 방에서 이미 검토 중이에요. 끝난 뒤 보내 주세요.')
+  if (active.size >= MAX_RUNNING) return failed('다른 방의 검토가 끝난 뒤 보내 주세요.')
+  const a: ReviewSlot = { live: null, kill: null, cancelled: null }
+  active.set(roomId, a)
+  const abort = (): void => stopReview(roomId)
+  signal.addEventListener('abort', abort, { once: true })
+  let cwd: string | undefined
+  try {
+    const exe = await exePath()
+    if (a.cancelled) return stopped
+    if (!exe) return failed('Claude Code를 찾지 못했어요. 설치와 실행 파일 경로를 확인해 주세요.')
+    const cfg = reviewConfig()
+    const env = childEnv(exe, 'claude')
+    // A print invocation can select a key even while an interactive login is stored.
+    // Never silently switch accounts or drop an organization's provider settings.
+    if (Object.keys(env).some((k) => env[k] && /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY))$/i.test(k)))
+      return failed('API 키 또는 별도 Claude 서비스 설정이 있어 과금 방식이 불확실해요. 검토 요청을 보내지 않았어요.')
+    const args = claudeOnceArgs(reviewerModel(cfg, 'claude'))
+    const authArgs = claudeOnceAuthArgs()
+    assertReviewArgs([...args, ...authArgs])
+    cwd = mkdtempSync(join(tmpdir(), 'aihub-review-'))
+    // Check the same CLI, account and isolated configuration before sending any user content.
+    const auth = await runChild(a, exe, authArgs, cwd, '', 15_000, env)
+    if (a.cancelled) return stopped
+    const why = claudeOnceAuthError(auth.stdout)
+    if (auth.timedOut || auth.code !== 0 || why) return failed(why || 'Claude Code 로그인을 확인하지 못했어요.')
+    const result = await runChild(a, exe, args, cwd, request, cfg.timeoutMin * 60_000, env)
+    return a.cancelled ? stopped : claudeOnceResult(result, cfg.timeoutMin)
+  } catch {
+    return a.cancelled ? stopped : failed('Claude 검토를 시작하지 못했어요. Claude Code 설치 상태를 확인해 주세요.')
+  } finally {
+    signal.removeEventListener('abort', abort)
+    if (active.get(roomId) === a) active.delete(roomId)
+    if (cwd) rmdir(cwd, () => undefined)
+  }
+}
+
 // ---------- review of one run ----------
 
 const line = (roomId: string, text: string): void => {
@@ -358,6 +414,7 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
   }
   const old = active.get(roomId)
   if (old) {
+    if (!old.live) return
     old.cancelled = 'replaced'
     old.kill?.()
   } else if (active.size >= MAX_RUNNING) {
@@ -461,7 +518,7 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
 
 /** runCore calls this once every run has ended (see setAfterRun). Never throws. */
 function onRunEnded(run: Run): void {
-  if (quitting) return
+  if (quitting || run.claudeReviewOnce) return
   const room = rooms.getRoom(run.roomId)
   if (!room) return
   const cfg = reviewConfig()
@@ -508,7 +565,7 @@ function onPlanCard(roomId: string, requestId: string): void {
     scheduled: run.scheduled,
     teamRoom: !!room.teamId,
     compareRoom: !!room.compareGroupId,
-    resultReviewRunning: !!cur && !cur.cancelled && cur.live.kind !== 'plan'
+    resultReviewRunning: !!cur && !cur.cancelled && cur.live?.kind !== 'plan'
   })
   if (skip) {
     if (skip === 'busy') line(roomId, '🔍 앞선 작업의 검토가 아직 진행 중이라 이번 계획은 Codex 검토를 건너뛰었어요.')
@@ -532,6 +589,7 @@ async function startPlanReview(run: Run, room: CcRoom, requestId: string, plan: 
   }
   const old = active.get(roomId)
   if (old) {
+    if (!old.live) return
     // only an earlier plan review (its card is gone) can be here: planSkipReason keeps a running 결과 검토
     old.cancelled = old.cancelled ?? 'replaced'
     old.kill?.()
@@ -629,7 +687,7 @@ async function startPlanReview(run: Run, room: CcRoom, requestId: string, plan: 
 /** The plan card was answered / cancelled (also on run end): its plan review stops without a line. */
 function onCardResolved(roomId: string, requestId: string): void {
   const a = active.get(roomId)
-  if (a && a.live.kind === 'plan' && a.live.requestId === requestId) stopReview(roomId, 'answered')
+  if (a?.live?.kind === 'plan' && a.live.requestId === requestId) stopReview(roomId, 'answered')
 }
 
 /** [이 의견으로 고칠 점 보내기]: the 고칠 점 text of a stored plan review (only while its card is still open). */
