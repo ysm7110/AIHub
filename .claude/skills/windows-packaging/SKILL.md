@@ -21,6 +21,7 @@ description: |
 - `npm.cmd run dist` = 사용자 PC 용(소스 폴더에서 업데이트). 팀원에게 보내지 않는다.
 - `npm.cmd run dist:team` = 팀원용 → `release\team\AI-Hub-Setup-<버전>.exe`. 새 버전 알림 + 내려받기 페이지 방식이 빌드에 고정된다. 설정은 electron-builder.team.yml(기본 설정을 이어 씀), 배포 저장소는 scripts/release-repo.json.
 - 순서: 버전 올리기·커밋 → dist:team → `npm.cmd run release:check` 통과 → 바뀐 점을 사용자에게 보여 줌 → 사용자가 "올려"라고 한 뒤에만 공개 저장소에 올린다. 설명 틀: docs/release-notes-template.md
+- 자동 올리기: 바뀐 점을 `release\team\changes-<버전>.txt`("- " 줄 1~5개)에 쓰고 `npm.cmd run release:publish`(미리보기 + 확인값) → 미리보기를 사용자에게 보여 주고 "올려"를 받음 → `npm.cmd run release:publish -- --confirm=<확인값>`. gh 로그인(사용자 계정) 필요. 설치 파일 복사본을 검사·업로드 → 초안 대조(설명·파일 1개·크기·지문) → 공개 직전 최신 버전 재확인 → 공개·최신 지정 → 로그인 없이 다시 확인까지 한다. 중간에 멈춘 초안이 있으면 GitHub 화면에서 지우고 다시.
 - AIHUB_RELEASE_REPO=owner/repo 는 시험용 빌드에만 쓴다(release:check 가 막는다).
 - dist:team 뒤에는 out/ 이 팀원용으로 남는다. `npm.cmd run build` 로 되돌린다.
 

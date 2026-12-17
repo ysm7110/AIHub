@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { asarFiles, buildNeedles, checkBuildInfo, isAppVersion, readAsarFile, scanBytes, scanChunked } from './releaseCheckCore.mjs'
 
@@ -44,7 +44,10 @@ console.log(`AI Hub 배포 검사 · package.json 버전 ${pkg.version} · 기�
 console.log('1. 설치 파일')
 if (!isAppVersion(pkg.version)) bad(`package.json 버전이 숫자.숫자.숫자 모양이 아니에요: ${pkg.version}`)
 const exeName = `AI-Hub-Setup-${pkg.version}.exe`
-const exe = join(teamDir, exeName)
+// release:publish 는 올릴 복사본을 --exe= 로 넘긴다(검사한 파일 = 올리는 파일)
+const exeArg = process.argv.find((a) => a.startsWith('--exe='))?.slice('--exe='.length)
+const exe = exeArg ? resolve(exeArg) : join(teamDir, exeName)
+if (exeArg && basename(exe) !== exeName) bad(`검사할 파일 이름이 ${exeName} 이 아니에요`)
 if (!existsSync(exe)) bad(`${exe} 가 없어요. npm.cmd run dist:team 을 먼저 실행해 주세요.`)
 else ok(`${exeName} (${(statSync(exe).size / 1048576).toFixed(1)} MB)`)
 if (existsSync(teamDir)) {

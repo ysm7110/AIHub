@@ -16,7 +16,8 @@
     "build:team": "npm run typecheck && electron-vite build --mode team",
     "dist:team": "npm run build:team && electron-builder --config electron-builder.team.yml --win --x64 --publish never",
     "release:check": "node scripts/release-check.mjs",
-    "test:update": "node scripts/team-update.test.mjs && node scripts/release-check.test.mjs",
+    "release:publish": "node scripts/release-publish.mjs",
+    "test:update": "node scripts/team-update.test.mjs && node scripts/release-check.test.mjs && node scripts/release-publish.test.mjs",
     "postinstall": "electron-builder install-app-deps && npm run rich:classes",
     "rich:classes": "node src/renderer/ClaudeCode/rich/gen-classes.mjs"
   },

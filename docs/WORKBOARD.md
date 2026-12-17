@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-17 | 총괄 방 · 이 PC | 팀원용 릴리스 자동 올리기 | scripts/release-publish.mjs, scripts/releasePublishCore.mjs, scripts/release-publish.test.mjs, docs/release-notes-template.md, package.json(scripts 줄) |

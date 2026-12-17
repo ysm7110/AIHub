@@ -36,6 +36,10 @@ PowerShell 에서 `Get-FileHash <받은 파일> -Algorithm SHA256` 을 실행해
 ---
 
 ## 올리는 사람 체크 (릴리스 설명에는 붙이지 않아요)
+자동으로 올릴 때(`npm.cmd run release:publish`)는 아래 검사·초안 대조·태그 모양·공개 뒤 확인을 스크립트가 해요.
+바뀐 점은 `release\team\changes-<버전>.txt` 에 `- ` 로 시작하는 줄 1~5개로 적어요. 위 틀의 나머지 칸은 스크립트가 채워요.
+그냥 돌리면 미리보기만 하고 끝에 확인값을 알려 줘요. 사용자가 그 미리보기를 보고 "올려"라고 한 뒤에만 `npm.cmd run release:publish -- --confirm=<확인값>` 으로 올려요. 미리보기 뒤에 파일·설명이 바뀌면 확인값이 달라져 멈춰요.
+손으로 올릴 때는 아래를 하나씩 확인해요.
 - [ ] 코드를 커밋했고, 그 상태에서 `npm.cmd run dist:team` 으로 설치 파일을 만들었다.
 - [ ] `npm.cmd run release:check` 가 "검사 통과"로 끝났다. (커밋 전에 만든 파일이면 dirty·HEAD 항목이 실패해요.)
 - [ ] 릴리스를 **초안(draft)** 으로 먼저 올려 파일 크기·SHA256 이 release:check 출력과 같은지 대조한 뒤 공개했다.
