@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-17 | 총괄 방 · guest00 PC | 팀원용 새 버전 알림 1차 | src/main/update, src/shared/ipc/update.ts, src/renderer/Update, config/app-update.default.json, electron.vite.config.ts, electron-builder*.yml, package.json, scripts/(배포 검사), .gitignore |
