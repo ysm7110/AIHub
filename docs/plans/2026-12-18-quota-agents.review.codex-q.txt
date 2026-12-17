@@ -1,0 +1,999 @@
+너는 AI Hub(Electron+React+TS, Windows) 코드 검토자다. 사용자는 개발자가 아닌 한 사람이고, 여러 방(Claude Code / Codex 대화방)을 동시에 돌린다.
+아래는 이미 들어간 변경 세 묶음과 아직 커밋 안 한 한 묶음의 diff 다. 저장소 파일은 읽지 말고(읽을 수 없음) 아래 자료만으로 검토하라.
+
+검토할 것: 틀린 동작, 빠진 경우, 보안 구멍(승인 우회, 프롬프트 주입, IPC 값 검증, 렌더러에서 외부 내용 그리기), 회귀. 취향·이름·주석 지적은 빼라.
+답 형식: 첫 줄에 "통과 / 고치면 통과 / 다시 생각" 중 하나, 그다음 지적을 중요한 순서로, 각각 [파일:줄 근처] 무엇이 틀렸나 / 어떤 상황에서 / 고칠 방법. 한국어.
+
+## 묶음 1: AI 잔여량 안내
+기획: Codex 방(Claude 협업 켬)과 Claude 방(방 설정에서 켬, cc_rooms.collab='on')에서 사람이 보낸 메시지 앞에 두 AI 의 5시간·주간 잔여 %, 회복 시각, 확인 시각, 권장 한 줄(설정 JSON 기준표, 더 적게 남은 쪽 기준)을 AI 에게만 붙인다. 대화창·저장 글·끊긴 작업 표시에는 넣지 않는다. 새 조회 없이 이미 읽은 값. 예약/AI 회의/비교/정리하기/캐시 유지/[반영해 줘]/단발 검토, Claude 방의 "/명령"에는 안 붙임. 업무 분배는 AI 가 판단.
+참고: cc_rooms.collab 칸은 원래 Codex 방의 Claude 협업('review'|'dev', 권한을 여는 설정)용이다. Claude 방은 'on' 만 쓰며 아무 권한도 열지 않는다. collabModeFor 는 engine==='codex' 만 본다.
+```diff
+commit 4f78cae892d641de64d9ec7b02d53ec4c8c2cc9a
+Author: YunSangeMoon <ysm7110@naver.com>
+Date:   Thu Dec 17 22:21:08 2026 +0900
+
+    AI 잔여량 안내: Codex 협업 방·Claude 방(선택) 메시지 앞에 두 AI 잔여량과 권장 한 줄
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/config/quota-note.default.json b/config/quota-note.default.json
+new file mode 100644
+index 0000000..0d09a6d
+--- /dev/null
++++ b/config/quota-note.default.json
+@@ -0,0 +1,15 @@
++{
++  "_help": "AI 에게만 전달되는 'AI Hub 잔여량 안내' 설정. 바꾸려면 %APPDATA%\\ai-hub\\quota-note.user.json 에 같은 이름으로 적으세요(이 파일은 앱 업데이트 때 덮어써짐).",
++  "_tiers": "min = 잔여 % 가 이 값 이상이면 그 줄을 씁니다(높은 값부터 비교). 5시간·주간 중 더 적게 남은 쪽 기준이고, 가장 낮은 min 은 0 이어야 합니다. handoff = 그 방을 맡은 AI 자신이 이 단계일 때 덧붙이는 글(없어도 됨).",
++  "tiers": [
++    { "min": 50, "text": "적극적인 개발" },
++    { "min": 20, "text": "일반적인 개발" },
++    { "min": 10, "text": "핵심 작업 위주" },
++    {
++      "min": 0,
++      "text": "작업 마무리 및 인계 준비",
++      "handoff": "이 방을 맡은 AI 의 잔여량이 얼마 없어요. 새 작업을 시작하기 전에 지금까지 한 일과 남은 일을 답변에 먼저 적어 주세요."
++    }
++  ],
++  "footer": "권장은 참고용이에요. 업무를 어떻게 나눌지는 상황에 맞게 직접 판단하세요."
++}
+diff --git a/scripts/quota-note.test.mjs b/scripts/quota-note.test.mjs
+new file mode 100644
+index 0000000..004ebee
+--- /dev/null
++++ b/scripts/quota-note.test.mjs
+@@ -0,0 +1,124 @@
++// AI Hub 잔여량 안내 시험, 앱·AI 호출 없이: node scripts/quota-note.test.mjs (Node 22.18+)
++import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
++const { mergeQuotaNoteConfig, quotaNote, remainingPct, wantsQuotaNote, cleanTiers } = await import('../src/main/usage/quotaNoteCore.ts')
++const defaults = JSON.parse(readFileSync(new URL('../config/quota-note.default.json', import.meta.url), 'utf8'))
++const cfg = mergeQuotaNoteConfig(defaults, null)
++
++let n = 0
++const test = (name, fn) => {
++  fn()
++  n++
++  console.log(`ok - ${name}`)
++}
++
++const at = (d, h, m) => new Date(2026, 11, d, h, m).getTime()
++const now = at(16, 14, 8)
++const win = (key, label, usedPct, resetsAt) => ({ key, label, usedPct, resetsAt })
++const src = (five, week, more = {}) => ({
++  windows: [win('five_hour', '5시간', five, at(16, 15, 20)), win('seven_day', '주간', week, at(20, 9, 0))],
++  updatedAt: at(16, 14, 5),
++  ...more
++})
++const rec = (note, name) => note.split(`${name} (`)[1]?.split('\n').find((l) => l.startsWith('- 권장:'))
++
++test('승인된 형식 그대로', () => {
++  assert.equal(
++    quotaNote({ codex: src(82, 35) }, 'codex', cfg, now),
++    [
++      '[AI Hub 잔여량 안내 · 지금 14:08]',
++      'Codex (14:05 확인)',
++      '- 5시간 잔여 18% / 회복 15:20',
++      '- 주간 잔여 65% / 회복 12월 20일',
++      '- 권장: 핵심 작업 위주',
++      'Claude (확인 불가)',
++      defaults.footer
++    ].join('\n')
++  )
++})
++
++test('경계값 50 / 20 / 10 과 더 적게 남은 쪽 기준', () => {
++  for (const [left, text] of [
++    [100, '적극적인 개발'],
++    [50, '적극적인 개발'],
++    [49, '일반적인 개발'],
++    [20, '일반적인 개발'],
++    [19, '핵심 작업 위주'],
++    [10, '핵심 작업 위주'],
++    [9, '작업 마무리 및 인계 준비'],
++    [0, '작업 마무리 및 인계 준비']
++  ]) {
++    assert.equal(rec(quotaNote({ codex: src(100 - left, 0) }, 'codex', cfg, now), 'Codex'), `- 권장: ${text}`)
++    assert.equal(rec(quotaNote({ claude: src(0, 100 - left) }, 'claude', cfg, now), 'Claude'), `- 권장: ${text}`)
++  }
++  assert.equal(remainingPct(50.5), 49)
++  assert.equal(remainingPct(120), 0)
++})
++
++test('갱신 실패 = 마지막 값 + 표시', () => {
++  const t = quotaNote({ codex: src(82, 35, { stale: true, error: 'x' }) }, 'codex', cfg, now)
++  assert.match(t, /Codex \(14:05 확인, 이후 갱신 실패\)\n- 5시간 잔여 18%/)
++})
++
++test('한 번도 못 읽음 · 회복 시각이 모두 지남 = 확인 불가, 권장 없음', () => {
++  for (const s of [undefined, { windows: [], updatedAt: 0, stale: true }, { windows: [], updatedAt: now }]) {
++    const t = quotaNote({ codex: s }, 'codex', cfg, now)
++    assert.match(t, /Codex \(확인 불가\)\nClaude/)
++    assert.ok(!t.includes('권장:'))
++  }
++  assert.match(quotaNote({ codex: src(95, 95) }, 'codex', cfg, at(21, 9, 0)), /Codex \(확인 불가\)/)
++})
++
++test('5시간만 회복 시각이 지남: 그 줄만 확인 불가, 권장은 주간으로', () => {
++  const t = quotaNote({ codex: src(95, 35) }, 'codex', cfg, at(16, 16, 0))
++  assert.match(t, /- 5시간 잔여 확인 불가/)
++  assert.equal(rec(t, 'Codex'), '- 권장: 적극적인 개발')
++})
++
++test('인계 안내는 이 방을 맡은 AI 가 10% 미만일 때만', () => {
++  const low = { codex: src(95, 35), claude: src(10, 10) }
++  assert.ok(quotaNote(low, 'codex', cfg, now).includes('한 일과 남은 일'))
++  assert.ok(!quotaNote(low, 'claude', cfg, now).includes('한 일과 남은 일'))
++})
++
++test('한 모델만의 한도는 보여 주되 권장 기준에서 뺌', () => {
++  const s = src(10, 10)
++  s.windows.push(win('seven_day_opus', '주간 Opus', 95, at(20, 9, 0)))
++  const t = quotaNote({ claude: s }, 'claude', cfg, now)
++  assert.match(t, /- 주간 Opus 잔여 5%/)
++  assert.equal(rec(t, 'Claude'), '- 권장: 적극적인 개발')
++})
++
++test('다른 날 표시: 하루 안의 회복은 시각까지, 어제 읽은 값은 날짜까지', () => {
++  const s = { windows: [win('five_hour', '5시간', 10, at(17, 0, 30))], updatedAt: at(15, 23, 0) }
++  assert.match(quotaNote({ codex: s }, 'codex', cfg, now), /Codex \(12월 15일 23:00 확인\)\n- 5시간 잔여 90% \/ 회복 12월 17일 00:30/)
++})
++
++test('어느 메시지에 붙나: 양쪽 총괄, 사람이 보낸 것만', () => {
++  const base = { engine: 'codex', collab: 'review', human: true, appMade: false, teamRoom: false, compareRoom: false, prompt: '해 줘' }
++  assert.ok(wantsQuotaNote(base))
++  assert.ok(wantsQuotaNote({ ...base, collab: 'dev' }))
++  assert.ok(wantsQuotaNote({ ...base, engine: 'claude', collab: 'on' }))
++  for (const x of [
++    { collab: undefined },
++    { collab: 'off' },
++    { human: false },
++    { appMade: true },
++    { teamRoom: true },
++    { compareRoom: true },
++    { engine: 'antigravity' },
++    { engine: 'claude', collab: 'on', prompt: ' /compact' }
++  ])
++    assert.ok(!wantsQuotaNote({ ...base, ...x }), JSON.stringify(x))
++})
++
++test('사용자 설정: 맞는 표는 쓰고, 잘못된 표는 기본값', () => {
++  const u = mergeQuotaNoteConfig(defaults, { tiers: [{ min: 0, text: '아껴' }, { min: 30, text: '마음껏' }], footer: '끝' })
++  assert.deepEqual(u, { tiers: [{ min: 30, text: '마음껏' }, { min: 0, text: '아껴' }], footer: '끝' })
++  for (const bad of [null, [], [{ min: 5, text: 'a' }], [{ min: 0, text: '' }], [{ min: '0', text: 'a' }], [{ min: 0, text: 'a' }, { min: 0, text: 'b' }]]) {
++    assert.equal(cleanTiers(bad), null)
++    assert.deepEqual(mergeQuotaNoteConfig(defaults, { tiers: bad }), cfg)
++  }
++})
++
++console.log(`\n${n}개 통과`)
+diff --git a/src/main/claudeCode/index.ts b/src/main/claudeCode/index.ts
+index 053b2dc..6b9789c 100644
+--- a/src/main/claudeCode/index.ts
++++ b/src/main/claudeCode/index.ts
+@@ -186,6 +186,13 @@ export function registerClaudeCodeIpc(): void {
+     const id = notTeamRoom(rooms.checkId(req?.roomId))
+     const room = rooms.getRoom(id)
+     if (!room) throw new Error('방을 찾을 수 없어요.')
++    // Claude Code rooms: only 잔여량 안내 on / off (../usage/quotaNoteCore.ts)
++    if (room.engine === 'claude') {
++      if (req.mode !== 'on' && req.mode !== 'off') throw new Error('잘못된 값')
++      rooms.setCollab(id, req.mode)
++      sendRoom(id)
++      return rooms.getRoom(id)!
++    }
+     if (room.engine !== 'codex') throw new Error('Claude 협업은 Codex 방에서만 쓸 수 있어요.')
+     const mode = req.mode as CcCollabMode
+     if (typeof mode !== 'string' || !CC_COLLAB_MODES.includes(mode)) throw new Error('잘못된 값')
+diff --git a/src/main/claudeCode/rooms.ts b/src/main/claudeCode/rooms.ts
+index 47f5465..a82fcf7 100644
+--- a/src/main/claudeCode/rooms.ts
++++ b/src/main/claudeCode/rooms.ts
+@@ -18,6 +18,7 @@ import {
+   CC_SECTIONS_MAX,
+   CODEX_PERMISSIONS,
+   type CcCollabMode,
++  type CcQuotaNoteMode,
+   type CcEffort,
+   type CcAttachmentInfo,
+   type CcEngine,
+@@ -359,11 +360,13 @@ export function isTeamRoom(id: string): boolean {
+ }
+ 
+ /** Returns the updated room and whether the work folder changed (session must restart). Claude 협업 was allowed for
+- *  the old folder only: another folder switches it off (collabReset = it was on). */
++ *  the old folder only: another folder switches it off (collabReset = it was on). A Claude room's 잔여량 안내 allows
++ *  nothing and stays. */
+ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean } {
+   const prev = getRoom(id)
+   if (!prev) throw new Error('방을 찾을 수 없어요.')
+   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
++  const collabReset = cwdChanged && prev.engine === 'codex' && !!prev.collab
+   getDb()
+     .prepare(
+       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
+@@ -387,7 +390,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
+       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
+       cwdChanged ? 1 : 0,
+       cwdChanged ? 1 : 0,
+-      cwdChanged ? 1 : 0,
++      collabReset ? 1 : 0,
+       input.planFirst !== undefined ? 1 : 0,
+       input.planFirst ? 1 : 0,
+       input.concise !== undefined ? 1 : 0,
+@@ -398,7 +401,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
+       input.sectionId ?? null,
+       id
+     )
+-  return { room: getRoom(id)!, cwdChanged, collabReset: cwdChanged && !!prev.collab }
++  return { room: getRoom(id)!, cwdChanged, collabReset }
+ }
+ 
+ /** Model / effort only (header chip, compare send). Keeps the session and the list order. */
+@@ -439,8 +442,8 @@ export function setReviewMode(id: string, mode: CcReviewMode): void {
+   getDb().prepare('UPDATE cc_rooms SET review_mode = ? WHERE id = ?').run(mode, id)
+ }
+ 
+-/** Claude 협업 room setting (the caller checked the engine, the value and that 'dev' has an 'edit' room). */
+-export function setCollab(id: string, mode: CcCollabMode): void {
++/** Claude 협업 / 잔여량 안내 room setting (the caller checked the engine, the value and that 'dev' has an 'edit' room). */
++export function setCollab(id: string, mode: CcCollabMode | CcQuotaNoteMode): void {
+   getDb().prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(mode, id)
+ }
+ 
+diff --git a/src/main/claudeCode/runCore.ts b/src/main/claudeCode/runCore.ts
+index 0ac61b0..ab31262 100644
+--- a/src/main/claudeCode/runCore.ts
++++ b/src/main/claudeCode/runCore.ts
+@@ -57,6 +57,8 @@ export interface Run {
+   claudeReviewOnce?: boolean
+   /** Codex: Claude 협업 applies to this run (../codex/collabCore.ts): ask_claude is pre-approved in this mode */
+   collab?: 'review' | 'dev'
++  /** Codex: AI Hub 잔여량 안내 for this message (../usage/quotaNoteCore.ts), '' / absent = none. Never stored. */
++  quotaNote?: string
+   /** Codex: Claude answered an ask_claude call in this run (자동 교차 검토 is skipped: Claude was already asked) */
+   collabUsed?: boolean
+   /** Claude: the run is in the CLI's plan mode until its plan card is answered with 이대로 진행 */
+diff --git a/src/main/claudeCode/runner.ts b/src/main/claudeCode/runner.ts
+index 41207ce..031544f 100644
+--- a/src/main/claudeCode/runner.ts
++++ b/src/main/claudeCode/runner.ts
+@@ -26,6 +26,8 @@ import {
+ import { agyAllowed, agySpawn } from '../antigravity/exe'
+ import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
+ import { driveCodex } from '../codex/runner'
++import { withLead } from '../codex/winSandboxCore'
++import { quotaNoteFor } from '../usage/quotaNote'
+ import { codexExePath } from '../codex/exe'
+ import { hubEvents } from '../events'
+ import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
+@@ -1029,10 +1031,21 @@ export async function startRun(
+   // set before 'cc:run-start' so ./cacheWarn.ts can tell its own keep-alive run from a run the user started
+   if (opts.keepAlive) run.keepAlive = true
+   runs.set(roomId, run) // reserve synchronously so a double send is rejected
++  // 잔여량 안내: goes to the CLI only, never into the saved message or the 끊긴 작업 mark
++  const note = quotaNoteFor({
++    engine: room.engine,
++    collab: room.collab,
++    human: run.human,
++    appMade: !!(opts.compact || opts.keepAlive || opts.reviewFix || opts.claudeReviewOnce),
++    teamRoom: !!room.teamId,
++    compareRoom: !!room.compareGroupId,
++    prompt
++  })
++  if (codex) run.quotaNote = note
+   if (!codex && !agy) {
+     // Claude: streaming input from the start, so messages sent during the run can be pushed (steer)
+     const input = new InputQueue()
+-    input.push(userMessage(prompt, att))
++    input.push(userMessage(withLead(prompt, note), att))
+     run.input = input
+   }
+ 
+@@ -1177,7 +1190,19 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments
+   if (!run || !run.input || run.input.closed) return { ok: false, closed: true }
+   if (run.stopping) return { ok: false, error: '중지하는 중이에요. 끝난 뒤에 보내 주세요.' }
+   const deny = run.pending.size > 0
+-  if (!run.input.push(userMessage(text, att, true))) return { ok: false, closed: true }
++  const room = rooms.getRoom(roomId)
++  const note = room
++    ? quotaNoteFor({
++        engine: room.engine,
++        collab: room.collab,
++        human: true,
++        appMade: false,
++        teamRoom: !!room.teamId,
++        compareRoom: !!room.compareGroupId,
++        prompt: text
++      })
++    : ''
++  if (!run.input.push(userMessage(withLead(text, note), att, true))) return { ok: false, closed: true }
+   // what was streamed so far stays above the new message (the rest of that block is saved below it)
+   flushDelta(run)
+   if (run.live.trim()) {
+diff --git a/src/main/codex/collabCore.ts b/src/main/codex/collabCore.ts
+index 6dfc75c..93512ed 100644
+--- a/src/main/codex/collabCore.ts
++++ b/src/main/codex/collabCore.ts
+@@ -23,8 +23,9 @@ const TIMEOUT_MAX_SEC = 3660
+ 
+ // ---------- room setting ----------
+ 
+-/** cc_rooms.collab -> CcRoom.collab (Codex rooms only; anything else = off = absent). */
+-export function roomCollab(engine: CcEngine, raw: unknown): CollabMode | undefined {
++/** cc_rooms.collab -> CcRoom.collab (Codex: review / dev, Claude: on = 잔여량 안내 only; anything else = off = absent). */
++export function roomCollab(engine: CcEngine, raw: unknown): CollabMode | 'on' | undefined {
++  if (engine === 'claude') return raw === 'on' ? raw : undefined
+   return engine === 'codex' && (raw === 'review' || raw === 'dev') ? raw : undefined
+ }
+ 
+@@ -38,7 +39,7 @@ export function clampCollabMax(v: unknown, fallback = COLLAB_MAX_DEFAULT): numbe
+ export interface CollabTarget {
+   engine: CcEngine
+   /** CcRoom.collab */
+-  collab: CollabMode | undefined
++  collab: CollabMode | 'on' | undefined
+   /** the ROOM's permission (decides the Codex sandbox) */
+   permission: CcPermission
+   /** run.human: a person sent it in the room's own chat (not a compare send, not an AI 회의 participant) */
+diff --git a/src/main/codex/runner.ts b/src/main/codex/runner.ts
+index 55c9bf2..e2e1582 100644
+--- a/src/main/codex/runner.ts
++++ b/src/main/codex/runner.ts
+@@ -469,7 +469,7 @@ export async function driveCodex(
+     // made earlier, a thread Codex compacted, an app restart and a 수정 허용 -> 읽기만 switch all need it again.
+     const lead = run.claudeReviewOnce
+       ? ''
+-      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? ''].filter(Boolean).join('\n\n')
++      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
+     const input = codexInput(withLead(text, lead), att)
+     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
+     for await (const ev of events) handleEvent(run, ev)
+diff --git a/src/main/usage/quotaNote.ts b/src/main/usage/quotaNote.ts
+new file mode 100644
+index 0000000..20cad1a
+--- /dev/null
++++ b/src/main/usage/quotaNote.ts
+@@ -0,0 +1,31 @@
++// [usage] AI Hub 잔여량 안내: the note of ./quotaNoteCore.ts from the limits already read (./limits.ts; nothing is
++// fetched here) and config/quota-note.default.json + %APPDATA%\ai-hub\quota-note.user.json.
++import { readFileSync, statSync } from 'node:fs'
++import { join } from 'node:path'
++import { app } from 'electron'
++import defaults from '../../../config/quota-note.default.json'
++import { getLimits } from './limits'
++import { mergeQuotaNoteConfig, quotaNote, wantsQuotaNote, type QuotaNoteTarget } from './quotaNoteCore'
++
++const USER_FILE_MAX = 64 * 1024
++
++/** read for every message, so a hand edit applies without a restart; missing or broken = the defaults */
++function userConfig(): unknown {
++  try {
++    const p = join(app.getPath('userData'), 'quota-note.user.json')
++    if (statSync(p).size > USER_FILE_MAX) return null
++    return JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, ''))
++  } catch {
++    return null
++  }
++}
++
++/** The note for this message, '' = none. Never throws: a message must not fail because of it. */
++export function quotaNoteFor(t: QuotaNoteTarget): string {
++  try {
++    if (!wantsQuotaNote(t)) return ''
++    return quotaNote(getLimits(), t.engine === 'codex' ? 'codex' : 'claude', mergeQuotaNoteConfig(defaults, userConfig()), Date.now())
++  } catch {
++    return ''
++  }
++}
+diff --git a/src/main/usage/quotaNoteCore.ts b/src/main/usage/quotaNoteCore.ts
+new file mode 100644
+index 0000000..3abc553
+--- /dev/null
++++ b/src/main/usage/quotaNoteCore.ts
+@@ -0,0 +1,131 @@
++// [usage] AI Hub 잔여량 안내 — pure rules, no electron / fs (tested by scripts/quota-note.test.mjs).
++// A short note about what is LEFT of both subscriptions (Claude, Codex), put before the message a person sends in a
++// room that has it on, whichever of the two AIs runs the room. Only the AI sees it: it is never stored in the room.
++// The app only reports numbers it already read; how work is split is decided by the AI that runs the room.
++import type { CcEngine, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
++
++export interface QuotaTier {
++  /** this line is used from this remaining % up */
++  min: number
++  text: string
++  /** added when the AI that runs the room is in this tier */
++  handoff?: string
++}
++
++export interface QuotaNoteConfig {
++  /** highest min first; the last one has min 0 */
++  tiers: QuotaTier[]
++  footer: string
++}
++
++// ---------- config ----------
++
++/** one line of text, 1..max characters, else '' */
++const line = (v: unknown, max: number): string => {
++  const t = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : ''
++  return t.length <= max ? t : ''
++}
++
++/** A tier list from a settings file, or null when anything in it is wrong (then the defaults are kept as a whole). */
++export function cleanTiers(raw: unknown): QuotaTier[] | null {
++  if (!Array.isArray(raw) || !raw.length || raw.length > 10) return null
++  const out: QuotaTier[] = []
++  for (const v of raw) {
++    const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
++    const text = line(o.text, 100)
++    if (typeof o.min !== 'number' || !Number.isFinite(o.min) || o.min < 0 || o.min > 100 || !text) return null
++    if (out.some((t) => t.min === o.min)) return null
++    const handoff = line(o.handoff, 300)
++    out.push({ min: o.min, text, ...(handoff ? { handoff } : {}) })
++  }
++  out.sort((a, b) => b.min - a.min)
++  return out[out.length - 1].min === 0 ? out : null
++}
++
++export function mergeQuotaNoteConfig(defaults: unknown, user: unknown): QuotaNoteConfig {
++  const d = (defaults ?? {}) as Record<string, unknown>
++  const u = (user && typeof user === 'object' ? user : {}) as Record<string, unknown>
++  return { tiers: cleanTiers(u.tiers) ?? cleanTiers(d.tiers) ?? [], footer: line(u.footer, 300) || line(d.footer, 300) }
++}
++
++// ---------- which messages ----------
++
++export interface QuotaNoteTarget {
++  engine: CcEngine
++  /** CcRoom.collab: Codex rooms 'review' | 'dev' (Claude 협업 on), Claude rooms 'on' (잔여량 안내 on) */
++  collab: string | undefined
++  /** a person sent it in the room's own chat */
++  human: boolean
++  /** a message the app made (정리하기, 캐시 유지, 반영해 줘, 단발 검토) */
++  appMade: boolean
++  teamRoom: boolean
++  compareRoom: boolean
++  /** what the CLI gets */
++  prompt: string
++}
++
++export function wantsQuotaNote(t: QuotaNoteTarget): boolean {
++  if (t.engine !== 'claude' && t.engine !== 'codex') return false
++  if (!t.collab || t.collab === 'off') return false
++  if (!t.human || t.appMade || t.teamRoom || t.compareRoom) return false
++  // Claude reads "/…" as a command only at the very start of the message
++  return !(t.engine === 'claude' && t.prompt.trimStart().startsWith('/'))
++}
++
++// ---------- the note ----------
++
++const p2 = (n: number): string => String(n).padStart(2, '0')
++const clock = (d: Date): string => `${p2(d.getHours())}:${p2(d.getMinutes())}`
++const day = (d: Date): string => `${d.getMonth() + 1}월 ${d.getDate()}일`
++
++/** today = "15:20", another day = "12월 17일 00:30" */
++function when(ms: number, now: number): string {
++  const d = new Date(ms)
++  return d.toDateString() === new Date(now).toDateString() ? clock(d) : `${day(d)} ${clock(d)}`
++}
++
++/** a reset more than a day away needs no clock time */
++const resetText = (ms: number, now: number): string => (ms - now > 24 * 3600_000 ? day(new Date(ms)) : when(ms, now))
++
++/** whole % left, rounded down so the shown number and the tier always agree */
++export const remainingPct = (usedPct: number): number => Math.min(100, Math.max(0, Math.floor(100 - usedPct + 1e-6)))
++
++/** a limit of one model only ("주간 Opus"): shown, but the recommendation follows the limits every model shares */
++const oneModel = (w: LimitWindow): boolean => w.key.startsWith('model:') || w.key.startsWith('seven_day_')
++
++const passed = (w: LimitWindow, now: number): boolean => w.resetsAt !== null && w.resetsAt <= now
++
++function tierOf(src: LimitSource | undefined, cfg: QuotaNoteConfig, now: number): QuotaTier | undefined {
++  const known = (src?.windows ?? []).filter((w) => !passed(w, now))
++  const shared = known.filter((w) => !oneModel(w))
++  const basis = shared.length ? shared : known
++  if (!basis.length) return undefined
++  const left = Math.min(...basis.map((w) => remainingPct(w.usedPct)))
++  return cfg.tiers.find((t) => left >= t.min)
++}
++
++function section(name: string, src: LimitSource | undefined, cfg: QuotaNoteConfig, now: number): string[] {
++  const windows = src?.windows ?? []
++  if (!src || !src.updatedAt || !windows.some((w) => !passed(w, now))) return [`${name} (확인 불가)`]
++  const out = [`${name} (${when(src.updatedAt, now)} 확인${src.stale ? ', 이후 갱신 실패' : ''})`]
++  for (const w of windows) {
++    if (passed(w, now)) out.push(`- ${w.label} 잔여 확인 불가 (회복 시각이 지났고 아직 다시 읽지 못함)`)
++    else out.push(`- ${w.label} 잔여 ${remainingPct(w.usedPct)}%${w.resetsAt === null ? '' : ` / 회복 ${resetText(w.resetsAt, now)}`}`)
++  }
++  const tier = tierOf(src, cfg, now)
++  if (tier) out.push(`- 권장: ${tier.text}`)
++  return out
++}
++
++/** own = the AI that runs this room */
++export function quotaNote(limits: UsageLimits, own: 'claude' | 'codex', cfg: QuotaNoteConfig, now: number): string {
++  const ownSrc = limits[own]
++  const handoff = ownSrc?.updatedAt ? tierOf(ownSrc, cfg, now)?.handoff : undefined
++  return [
++    `[AI Hub 잔여량 안내 · 지금 ${clock(new Date(now))}]`,
++    ...section('Codex', limits.codex, cfg, now),
++    ...section('Claude', limits.claude, cfg, now),
++    ...(handoff ? [handoff] : []),
++    ...(cfg.footer ? [cfg.footer] : [])
++  ].join('\n')
++}
+diff --git a/src/renderer/ClaudeCode/Review.tsx b/src/renderer/ClaudeCode/Review.tsx
+index 4515628..d7dff86 100644
+--- a/src/renderer/ClaudeCode/Review.tsx
++++ b/src/renderer/ClaudeCode/Review.tsx
+@@ -6,6 +6,7 @@ import {
+   CC_COLLAB_MODES,
+   CC_REVIEW_FOCUS_MAX,
+   type CcCollabMode,
++  type CcQuotaNoteMode,
+   type CcMessage,
+   type CcModelInfo,
+   type CcReviewLive,
+@@ -24,6 +25,10 @@ import {
+   COLLAB_ROOM_PICK,
+   COLLAB_ROOM_TITLE,
+   collabRoomState,
++  COLLAB_QUOTA_NOTE,
++  QUOTA_MODE_LABEL,
++  QUOTA_ROOM_HELP,
++  QUOTA_ROOM_TITLE,
+   REVIEW_ROOM_PICK,
+   REVIEW_ROOM_TITLE,
+   reviewModeLabel,
+@@ -355,7 +360,7 @@ export function ReviewRoomOption({ room, reread }: { room: CcRoom; reread: numbe
+  *  Saved at once. room = the room as the store has it (its saved permission decides whether 개발 맡기기 can be
+  *  picked; main checks the same and lowers dev to review while the room is read-only). */
+ export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element | null {
+-  const saved: CcCollabMode = room.collab ?? 'off'
++  const saved: CcCollabMode = room.collab === 'review' || room.collab === 'dev' ? room.collab : 'off'
+   const [mode, setMode] = useState<CcCollabMode>(saved)
+   const [error, setError] = useState('')
+   useEffect(() => setMode(saved), [saved])
+@@ -374,7 +379,9 @@ export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element
+   return (
+     <div className="cc-field cc-review-opts">
+       <span>{COLLAB_ROOM_TITLE}</span>
+-      <small className="cx-hint">{COLLAB_ROOM_HELP}</small>
++      <small className="cx-hint">
++        {COLLAB_ROOM_HELP} {COLLAB_QUOTA_NOTE}
++      </small>
+       <label className="cc-review-mode">
+         {COLLAB_ROOM_PICK}
+         <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcCollabMode)}>
+@@ -392,6 +399,37 @@ export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element
+   )
+ }
+ 
++/** Room dialog, Claude Code rooms only: tell Claude what is left of both subscriptions with every message. Saved at once. */
++export function QuotaNoteOption({ room }: { room: CcRoom }): React.JSX.Element | null {
++  const saved: CcQuotaNoteMode = room.collab === 'on' ? 'on' : 'off'
++  const [mode, setMode] = useState<CcQuotaNoteMode>(saved)
++  const [error, setError] = useState('')
++  useEffect(() => setMode(saved), [saved])
++  if (room.engine !== 'claude') return null
++  const saveMode = (v: CcQuotaNoteMode): void => {
++    setError('')
++    setMode(v)
++    window.hub.invoke('cc:setCollab', { roomId: room.id, mode: v }).then(upsertRoom, (e) => {
++      setError(errText(e))
++      setMode(saved)
++    })
++  }
++  return (
++    <div className="cc-field cc-review-opts">
++      <span>{QUOTA_ROOM_TITLE}</span>
++      <small className="cx-hint">{QUOTA_ROOM_HELP}</small>
++      <label className="cc-review-mode">
++        {COLLAB_ROOM_PICK}
++        <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcQuotaNoteMode)}>
++          <option value="off">{QUOTA_MODE_LABEL.off}</option>
++          <option value="on">{QUOTA_MODE_LABEL.on}</option>
++        </select>
++      </label>
++      {error && <p className="cx-warn">{error}</p>}
++    </div>
++  )
++}
++
+ /** Pickable reviewer models of one engine (the CLI's own default row = ''). */
+ const modelRows = (list: CcModelInfo[] | undefined, engine: 'claude' | 'codex'): { value: string; name: string }[] =>
+   (list ?? [])
+diff --git a/src/renderer/ClaudeCode/RoomDialog.tsx b/src/renderer/ClaudeCode/RoomDialog.tsx
+index d1e36cc..50ae67a 100644
+--- a/src/renderer/ClaudeCode/RoomDialog.tsx
++++ b/src/renderer/ClaudeCode/RoomDialog.tsx
+@@ -29,7 +29,7 @@ import {
+ } from './labels'
+ import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
+ import { RulesEditor } from './Rules'
+-import { CollabRoomOption, ReviewRoomOption } from './Review'
++import { CollabRoomOption, QuotaNoteOption, ReviewRoomOption } from './Review'
+ import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
+ import { UnityRoomCheckOption, useUnityRoomCheck } from './UnityCheck'
+ import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
+@@ -144,7 +144,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
+   const ownCount =
+     (engine === 'claude' && liveRoom?.cacheWarnOff ? 1 : 0) +
+     ((liveRoom?.reviewMode ?? 'auto') !== 'auto' ? 1 : 0) +
+-    (codex && liveRoom?.collab ? 1 : 0) +
++    (liveRoom?.collab ? 1 : 0) +
+     (unity.s?.autoCheck && unity.s.roomOff ? 1 : 0)
+ 
+   useEffect(() => {
+@@ -320,6 +320,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
+                   <CacheWarnOption room={room} />
+                   <ReviewRoomOption room={room} reread={reread} />
+                   {codex && <CollabRoomOption room={liveRoom ?? room} />}
++                  {engine === 'claude' && <QuotaNoteOption room={liveRoom ?? room} />}
+                   <UnityRoomCheckOption check={unity} />
+                 </div>
+               </Fold>
+diff --git a/src/renderer/ClaudeCode/labels.ts b/src/renderer/ClaudeCode/labels.ts
+index d496e22..f79a3df 100644
+--- a/src/renderer/ClaudeCode/labels.ts
++++ b/src/renderer/ClaudeCode/labels.ts
+@@ -142,6 +142,14 @@ export const collabRoomState = (mode: 'off' | 'review' | 'dev'): string =>
+       ? '지금 이 방에서는 Claude 가 읽기만 하면서 검토해요'
+       : '지금 이 방에서는 Claude 가 이 폴더의 파일을 고칠 수 있어요'
+ 
++// ---------- 잔여량 안내 (Codex 방은 Claude 협업을 켜면 함께, Claude 방은 따로 켬: Review.tsx) ----------
++
++export const COLLAB_QUOTA_NOTE = '켜 두면 메시지를 보낼 때마다 Claude·Codex 잔여량도 Codex 에게 함께 알려 줘요(대화창에는 안 보여요).'
++export const QUOTA_ROOM_TITLE = 'AI 잔여량 안내'
++export const QUOTA_ROOM_HELP =
++  '켜면 메시지를 보낼 때마다 Claude·Codex 잔여량을 Claude 에게 함께 알려 줘요(대화창에는 안 보여요). 일을 직접 할지 Codex 에게 맡길지는 Claude 가 판단해요. Codex 에게 맡기려면 MCP 화면의 "서로 도우미로 쓰기"가 연결돼 있어야 하고, 승인 방식은 그대로예요.'
++export const QUOTA_MODE_LABEL: Record<'off' | 'on', string> = { off: '끔', on: '켬' }
++
+ // ---------- 방 설정 → 앱 설정의 "방 공통 설정" (RoomDialog.tsx, CommonSettings.tsx) ----------
+ 
+ export const COMMON_LINK_TEXT = '모든 방에 함께 적용되는 설정(자동 검토 기본값·작은 모델 제안·Unity 자동 확인)은 앱 설정 > 일반 > 방 공통 설정에 있어요.'
+diff --git a/src/shared/ipc/cc.ts b/src/shared/ipc/cc.ts
+index 5aefba7..e5f328d 100644
+--- a/src/shared/ipc/cc.ts
++++ b/src/shared/ipc/cc.ts
+@@ -157,8 +157,9 @@ export interface CcRoom {
+    *  (settings claudeCode.autoReview, default on) */
+   reviewMode?: 'on' | 'off'
+   /** Claude 협업 (Codex rooms only; 0023): Codex may call ask_claude by itself in this room's runs. absent = off.
+-   *  review = Claude reads only; dev = Claude may edit files in the room folder (only while the room is 'edit'). */
+-  collab?: 'review' | 'dev'
++   *  review = Claude reads only; dev = Claude may edit files in the room folder (only while the room is 'edit').
++   *  Claude Code rooms: only 'on' = 잔여량 안내 (src/main/usage/quotaNoteCore.ts). It allows nothing. */
++  collab?: 'review' | 'dev' | 'on'
+   /** 캐시 만료 전 안내 switched off for this room (Claude Code rooms; 0022; absent = on) */
+   cacheWarnOff?: boolean
+ }
+@@ -174,6 +175,8 @@ export const CC_REVIEW_MODES: CcReviewMode[] = ['auto', 'on', 'off']
+ /** room setting (default off). dev is refused unless the room's permission is 'edit'. */
+ export type CcCollabMode = 'off' | 'review' | 'dev'
+ export const CC_COLLAB_MODES: CcCollabMode[] = ['off', 'review', 'dev']
++/** Claude Code rooms: 잔여량 안내 off / on (cc:setCollab takes these there) */
++export type CcQuotaNoteMode = 'off' | 'on'
+ /** who reviews: a Claude room is reviewed by Codex, a Codex room by Claude */
+ export type CcReviewer = 'claude' | 'codex'
+ 
+@@ -1799,7 +1802,7 @@ export interface CcInvoke {
+   /** room override (Claude Code + Codex rooms) */
+   'cc:setReviewMode': { req: { roomId: string; mode: CcReviewMode }; res: CcRoom }
+   /** Claude 협업 room setting (Codex rooms only; 'dev' is refused unless the room's permission is 'edit') */
+-  'cc:setCollab': { req: { roomId: string; mode: CcCollabMode }; res: CcRoom }
++  'cc:setCollab': { req: { roomId: string; mode: CcCollabMode | CcQuotaNoteMode }; res: CcRoom }
+   /** read the review settings; fields given = save them first (models / effort / focus go to review.user.json) */
+   'cc:reviewSettings': { req: CcReviewSettingsPatch | void; res: CcReviewSettings }
+   /** 계획 검토 [이 의견으로 고칠 점 보내기]: main builds the 고칠 점 text from the stored plan review (the card's
+```
+
+## 묶음 2: Codex 0.178 하위 에이전트(collab_tool_call / sub_agent_activity)를 작업실 진행판에 표시
+실측(codex exec 0.178.0): spawn_agent 의 prompt=null, agents_states={}, wait 의 receiver_thread_ids=[] 이고, 끝남은 sub_agent_activity{kind:"completed"} 로만 오며 어느 에이전트인지 없다.
+```diff
+commit 9654fdb3a4f97a810151e26a5ef8eb742105aadf
+Author: YunSangeMoon <ysm7110@naver.com>
+Date:   Thu Dec 17 22:30:22 2026 +0900
+
+    Codex 방 하위 작업을 작업실·진행 로그에 표시 (CLI 0.178 collab_tool_call)
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/scripts/codex-agents.test.mjs b/scripts/codex-agents.test.mjs
+new file mode 100644
+index 0000000..15cc006
+--- /dev/null
++++ b/scripts/codex-agents.test.mjs
+@@ -0,0 +1,79 @@
++// Codex 하위 작업(collab_tool_call) → 작업실 보조 Agent 시험, 앱·AI 호출 없이: node scripts/codex-agents.test.mjs
++import assert from 'node:assert/strict'
++import { existsSync } from 'node:fs'
++import { registerHooks } from 'node:module'
++import { fileURLToPath } from 'node:url'
++
++// main 쪽 코드는 확장자 없이 import 하므로 .ts (폴더면 /index.ts) 를 붙여 줌
++const hooks = registerHooks({
++  resolve(id, context, next) {
++    if (id.startsWith('.') && !/\.\w+$/.test(id) && context.parentURL) {
++      const base = new URL(id, context.parentURL)
++      for (const s of ['.ts', '/index.ts']) if (existsSync(fileURLToPath(base) + s)) return next(id + s, context)
++    }
++    return next(id, context)
++  }
++})
++const { newBoard, codexAgentCall, codexAgentActivity, boardSummary, finishBoard } = await import('../src/main/claudeCode/board.ts')
++hooks.deregister()
++
++let n = 0
++const test = (name, fn) => {
++  fn()
++  n++
++  console.log(`ok - ${name}`)
++}
++const call = (tool, receivers, states = {}, prompt = null) => ({
++  id: 'i', type: 'collab_tool_call', tool, sender_thread_id: 'main', receiver_thread_ids: receivers, prompt,
++  agents_states: Object.fromEntries(Object.entries(states).map(([k, s]) => [k, { status: s, message: '비밀 답' }])),
++  status: 'completed'
++})
++const agents = (b) => boardSummary(b).agents.map((a) => [a.id, a.name, a.status])
++
++test('spawn_agent 가 보조 Agent 를 만들고, 상태를 따라감', () => {
++  const b = newBoard()
++  assert.equal(codexAgentCall(b, 0, call('spawn_agent', [], {}, '검토해 줘')), false) // 아직 스레드 없음
++  assert.ok(codexAgentCall(b, 10, call('spawn_agent', ['t1'], { t1: 'pending_init' }, '검토해 줘')))
++  assert.deepEqual(agents(b), [['codex:t1', '검토해 줘', 'running']])
++  assert.equal(codexAgentCall(b, 20, call('spawn_agent', ['t1'], { t1: 'running' }, '검토해 줘')), false) // 같은 것 두 번
++  assert.ok(codexAgentCall(b, 30, call('wait', ['t1'], { t1: 'completed' })))
++  assert.deepEqual(agents(b), [['codex:t1', '검토해 줘', 'ok']])
++  assert.equal(boardSummary(b).agents[0].endedAt, 30)
++})
++
++test('끝난 Agent 에 추가 지시하면 다시 일함, 오류·중단 구분', () => {
++  const b = newBoard()
++  codexAgentCall(b, 0, call('spawn_agent', ['a', 'c'], { a: 'running', c: 'running' }, 'x'))
++  codexAgentCall(b, 5, call('wait', ['a', 'c'], { a: 'completed', c: 'errored' }))
++  assert.ok(codexAgentCall(b, 9, call('send_input', ['a'])))
++  assert.deepEqual(agents(b), [['codex:a', 'x', 'running'], ['codex:c', 'x', 'error']])
++  codexAgentCall(b, 12, call('interrupt_agent', ['a'], { a: 'interrupted' }))
++  assert.equal(agents(b)[0][2], 'stopped')
++})
++
++test('모르는 스레드·이상한 값은 무시, 답 글은 저장하지 않음, 실행 끝나면 멈춤', () => {
++  const b = newBoard()
++  assert.equal(codexAgentCall(b, 0, call('wait', ['zz'], { zz: 'completed' })), false)
++  assert.equal(codexAgentCall(b, 0, null), false)
++  assert.equal(codexAgentCall(b, 0, { tool: 'spawn_agent', receiver_thread_ids: 'x' }), false)
++  codexAgentCall(b, 0, call('spawn_agent', ['q'], { q: 'running' }, '이름'))
++  assert.ok(!JSON.stringify(boardSummary(b)).includes('비밀 답'))
++  finishBoard(b, 50)
++  assert.equal(agents(b)[0][2], 'stopped')
++})
++
++test('실제 0.178.0 모양: 지시·상태 없음, 끝남 소식만', () => {
++  const b = newBoard()
++  const spawn = (t) => ({ id: 'i', type: 'collab_tool_call', tool: 'spawn_agent', sender_thread_id: 'm', receiver_thread_ids: [t], prompt: null, agents_states: {}, status: 'completed' })
++  codexAgentCall(b, 1, spawn('t1'))
++  codexAgentCall(b, 2, spawn('t2'))
++  assert.equal(codexAgentCall(b, 3, { ...spawn('x'), tool: 'wait', receiver_thread_ids: [] }), false)
++  assert.deepEqual(agents(b), [['codex:t1', '하위 작업 1', 'running'], ['codex:t2', '하위 작업 2', 'running']])
++  assert.equal(codexAgentActivity(b, 4, 'interacted'), false)
++  assert.ok(codexAgentActivity(b, 5, 'completed'))
++  assert.ok(codexAgentActivity(b, 6, 'interrupted'))
++  assert.equal(codexAgentActivity(b, 7, 'completed'), false)
++  assert.deepEqual(agents(b).map((a) => a[2]), ['ok', 'stopped'])
++})
++
++console.log(`\n${n}개 통과`)
+diff --git a/src/main/claudeCode/board.ts b/src/main/claudeCode/board.ts
+index 28a7e60..b0d5434 100644
+--- a/src/main/claudeCode/board.ts
++++ b/src/main/claudeCode/board.ts
+@@ -3,7 +3,9 @@
+ //  - Claude Code: TodoWrite (whole list) or TaskCreate / TaskUpdate / TaskList (one task at a time), sub-agents from
+ //    the Agent / Task tool call, the task_* system messages and the sub-agent's own tool calls (messages that carry
+ //    parent_tool_use_id).
+-//  - Codex: the todo_list item (no sub-agents in exec mode).
++//  - Codex: the todo_list item; sub-agents from collab_tool_call spawn_agent items (CLI 0.178+) and the
++//    sub_agent_activity items. In exec mode (seen with 0.178.0) prompt and agents_states are empty and an activity
++//    names no agent, so agents are numbered and an activity ends the oldest running one. No steps are reported.
+ // Only tool names and short input summaries are kept. A sub-agent's thinking / answer text is never read here, and
+ // its steps never go into the run's progress log (they would use up the log's cap).
+ import {
+@@ -388,6 +390,56 @@ export function taskEvent(b: BoardState, at: number, m: Obj): boolean {
+   return false
+ }
+ 
++// ---------- Codex sub-agents (collab_tool_call) ----------
++
++const CODEX_AGENT_STATE: Record<string, 'running' | 'ok' | 'error' | 'stopped' | undefined> = {
++  pending_init: 'running',
++  running: 'running',
++  completed: 'ok',
++  errored: 'error',
++  interrupted: 'stopped',
++  shutdown: 'stopped'
++}
++
++/**
++ * A Codex collab_tool_call item (started / updated / completed). spawn_agent adds one agent per receiver thread (the
++ * prompt is its name); every call updates the agents it names from agents_states. An agent that is sent more work
++ * after it finished runs again. Returns true when the board changed.
++ */
++export function codexAgentCall(b: BoardState, at: number, item: unknown): boolean {
++  const o = obj(item)
++  const tool = str(o.tool)
++  const receivers = Array.isArray(o.receiver_thread_ids) ? o.receiver_thread_ids.map(idOf).filter(Boolean).slice(0, 20) : []
++  const states = obj(o.agents_states)
++  let changed = false
++  for (const tid of receivers) {
++    const id = `codex:${tid}`
++    let a = b.agents.get(id)
++    if (!a && tool === 'spawn_agent') {
++      const nth = [...b.agents.keys()].filter((k) => k.startsWith('codex:')).length + 1
++      a = addAgent(b, id, at, { name: str(o.prompt) || `하위 작업 ${nth}` }) ?? undefined
++      changed = !!a || changed
++    }
++    if (!a) continue
++    const next = CODEX_AGENT_STATE[str(obj(states[tid]).status)]
++    if (!next && (tool === 'send_input' || tool === 'send_message' || tool === 'followup_task') && a.status !== 'running') {
++      reopen(a)
++      changed = true
++    } else if (next === 'running' && a.status !== 'running') {
++      reopen(a)
++      changed = true
++    } else if (next && next !== 'running') changed = endAgent(a, next, at) || changed
++  }
++  return changed
++}
++
++/** A Codex sub_agent_activity item: completed / interrupted ends the oldest running Codex agent (the item names none). */
++export function codexAgentActivity(b: BoardState, at: number, kind: unknown): boolean {
++  if (kind !== 'completed' && kind !== 'interrupted') return false
++  const a = [...b.agents.values()].find((x) => x.id.startsWith('codex:') && x.status === 'running')
++  return a ? endAgent(a, kind === 'completed' ? 'ok' : 'stopped', at) : false
++}
++
+ /** Run end: nothing stays "running". */
+ export function finishBoard(b: BoardState, at: number): void {
+   for (const a of b.agents.values()) endAgent(a, 'stopped', at)
+diff --git a/src/main/codex/runner.ts b/src/main/codex/runner.ts
+index e2e1582..f520f84 100644
+--- a/src/main/codex/runner.ts
++++ b/src/main/codex/runner.ts
+@@ -14,7 +14,7 @@ import {
+ } from '@openai/codex-sdk'
+ import type { CcRoom } from '../../shared/ipc'
+ import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
+-import { codexTodos } from '../claudeCode/board'
++import { codexAgentActivity, codexAgentCall, codexTodos } from '../claudeCode/board'
+ import { claudeCollabAuthProblem, reviewClaudeOnce } from '../claudeCode/review'
+ import { collabSetup } from '../claudeCode/subagents'
+ import * as rooms from '../claudeCode/rooms'
+@@ -136,6 +136,18 @@ function showText(run: Run, text: string): void {
+   if (text.length > cur.length && text.startsWith(cur)) pushDelta(run, text.slice(cur.length))
+ }
+ 
++/** collab_tool_call.tool -> what the main agent did (log line) */
++const AGENT_CALL: Record<string, string> = {
++  spawn_agent: '시작',
++  send_input: '추가 지시',
++  send_message: '추가 지시',
++  followup_task: '추가 지시',
++  wait: '결과 기다림',
++  interrupt_agent: '멈춤',
++  close_agent: '닫음',
++  list_agents: '확인'
++}
++
+ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: ThreadItem): void {
+   const done = phase === 'completed'
+   switch (item.type) {
+@@ -196,7 +208,7 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
+     }
+     case 'todo_list': {
+       const items = Array.isArray(item.items) ? item.items : []
+-      // 진행판: the whole list with its check marks (Codex exec mode reports no sub-agents)
++      // 진행판: the whole list with its check marks
+       if (codexTodos(run.board, items)) boardChanged(run)
+       const target = `${items.filter((i) => i.completed).length}/${items.length} 완료`
+       const e = entryFor(run, item, 'todo_list', target)
+@@ -238,6 +250,24 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
+       }
+       return
+     }
++    case 'collab_tool_call': {
++      // 하위 작업 (CLI 0.178+): the agents go to the 진행판 / 작업실; one log line per call
++      if (codexAgentCall(run.board, Date.now() - run.startedAt, item)) boardChanged(run)
++      const e = entryFor(run, item, 'Agent', oneLine(`${AGENT_CALL[item.tool] ?? item.tool}${item.prompt ? `: ${item.prompt}` : ''}`, 120))
++      if (item.status === 'in_progress') return
++      logEnd(run, e, item.status === 'failed' ? 'error' : 'ok')
++      return
++    }
++    case 'sub_agent_activity': {
++      if (done && codexAgentActivity(run.board, Date.now() - run.startedAt, item.kind)) boardChanged(run)
++      return
++    }
++    case 'tool_call': {
++      // a tool Codex reports by name only (CLI 0.178+)
++      const e = entryFor(run, item, 'mcp', oneLine(String(item.tool ?? ''), 100) || undefined)
++      if (done) logEnd(run, e, 'ok')
++      return
++    }
+     case 'error': {
+       // non-fatal notice from Codex
+       if (!done && run.toolEntries.has(item.id)) return
+```
+
+## 묶음 3(+커밋 안 한 것): "Claude 검토 결과"(/claude-review, Claude 원문) 와 "Claude 답변"(Claude 협업 ask_claude 원문) 시스템 메시지를 마크다운으로 그림. MarkdownText 는 일반 AI 답변을 그리는 것과 같은 것(Streamdown, raw HTML 없음). 예전 코드 주석은 "Keep the returned content inert" 였다.
+```diff
+commit 283034916658feea143f55df02ac35ae70c8a2f7
+Author: YunSangeMoon <ysm7110@naver.com>
+Date:   Fri Dec 18 01:10:53 2026 +0900
+
+    Claude 협업 답변을 왼쪽 정렬·꾸밈 그리기로 표시
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/src/renderer/ClaudeCode/Messages.tsx b/src/renderer/ClaudeCode/Messages.tsx
+index 983069f..ebbb843 100644
+--- a/src/renderer/ClaudeCode/Messages.tsx
++++ b/src/renderer/ClaudeCode/Messages.tsx
+@@ -346,6 +346,16 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
+           </div>
+         )
+       }
++      // Claude 협업 (src/main/codex/runner.ts): Claude's answer to ask_claude, drawn like an assistant reply
++      // (left aligned, markdown without raw HTML) so long reports stay readable
++      if (m.text.startsWith('Claude 답변\n')) {
++        return (
++          <div className="cc-msg">
++            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 답변</b>
++            <MarkdownText text={m.text.slice('Claude 답변\n'.length)} streaming={false} />
++          </div>
++        )
++      }
+       return <div className="cc-msg cc-system">{m.text}</div>
+   }
+ })
+diff --git a/src/renderer/ClaudeCode/Messages.tsx b/src/renderer/ClaudeCode/Messages.tsx
+index ebbb843..202ee70 100644
+--- a/src/renderer/ClaudeCode/Messages.tsx
++++ b/src/renderer/ClaudeCode/Messages.tsx
+@@ -337,24 +337,17 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
+       if (m.undoId) return <RevertLine m={m} />
+       if (m.review) return <ReviewCard m={m} />
+       if (m.unityCheck) return <UnityCheckCard m={m} />
+-      // Long review replies need normal text size and alignment. Keep the returned content inert.
+-      if (m.text.startsWith('Claude 검토 결과\n')) {
+-        return (
+-          <div className="cc-msg">
+-            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 검토 결과</b>
+-            <PlainText text={m.text.slice('Claude 검토 결과\n'.length)} />
+-          </div>
+-        )
+-      }
+-      // Claude 협업 (src/main/codex/runner.ts): Claude's answer to ask_claude, drawn like an assistant reply
+-      // (left aligned, markdown without raw HTML) so long reports stay readable
+-      if (m.text.startsWith('Claude 답변\n')) {
+-        return (
+-          <div className="cc-msg">
+-            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 답변</b>
+-            <MarkdownText text={m.text.slice('Claude 답변\n'.length)} streaming={false} />
+-          </div>
+-        )
++      // Claude 검토 결과 (/claude-review) and Claude 답변 (Claude 협업): long reports from Claude, drawn like an
++      // assistant reply (left aligned, markdown without raw HTML) so they stay readable
++      for (const head of ['Claude 검토 결과', 'Claude 답변']) {
++        if (m.text.startsWith(`${head}\n`)) {
++          return (
++            <div className="cc-msg">
++              <b className="cc-review-head"><Ic icon={ScanSearch} />{head}</b>
++              <MarkdownText text={m.text.slice(head.length + 1)} streaming={false} />
++            </div>
++          )
++        }
+       }
+       return <div className="cc-msg cc-system">{m.text}</div>
+   }
+```

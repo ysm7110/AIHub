@@ -337,24 +337,17 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
       if (m.undoId) return <RevertLine m={m} />
       if (m.review) return <ReviewCard m={m} />
       if (m.unityCheck) return <UnityCheckCard m={m} />
-      // Long review replies need normal text size and alignment. Keep the returned content inert.
-      if (m.text.startsWith('Claude 검토 결과\n')) {
-        return (
-          <div className="cc-msg">
-            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 검토 결과</b>
-            <PlainText text={m.text.slice('Claude 검토 결과\n'.length)} />
-          </div>
-        )
-      }
-      // Claude 협업 (src/main/codex/runner.ts): Claude's answer to ask_claude, drawn like an assistant reply
-      // (left aligned, markdown without raw HTML) so long reports stay readable
-      if (m.text.startsWith('Claude 답변\n')) {
-        return (
-          <div className="cc-msg">
-            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 답변</b>
-            <MarkdownText text={m.text.slice('Claude 답변\n'.length)} streaming={false} />
-          </div>
-        )
+      // Claude 검토 결과 (/claude-review) and Claude 답변 (Claude 협업): long reports from Claude, drawn like an
+      // assistant reply (left aligned, markdown without raw HTML) so they stay readable
+      for (const head of ['Claude 검토 결과', 'Claude 답변']) {
+        if (m.text.startsWith(`${head}\n`)) {
+          return (
+            <div className="cc-msg">
+              <b className="cc-review-head"><Ic icon={ScanSearch} />{head}</b>
+              <MarkdownText text={m.text.slice(head.length + 1)} streaming={false} />
+            </div>
+          )
+        }
       }
       return <div className="cc-msg cc-system">{m.text}</div>
   }

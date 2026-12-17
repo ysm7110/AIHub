@@ -93,24 +93,29 @@ export const remainingPct = (usedPct: number): number => Math.min(100, Math.max(
 /** a limit of one model only ("주간 Opus"): shown, but the recommendation follows the limits every model shares */
 const oneModel = (w: LimitWindow): boolean => w.key.startsWith('model:') || w.key.startsWith('seven_day_')
 
+/** a window name as one short line (a model name comes from the service: never a second line in the note) */
+const label = (w: LimitWindow): string => w.label.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/[\[\]]/g, '').trim().slice(0, 40) || '한도'
+
+const usable = (w: LimitWindow): boolean => Number.isFinite(w.usedPct) && (w.resetsAt === null || Number.isFinite(w.resetsAt))
+
 const passed = (w: LimitWindow, now: number): boolean => w.resetsAt !== null && w.resetsAt <= now
 
 function tierOf(src: LimitSource | undefined, cfg: QuotaNoteConfig, now: number): QuotaTier | undefined {
-  const known = (src?.windows ?? []).filter((w) => !passed(w, now))
+  const known = (src?.windows ?? []).filter((w) => usable(w) && !passed(w, now))
+  // the limits every model shares; a one-model limit alone says nothing about the AI as a whole
   const shared = known.filter((w) => !oneModel(w))
-  const basis = shared.length ? shared : known
-  if (!basis.length) return undefined
-  const left = Math.min(...basis.map((w) => remainingPct(w.usedPct)))
+  if (!shared.length) return undefined
+  const left = Math.min(...shared.map((w) => remainingPct(w.usedPct)))
   return cfg.tiers.find((t) => left >= t.min)
 }
 
 function section(name: string, src: LimitSource | undefined, cfg: QuotaNoteConfig, now: number): string[] {
-  const windows = src?.windows ?? []
+  const windows = (src?.windows ?? []).filter(usable).slice(0, 8)
   if (!src || !src.updatedAt || !windows.some((w) => !passed(w, now))) return [`${name} (확인 불가)`]
   const out = [`${name} (${when(src.updatedAt, now)} 확인${src.stale ? ', 이후 갱신 실패' : ''})`]
   for (const w of windows) {
-    if (passed(w, now)) out.push(`- ${w.label} 잔여 확인 불가 (회복 시각이 지났고 아직 다시 읽지 못함)`)
-    else out.push(`- ${w.label} 잔여 ${remainingPct(w.usedPct)}%${w.resetsAt === null ? '' : ` / 회복 ${resetText(w.resetsAt, now)}`}`)
+    if (passed(w, now)) out.push(`- ${label(w)} 잔여 확인 불가 (회복 시각이 지났고 아직 다시 읽지 못함)`)
+    else out.push(`- ${label(w)} 잔여 ${remainingPct(w.usedPct)}%${w.resetsAt === null ? '' : ` / 회복 ${resetText(w.resetsAt, now)}`}`)
   }
   const tier = tierOf(src, cfg, now)
   if (tier) out.push(`- 권장: ${tier.text}`)

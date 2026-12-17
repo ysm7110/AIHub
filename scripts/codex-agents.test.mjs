@@ -70,10 +70,50 @@ test('실제 0.178.0 모양: 지시·상태 없음, 끝남 소식만', () => {
   assert.equal(codexAgentCall(b, 3, { ...spawn('x'), tool: 'wait', receiver_thread_ids: [] }), false)
   assert.deepEqual(agents(b), [['codex:t1', '하위 작업 1', 'running'], ['codex:t2', '하위 작업 2', 'running']])
   assert.equal(codexAgentActivity(b, 4, 'interacted'), false)
-  assert.ok(codexAgentActivity(b, 5, 'completed'))
-  assert.ok(codexAgentActivity(b, 6, 'interrupted'))
-  assert.equal(codexAgentActivity(b, 7, 'completed'), false)
-  assert.deepEqual(agents(b).map((a) => a[2]), ['ok', 'stopped'])
+  // 둘이 일하는 중 하나가 끝남: 누구인지 모르니 아무도 끝냄 처리하지 않음
+  assert.equal(codexAgentActivity(b, 5, 'completed'), false)
+  assert.deepEqual(agents(b).map((a) => a[2]), ['running', 'running'])
+  // 둘 다 끝남(모두 완료) = 둘 다 완료
+  assert.ok(codexAgentActivity(b, 6, 'completed'))
+  assert.deepEqual(agents(b).map((a) => a[2]), ['ok', 'ok'])
+})
+
+test('완료·중단이 섞이면 누가 완료인지 모르니 둘 다 멈춤, 하나만 일하면 그 하나', () => {
+  const b = newBoard()
+  const spawn = (t) => ({ tool: 'spawn_agent', receiver_thread_ids: [t], prompt: null, agents_states: {}, status: 'completed' })
+  codexAgentCall(b, 1, spawn('a'))
+  codexAgentCall(b, 1, spawn('c'))
+  codexAgentActivity(b, 2, 'interrupted')
+  codexAgentActivity(b, 3, 'completed')
+  assert.deepEqual(agents(b).map((a) => a[2]), ['stopped', 'stopped'])
+  const one = newBoard()
+  codexAgentCall(one, 1, spawn('z'))
+  assert.ok(codexAgentActivity(one, 2, 'completed'))
+  assert.equal(agents(one)[0][2], 'ok')
+})
+
+test('실행이 끝날 때 남은 끝남 수로 정리', () => {
+  const b = newBoard()
+  const spawn = (t) => ({ tool: 'spawn_agent', receiver_thread_ids: [t], prompt: null, agents_states: {}, status: 'completed' })
+  codexAgentCall(b, 1, spawn('a'))
+  codexAgentCall(b, 1, spawn('c'))
+  codexAgentActivity(b, 2, 'completed')
+  finishBoard(b, 9)
+  assert.deepEqual(agents(b).map((a) => a[2]), ['stopped', 'stopped'])
+})
+
+test('실패한 호출은 Agent 를 만들거나 다시 열지 않음, 상태 목록에만 있는 Agent 도 갱신', () => {
+  const b = newBoard()
+  assert.equal(codexAgentCall(b, 0, { ...call('spawn_agent', ['f'], { f: 'running' }, 'x'), status: 'failed' }), false)
+  assert.equal(agents(b).length, 0)
+  codexAgentCall(b, 0, call('spawn_agent', ['a'], { a: 'running' }, 'x'))
+  codexAgentCall(b, 1, call('wait', ['a'], { a: 'completed' }))
+  assert.equal(codexAgentCall(b, 2, { ...call('send_input', ['a']), status: 'failed' }), false)
+  assert.equal(agents(b)[0][2], 'ok')
+  codexAgentCall(b, 3, call('send_input', ['a']))
+  assert.ok(codexAgentCall(b, 4, call('wait', [], { a: 'errored' })))
+  assert.equal(agents(b)[0][2], 'error')
+  assert.equal(codexAgentCall(b, 5, call('spawn_agent', [], { n: 'running' }, 'y')), false) // 상태 목록만으로는 만들지 않음
 })
 
 console.log(`\n${n}개 통과`)

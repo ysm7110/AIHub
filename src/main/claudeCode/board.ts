@@ -5,7 +5,8 @@
 //    parent_tool_use_id).
 //  - Codex: the todo_list item; sub-agents from collab_tool_call spawn_agent items (CLI 0.178+) and the
 //    sub_agent_activity items. In exec mode (seen with 0.178.0) prompt and agents_states are empty and an activity
-//    names no agent, so agents are numbered and an activity ends the oldest running one. No steps are reported.
+//    names no agent, so agents are numbered and an ending is only given to an agent when no other one could have
+//    ended (one running); otherwise it is counted and settled when all have ended / at the run end. No steps.
 // Only tool names and short input summaries are kept. A sub-agent's thinking / answer text is never read here, and
 // its steps never go into the run's progress log (they would use up the log's cap).
 import {
@@ -61,10 +62,12 @@ export interface BoardState {
   known: Map<string, string>
   moreAgents: number
   seq: number
+  /** Codex: endings (sub_agent_activity) not given to an agent yet, because more than one was running */
+  codexEnds: { ok: number; stopped: number }
 }
 
 export function newBoard(known?: Map<string, string>): BoardState {
-  return { todos: [], agents: new Map(), byTask: new Map(), ops: new Map(), known: new Map(known ?? []), moreAgents: 0, seq: 0 }
+  return { todos: [], agents: new Map(), byTask: new Map(), ops: new Map(), known: new Map(known ?? []), moreAgents: 0, seq: 0, codexEnds: { ok: 0, stopped: 0 } }
 }
 
 export const boardEmpty = (b: BoardState): boolean => !b.todos.length && !b.agents.size
@@ -409,20 +412,24 @@ const CODEX_AGENT_STATE: Record<string, 'running' | 'ok' | 'error' | 'stopped' |
 export function codexAgentCall(b: BoardState, at: number, item: unknown): boolean {
   const o = obj(item)
   const tool = str(o.tool)
+  const failed = o.status === 'failed'
   const receivers = Array.isArray(o.receiver_thread_ids) ? o.receiver_thread_ids.map(idOf).filter(Boolean).slice(0, 20) : []
   const states = obj(o.agents_states)
+  // agents named only in agents_states are updated too (never created from there)
+  const ids = [...new Set([...receivers, ...Object.keys(states).map(idOf).filter(Boolean).slice(0, 20)])]
   let changed = false
-  for (const tid of receivers) {
+  for (const tid of ids) {
     const id = `codex:${tid}`
     let a = b.agents.get(id)
-    if (!a && tool === 'spawn_agent') {
+    // a failed call starts nothing and gives no more work
+    if (!a && tool === 'spawn_agent' && !failed && receivers.includes(tid)) {
       const nth = [...b.agents.keys()].filter((k) => k.startsWith('codex:')).length + 1
       a = addAgent(b, id, at, { name: str(o.prompt) || `하위 작업 ${nth}` }) ?? undefined
       changed = !!a || changed
     }
     if (!a) continue
     const next = CODEX_AGENT_STATE[str(obj(states[tid]).status)]
-    if (!next && (tool === 'send_input' || tool === 'send_message' || tool === 'followup_task') && a.status !== 'running') {
+    if (!next && !failed && (tool === 'send_input' || tool === 'send_message' || tool === 'followup_task') && a.status !== 'running') {
       reopen(a)
       changed = true
     } else if (next === 'running' && a.status !== 'running') {
@@ -433,15 +440,37 @@ export function codexAgentCall(b: BoardState, at: number, item: unknown): boolea
   return changed
 }
 
-/** A Codex sub_agent_activity item: completed / interrupted ends the oldest running Codex agent (the item names none). */
+const runningCodex = (b: BoardState): Agent[] => [...b.agents.values()].filter((x) => x.id.startsWith('codex:') && x.status === 'running')
+
+/** The counted endings, once there is one for every running Codex agent (or the run ended): all completed = ok,
+ *  any interrupted among several = stopped (which one is unknown, so none is shown as done). */
+function settleCodexEnds(b: BoardState, at: number, runEnd: boolean): boolean {
+  const left = runningCodex(b)
+  const e = b.codexEnds
+  if (!left.length || (!runEnd && e.ok + e.stopped < left.length)) return false
+  const all = e.stopped === 0 && e.ok >= left.length ? 'ok' : 'stopped'
+  for (const a of left) endAgent(a, all, at)
+  b.codexEnds = { ok: 0, stopped: 0 }
+  return true
+}
+
+/**
+ * A Codex sub_agent_activity item. It names no agent: with one Codex agent running it is that one; with several it is
+ * only counted (never guessed), see settleCodexEnds.
+ */
 export function codexAgentActivity(b: BoardState, at: number, kind: unknown): boolean {
   if (kind !== 'completed' && kind !== 'interrupted') return false
-  const a = [...b.agents.values()].find((x) => x.id.startsWith('codex:') && x.status === 'running')
-  return a ? endAgent(a, kind === 'completed' ? 'ok' : 'stopped', at) : false
+  const status = kind === 'completed' ? 'ok' : 'stopped'
+  const left = runningCodex(b)
+  if (!left.length) return false
+  if (left.length === 1 && b.codexEnds.ok + b.codexEnds.stopped === 0) return endAgent(left[0], status, at)
+  b.codexEnds[status]++
+  return settleCodexEnds(b, at, false)
 }
 
 /** Run end: nothing stays "running". */
 export function finishBoard(b: BoardState, at: number): void {
+  settleCodexEnds(b, at, true)
   for (const a of b.agents.values()) endAgent(a, 'stopped', at)
   b.ops.clear()
 }
