@@ -3,7 +3,9 @@
 //  - Claude Code: TodoWrite (whole list) or TaskCreate / TaskUpdate / TaskList (one task at a time), sub-agents from
 //    the Agent / Task tool call, the task_* system messages and the sub-agent's own tool calls (messages that carry
 //    parent_tool_use_id).
-//  - Codex: the todo_list item (no sub-agents in exec mode).
+//  - Codex: the todo_list item; sub-agents from collab_tool_call spawn_agent items (CLI 0.178+) and the
+//    sub_agent_activity items. In exec mode (seen with 0.178.0) prompt and agents_states are empty and an activity
+//    names no agent, so agents are numbered and an activity ends the oldest running one. No steps are reported.
 // Only tool names and short input summaries are kept. A sub-agent's thinking / answer text is never read here, and
 // its steps never go into the run's progress log (they would use up the log's cap).
 import {
@@ -386,6 +388,56 @@ export function taskEvent(b: BoardState, at: number, m: Obj): boolean {
     return endAgent(a, m.status === 'completed' ? 'ok' : m.status === 'failed' ? 'error' : 'stopped', at)
   }
   return false
+}
+
+// ---------- Codex sub-agents (collab_tool_call) ----------
+
+const CODEX_AGENT_STATE: Record<string, 'running' | 'ok' | 'error' | 'stopped' | undefined> = {
+  pending_init: 'running',
+  running: 'running',
+  completed: 'ok',
+  errored: 'error',
+  interrupted: 'stopped',
+  shutdown: 'stopped'
+}
+
+/**
+ * A Codex collab_tool_call item (started / updated / completed). spawn_agent adds one agent per receiver thread (the
+ * prompt is its name); every call updates the agents it names from agents_states. An agent that is sent more work
+ * after it finished runs again. Returns true when the board changed.
+ */
+export function codexAgentCall(b: BoardState, at: number, item: unknown): boolean {
+  const o = obj(item)
+  const tool = str(o.tool)
+  const receivers = Array.isArray(o.receiver_thread_ids) ? o.receiver_thread_ids.map(idOf).filter(Boolean).slice(0, 20) : []
+  const states = obj(o.agents_states)
+  let changed = false
+  for (const tid of receivers) {
+    const id = `codex:${tid}`
+    let a = b.agents.get(id)
+    if (!a && tool === 'spawn_agent') {
+      const nth = [...b.agents.keys()].filter((k) => k.startsWith('codex:')).length + 1
+      a = addAgent(b, id, at, { name: str(o.prompt) || `하위 작업 ${nth}` }) ?? undefined
+      changed = !!a || changed
+    }
+    if (!a) continue
+    const next = CODEX_AGENT_STATE[str(obj(states[tid]).status)]
+    if (!next && (tool === 'send_input' || tool === 'send_message' || tool === 'followup_task') && a.status !== 'running') {
+      reopen(a)
+      changed = true
+    } else if (next === 'running' && a.status !== 'running') {
+      reopen(a)
+      changed = true
+    } else if (next && next !== 'running') changed = endAgent(a, next, at) || changed
+  }
+  return changed
+}
+
+/** A Codex sub_agent_activity item: completed / interrupted ends the oldest running Codex agent (the item names none). */
+export function codexAgentActivity(b: BoardState, at: number, kind: unknown): boolean {
+  if (kind !== 'completed' && kind !== 'interrupted') return false
+  const a = [...b.agents.values()].find((x) => x.id.startsWith('codex:') && x.status === 'running')
+  return a ? endAgent(a, kind === 'completed' ? 'ok' : 'stopped', at) : false
 }
 
 /** Run end: nothing stays "running". */

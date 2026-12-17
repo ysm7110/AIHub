@@ -14,7 +14,7 @@ import {
 } from '@openai/codex-sdk'
 import type { CcRoom } from '../../shared/ipc'
 import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
-import { codexTodos } from '../claudeCode/board'
+import { codexAgentActivity, codexAgentCall, codexTodos } from '../claudeCode/board'
 import { claudeCollabAuthProblem, reviewClaudeOnce } from '../claudeCode/review'
 import { collabSetup } from '../claudeCode/subagents'
 import * as rooms from '../claudeCode/rooms'
@@ -136,6 +136,18 @@ function showText(run: Run, text: string): void {
   if (text.length > cur.length && text.startsWith(cur)) pushDelta(run, text.slice(cur.length))
 }
 
+/** collab_tool_call.tool -> what the main agent did (log line) */
+const AGENT_CALL: Record<string, string> = {
+  spawn_agent: '시작',
+  send_input: '추가 지시',
+  send_message: '추가 지시',
+  followup_task: '추가 지시',
+  wait: '결과 기다림',
+  interrupt_agent: '멈춤',
+  close_agent: '닫음',
+  list_agents: '확인'
+}
+
 function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: ThreadItem): void {
   const done = phase === 'completed'
   switch (item.type) {
@@ -196,7 +208,7 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     }
     case 'todo_list': {
       const items = Array.isArray(item.items) ? item.items : []
-      // 진행판: the whole list with its check marks (Codex exec mode reports no sub-agents)
+      // 진행판: the whole list with its check marks
       if (codexTodos(run.board, items)) boardChanged(run)
       const target = `${items.filter((i) => i.completed).length}/${items.length} 완료`
       const e = entryFor(run, item, 'todo_list', target)
@@ -236,6 +248,24 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
         run.collabUsed = true
         persist(run.roomId, 'system', `Claude 답변\n${answer.slice(0, 200_000)}`)
       }
+      return
+    }
+    case 'collab_tool_call': {
+      // 하위 작업 (CLI 0.178+): the agents go to the 진행판 / 작업실; one log line per call
+      if (codexAgentCall(run.board, Date.now() - run.startedAt, item)) boardChanged(run)
+      const e = entryFor(run, item, 'Agent', oneLine(`${AGENT_CALL[item.tool] ?? item.tool}${item.prompt ? `: ${item.prompt}` : ''}`, 120))
+      if (item.status === 'in_progress') return
+      logEnd(run, e, item.status === 'failed' ? 'error' : 'ok')
+      return
+    }
+    case 'sub_agent_activity': {
+      if (done && codexAgentActivity(run.board, Date.now() - run.startedAt, item.kind)) boardChanged(run)
+      return
+    }
+    case 'tool_call': {
+      // a tool Codex reports by name only (CLI 0.178+)
+      const e = entryFor(run, item, 'mcp', oneLine(String(item.tool ?? ''), 100) || undefined)
+      if (done) logEnd(run, e, 'ok')
       return
     }
     case 'error': {
