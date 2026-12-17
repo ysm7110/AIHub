@@ -346,6 +346,16 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
           </div>
         )
       }
+      // Claude 협업 (src/main/codex/runner.ts): Claude's answer to ask_claude, drawn like an assistant reply
+      // (left aligned, markdown without raw HTML) so long reports stay readable
+      if (m.text.startsWith('Claude 답변\n')) {
+        return (
+          <div className="cc-msg">
+            <b className="cc-review-head"><Ic icon={ScanSearch} />Claude 답변</b>
+            <MarkdownText text={m.text.slice('Claude 답변\n'.length)} streaming={false} />
+          </div>
+        )
+      }
       return <div className="cc-msg cc-system">{m.text}</div>
   }
 })
