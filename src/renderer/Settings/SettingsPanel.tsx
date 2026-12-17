@@ -187,8 +187,8 @@ function VersionRow(): React.JSX.Element | null {
     <>
       <div className="cx-row">
         <span className="grow">
-          앱 버전 · {b.packaged ? `v${b.version}` : '개발 모드'}
-          {b.shortCommit ? ` · ${b.shortCommit}` : ''}
+          앱 버전 · {b.packaged || b.mode === 'team' ? `v${b.version}` : '개발 모드'}
+          {b.shortCommit && b.mode !== 'team' ? ` · ${b.shortCommit}` : ''}
         </span>
         <button className="cx-btn" onClick={() => setOpen(true)}>
           업데이트 확인

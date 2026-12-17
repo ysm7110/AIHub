@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Loader, RefreshCw, SkipForward } from 'lucide-react'
 import type { UpdateStatus, UpdateStepState } from '../../shared/ipc'
+import { TeamPanel } from './TeamPanel'
 import { resetLogView, shortDate, useUpdateLog, useUpdateStatus } from './useUpdate'
 
 const STEP_ICON: Record<UpdateStepState, React.JSX.Element> = {
@@ -15,8 +16,15 @@ const STEP_STATE_LABEL: Record<UpdateStepState, string> = { todo: '대기', runn
 
 type Ask = null | 'update' | 'install' | { busy: string[] }
 
+/** Which panel is decided by the build (build.mode), not by guessing. */
 export function UpdatePanel(): React.JSX.Element {
   const st = useUpdateStatus()
+  if (!st) return <div className="up-body">불러오는 중…</div>
+  if (st.build.mode === 'team') return <TeamPanel st={st} />
+  return <SourcePanel st={st} />
+}
+
+function SourcePanel({ st }: { st: UpdateStatus }): React.JSX.Element {
   const log = useUpdateLog()
   const [ask, setAsk] = useState<Ask>(null)
   const [note, setNote] = useState('')
@@ -28,7 +36,6 @@ export function UpdatePanel(): React.JSX.Element {
     if (el) el.scrollTop = el.scrollHeight
   }, [log.length])
 
-  if (!st) return <div className="up-body">불러오는 중…</div>
   const { build, run } = st
   const running = run.phase === 'running'
   const canUpdate = !running && (st.kind === 'new-commits' || (build.packaged && st.kind === 'rebuild-needed'))

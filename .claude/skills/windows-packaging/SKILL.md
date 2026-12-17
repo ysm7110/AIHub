@@ -17,6 +17,13 @@ description: |
 - `npm.cmd run dist`      : build(타입검사 포함) + 설치 파일
 - `npm.cmd run dist:dir`  : 설치 없이 release\win-unpacked\AI Hub.exe 만 만든다 (빠른 테스트)
 
+## 팀원용 설치 파일 (사용자용과 섞지 않는다)
+- `npm.cmd run dist` = 사용자 PC 용(소스 폴더에서 업데이트). 팀원에게 보내지 않는다.
+- `npm.cmd run dist:team` = 팀원용 → `release\team\AI-Hub-Setup-<버전>.exe`. 새 버전 알림 + 내려받기 페이지 방식이 빌드에 고정된다. 설정은 electron-builder.team.yml(기본 설정을 이어 씀), 배포 저장소는 scripts/release-repo.json.
+- 순서: 버전 올리기·커밋 → dist:team → `npm.cmd run release:check` 통과 → 바뀐 점을 사용자에게 보여 줌 → 사용자가 "올려"라고 한 뒤에만 공개 저장소에 올린다. 설명 틀: docs/release-notes-template.md
+- AIHUB_RELEASE_REPO=owner/repo 는 시험용 빌드에만 쓴다(release:check 가 막는다).
+- dist:team 뒤에는 out/ 이 팀원용으로 남는다. `npm.cmd run build` 로 되돌린다.
+
 ## 설치 파일에서 뺀 것 (files 의 ! 패턴)
 앱은 사용자 PC 의 claude.exe / codex.exe 를 직접 실행한다(pathToClaudeCodeExecutable, codexPathOverride). 번들 복사본은 안 씀.
 - node_modules/@anthropic-ai/claude-agent-sdk-*/**  (~331 MB claude.exe; SDK JS 자체는 남김)

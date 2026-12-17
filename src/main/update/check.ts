@@ -1,5 +1,5 @@
 // [update] "지금 확인": git fetch origin in the source folder and compare with GitHub / with this build.
-import { getBuildInfo } from './buildInfo'
+import { getBuildInfo, isTeamBuild } from './buildInfo'
 import { git } from './proc'
 import { checkSourceDir, effectiveSourceDir, realDir } from './source'
 import { getStatus, patchStatus } from './state'
@@ -25,9 +25,10 @@ export function explainGitFailure(out: string, spawnError?: string, timedOut?: b
 }
 
 /** Used by the update runner itself (its own run is 'running', so checkNow() would skip). */
-export const checkForRun = (): Promise<void> => doCheck()
+export const checkForRun = (): Promise<void> => (isTeamBuild() ? Promise.resolve() : doCheck())
 
 export function checkNow(): Promise<void> {
+  if (isTeamBuild()) return Promise.resolve() // installer method: never touches git or a folder
   if (getStatus().run.phase === 'running') return Promise.resolve() // an update is running: do not touch the repository
   checking ??= doCheck().finally(() => {
     checking = null
@@ -88,6 +89,7 @@ let startTimer: NodeJS.Timeout | null = null
 let loop: NodeJS.Timeout | null = null
 
 export function startChecks(): void {
+  if (isTeamBuild()) return
   startTimer = setTimeout(() => void checkNow(), 8000) // do not slow down the start-up
   loop = setInterval(() => {
     if (getStatus().run.phase !== 'running') void checkNow()

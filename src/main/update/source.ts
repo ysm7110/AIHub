@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { settings } from '../storage/settings'
-import { getBuildInfo } from './buildInfo'
+import { getBuildInfo, isTeamBuild } from './buildInfo'
 
 /** null = OK. Otherwise an easy Korean reason. */
 export function checkSourceDir(dir: string): string | null {
@@ -30,6 +30,7 @@ export interface SourceDir {
 
 /** settings.json update.sourceDir, else the folder baked in at build time. */
 export function effectiveSourceDir(): SourceDir {
+  if (isTeamBuild()) return { dir: '', custom: false } // installer method: a saved update.sourceDir is ignored
   const custom = String(settings().get('update.sourceDir') ?? '').trim()
   if (custom) return { dir: custom, custom: true }
   return { dir: getBuildInfo().builtSourceDir, custom: false }

@@ -13,8 +13,12 @@ export interface BuildInfo {
   commitDate: string
   /** the work folder had uncommitted changes when it was built */
   dirty: boolean
-  /** source folder baked in at build time */
+  /** source folder baked in at build time ('' in a team build) */
   builtSourceDir: string
+  /** fixed at build time: 'source' = npm run dev / npm run dist (git pull + rebuild), 'team' = npm run dist:team (installer download page) */
+  mode: 'source' | 'team'
+  /** team build made against a TEST release repository (never a real release) */
+  releaseTest: boolean
 }
 
 export type UpdateKind =
@@ -24,6 +28,7 @@ export type UpdateKind =
   | 'new-commits' // GitHub has newer commits than the source folder
   | 'rebuild-needed' // source folder is up to date, the installed app is an older build
   | 'unavailable' // could not check (see reason)
+  | 'new-release' // team build: a newer installer version is published (see UpdateStatus.release)
 
 export interface NewCommit {
   hash: string
@@ -59,6 +64,14 @@ export interface UpdateRun {
   readyToInstall: boolean
 }
 
+/** team build: the newer version found on the release repository (text only; the page address is built in main) */
+export interface UpdateRelease {
+  /** digits only, e.g. 0.9.6 */
+  version: string
+  /** what changed (plain text, length-limited in main) */
+  notes: string
+}
+
 export interface UpdateStatus {
   build: BuildInfo
   /** folder actually used (settings update.sourceDir, else the build-time folder) */
@@ -78,6 +91,12 @@ export interface UpdateStatus {
   /** local commits GitHub does not have */
   ahead: number
   run: UpdateRun
+  /** team build only: newer version found (kept when a later check fails). null = none */
+  release: UpdateRelease | null
+  /** team build only: backing up before opening the download page */
+  opening: boolean
+  /** team build only: why the page was not opened (backup failed ...). '' = none */
+  openError: string
 }
 
 export interface UpdateBusy {
@@ -87,6 +106,7 @@ export interface UpdateBusy {
 
 export type UpdateStartResult = { ok: true } | { ok: false; message: string }
 export type UpdatePickResult = { ok: true } | { ok: false; message: string }
+export type UpdateOpenResult = { ok: true } | { ok: false; message: string }
 export type UpdateInstallResult = { ok: true } | { ok: false; message: string; busy?: UpdateBusy }
 
 export interface UpdateInvoke {
@@ -101,6 +121,8 @@ export interface UpdateInvoke {
   /** start the update (git pull -> npm install if needed -> dist). Renderer already asked the user to confirm */
   'update:run': { req: void; res: UpdateStartResult }
   'update:cancel': { req: void; res: void }
+  /** team build: back up, then open the download page of the checked version. The renderer sends no address or version. */
+  'update:openRelease': { req: void; res: UpdateOpenResult }
   /** run the new installer and quit. force = user confirmed even though AI work is in progress */
   'update:installAndQuit': { req: { force?: boolean }; res: UpdateInstallResult }
 }

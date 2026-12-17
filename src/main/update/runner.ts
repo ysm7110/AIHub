@@ -7,6 +7,7 @@ import { app } from 'electron'
 import type { UpdateInstallResult, UpdateStartResult, UpdateStepId, UpdateStepInfo } from '../../shared/ipc'
 import { allTargets } from '../activity/state'
 import { skipQuitConfirm } from '../windows/quitGuard'
+import { isTeamBuild } from './buildInfo'
 import { checkForRun, checkNow, explainGitFailure, upstreamRef } from './check'
 import { git, killTree, npm, type ProcResult } from './proc'
 import { checkSourceDir, effectiveSourceDir, realDir } from './source'
@@ -67,6 +68,7 @@ async function step(id: UpdateStepId, run: () => Promise<ProcResult>, hint = '')
 }
 
 export function startUpdate(): UpdateStartResult {
+  if (isTeamBuild()) return { ok: false, message: '설치 파일 방식의 앱에서는 쓰지 않는 기능이에요.' }
   const st = getStatus()
   if (st.run.phase === 'running') return { ok: false, message: '이미 업데이트가 진행 중이에요.' }
   if (st.kind === 'checking') return { ok: false, message: '지금 확인하는 중이에요. 잠시 뒤에 다시 눌러 주세요.' }
@@ -241,6 +243,7 @@ export function busyLabels(): string[] {
 
 export function installAndQuit(force: boolean): UpdateInstallResult {
   const run = getStatus().run
+  if (isTeamBuild()) return { ok: false, message: '설치 파일 방식의 앱에서는 쓰지 않는 기능이에요.' }
   if (!app.isPackaged) return { ok: false, message: '개발 모드에서는 설치 파일을 실행하지 않아요.' }
   if (run.phase !== 'done' || !run.readyToInstall || !installerPath || !existsSync(installerPath)) {
     return { ok: false, message: '실행할 새 설치 파일이 없어요. 업데이트를 다시 진행해 주세요.' }

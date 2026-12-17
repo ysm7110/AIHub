@@ -24,7 +24,10 @@ function initial(): UpdateStatus {
     commits: [],
     behind: 0,
     ahead: 0,
-    run: IDLE_RUN
+    run: IDLE_RUN,
+    release: null,
+    opening: false,
+    openError: ''
   }
 }
 

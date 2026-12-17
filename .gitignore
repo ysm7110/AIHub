@@ -7,6 +7,9 @@ dist/
 release/
 *.tsbuildinfo
 
+# electron-vite 이 빌드 중 잠깐 만드는 임시 설정 파일 (남아 있으면 깨끗한 코드도 "저장 안 한 변경 포함"으로 보임)
+electron.vite.config.ts.*.mjs
+
 # Logs
 *.log
 

@@ -1,0 +1,4 @@
+{
+  "_help": "팀원용 설치 파일을 올리는 공개 저장소. 빌드(electron.vite.config.ts)와 배포 검사(release:check)만 읽어요. 앱 설정이 아니라서 사용자가 바꿀 수 없어요.",
+  "repo": "ysm7110/AIHub-releases"
+}

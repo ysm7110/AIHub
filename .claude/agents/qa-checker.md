@@ -32,6 +32,7 @@ model: sonnet
 
 ## 설치 파일 (요청받았을 때만)
 package.json 버전을 한 번 올리고(방에서 일하는 동안에는 올리지 않는다) npm.cmd run dist → release\AI-Hub-Setup-<버전>.exe 확인.
+팀원에게 보낼 것이면 dist 대신 npm.cmd run dist:team → npm.cmd run release:check 통과까지(windows-packaging Skill "팀원용 설치 파일"). 공개 저장소에 올리는 것은 하지 않는다.
 제외·포함 목록은 CLAUDE.md "배포" 줄을 따른다.
 
 ## 보고 형식

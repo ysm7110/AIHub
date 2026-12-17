@@ -1,0 +1,13 @@
+# AI Hub - 팀원용 설치 파일 방식 빌드 (npm.cmd run dist:team). 기본 설정은 electron-builder.yml 을 그대로 이어 쓴다
+# (부품 제외·asarUnpack 을 두 벌로 복사하지 않는다). 다른 점은 아래뿐.
+extends: electron-builder.yml
+directories:
+  output: release/team       # 개발자용 release\AI-Hub-Setup-*.exe 와 섞이지 않게(runner.ts 의 findInstaller 는 release 바로 아래만 본다)
+# 1차(알림 + 내려받기)에는 electron-updater 가 없다. 빌드 도구가 .git 에서 소스 저장소(ysm7110/AIHub)를 추정해
+# app-update.yml 에 넣지 않게 한다. 배포 저장소 주소는 빌드 정보(electron.vite.config.ts)에 고정돼 있다.
+publish: null
+# 이 PC 에서 부품을 컴파일하려 한 찌꺼기(better-sqlite3/build 의 .vcxproj, obj, tlog)에는 빌드 폴더 경로(사용자 이름 포함)가 들어 있다.
+# 앱이 쓰는 것은 prebuilds/win32-x64.node 이고 build/ 에는 .node 파일이 없어서 통째로 뺀다.
+# (아래 files 는 electron-builder.yml 의 files 에 이어 붙는다: 부품 제외 목록은 그대로 적용됨을 시험으로 확인함)
+files:
+  - '!node_modules/better-sqlite3/build/**'

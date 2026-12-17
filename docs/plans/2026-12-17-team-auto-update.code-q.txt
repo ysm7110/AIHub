@@ -1,0 +1,2102 @@
+너는 AI Hub(Electron, Windows 전용)의 코드 검토자다. 저장소 파일은 못 읽으니 아래 diff 만으로 판단해라.
+배경: 사용자 PC 는 소스 폴더에서 빌드하는 기존 업데이트를 그대로 쓰고, `dist:team` 으로 만든 팀원용 설치본은 공개 GitHub 저장소의 최신 릴리스를 확인해 "새 버전"을 표시하고, 누르면 백업한 뒤 내려받기 페이지를 연다. 앱이 직접 받거나 설치하지 않는다.
+지켜야 할 것: 방식은 빌드 때 고정 / 설치 파일 방식에서 소스용 IPC 는 main 이 거절 / 배포 주소는 사용자 설정으로 못 바꿈 / 화면은 주소·버전을 보내지 않음 / 백업 성공 때만 페이지를 엶 / 켠 뒤 한 번과 6시간마다 확인하고 실패해도 이어짐 / 개발자 방식은 전과 같음 / release:check 는 개인 경로·토큰·시험용 빌드·dirty 를 막음.
+물을 것: 틀린 동작, 빠진 경우, 경쟁 상태, IPC·주소 검증 구멍, 배포 검사가 놓치는 것, 기존 방식이 깨지는 곳, 시험이 실제로 검증하지 못하는 것. 취향 지적은 빼라.
+답은 "통과 / 고치면 통과 / 다시 생각" 중 하나로 시작하고, 한국어로, 심각한 순서로 파일·줄과 재현 상황을 적어라.
+
+===== diff =====
+diff --git a/.gitignore b/.gitignore
+index 20016d8..e9b774f 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,6 +7,9 @@ dist/
+ release/
+ *.tsbuildinfo
+ 
++# electron-vite 이 빌드 중 잠깐 만드는 임시 설정 파일 (남아 있으면 깨끗한 코드도 "저장 안 한 변경 포함"으로 보임)
++electron.vite.config.ts.*.mjs
++
+ # Logs
+ *.log
+ 
+diff --git a/config/app-update.default.json b/config/app-update.default.json
+new file mode 100644
+index 0000000..b4b8bd8
+--- /dev/null
++++ b/config/app-update.default.json
+@@ -0,0 +1,36 @@
++{
++  "_help": "설치 파일 방식(팀원용) 앱의 '앱 업데이트' 창 문구예요. 저장소 주소·버전은 여기에 두지 않아요(빌드에 고정). {version} 은 새 버전 숫자로 바뀌어요.",
++  "latest": "최신 버전이에요.",
++  "newVersion": "새 버전 {version}이 있어요.",
++  "notesTitle": "바뀐 점",
++  "noNotes": "바뀐 점 설명이 아직 없어요.",
++  "installGuide": "파일을 받은 뒤 AI Hub를 완전히 종료하고 실행해 주세요. 방·로그인·설정은 그대로 남아요.",
++  "smartScreenGuide": "Windows의 PC 보호 창이 뜨면 [추가 정보]를 누른 뒤 [실행]을 눌러 주세요.",
++  "backupNote": "내려받기 페이지를 열기 전에 방 기록을 한 번 백업해 둬요.",
++  "openButton": "내려받기 페이지 열기",
++  "openingButton": "백업하는 중…",
++  "retryButton": "다시 시도",
++  "checkButton": "지금 확인",
++  "recheckButton": "다시 확인",
++  "checking": "새 버전을 확인하는 중…",
++  "unchecked": "아직 확인하지 않았어요.",
++  "checkFailed": "확인하지 못했어요. 인터넷을 확인해 주세요.",
++  "reasons": {
++    "offline": "인터넷에 연결되어 있지 않거나 GitHub에 닿지 않아요.",
++    "timeout": "응답이 너무 오래 걸렸어요.",
++    "not-found": "올라온 버전을 찾지 못했어요.",
++    "no-release": "올라온 버전을 찾지 못했어요.",
++    "rate-limit": "GitHub가 잠시 확인을 막았어요. 조금 뒤에 다시 눌러 주세요.",
++    "http": "GitHub가 예상 밖의 응답을 줬어요.",
++    "too-large": "받은 정보가 너무 커서 쓰지 않았어요.",
++    "bad-data": "받은 정보가 올바르지 않아서 쓰지 않았어요.",
++    "bad-config": "이 앱의 업데이트 설정이 올바르지 않아요."
++  },
++  "backupFailed": "백업하지 못해 멈췄어요.",
++  "openFailed": "내려받기 페이지를 열지 못했어요.",
++  "gone": "열 새 버전 정보가 없어요. 다시 확인해 주세요.",
++  "busy": "이미 진행 중이에요.",
++  "sourceOnly": "이 앱은 설치 파일 방식이라 쓸 수 없는 기능이에요.",
++  "appLabel": "설치된 앱 v{version}",
++  "testRepoHint": "시험용 저장소로 확인하는 앱이에요(배포용이 아님)."
++}
+diff --git a/docs/release-notes-template.md b/docs/release-notes-template.md
+new file mode 100644
+index 0000000..e17bb80
+--- /dev/null
++++ b/docs/release-notes-template.md
+@@ -0,0 +1,44 @@
++# 릴리스 설명 틀 (팀원용 설치 파일)
++
++GitHub 의 "릴리스 설명" 칸에 아래를 복사해 붙이고 `<...>` 자리를 채워요.
++**맨 위 "바뀐 점"은 앱의 [앱 업데이트] 창에도 그대로 보여요.** 길면 잘리니 3~5줄로, 쉬운 말로 써요(꾸미는 표시는 쓰지 않아요. 글자 그대로 보여요).
++태그 이름(릴리스 제목)은 `v0.9.6` 처럼 `v` + 숫자.숫자.숫자 만 써요. 시험판·초안(draft)으로 올리면 앱이 무시해요.
++
++---
++
++## 바뀐 점
++- <무엇이 달라졌는지 한 줄>
++- <한 줄>
++- <한 줄>
++
++## 설치하는 순서
++1. 아래 `AI-Hub-Setup-<버전>.exe` 를 내려받아요.
++2. **AI Hub 를 완전히 종료**해요. 창만 닫으면 트레이(작업 표시줄 오른쪽 아래)에 남아 있을 수 있어요. 트레이의 AI Hub 아이콘을 눌러 종료까지 해 주세요.
++3. 내려받은 파일을 실행해요.
++4. **"Windows의 PC 보호" 창이 뜨면** [추가 정보]를 누른 뒤 [실행]을 눌러요. (이 앱은 아직 코드 서명이 없어서 처음 설치할 때 나오는 경고예요.)
++5. 설치가 끝나면 AI Hub 가 저절로 켜져요. 방·로그인·설정은 그대로 남아 있어요.
++
++## 파일 확인 (선택)
++SHA256: `<release:check 가 알려 준 값>`
++PowerShell 에서 `Get-FileHash <받은 파일> -Algorithm SHA256` 을 실행해 위 값과 같은지 볼 수 있어요.
++
++## 설치가 안 되거나 새 버전이 안 켜질 때
++1. 같은 설치 파일을 **한 번 더 실행**해요. 그래도 안 되면 이 저장소의 이전 릴리스에서 **직전 정상 버전(<직전 버전>)** 설치 파일을 받아 설치해요.
++2. 이전 버전에서 방 기록이 안 열리면(방 목록이 비거나 오류가 나면):
++   1. AI Hub 를 완전히 종료해요.
++   2. 파일 탐색기 주소창에 `%APPDATA%\ai-hub` 를 붙여 넣고 Enter.
++   3. `hub.db`, `hub.db-wal`, `hub.db-shm` 세 파일을 **지우지 말고** 다른 폴더(예: 바탕화면의 새 폴더)로 옮겨요.
++   4. `backups` 폴더 안에서 **업데이트하기 전 날짜** 폴더를 열고, 그 안의 `hub.db` 를 `%APPDATA%\ai-hub` 로 복사해 넣어요.
++   5. AI Hub 를 켜요. 백업 뒤에 나눈 대화는 빠져 있어요.
++   - 백업에는 웹 탭 로그인이 들어 있지 않아요. 로그인은 `%APPDATA%\ai-hub` 에 그대로 남아 있으니 따로 할 일이 없어요.
++3. 그래도 안 되면 위 옮겨 둔 파일을 지우지 말고 담당자에게 알려 주세요.
++
++---
++
++## 올리는 사람 체크 (릴리스 설명에는 붙이지 않아요)
++- [ ] 코드를 커밋했고, 그 상태에서 `npm.cmd run dist:team` 으로 설치 파일을 만들었다.
++- [ ] `npm.cmd run release:check` 가 "검사 통과"로 끝났다. (커밋 전에 만든 파일이면 dirty·HEAD 항목이 실패해요.)
++- [ ] 릴리스를 **초안(draft)** 으로 먼저 올려 파일 크기·SHA256 이 release:check 출력과 같은지 대조한 뒤 공개했다.
++- [ ] 이전 정상 버전 설치 파일을 지우지 않고 보관했다.
++- [ ] 잘못 낸 버전은 바로 내리고, 고친 것은 **더 높은 번호**로 낸다.
++- [ ] 배포 계정은 2단계 인증을 켜고, 저장소 이름은 바꾸거나 지우지 않는다. 토큰은 앱·저장소·기록에 넣지 않는다.
+diff --git a/electron-builder.team.yml b/electron-builder.team.yml
+new file mode 100644
+index 0000000..b6b7d15
+--- /dev/null
++++ b/electron-builder.team.yml
+@@ -0,0 +1,13 @@
++# AI Hub - 팀원용 설치 파일 방식 빌드 (npm.cmd run dist:team). 기본 설정은 electron-builder.yml 을 그대로 이어 쓴다
++# (부품 제외·asarUnpack 을 두 벌로 복사하지 않는다). 다른 점은 아래뿐.
++extends: electron-builder.yml
++directories:
++  output: release/team       # 개발자용 release\AI-Hub-Setup-*.exe 와 섞이지 않게(runner.ts 의 findInstaller 는 release 바로 아래만 본다)
++# 1차(알림 + 내려받기)에는 electron-updater 가 없다. 빌드 도구가 .git 에서 소스 저장소(ysm7110/AIHub)를 추정해
++# app-update.yml 에 넣지 않게 한다. 배포 저장소 주소는 빌드 정보(electron.vite.config.ts)에 고정돼 있다.
++publish: null
++# 이 PC 에서 부품을 컴파일하려 한 찌꺼기(better-sqlite3/build 의 .vcxproj, obj, tlog)에는 빌드 폴더 경로(사용자 이름 포함)가 들어 있다.
++# 앱이 쓰는 것은 prebuilds/win32-x64.node 이고 build/ 에는 .node 파일이 없어서 통째로 뺀다.
++# (아래 files 는 electron-builder.yml 의 files 에 이어 붙는다: 부품 제외 목록은 그대로 적용됨을 시험으로 확인함)
++files:
++  - '!node_modules/better-sqlite3/build/**'
+diff --git a/electron.vite.config.ts b/electron.vite.config.ts
+index 53d5fe1..f4ed50c 100644
+--- a/electron.vite.config.ts
++++ b/electron.vite.config.ts
+@@ -3,8 +3,12 @@ import { resolve } from 'node:path'
+ import { defineConfig } from 'electron-vite'
+ import react from '@vitejs/plugin-react'
+ import tailwindcss from '@tailwindcss/vite'
++import releaseRepoFile from './scripts/release-repo.json'
+ 
+-// [update] Which commit this build is made from + the source folder: the in-app updater (src/main/update) compares them with GitHub.
++// [update] Which commit this build is made from + how the app updates itself (src/main/update).
++//  - `npm run dev` / `npm run dist`  = mode "source": the in-app updater compares the source folder with GitHub (git pull + rebuild)
++//  - `npm run dist:team` (--mode team) = mode "team": installer method. NO source folder is baked in, the release repository is FIXED here.
++// The method is decided here, at build time. The app never guesses it from app.isPackaged or from a folder.
+ const root = resolve('.')
+ const git = (args: string[]): string => {
+   try {
+@@ -13,48 +17,70 @@ const git = (args: string[]): string => {
+     return ''
+   }
+ }
+-const buildInfo = {
+-  commit: git(['rev-parse', 'HEAD']),
+-  commitDate: git(['log', '-1', '--format=%cI']),
+-  dirty: git(['status', '--porcelain']) !== '',
+-  sourceDir: root
+-}
++const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
+ 
+-export default defineConfig({
+-  main: {
+-    define: { __BUILD_INFO__: JSON.stringify(buildInfo) },
+-    build: {
+-      rollupOptions: {
+-        input: { index: resolve('src/main/index.ts') },
+-        // Native / prebuilt binaries are loaded from node_modules at run time (asarUnpack in package.json)
+-        external: ['@lydell/node-pty', 'better-sqlite3']
+-      }
+-    }
+-  },
+-  preload: {
+-    build: {
+-      // Sandboxed preloads cannot load shared chunks or ESM: bundle each entry alone as CommonJS.
+-      isolatedEntries: true,
+-      externalizeDeps: false,
+-      rollupOptions: {
+-        input: {
+-          app: resolve('src/preload/app.ts'),
+-          site: resolve('src/preload/site.ts')
+-        },
+-        output: { format: 'cjs', entryFileNames: '[name].cjs' }
++export default defineConfig(({ mode }) => {
++  const team = mode === 'team'
++  const defaultRepo = releaseRepoFile.repo
++  // Test builds only: AIHUB_RELEASE_REPO=owner/repo (checked). Such a build is marked releaseTest and release:check refuses it.
++  const wanted = team ? (process.env.AIHUB_RELEASE_REPO ?? '').trim() || defaultRepo : ''
++  if (team && !REPO_RE.test(wanted)) throw new Error(`AIHUB_RELEASE_REPO 형식이 올바르지 않아요(owner/repo): ${wanted}`)
++  const buildInfo = {
++    mode: team ? 'team' : 'source',
++    commit: git(['rev-parse', 'HEAD']),
++    commitDate: git(['log', '-1', '--format=%cI']),
++    dirty: git(['status', '--porcelain']) !== '',
++    sourceDir: team ? '' : root,
++    releaseRepo: wanted,
++    releaseTest: team && wanted !== defaultRepo
++  }
++  return {
++    main: {
++      define: { __BUILD_INFO__: JSON.stringify(buildInfo) },
++      // team build: also write the facts next to the bundle so release:check can read them from app.asar
++      plugins: team
++        ? [
++            {
++              name: 'aihub-build-info',
++              generateBundle() {
++                this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify(buildInfo, null, 2) })
++              }
++            }
++          ]
++        : [],
++      build: {
++        rollupOptions: {
++          input: { index: resolve('src/main/index.ts') },
++          // Native / prebuilt binaries are loaded from node_modules at run time (asarUnpack in package.json)
++          external: ['@lydell/node-pty', 'better-sqlite3']
++        }
+       }
+-    }
+-  },
+-  renderer: {
+-    root: 'src/renderer',
+-    build: {
+-      // KaTeX (math) fonts stay files: a font inlined as data: would be blocked by the CSP (no font-src data:)
+-      assetsInlineLimit: (file: string) => (/KaTeX_/.test(file) ? false : undefined),
+-      rollupOptions: {
+-        input: { index: resolve('src/renderer/index.html') }
++    },
++    preload: {
++      build: {
++        // Sandboxed preloads cannot load shared chunks or ESM: bundle each entry alone as CommonJS.
++        isolatedEntries: true,
++        externalizeDeps: false,
++        rollupOptions: {
++          input: {
++            app: resolve('src/preload/app.ts'),
++            site: resolve('src/preload/site.ts')
++          },
++          output: { format: 'cjs', entryFileNames: '[name].cjs' }
++        }
+       }
+     },
+-    // tailwindcss: only generates the utility classes of the rich message renderer (src/renderer/ClaudeCode/rich/rich.css)
+-    plugins: [react(), tailwindcss()]
++    renderer: {
++      root: 'src/renderer',
++      build: {
++        // KaTeX (math) fonts stay files: a font inlined as data: would be blocked by the CSP (no font-src data:)
++        assetsInlineLimit: (file: string) => (/KaTeX_/.test(file) ? false : undefined),
++        rollupOptions: {
++          input: { index: resolve('src/renderer/index.html') }
++        }
++      },
++      // tailwindcss: only generates the utility classes of the rich message renderer (src/renderer/ClaudeCode/rich/rich.css)
++      plugins: [react(), tailwindcss()]
++    }
+   }
+ })
+diff --git a/package.json b/package.json
+index 33cc0b9..751d39e 100644
+--- a/package.json
++++ b/package.json
+@@ -13,6 +13,10 @@
+     "preview": "electron-vite preview",
+     "dist": "npm run build && electron-builder --win --x64",
+     "dist:dir": "npm run build && electron-builder --win --x64 --dir",
++    "build:team": "npm run typecheck && electron-vite build --mode team",
++    "dist:team": "npm run build:team && electron-builder --config electron-builder.team.yml --win --x64 --publish never",
++    "release:check": "node scripts/release-check.mjs",
++    "test:update": "node scripts/team-update.test.mjs && node scripts/release-check.test.mjs",
+     "postinstall": "electron-builder install-app-deps && npm run rich:classes",
+     "rich:classes": "node src/renderer/ClaudeCode/rich/gen-classes.mjs"
+   },
+diff --git a/scripts/release-check.mjs b/scripts/release-check.mjs
+new file mode 100644
+index 0000000..ca579cb
+--- /dev/null
++++ b/scripts/release-check.mjs
+@@ -0,0 +1,176 @@
++// 배포 검사: npm.cmd run release:check
++// release\team 의 팀원용 설치 파일을 올리기 전에 확인한다. 문제가 있으면 종료 코드 1. 올리기 자체는 하지 않는다(사람이 한다).
++//  1) 설치 파일 이름·버전이 package.json 과 같은가
++//  2) 빌드 정보: 설치 파일 방식 / 기본 저장소 / 시험용 아님 / 저장 안 한 변경 없음 / 지금 HEAD
++//  3) win-unpacked 와 app.asar 안에 개인 정보(사용자 이름이 든 경로, 저장소 폴더 경로, git 이메일)나 진짜 토큰이 남았는가
++//  4) 올릴 파일과 SHA256
++// 개인 값은 이 파일에 적지 않고 실행할 때 알아낸다. 찾은 값은 화면에 찍지 않는다(어느 파일에 어떤 종류가 있는지만).
++import { execFileSync } from 'node:child_process'
++import { createHash } from 'node:crypto'
++import { createReadStream, existsSync, openSync, closeSync, readSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
++import { userInfo } from 'node:os'
++import { dirname, join, relative, resolve } from 'node:path'
++import { fileURLToPath } from 'node:url'
++import { asarFiles, buildNeedles, checkBuildInfo, readAsarFile, scanPersonal, scanSecrets } from './releaseCheckCore.mjs'
++
++const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
++const teamDir = join(root, 'release', 'team')
++const problems = []
++const warns = []
++const ok = (m) => console.log(`  통과  ${m}`)
++const bad = (m) => {
++  problems.push(m)
++  console.log(`  실패  ${m}`)
++}
++const warn = (m) => {
++  warns.push(m)
++  console.log(`  주의  ${m}`)
++}
++const git = (args) => {
++  try {
++    return execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
++  } catch {
++    return ''
++  }
++}
++
++const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
++const defaultRepo = JSON.parse(readFileSync(join(root, 'scripts', 'release-repo.json'), 'utf8')).repo
++console.log(`AI Hub 배포 검사 · package.json 버전 ${pkg.version} · 기본 배포 저장소 ${defaultRepo}\n`)
++
++// ---- 1) 설치 파일 ----
++console.log('1. 설치 파일')
++const exeName = `AI-Hub-Setup-${pkg.version}.exe`
++const exe = join(teamDir, exeName)
++if (!existsSync(exe)) bad(`${exe} 가 없어요. npm.cmd run dist:team 을 먼저 실행해 주세요.`)
++else ok(`${exeName} (${(statSync(exe).size / 1048576).toFixed(1)} MB)`)
++if (existsSync(teamDir)) {
++  for (const f of readdirSync(teamDir)) {
++    if (/^AI-Hub-Setup-.*\.exe$/.test(f) && f !== exeName) warn(`다른 버전의 설치 파일이 같은 폴더에 있어요: ${f} (올리지 마세요)`)
++  }
++}
++
++// ---- 2) 빌드 정보 ----
++console.log('\n2. 빌드 정보 (app.asar 안 build-info.json)')
++const unpacked = join(teamDir, 'win-unpacked')
++const asarPath = join(unpacked, 'resources', 'app.asar')
++let asarBuf = null
++if (!existsSync(asarPath)) bad(`${asarPath} 가 없어요.`)
++else {
++  asarBuf = readFileSync(asarPath)
++  let info = null
++  let asarVersion = ''
++  try {
++    const b = readAsarFile(asarBuf, 'out/main/build-info.json')
++    info = b ? JSON.parse(b.toString('utf8')) : null
++    const p = readAsarFile(asarBuf, 'package.json')
++    asarVersion = p ? JSON.parse(p.toString('utf8')).version : ''
++  } catch (e) {
++    bad(`app.asar 를 읽지 못했어요: ${e.message}`)
++  }
++  const head = git(['rev-parse', 'HEAD'])
++  const issues = checkBuildInfo(info, { defaultRepo, head, version: pkg.version, asarVersion })
++  if (issues.length) issues.forEach(bad)
++  else ok(`설치 파일 방식 · ${info.releaseRepo} · 시험용 아님 · 커밋 ${String(info.commit).slice(0, 7)} = HEAD · 변경 없음`)
++}
++if (existsSync(join(unpacked, 'resources', 'app-update.yml'))) bad('app-update.yml 이 들어 있어요(1차에는 필요 없고 소스 저장소 이름이 담길 수 있어요).')
++else ok('app-update.yml 없음')
++
++// ---- 3) 개인 정보·토큰 ----
++console.log('\n3. 개인 정보·토큰이 남았는지')
++const emails = [...new Set([git(['config', 'user.email']), git(['log', '-1', '--format=%ae']), git(['log', '-1', '--format=%ce'])].filter(Boolean))]
++const dirs = new Set([root])
++try {
++  dirs.add(realpathSync.native(root))
++} catch {
++  /* ignore */
++}
++const names = new Set([userInfo().username, process.env.USERNAME].filter(Boolean))
++const needles = [...names].flatMap((userName) => buildNeedles({ userName, repoDirs: [], emails: [] })).concat(buildNeedles({ userName: '', repoDirs: [...dirs], emails }))
++console.log(`  (찾는 것: 사용자 이름 ${names.size}개, 저장소 폴더 ${dirs.size}개, git 이메일 ${emails.length}개. 값은 화면에 찍지 않아요)`)
++
++const found = []
++const addFound = (where, kind, extra = '') => found.push(`${where} · ${kind}${extra ? ` ${extra}` : ''}`)
++
++if (asarBuf) {
++  let n = 0
++  for (const [path, data] of asarFiles(asarBuf)) {
++    n++
++    const text = data.toString('latin1')
++    for (const kind of scanPersonal(text, needles)) addFound(`app.asar/${path}`, kind)
++    for (const h of scanSecrets(text)) addFound(`app.asar/${path}`, h.kind, h.preview)
++  }
++  console.log(`  app.asar 안 파일 ${n}개 검사`)
++}
++
++/** 큰 파일은 조각으로 읽는다. 조각 사이에 겹침을 둬서 경계에 걸린 글자도 찾는다. */
++function scanFile(file, where, withSecrets) {
++  const CHUNK = 8 * 1024 * 1024
++  const OVERLAP = 1024
++  const size = statSync(file).size
++  const fd = openSync(file, 'r')
++  const kinds = new Set()
++  const secrets = new Set()
++  try {
++    const buf = Buffer.alloc(Math.min(size, CHUNK + OVERLAP))
++    for (let pos = 0; pos < size; pos += CHUNK) {
++      const len = readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos)
++      if (len <= 0) break
++      const text = buf.toString('latin1', 0, len)
++      for (const k of scanPersonal(text, needles)) kinds.add(k)
++      if (withSecrets) for (const h of scanSecrets(text)) secrets.add(`${h.kind} ${h.preview}`)
++    }
++  } finally {
++    closeSync(fd)
++  }
++  for (const k of kinds) addFound(where, k)
++  for (const s of secrets) addFound(where, '토큰 모양', s)
++}
++
++function* walk(dir) {
++  for (const e of readdirSync(dir, { withFileTypes: true })) {
++    const p = join(dir, e.name)
++    if (e.isDirectory()) yield* walk(p)
++    else if (e.isFile()) yield p
++  }
++}
++
++if (existsSync(unpacked)) {
++  let n = 0
++  for (const f of walk(unpacked)) {
++    const rel = relative(unpacked, f).replace(/\\/g, '/')
++    if (rel === 'resources/app.asar') continue // 위에서 파일별로 검사함
++    n++
++    scanFile(f, `win-unpacked/${rel}`, rel.startsWith('resources/'))
++  }
++  console.log(`  win-unpacked 안 파일 ${n}개 검사 (app.asar 는 위에서 파일별로)`)
++}
++if (found.length) {
++  const shown = found.slice(0, 40)
++  shown.forEach((f) => bad(f))
++  if (found.length > shown.length) bad(`… 외 ${found.length - shown.length}건`)
++} else if (existsSync(unpacked)) ok('개인 정보·토큰 모양 없음')
++
++// ---- 4) 올릴 파일 ----
++console.log('\n4. 올릴 파일')
++if (existsSync(exe)) {
++  const sha = await new Promise((res, rej) => {
++    const h = createHash('sha256')
++    createReadStream(exe)
++      .on('data', (d) => h.update(d))
++      .on('end', () => res(h.digest('hex')))
++      .on('error', rej)
++  })
++  console.log(`  ${exe}`)
++  console.log(`  SHA256 ${sha}`)
++  console.log(`  릴리스 태그(제목): v${pkg.version}  ·  저장소: https://github.com/${defaultRepo}`)
++  console.log('  올릴 파일은 이 설치 파일 하나예요(.blockmap 등은 1차에 필요 없어요). 올릴 때 위 SHA256 도 릴리스 설명에 적어 두세요.')
++}
++
++console.log('')
++if (warns.length) console.log(`주의 ${warns.length}건`)
++if (problems.length) {
++  console.log(`검사 실패: 문제 ${problems.length}건. 고치기 전에는 올리지 마세요.`)
++  process.exit(1)
++}
++console.log('검사 통과. 올려도 돼요.')
+diff --git a/scripts/release-check.test.mjs b/scripts/release-check.test.mjs
+new file mode 100644
+index 0000000..9406ef2
+--- /dev/null
++++ b/scripts/release-check.test.mjs
+@@ -0,0 +1,97 @@
++// 배포 검사의 순수 부분 시험: node scripts/release-check.test.mjs
++import assert from 'node:assert/strict'
++import { asarFiles, buildNeedles, checkBuildInfo, looksReal, readAsarFile, scanPersonal, scanSecrets } from './releaseCheckCore.mjs'
++
++let n = 0
++const test = (name, fn) => {
++  fn()
++  n++
++  console.log(`ok - ${name}`)
++}
++
++// 가짜 값(이 시험 안에서만 쓰는 이름)
++const needles = buildNeedles({ userName: 'tester9', repoDirs: ['C:\\Work\\Proj\\AIHub'], emails: ['me@example.test'] })
++
++test('개인 정보: 경로는 \\ / \\\\ 어느 모양이든, 대소문자 무시', () => {
++  assert.deepEqual(scanPersonal('x C:\\Users\\tester9\\AppData y', needles), ['사용자 이름이 든 경로'])
++  assert.deepEqual(scanPersonal('"C:\\\\Users\\\\Tester9\\\\x"', needles), ['사용자 이름이 든 경로'])
++  assert.deepEqual(scanPersonal('c:/users/tester9/x', needles), ['사용자 이름이 든 경로'])
++  assert.deepEqual(scanPersonal('D:/a/c:/work/proj/aihub/src', needles), ['저장소 폴더 경로'])
++  assert.deepEqual(scanPersonal('{"p":"C:\\\\Work\\\\Proj\\\\AIHub\\\\out"}', needles), ['저장소 폴더 경로'])
++  assert.deepEqual(scanPersonal('mail ME@example.test', needles), ['git 이메일'])
++})
++test('개인 정보: 이름만 있는 낱말·다른 사용자는 오탐하지 않는다', () => {
++  assert.deepEqual(scanPersonal('tester9 is a word; C:\\Users\\tester90\\x; C:\\Users\\other\\x', needles), [])
++  assert.deepEqual(scanPersonal('C:\\Work\\Proj\\Other', needles), [])
++})
++
++test('토큰: 진짜 모양만 잡고, 정규식 소스·자리 표시 글자는 잡지 않는다', () => {
++  const real = 'sk-ant-admin01-' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ2bD4fG6hJ8kL0nP2rS4tU6wX8zA1cE3gI5kM7oQ9sU1wY3aC5eG7iK9mO1qS3uW5y' + 'AA'
++  assert.equal(scanSecrets(`x ${real} y`).length, 1)
++  // 소스에 들어 있는 정규식 글자
++  assert.equal(scanSecrets('const re = /sk-ant-admin01-[a-zA-Z0-9_\\-]{93}AA/').length, 0)
++  assert.equal(scanSecrets("const re = /sk-ant-api03-[A-Za-z0-9_-]{93}AA/; ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx").length, 0)
++  assert.equal(scanSecrets('ghp_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ2bD4fG6hJ8').length, 1)
++  assert.equal(scanSecrets('AKIA' + 'IOSFODNN7EXAMPLQ').length, 1)
++  assert.equal(scanSecrets('--sk-some-long-lowercase-css-class-name-with-many-hyphens-in-it').length, 0)
++  assert.equal(scanSecrets('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----').length, 1)
++  const hit = scanSecrets(`x ${real}`)[0]
++  assert.ok(!hit.preview.includes('aB3dE5gH7'), '값 전체를 보여 주지 않는다')
++})
++test('looksReal: 같은 글자 반복은 가짜', () => {
++  assert.equal(looksReal('ghp_' + 'a'.repeat(36)), false)
++  assert.equal(looksReal('ghp_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ2bD4fG6hJ8'), true)
++})
++
++/** 작은 asar 를 직접 만든다 */
++function makeAsar(files) {
++  const entries = {}
++  let off = 0
++  const parts = []
++  for (const [name, text] of Object.entries(files)) {
++    const b = Buffer.from(text)
++    entries[name] = { size: b.length, offset: String(off) }
++    parts.push(b)
++    off += b.length
++  }
++  const header = Buffer.from(JSON.stringify({ files: { out: { files: { main: { files: entries } } } } }))
++  const pickle = (len) => {
++    const b = Buffer.alloc(4)
++    b.writeUInt32LE(len)
++    return b
++  }
++  const aligned = header.length + ((4 - (header.length % 4)) % 4)
++  const hdr = Buffer.alloc(16 + aligned)
++  hdr.writeUInt32LE(4, 0)
++  hdr.writeUInt32LE(8 + aligned, 4)
++  hdr.writeUInt32LE(4 + aligned, 8)
++  hdr.writeUInt32LE(header.length, 12)
++  header.copy(hdr, 16)
++  void pickle
++  return Buffer.concat([hdr, ...parts])
++}
++test('app.asar 읽기: 안의 파일을 경로로 찾는다', () => {
++  const buf = makeAsar({ 'build-info.json': '{"mode":"team"}', 'index.js': 'console.log(1)' })
++  assert.equal(readAsarFile(buf, 'out/main/build-info.json').toString(), '{"mode":"team"}')
++  assert.equal(readAsarFile(buf, 'out/main/nope.js'), null)
++  assert.deepEqual([...asarFiles(buf)].map(([p]) => p), ['out/main/build-info.json', 'out/main/index.js'])
++})
++
++const HEAD = 'a'.repeat(40)
++const good = { mode: 'team', commit: HEAD, commitDate: '', dirty: false, sourceDir: '', releaseRepo: 'ysm7110/AIHub-releases', releaseTest: false }
++const ctx = { defaultRepo: 'ysm7110/AIHub-releases', head: HEAD, version: '0.9.6', asarVersion: '0.9.6' }
++test('빌드 정보 대조: 모두 맞으면 통과', () => {
++  assert.deepEqual(checkBuildInfo(good, ctx), [])
++})
++test('빌드 정보 대조: 방식·저장소·시험용·dirty·HEAD·소스 폴더·버전이 다르면 각각 실패', () => {
++  assert.equal(checkBuildInfo({ ...good, mode: 'source' }, ctx).length, 1)
++  assert.equal(checkBuildInfo({ ...good, releaseRepo: 'electron/electron', releaseTest: true }, ctx).length, 2)
++  assert.equal(checkBuildInfo({ ...good, dirty: true }, ctx).length, 1)
++  assert.equal(checkBuildInfo({ ...good, commit: 'b'.repeat(40) }, ctx).length, 1)
++  assert.equal(checkBuildInfo({ ...good, sourceDir: 'C:\\x' }, ctx).length, 1)
++  assert.equal(checkBuildInfo(good, { ...ctx, asarVersion: '0.9.5' }).length, 1)
++  assert.equal(checkBuildInfo(good, { ...ctx, head: '' }).length, 1)
++  assert.equal(checkBuildInfo(null, ctx).length, 1)
++})
++
++console.log(`\n${n} tests passed`)
+diff --git a/scripts/release-repo.json b/scripts/release-repo.json
+new file mode 100644
+index 0000000..1bcb6d9
+--- /dev/null
++++ b/scripts/release-repo.json
+@@ -0,0 +1,4 @@
++{
++  "_help": "팀원용 설치 파일을 올리는 공개 저장소. 빌드(electron.vite.config.ts)와 배포 검사(release:check)만 읽어요. 앱 설정이 아니라서 사용자가 바꿀 수 없어요.",
++  "repo": "ysm7110/AIHub-releases"
++}
+diff --git a/scripts/releaseCheckCore.mjs b/scripts/releaseCheckCore.mjs
+new file mode 100644
+index 0000000..ab8e7d3
+--- /dev/null
++++ b/scripts/releaseCheckCore.mjs
+@@ -0,0 +1,115 @@
++// 배포 검사의 순수 부분: app.asar 읽기, 개인 정보·진짜 토큰 찾기, 빌드 정보 대조. (시험: node scripts/release-check.test.mjs)
++// 개인 값(사용자 이름·폴더·이메일)은 여기에 적지 않는다. 실행할 때 알아내서 넘겨 받는다.
++
++/** Electron 의 app.asar: [4바이트 4][머리 피클 크기][머리 안 피클 크기][JSON 길이][JSON]...[파일 내용] */
++export function readAsarHeader(buf) {
++  if (buf.length < 16) throw new Error('app.asar 가 너무 작아요')
++  const pickleSize = buf.readUInt32LE(4)
++  const jsonLen = buf.readUInt32LE(12)
++  const json = buf.subarray(16, 16 + jsonLen).toString('utf8')
++  return { header: JSON.parse(json), dataStart: 8 + pickleSize }
++}
++
++/** 압축 풀지 않은 파일(unpacked 표시 없음)을 [경로, 내용] 으로 하나씩 준다. */
++export function* asarFiles(buf) {
++  const { header, dataStart } = readAsarHeader(buf)
++  function* walk(node, path) {
++    if (node.files) {
++      for (const [name, child] of Object.entries(node.files)) yield* walk(child, path ? `${path}/${name}` : name)
++    } else if (!node.unpacked && node.offset !== undefined) {
++      const start = dataStart + Number(node.offset)
++      yield [path, buf.subarray(start, start + node.size)]
++    }
++  }
++  yield* walk(header, '')
++}
++
++export function readAsarFile(buf, wanted) {
++  for (const [p, data] of asarFiles(buf)) if (p === wanted) return data
++  return null
++}
++
++const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
++
++/**
++ * 찾을 개인 정보 모양들. 값은 실행할 때 알아낸 것을 받는다.
++ *  - userName: Windows 사용자 이름 -> "Users\이름" 경로 모양만 찾는다(이름만으로는 흔한 낱말과 겹침)
++ *  - repoDirs: 저장소 폴더 경로(들)
++ *  - emails:   git user.email
++ * 경로는 \ / \\ (JSON 안의 \\) 어느 모양이든 같은 곳으로 본다.
++ */
++export function buildNeedles({ userName, repoDirs = [], emails = [] }) {
++  const needles = []
++  const pathRe = (p) => {
++    const parts = p.split(/[\\/]+/).filter(Boolean).map(escapeRe)
++    return parts.length ? new RegExp(parts.join('(?:\\\\\\\\|\\\\|/)+'), 'i') : null
++  }
++  if (userName && userName.length >= 2) {
++    needles.push({ kind: '사용자 이름이 든 경로', re: new RegExp(`users(?:\\\\\\\\|\\\\|/)+${escapeRe(userName)}(?![A-Za-z0-9_])`, 'i') })
++  }
++  for (const d of repoDirs) {
++    const re = d ? pathRe(d) : null
++    if (re) needles.push({ kind: '저장소 폴더 경로', re })
++  }
++  for (const e of emails) {
++    if (e && e.includes('@')) needles.push({ kind: 'git 이메일', re: new RegExp(escapeRe(e), 'i') })
++  }
++  return needles
++}
++
++/** 글자 하나에서 개인 정보를 찾는다. 찾은 종류만 돌려주고 값은 돌려주지 않는다(화면에 퍼지지 않게). */
++export function scanPersonal(text, needles) {
++  const hits = []
++  for (const n of needles) if (n.re.test(text)) hits.push(n.kind)
++  return hits
++}
++
++// ---------- 진짜 토큰 모양 ----------
++// 정규식 "자체"(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA 같은 소스 글자)는 걸리지 않는다: 토큰 글자 뒤에 [ 가 오기 때문.
++const TOKEN_RES = [
++  { kind: 'Anthropic 키', re: /(?<![A-Za-z0-9])sk-ant-(?:api|admin|oat|sid)\d{0,2}-[A-Za-z0-9_-]{40,}/g },
++  { kind: 'OpenAI 키', re: /(?<![A-Za-z0-9])sk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{40,}/g },
++  { kind: 'GitHub 토큰', re: /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{36,}/g },
++  { kind: 'GitHub 토큰', re: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{50,}/g },
++  { kind: 'Slack 토큰', re: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{20,}/g },
++  { kind: 'AWS 키', re: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
++  { kind: 'Google 키', re: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g },
++  { kind: '개인 열쇠 파일', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]{20,}?-----END/g }
++]
++
++/** 자리 표시 글자(xxxxxxxx, 1111...)나 반복 글자는 진짜가 아니다: 서로 다른 글자 수와 숫자·글자 섞임을 본다. */
++export function looksReal(token) {
++  const body = token.replace(/^[A-Za-z_-]*?[-_]/, '').replace(/[-_]/g, '')
++  if (new Set(body).size < 10) return false
++  if (/^[A-Za-z]+$/.test(body) && !/[A-Z]/.test(body)) return false // 소문자 낱말만: 이름일 가능성이 큼
++  return true
++}
++
++/** 진짜 같은 토큰을 찾는다. 값은 앞 6글자와 길이만 돌려준다. */
++export function scanSecrets(text) {
++  const hits = []
++  for (const { kind, re } of TOKEN_RES) {
++    re.lastIndex = 0
++    let m
++    while ((m = re.exec(text))) {
++      if (kind === '개인 열쇠 파일' || looksReal(m[0])) hits.push({ kind, preview: `${m[0].slice(0, 6)}… (${m[0].length}글자)` })
++      if (hits.length > 50) return hits
++    }
++  }
++  return hits
++}
++
++/** 빌드 정보 대조. 문제 목록을 돌려준다(비어 있으면 통과). */
++export function checkBuildInfo(info, { defaultRepo, head, version, asarVersion }) {
++  const bad = []
++  if (!info) return ['빌드 정보(build-info.json)를 app.asar 에서 찾지 못했어요. dist:team 으로 만든 것이 맞나요?']
++  if (info.mode !== 'team') bad.push(`빌드 방식이 설치 파일 방식(team)이 아니에요: ${info.mode}`)
++  if (info.releaseRepo !== defaultRepo) bad.push(`배포 저장소가 기본값(${defaultRepo})이 아니에요: ${info.releaseRepo}`)
++  if (info.releaseTest) bad.push('시험용 저장소로 만든 빌드예요(releaseTest). 배포용이 아니에요.')
++  if (info.dirty !== false) bad.push('저장 안 한 변경이 있는 상태에서 만들었어요(dirty). 커밋한 뒤 다시 만들어 주세요.')
++  if (info.sourceDir) bad.push('소스 폴더 경로가 빌드에 들어 있어요.')
++  if (!head) bad.push('현재 커밋(git HEAD)을 알 수 없어요.')
++  else if (info.commit !== head) bad.push(`빌드한 커밋(${String(info.commit).slice(0, 7)})이 지금 HEAD(${head.slice(0, 7)})와 달라요.`)
++  if (asarVersion !== version) bad.push(`앱 안의 버전(${asarVersion})이 package.json(${version})과 달라요.`)
++  return bad
++}
+diff --git a/scripts/team-update.test.mjs b/scripts/team-update.test.mjs
+new file mode 100644
+index 0000000..5d91d52
+--- /dev/null
++++ b/scripts/team-update.test.mjs
+@@ -0,0 +1,457 @@
++// 팀원용 새 버전 알림 시험 (앱 없이): node scripts/team-update.test.mjs
++// 버전 비교 / 응답 검증 / 주소 고정 / 확인 일정(가짜 시계) / 실패 뒤 유지 / 내려간 릴리스 / 백업 실패 시 열지 않음 / 소스용 동작 거절
++import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
++import {
++  API_HOST,
++  CHECK_EVERY_MS,
++  FIRST_CHECK_DELAY_MS,
++  compareVersions,
++  createScheduler,
++  createTeamUpdater,
++  fetchLatestRelease,
++  latestApiUrl,
++  parseRepo,
++  parseVersion,
++  releasePageUrl,
++  sanitizeNotes,
++  validateRelease
++} from '../src/main/update/teamUpdateCore.ts'
++
++let n = 0
++const queue = []
++const test = (name, fn) => queue.push([name, fn])
++
++const REPO = 'ysm7110/AIHub-releases'
++const json = (o) => JSON.stringify(o)
++/** 가짜 응답: 본문을 조각으로 흘려 준다 */
++const resp = (status, body, { headers = {}, url, chunk = 64 } = {}) => {
++  const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : (body ?? new Uint8Array())
++  let at = 0
++  return {
++    status,
++    url,
++    headers: { get: (k) => headers[k.toLowerCase()] ?? null },
++    body: {
++      getReader: () => ({
++        read: async () => {
++          if (at >= bytes.length) return { done: true }
++          const v = bytes.subarray(at, at + chunk)
++          at += v.length
++          return { done: false, value: v }
++        },
++        cancel: async () => {
++          at = bytes.length
++        }
++      })
++    }
++  }
++}
++const rel = (tag, extra = {}) => json({ tag_name: tag, draft: false, prerelease: false, body: '바뀐 점', ...extra })
++
++// ---------- 버전 ----------
++test('버전 비교는 숫자로: 0.9.10 > 0.9.9', () => {
++  assert.equal(compareVersions('0.9.10', '0.9.9'), 1)
++  assert.equal(compareVersions('v0.9.9', '0.9.10'), -1)
++  assert.equal(compareVersions('v1.0.0', '1.0.0'), 0)
++  assert.equal(compareVersions('0.10.0', '0.9.99'), 1)
++  assert.equal(compareVersions('1.0.0', '0.99.99'), 1)
++})
++test('태그는 v?숫자.숫자.숫자 만', () => {
++  assert.deepEqual(parseVersion('v0.9.6'), [0, 9, 6])
++  for (const bad of ['1.2', '0.9.5-beta', 'v1.2.3.4', 'latest', ' v1.2.3', '../x', 'v1.2.3\n', 'V1.2.3', '1.2.x', '', null, 5, 'v1.2.3<script>']) {
++    assert.equal(parseVersion(bad), null, String(bad))
++  }
++  assert.equal(compareVersions('latest', '1.0.0'), null)
++})
++
++// ---------- 주소 고정 ----------
++test('조회 주소와 열 페이지 주소는 정해진 모양 하나', () => {
++  assert.equal(latestApiUrl(REPO), 'https://api.github.com/repos/ysm7110/AIHub-releases/releases/latest')
++  assert.equal(releasePageUrl(REPO, 'v0.9.6'), 'https://github.com/ysm7110/AIHub-releases/releases/tag/v0.9.6')
++  assert.equal(API_HOST, 'api.github.com')
++})
++test('저장소 이름·태그가 이상하면 주소를 만들지 않는다', () => {
++  for (const bad of ['', 'a', 'a/b/c', '/b', 'a/', 'a b/c', 'a/b?x=1', 'a/..', '-a/b', 'a/b#c', 'https://evil.example/a', 'a/b\\c', null]) {
++    assert.equal(parseRepo(bad), null, String(bad))
++    assert.equal(latestApiUrl(bad), null)
++  }
++  for (const tag of ['latest', 'v1.2', 'v1.2.3/../../x', 'v1.2.3?x', '', 'v1.2.3 ']) assert.equal(releasePageUrl(REPO, tag), null, tag)
++  assert.deepEqual(parseRepo('electron/electron'), { owner: 'electron', repo: 'electron' })
++})
++
++// ---------- 응답 검증 ----------
++test('draft·prerelease·이상한 태그·객체 아님은 거절', () => {
++  assert.deepEqual(validateRelease({ tag_name: 'v1.0.0', draft: true }), { ok: false, reason: 'no-release' })
++  assert.deepEqual(validateRelease({ tag_name: 'v1.0.0', prerelease: true }), { ok: false, reason: 'no-release' })
++  assert.deepEqual(validateRelease({ tag_name: 'v1.0.0-rc1' }), { ok: false, reason: 'bad-data' })
++  assert.deepEqual(validateRelease({}), { ok: false, reason: 'bad-data' })
++  assert.deepEqual(validateRelease([]), { ok: false, reason: 'bad-data' })
++  assert.deepEqual(validateRelease(null), { ok: false, reason: 'bad-data' })
++  assert.deepEqual(validateRelease({ tag_name: 'v0.9.6', body: null }), { ok: true, tag: 'v0.9.6', version: '0.9.6', notes: '' })
++})
++test('바뀐 점: 제어·방향 글자 제거, 줄 수·글자 수 제한, HTML 은 글자 그대로', () => {
++  assert.equal(sanitizeNotes('a\u0000b‮c​d\r\ne'), 'abcd\ne')
++  assert.equal(sanitizeNotes('<img src=x onerror=alert(1)>'), '<img src=x onerror=alert(1)>')
++  assert.equal(sanitizeNotes('가\n\n\n\n나'), '가\n\n나')
++  assert.ok(sanitizeNotes('x'.repeat(5000)).length <= 1501)
++  assert.ok(sanitizeNotes('x'.repeat(5000)).endsWith('…'))
++  const many = Array.from({ length: 100 }, (_, i) => `줄${i}`).join('\n')
++  assert.equal(sanitizeNotes(many).split('\n').length, 40)
++  assert.equal(sanitizeNotes(12), '')
++})
++
++// ---------- 조회 ----------
++test('조회: 정해진 주소 하나, 로그인·쿠키·토큰 없음, 리다이렉트 거절', async () => {
++  const seen = []
++  const r = await fetchLatestRelease(async (url, init) => {
++    seen.push({ url, init })
++    return resp(200, rel('v0.9.7', { body: '새 기능' }))
++  }, REPO)
++  assert.deepEqual(r, { ok: true, tag: 'v0.9.7', version: '0.9.7', notes: '새 기능' })
++  assert.equal(seen.length, 1)
++  assert.equal(seen[0].url, 'https://api.github.com/repos/ysm7110/AIHub-releases/releases/latest')
++  assert.equal(seen[0].init.redirect, 'error')
++  assert.equal(seen[0].init.credentials, 'omit')
++  const keys = Object.keys(seen[0].init.headers).map((k) => k.toLowerCase())
++  assert.ok(!keys.includes('authorization') && !keys.includes('cookie'))
++})
++test('조회: 404 는 최신이 아니라 확인 못 함, 403·429 는 제한, 그 밖은 http', async () => {
++  assert.deepEqual(await fetchLatestRelease(async () => resp(404, '{}'), REPO), { ok: false, reason: 'not-found' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(403, '{}'), REPO), { ok: false, reason: 'rate-limit' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(429, '{}'), REPO), { ok: false, reason: 'rate-limit' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(500, '{}'), REPO), { ok: false, reason: 'http' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(302, ''), REPO), { ok: false, reason: 'http' })
++})
++test('조회: 너무 큰 응답(선언·실제 모두), 깨진 JSON, 다른 호스트 응답', async () => {
++  assert.deepEqual(await fetchLatestRelease(async () => resp(200, rel('v1.0.0'), { headers: { 'content-length': '9999999' } }), REPO), { ok: false, reason: 'too-large' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(200, rel('v1.0.0', { body: 'x'.repeat(5000) })), REPO, { maxBytes: 1000 }), { ok: false, reason: 'too-large' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(200, '{깨짐'), REPO), { ok: false, reason: 'bad-data' })
++  assert.deepEqual(await fetchLatestRelease(async () => resp(200, rel('v1.0.0'), { url: 'https://evil.example/x' }), REPO), { ok: false, reason: 'bad-data' })
++  assert.equal((await fetchLatestRelease(async () => resp(200, rel('v1.0.0'), { url: 'https://api.github.com/x' }), REPO)).ok, true)
++})
++test('조회: 인터넷 없음 / 시간 초과 / 설정 이상', async () => {
++  assert.deepEqual(await fetchLatestRelease(async () => { throw new TypeError('fetch failed') }, REPO), { ok: false, reason: 'offline' })
++  const hang = (_u, init) => new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted'))))
++  assert.deepEqual(await fetchLatestRelease(hang, REPO, { timeoutMs: 20 }), { ok: false, reason: 'timeout' })
++  let called = false
++  assert.deepEqual(await fetchLatestRelease(async () => { called = true; return resp(200, '{}') }, 'evil'), { ok: false, reason: 'bad-config' })
++  assert.equal(called, false)
++})
++
++// ---------- 일정 (가짜 시계) ----------
++function fakeClock() {
++  let now = 0
++  let id = 0
++  const items = new Map()
++  return {
++    timers: {
++      setTimeout: (fn, ms) => {
++        items.set(++id, { at: now + ms, fn })
++        return id
++      },
++      clearTimeout: (h) => items.delete(h)
++    },
++    pending: () => items.size,
++    /** 시간을 흘려보내며 시간이 된 것을 차례로 실행(실행이 새로 건 것도 시간이 되면 실행) */
++    async advance(ms) {
++      const end = now + ms
++      for (;;) {
++        const due = [...items.entries()].filter(([, v]) => v.at <= end).sort((a, b) => a[1].at - b[1].at)[0]
++        if (!due) break
++        items.delete(due[0])
++        now = due[1].at
++        due[1].fn()
++        for (let i = 0; i < 20; i++) await Promise.resolve() // 비동기 실행이 끝나도록 양보
++      }
++      now = end
++    }
++  }
++}
++
++test('일정: 켠 뒤 한 번, 이후 6시간마다 한 번씩만', async () => {
++  const c = fakeClock()
++  let runs = 0
++  const s = createScheduler({ run: async () => { runs++ }, timers: c.timers })
++  s.start()
++  s.start() // 두 번 켜도 하나
++  assert.equal(c.pending(), 1)
++  await c.advance(FIRST_CHECK_DELAY_MS - 1)
++  assert.equal(runs, 0)
++  await c.advance(1)
++  assert.equal(runs, 1)
++  await c.advance(CHECK_EVERY_MS - 1)
++  assert.equal(runs, 1)
++  await c.advance(1)
++  assert.equal(runs, 2)
++  await c.advance(CHECK_EVERY_MS * 3)
++  assert.equal(runs, 5)
++  s.stop()
++})
++test('일정: 한 번 실패(예외)해도 다음 확인이 이어진다', async () => {
++  const c = fakeClock()
++  let runs = 0
++  const s = createScheduler({ run: async () => { runs++; if (runs === 1) throw new Error('실패') }, timers: c.timers })
++  s.start()
++  await c.advance(FIRST_CHECK_DELAY_MS)
++  assert.equal(runs, 1)
++  await c.advance(CHECK_EVERY_MS)
++  assert.equal(runs, 2)
++  s.stop()
++})
++test('일정: 앞 확인이 안 끝났으면 겹쳐 돌지 않는다', async () => {
++  const c = fakeClock()
++  let runs = 0
++  let running = 0
++  let maxRunning = 0
++  let release
++  const s = createScheduler({
++    run: () => {
++      runs++
++      running++
++      maxRunning = Math.max(maxRunning, running)
++      return new Promise((res) => {
++        release = () => { running--; res() }
++      })
++    },
++    timers: c.timers
++  })
++  s.start()
++  await c.advance(FIRST_CHECK_DELAY_MS)
++  assert.equal(runs, 1)
++  await c.advance(CHECK_EVERY_MS * 2) // 끝나지 않았다: 다음 시간이 아직 안 잡혔다
++  assert.equal(runs, 1)
++  assert.equal(c.pending(), 0)
++  release()
++  await Promise.resolve()
++  await Promise.resolve()
++  assert.equal(c.pending(), 1)
++  await c.advance(CHECK_EVERY_MS)
++  assert.equal(runs, 2)
++  assert.equal(maxRunning, 1)
++  release()
++  s.stop()
++})
++test('일정: 끄면 타이머가 정리되고, 도는 중에 꺼도 다시 걸지 않는다', async () => {
++  const c = fakeClock()
++  let release
++  let runs = 0
++  const s = createScheduler({ run: () => { runs++; return new Promise((res) => (release = res)) }, timers: c.timers })
++  s.start()
++  s.stop()
++  assert.equal(c.pending(), 0)
++  await c.advance(CHECK_EVERY_MS * 2)
++  assert.equal(runs, 0)
++
++  const c2 = fakeClock()
++  const s2 = createScheduler({ run: () => new Promise((res) => (release = res)), timers: c2.timers })
++  s2.start()
++  await c2.advance(FIRST_CHECK_DELAY_MS)
++  s2.stop()
++  release()
++  for (let i = 0; i < 5; i++) await Promise.resolve()
++  assert.equal(c2.pending(), 0)
++})
++
++// ---------- 상태: 확인 ----------
++const TEXTS = { backupFailed: '백업하지 못해 멈췄어요.', openFailed: '페이지를 열지 못했어요.', gone: '새 버전 정보가 없어요.', busy: '이미 진행 중이에요.' }
++function makeUpdater(over = {}) {
++  const calls = { fetch: 0, backup: 0, open: [] }
++  const states = []
++  let clock = 1000
++  const results = over.results ?? []
++  const u = createTeamUpdater({
++    repo: REPO,
++    currentVersion: over.current ?? '0.9.5',
++    fetchLatest: async () => {
++      calls.fetch++
++      const r = results.length > 1 ? results.shift() : results[0]
++      return typeof r === 'function' ? r() : r
++    },
++    backup: async () => {
++      calls.backup++
++      return over.backup ? over.backup() : { ok: true }
++    },
++    openExternal: async (url) => {
++      calls.open.push(url)
++      if (over.openFails) throw new Error('shell')
++    },
++    now: () => clock,
++    onState: (s) => states.push(s),
++    texts: TEXTS
++  })
++  return { u, calls, states, tick: (ms) => (clock += ms) }
++}
++const found = (tag, notes = '메모') => ({ ok: true, tag, version: tag.replace(/^v/, ''), notes })
++
++test('확인: 더 높으면 새 버전, 같거나 낮으면 최신(숫자 비교)', async () => {
++  let m = makeUpdater({ results: [found('v0.9.6')] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'new-release')
++  assert.equal(m.u.getState().release.version, '0.9.6')
++  m = makeUpdater({ results: [found('v0.9.5')] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'latest')
++  m = makeUpdater({ results: [found('v0.9.4')] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'latest')
++  m = makeUpdater({ current: '0.9.9', results: [found('v0.9.10')] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'new-release')
++  m = makeUpdater({ current: '0.9.10', results: [found('v0.9.9')] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'latest')
++})
++test('확인: 릴리스가 없어 404 면 "최신"이 아니라 확인 못 함', async () => {
++  const m = makeUpdater({ results: [{ ok: false, reason: 'not-found' }] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'unavailable')
++  assert.equal(m.u.getState().reason, 'not-found')
++  assert.equal(m.u.getState().release, null)
++})
++test('실패 뒤 유지: 찾아 둔 새 버전은 자동 확인이 실패해도 사라지지 않는다', async () => {
++  const m = makeUpdater({ results: [found('v0.9.6'), { ok: false, reason: 'offline' }, { ok: false, reason: 'not-found' }, () => { throw new Error('boom') }] })
++  await m.u.check()
++  for (let i = 0; i < 3; i++) {
++    await m.u.check()
++    assert.equal(m.u.getState().kind, 'new-release')
++    assert.equal(m.u.getState().release.version, '0.9.6')
++  }
++})
++test('내려간 릴리스: 더 낮은 버전이 최신이 되면 표시가 없어진다', async () => {
++  const m = makeUpdater({ results: [found('v0.9.7'), found('v0.9.6'), found('v0.9.5')] })
++  await m.u.check()
++  assert.equal(m.u.getState().release.version, '0.9.7')
++  await m.u.check() // 0.9.7 이 내려가 0.9.6 이 최신: 아직 현재(0.9.5)보다 높다
++  assert.equal(m.u.getState().kind, 'new-release')
++  assert.equal(m.u.getState().release.version, '0.9.6')
++  await m.u.check() // 0.9.6 도 내려가 현재와 같다
++  assert.equal(m.u.getState().kind, 'latest')
++  assert.equal(m.u.getState().release, null)
++})
++test('확인: 동시에 여러 번 눌러도 조회는 한 번', async () => {
++  const m = makeUpdater({ results: [found('v0.9.6')] })
++  await Promise.all([m.u.check(), m.u.check(), m.u.check()])
++  assert.equal(m.calls.fetch, 1)
++  await m.u.check()
++  assert.equal(m.calls.fetch, 2)
++})
++test('확인: 지금 버전이 이상하면 새 버전이라 하지 않는다', async () => {
++  const m = makeUpdater({ current: 'dev', results: [found('v9.9.9')] })
++  await m.u.check()
++  assert.equal(m.u.getState().kind, 'unavailable')
++  assert.equal(m.u.getState().reason, 'bad-config')
++})
++
++// ---------- 페이지 열기 ----------
++test('열기: 백업이 성공해야 정해진 페이지를 연다 (화면이 보낸 값 없음)', async () => {
++  const m = makeUpdater({ results: [found('v0.9.6')] })
++  await m.u.check()
++  const r = await m.u.openRelease()
++  assert.deepEqual(r, { ok: true })
++  assert.equal(m.calls.backup, 1)
++  assert.deepEqual(m.calls.open, ['https://github.com/ysm7110/AIHub-releases/releases/tag/v0.9.6'])
++  assert.equal(m.u.getState().opening, false)
++})
++test('열기: 두 번 눌러도 한 번만 (동시, 그리고 바로 뒤)', async () => {
++  let release
++  let first = true
++  const m = makeUpdater({
++    results: [found('v0.9.6')],
++    backup: () => {
++      if (!first) return { ok: true }
++      first = false
++      return new Promise((res) => (release = () => res({ ok: true })))
++    }
++  })
++  await m.u.check()
++  const a = m.u.openRelease()
++  const b = await m.u.openRelease() // 백업 중에 또 누름
++  assert.deepEqual(b, { ok: false, message: TEXTS.busy })
++  release()
++  assert.deepEqual(await a, { ok: true })
++  assert.deepEqual(await m.u.openRelease(), { ok: true }) // 방금 열었다: 다시 열지 않음
++  assert.equal(m.calls.backup, 1)
++  assert.equal(m.calls.open.length, 1)
++  m.tick(10_000) // 시간이 지나면 다시 열 수 있다
++  assert.deepEqual(await m.u.openRelease(), { ok: true })
++  assert.equal(m.calls.open.length, 2)
++})
++test('열기: 백업이 실패하면 열지 않고 이유를 알리며, 다시 시도할 수 있다', async () => {
++  let fail = true
++  const m = makeUpdater({ results: [found('v0.9.6')], backup: () => (fail ? { ok: false, error: '디스크가 가득 찼어요' } : { ok: true }) })
++  await m.u.check()
++  const r = await m.u.openRelease()
++  assert.equal(r.ok, false)
++  assert.match(r.message, /백업하지 못해 멈췄어요\. 디스크가 가득 찼어요/)
++  assert.equal(m.calls.open.length, 0)
++  assert.equal(m.u.getState().openError, r.message)
++  assert.equal(m.u.getState().opening, false)
++  assert.equal(m.u.getState().kind, 'new-release') // 새 버전 표시는 그대로
++  fail = false
++  assert.deepEqual(await m.u.openRelease(), { ok: true })
++  assert.equal(m.calls.open.length, 1)
++  assert.equal(m.u.getState().openError, '')
++})
++test('열기: 백업이 예외를 던져도 열지 않는다 / 열기 실패도 알린다 / 새 버전이 없으면 안 연다', async () => {
++  let m = makeUpdater({ results: [found('v0.9.6')], backup: () => { throw new Error('db 닫힘') } })
++  await m.u.check()
++  assert.equal((await m.u.openRelease()).ok, false)
++  assert.equal(m.calls.open.length, 0)
++
++  m = makeUpdater({ results: [found('v0.9.6')], openFails: true })
++  await m.u.check()
++  const r = await m.u.openRelease()
++  assert.deepEqual(r, { ok: false, message: TEXTS.openFailed })
++  assert.equal(m.u.getState().opening, false)
++
++  m = makeUpdater({ results: [found('v0.9.5')] })
++  await m.u.check()
++  assert.deepEqual(await m.u.openRelease(), { ok: false, message: TEXTS.gone })
++  assert.equal(m.calls.backup, 0)
++  assert.equal(m.calls.open.length, 0)
++})
++test('열기: 백업 중에 릴리스가 내려가면 열지 않는다', async () => {
++  const m0 = { results: [found('v0.9.6'), found('v0.9.5')] }
++  let u
++  const m = makeUpdater({ ...m0, backup: async () => { await u.check(); return { ok: true } } })
++  u = m.u
++  await m.u.check()
++  const r = await m.u.openRelease()
++  assert.deepEqual(r, { ok: false, message: TEXTS.gone })
++  assert.equal(m.calls.open.length, 0)
++})
++
++// ---------- 소스용 동작 거절 (main 의 연결 확인) ----------
++// electron 없이는 main 을 못 띄우므로 연결 글자를 직접 확인한다: 소스용 채널은 모두 설치 파일 방식에서 먼저 거절해야 한다.
++test('소스용 IPC 와 실행기는 설치 파일 방식에서 main 이 먼저 거절한다', () => {
++  const idx = readFileSync(new URL('../src/main/update/index.ts', import.meta.url), 'utf8')
++  for (const ch of ['update:pickSourceDir', 'update:resetSourceDir', 'update:run', 'update:installAndQuit', 'update:cancel']) {
++    const at = idx.indexOf(`handle('${ch}'`)
++    assert.ok(at > 0, `${ch} 등록`)
++    const end = idx.indexOf('\n  handle(', at + 5)
++    const block = idx.slice(at, end > 0 ? end : undefined)
++    const guard = block.indexOf('isTeamBuild()')
++    assert.ok(guard > 0, `${ch}: isTeamBuild() 확인 있음`)
++    for (const act of ['dialog.', 'settings()', 'startUpdate(', 'installAndQuit(', 'cancelUpdate(', 'checkNow(']) {
++      const a = block.indexOf(act)
++      if (a >= 0) assert.ok(guard < a, `${ch}: ${act} 보다 먼저 거절`)
++    }
++  }
++  const runner = readFileSync(new URL('../src/main/update/runner.ts', import.meta.url), 'utf8')
++  assert.match(runner, /export function startUpdate\(\)[^]*?\n  if \(isTeamBuild\(\)\)/)
++  assert.match(runner, /export function installAndQuit\([^]*?isTeamBuild\(\)/)
++  const src = readFileSync(new URL('../src/main/update/source.ts', import.meta.url), 'utf8')
++  assert.match(src, /export function effectiveSourceDir\(\)[^]*?isTeamBuild\(\)\) return \{ dir: '', custom: false \}/)
++  // 저장소 주소는 설정·화면에서 오지 않는다
++  const team = readFileSync(new URL('../src/main/update/team.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')
++  assert.ok(!/settings\(\)/.test(team) && !/\.user\.json/.test(team))
++  assert.ok(/releaseRepo\(\)/.test(team))
++})
++
++for (const [name, fn] of queue) {
++  await fn()
++  n++
++  console.log(`ok - ${name}`)
++}
++console.log(`\n${n} tests passed`)
+diff --git a/src/main/update/buildDefine.d.ts b/src/main/update/buildDefine.d.ts
+index aaa69f5..fe1fafe 100644
+--- a/src/main/update/buildDefine.d.ts
++++ b/src/main/update/buildDefine.d.ts
+@@ -1,4 +1,12 @@
+ /** Injected at build time by electron.vite.config.ts (main.define). Missing when the config did not run (tests). */
+ declare const __BUILD_INFO__:
+-  | { commit: string; commitDate: string; dirty: boolean; sourceDir: string }
++  | {
++      mode: 'source' | 'team'
++      commit: string
++      commitDate: string
++      dirty: boolean
++      sourceDir: string
++      releaseRepo: string
++      releaseTest: boolean
++    }
+   | undefined
+diff --git a/src/main/update/buildInfo.ts b/src/main/update/buildInfo.ts
+index 49114e9..eb2002a 100644
+--- a/src/main/update/buildInfo.ts
++++ b/src/main/update/buildInfo.ts
+@@ -1,9 +1,25 @@
+ // [update] What this build was made from. The values are baked in by electron.vite.config.ts at build time.
++// The way of updating (source folder / installer download page) is decided HERE by the build, never by app.isPackaged or by a folder.
+ import { app } from 'electron'
+ import type { BuildInfo } from '../../shared/ipc'
++import { parseRepo } from './teamUpdateCore'
++
++const baked = (): NonNullable<typeof __BUILD_INFO__> | undefined => (typeof __BUILD_INFO__ === 'undefined' ? undefined : __BUILD_INFO__)
++
++/** true = built with `npm run dist:team` (installer download page). Anything else = source-folder method, as before. */
++export function isTeamBuild(): boolean {
++  return baked()?.mode === 'team'
++}
++
++/** The release repository (owner/repo) fixed in the build. '' = none / invalid. Settings and *.user.json never change it. */
++export function releaseRepo(): string {
++  const r = baked()?.releaseRepo ?? ''
++  return parseRepo(r) ? r : ''
++}
+ 
+ export function getBuildInfo(): BuildInfo {
+-  const b = typeof __BUILD_INFO__ === 'undefined' ? undefined : __BUILD_INFO__
++  const b = baked()
++  const team = b?.mode === 'team'
+   const commit = /^[0-9a-f]{40}$/.test(b?.commit ?? '') ? (b?.commit as string) : ''
+   return {
+     packaged: app.isPackaged,
+@@ -12,6 +28,8 @@ export function getBuildInfo(): BuildInfo {
+     shortCommit: commit.slice(0, 7),
+     commitDate: b?.commitDate ?? '',
+     dirty: !!b?.dirty,
+-    builtSourceDir: b?.sourceDir ?? ''
++    builtSourceDir: team ? '' : (b?.sourceDir ?? ''),
++    mode: team ? 'team' : 'source',
++    releaseTest: team && !!b?.releaseTest
+   }
+ }
+diff --git a/src/main/update/check.ts b/src/main/update/check.ts
+index 3263d6a..8b777dc 100644
+--- a/src/main/update/check.ts
++++ b/src/main/update/check.ts
+@@ -1,5 +1,5 @@
+ // [update] "지금 확인": git fetch origin in the source folder and compare with GitHub / with this build.
+-import { getBuildInfo } from './buildInfo'
++import { getBuildInfo, isTeamBuild } from './buildInfo'
+ import { git } from './proc'
+ import { checkSourceDir, effectiveSourceDir, realDir } from './source'
+ import { getStatus, patchStatus } from './state'
+@@ -25,9 +25,10 @@ export function explainGitFailure(out: string, spawnError?: string, timedOut?: b
+ }
+ 
+ /** Used by the update runner itself (its own run is 'running', so checkNow() would skip). */
+-export const checkForRun = (): Promise<void> => doCheck()
++export const checkForRun = (): Promise<void> => (isTeamBuild() ? Promise.resolve() : doCheck())
+ 
+ export function checkNow(): Promise<void> {
++  if (isTeamBuild()) return Promise.resolve() // installer method: never touches git or a folder
+   if (getStatus().run.phase === 'running') return Promise.resolve() // an update is running: do not touch the repository
+   checking ??= doCheck().finally(() => {
+     checking = null
+@@ -88,6 +89,7 @@ let startTimer: NodeJS.Timeout | null = null
+ let loop: NodeJS.Timeout | null = null
+ 
+ export function startChecks(): void {
++  if (isTeamBuild()) return
+   startTimer = setTimeout(() => void checkNow(), 8000) // do not slow down the start-up
+   loop = setInterval(() => {
+     if (getStatus().run.phase !== 'running') void checkNow()
+diff --git a/src/main/update/index.ts b/src/main/update/index.ts
+index 7550328..c37b169 100644
+--- a/src/main/update/index.ts
++++ b/src/main/update/index.ts
+@@ -1,23 +1,34 @@
+-// [update] "앱 안에서 업데이트하기": build info, periodic check against GitHub (git fetch), update runner.
+-// Security: no token/credential is stored (the PC's own git login is used). The renderer can only ask for fixed actions;
+-// the source folder is chosen with a folder picker in THIS process and verified (.git + package.json name ai-hub).
++// [update] "앱 안에서 업데이트하기": build info, periodic check against GitHub, update runner.
++// Two methods, fixed when the app is BUILT (buildInfo.mode), never guessed from app.isPackaged or a folder:
++//  - source (npm run dev / npm run dist): git fetch/pull in the source folder (check.ts, runner.ts)
++//  - team   (npm run dist:team): public release repository -> "new version" + download page (team.ts)
++// Security: no token/credential is stored. The renderer can only ask for fixed actions; it never sends a path, address or version.
++// In a team build every source-method channel is refused HERE in main (hiding the buttons is not enough).
+ import { dialog } from 'electron'
++import texts from '../../../config/app-update.default.json'
+ import { handle } from '../ipc/handle'
+ import { settings } from '../storage/settings'
+ import { getMainWindow } from '../windows/mainWindow'
++import { isTeamBuild } from './buildInfo'
+ import { checkNow, startChecks, stopChecks } from './check'
+ import { cancelUpdate, installAndQuit, startUpdate } from './runner'
+ import { checkSourceDir, realDir } from './source'
+ import { getLog, getStatus, patchStatus } from './state'
++import { startTeamChecks, stopTeamChecks, teamCheck, teamOpenRelease } from './team'
++
++const refused = { ok: false as const, message: texts.sourceOnly }
+ 
+ export function registerUpdateIpc(): void {
+   handle('update:getStatus', () => getStatus())
+   handle('update:getLog', () => getLog())
+   handle('update:check', async () => {
+-    await checkNow()
++    if (isTeamBuild()) await teamCheck()
++    else await checkNow()
+     return getStatus()
+   })
++  handle('update:openRelease', () => (isTeamBuild() ? teamOpenRelease() : { ok: false, message: '소스 폴더 방식에서는 쓰지 않는 기능이에요.' }))
+   handle('update:pickSourceDir', async () => {
++    if (isTeamBuild()) return refused
+     if (getStatus().run.phase === 'running') return { ok: false, message: '업데이트 중에는 폴더를 바꿀 수 없어요.' }
+     const win = getMainWindow()
+     const opts = { title: 'AI Hub 소스 폴더 고르기', properties: ['openDirectory' as const] }
+@@ -30,23 +41,28 @@ export function registerUpdateIpc(): void {
+     return { ok: true }
+   })
+   handle('update:resetSourceDir', async () => {
++    if (isTeamBuild()) return getStatus()
+     if (getStatus().run.phase !== 'running') {
+       settings().set('update.sourceDir', '')
+       await checkNow()
+     }
+     return getStatus()
+   })
+-  handle('update:run', () => startUpdate())
+-  handle('update:cancel', () => cancelUpdate())
+-  handle('update:installAndQuit', (req) => installAndQuit(!!req?.force))
++  handle('update:run', () => (isTeamBuild() ? refused : startUpdate()))
++  handle('update:cancel', () => {
++    if (!isTeamBuild()) cancelUpdate()
++  })
++  handle('update:installAndQuit', (req) => (isTeamBuild() ? refused : installAndQuit(!!req?.force)))
+ }
+ 
+ export function initUpdate(): void {
+   patchStatus({}) // build the first status (build info, folder)
+-  startChecks()
++  if (isTeamBuild()) startTeamChecks()
++  else startChecks()
+ }
+ 
+ export function disposeUpdate(): void {
++  stopTeamChecks()
+   stopChecks()
+   cancelUpdate() // do not leave npm / electron-builder running after the app quits
+ }
+diff --git a/src/main/update/runner.ts b/src/main/update/runner.ts
+index 59966e2..f98b01f 100644
+--- a/src/main/update/runner.ts
++++ b/src/main/update/runner.ts
+@@ -7,6 +7,7 @@ import { app } from 'electron'
+ import type { UpdateInstallResult, UpdateStartResult, UpdateStepId, UpdateStepInfo } from '../../shared/ipc'
+ import { allTargets } from '../activity/state'
+ import { skipQuitConfirm } from '../windows/quitGuard'
++import { isTeamBuild } from './buildInfo'
+ import { checkForRun, checkNow, explainGitFailure, upstreamRef } from './check'
+ import { git, killTree, npm, type ProcResult } from './proc'
+ import { checkSourceDir, effectiveSourceDir, realDir } from './source'
+@@ -67,6 +68,7 @@ async function step(id: UpdateStepId, run: () => Promise<ProcResult>, hint = '')
+ }
+ 
+ export function startUpdate(): UpdateStartResult {
++  if (isTeamBuild()) return { ok: false, message: '설치 파일 방식의 앱에서는 쓰지 않는 기능이에요.' }
+   const st = getStatus()
+   if (st.run.phase === 'running') return { ok: false, message: '이미 업데이트가 진행 중이에요.' }
+   if (st.kind === 'checking') return { ok: false, message: '지금 확인하는 중이에요. 잠시 뒤에 다시 눌러 주세요.' }
+@@ -241,6 +243,7 @@ export function busyLabels(): string[] {
+ 
+ export function installAndQuit(force: boolean): UpdateInstallResult {
+   const run = getStatus().run
++  if (isTeamBuild()) return { ok: false, message: '설치 파일 방식의 앱에서는 쓰지 않는 기능이에요.' }
+   if (!app.isPackaged) return { ok: false, message: '개발 모드에서는 설치 파일을 실행하지 않아요.' }
+   if (run.phase !== 'done' || !run.readyToInstall || !installerPath || !existsSync(installerPath)) {
+     return { ok: false, message: '실행할 새 설치 파일이 없어요. 업데이트를 다시 진행해 주세요.' }
+diff --git a/src/main/update/source.ts b/src/main/update/source.ts
+index b155444..95d15dd 100644
+--- a/src/main/update/source.ts
++++ b/src/main/update/source.ts
+@@ -2,7 +2,7 @@
+ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+ import { isAbsolute, join } from 'node:path'
+ import { settings } from '../storage/settings'
+-import { getBuildInfo } from './buildInfo'
++import { getBuildInfo, isTeamBuild } from './buildInfo'
+ 
+ /** null = OK. Otherwise an easy Korean reason. */
+ export function checkSourceDir(dir: string): string | null {
+@@ -30,6 +30,7 @@ export interface SourceDir {
+ 
+ /** settings.json update.sourceDir, else the folder baked in at build time. */
+ export function effectiveSourceDir(): SourceDir {
++  if (isTeamBuild()) return { dir: '', custom: false } // installer method: a saved update.sourceDir is ignored
+   const custom = String(settings().get('update.sourceDir') ?? '').trim()
+   if (custom) return { dir: custom, custom: true }
+   return { dir: getBuildInfo().builtSourceDir, custom: false }
+diff --git a/src/main/update/state.ts b/src/main/update/state.ts
+index e928f7c..bab35da 100644
+--- a/src/main/update/state.ts
++++ b/src/main/update/state.ts
+@@ -24,7 +24,10 @@ function initial(): UpdateStatus {
+     commits: [],
+     behind: 0,
+     ahead: 0,
+-    run: IDLE_RUN
++    run: IDLE_RUN,
++    release: null,
++    opening: false,
++    openError: ''
+   }
+ }
+ 
+diff --git a/src/main/update/team.ts b/src/main/update/team.ts
+new file mode 100644
+index 0000000..e3cb2f4
+--- /dev/null
++++ b/src/main/update/team.ts
+@@ -0,0 +1,70 @@
++// [update] 설치 파일 방식(npm run dist:team 으로 만든 앱): 새 버전 알림 + 내려받기 페이지 열기.
++// 저장소 주소는 빌드에 고정(buildInfo.releaseRepo). 설정·*.user.json·화면이 보낸 값으로는 바뀌지 않는다.
++// 로그인·토큰·쿠키 없이 GitHub 의 공개 releases/latest 만 읽는다. 앱이 프로그램을 대신 받거나 실행하지 않는다.
++import { net, shell } from 'electron'
++import texts from '../../../config/app-update.default.json'
++import type { UpdateOpenResult } from '../../shared/ipc'
++import { runBackup } from '../storage/backup'
++import { getBuildInfo, releaseRepo } from './buildInfo'
++import { patchStatus } from './state'
++import {
++  createScheduler,
++  createTeamUpdater,
++  fetchLatestRelease,
++  type FetchLike,
++  type FailReason,
++  type TeamState
++} from './teamUpdateCore'
++
++const REASONS = texts.reasons as Record<string, string>
++
++function toStatus(s: TeamState): void {
++  patchStatus({
++    kind: s.kind,
++    reason: s.reason ? (REASONS[s.reason as FailReason] ?? '') : '',
++    checkedAt: s.checkedAt,
++    release: s.release ? { version: s.release.version, notes: s.release.notes } : null,
++    opening: s.opening,
++    openError: s.openError,
++    // installer method: no source folder, no commits
++    sourceDir: '',
++    sourceDirCustom: false,
++    headShort: '',
++    commits: [],
++    behind: 0,
++    ahead: 0
++  })
++}
++
++let updater: ReturnType<typeof createTeamUpdater> | null = null
++let scheduler: ReturnType<typeof createScheduler> | null = null
++
++function get(): ReturnType<typeof createTeamUpdater> {
++  updater ??= createTeamUpdater({
++    repo: releaseRepo(),
++    currentVersion: getBuildInfo().version,
++    // net.fetch follows the Windows proxy settings; credentials 'omit' = no cookies, redirects are refused
++    fetchLatest: () => fetchLatestRelease(((url, init) => net.fetch(url, init)) as FetchLike, releaseRepo()),
++    backup: () => runBackup(),
++    openExternal: (url) => shell.openExternal(url),
++    now: () => Date.now(),
++    onState: toStatus,
++    texts: { backupFailed: texts.backupFailed, openFailed: texts.openFailed, gone: texts.gone, busy: texts.busy }
++  })
++  return updater
++}
++
++export const teamCheck = (): Promise<void> => get().check()
++export const teamOpenRelease = (): Promise<UpdateOpenResult> => get().openRelease()
++
++export function startTeamChecks(): void {
++  scheduler ??= createScheduler({
++    run: teamCheck,
++    timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) }
++  })
++  scheduler.start()
++}
++
++export function stopTeamChecks(): void {
++  scheduler?.stop()
++}
+diff --git a/src/main/update/teamUpdateCore.ts b/src/main/update/teamUpdateCore.ts
+new file mode 100644
+index 0000000..768736f
+--- /dev/null
++++ b/src/main/update/teamUpdateCore.ts
+@@ -0,0 +1,364 @@
++// [update] 팀원용 새 버전 알림(설치 파일 방식)의 순수 부분: 버전 비교, 응답 검증, 주소 고정, 확인 일정, 페이지 열기.
++// electron 을 부르지 않는다(가짜 시계·가짜 조회로 시험: node scripts/team-update.test.mjs).
++// 이 파일은 다른 파일을 불러오지 않는다(시험이 .ts 를 그대로 읽기 때문).
++
++// ---------- 버전 ----------
++const TAG_RE = /^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/
++
++/** "v0.9.10" / "0.9.10" -> [0,9,10]. 다른 모양(0.9.10-beta, 1.2 ...)은 null. */
++export function parseVersion(s: unknown): [number, number, number] | null {
++  if (typeof s !== 'string') return null
++  const m = TAG_RE.exec(s)
++  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
++}
++
++/** 숫자로 비교한다(0.9.10 > 0.9.9). 모양이 틀리면 null. */
++export function compareVersions(a: string, b: string): number | null {
++  const x = parseVersion(a)
++  const y = parseVersion(b)
++  if (!x || !y) return null
++  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1
++  return 0
++}
++
++// ---------- 저장소 주소 (빌드에 고정) ----------
++const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
++const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/
++
++export function parseRepo(s: unknown): { owner: string; repo: string } | null {
++  if (typeof s !== 'string') return null
++  const parts = s.split('/')
++  if (parts.length !== 2) return null
++  const [owner, repo] = parts
++  if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === '.' || repo === '..') return null
++  return { owner, repo }
++}
++
++export const API_HOST = 'api.github.com'
++
++export function latestApiUrl(repo: string): string | null {
++  const r = parseRepo(repo)
++  return r ? `https://${API_HOST}/repos/${r.owner}/${r.repo}/releases/latest` : null
++}
++
++/** 내려받기 페이지. 태그는 검증된 것만 받는다. */
++export function releasePageUrl(repo: string, tag: string): string | null {
++  const r = parseRepo(repo)
++  if (!r || !TAG_RE.test(tag)) return null
++  return `https://github.com/${r.owner}/${r.repo}/releases/tag/${tag}`
++}
++
++// ---------- 응답 검증 ----------
++export const NOTES_MAX_CHARS = 1500
++export const NOTES_MAX_LINES = 40
++
++/** 바뀐 점: 일반 글자만(제어·방향 글자 제거), 길이 제한. 화면은 글자 그대로 보여 준다(HTML 로 해석하지 않음). */
++export function sanitizeNotes(body: unknown): string {
++  if (typeof body !== 'string') return ''
++  // eslint-disable-next-line no-control-regex
++  let t = body.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F​-‏‪-‮⁠-⁩﻿]/g, '')
++  t = t.replace(/\n{3,}/g, '\n\n').trim()
++  let cut = false
++  const lines = t.split('\n')
++  if (lines.length > NOTES_MAX_LINES) {
++    t = lines.slice(0, NOTES_MAX_LINES).join('\n')
++    cut = true
++  }
++  if (t.length > NOTES_MAX_CHARS) {
++    t = t.slice(0, NOTES_MAX_CHARS)
++    cut = true
++  }
++  return cut ? `${t.trimEnd()}…` : t
++}
++
++export type FailReason = 'offline' | 'timeout' | 'not-found' | 'rate-limit' | 'http' | 'too-large' | 'bad-data' | 'no-release' | 'bad-config'
++
++export interface ReleaseInfo {
++  /** 검증된 태그(v0.9.6 모양) */
++  tag: string
++  /** 숫자만(0.9.6) */
++  version: string
++  notes: string
++}
++export type LatestResult = ({ ok: true } & ReleaseInfo) | { ok: false; reason: FailReason }
++
++/** GitHub releases/latest 의 JSON 한 개를 검사한다. */
++export function validateRelease(json: unknown): LatestResult {
++  if (!json || typeof json !== 'object' || Array.isArray(json)) return { ok: false, reason: 'bad-data' }
++  const o = json as Record<string, unknown>
++  if (o.draft === true || o.prerelease === true) return { ok: false, reason: 'no-release' }
++  const tag = o.tag_name
++  const v = parseVersion(tag)
++  if (typeof tag !== 'string' || !v) return { ok: false, reason: 'bad-data' }
++  return { ok: true, tag, version: v.join('.'), notes: sanitizeNotes(o.body) }
++}
++
++// ---------- 조회(가짜로 바꿔 끼울 수 있게) ----------
++export interface FetchInit {
++  signal: AbortSignal
++  redirect: 'error'
++  credentials: 'omit'
++  headers: Record<string, string>
++}
++export interface ResponseLike {
++  status: number
++  headers: { get(name: string): string | null }
++  body: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null
++  url?: string
++}
++export type FetchLike = (url: string, init: FetchInit) => Promise<ResponseLike>
++
++export const FETCH_TIMEOUT_MS = 15_000
++export const FETCH_MAX_BYTES = 200_000
++
++/** 로그인·토큰·쿠키 없이 releases/latest 를 한 번 조회한다. 시간·크기 제한, 리다이렉트 거절. */
++export async function fetchLatestRelease(
++  fetchImpl: FetchLike,
++  repo: string,
++  opts: { timeoutMs?: number; maxBytes?: number } = {}
++): Promise<LatestResult> {
++  const url = latestApiUrl(repo)
++  if (!url) return { ok: false, reason: 'bad-config' }
++  const timeoutMs = opts.timeoutMs ?? FETCH_TIMEOUT_MS
++  const maxBytes = opts.maxBytes ?? FETCH_MAX_BYTES
++  const ac = new AbortController()
++  const timer = setTimeout(() => ac.abort(), timeoutMs)
++  try {
++    let res: ResponseLike
++    try {
++      res = await fetchImpl(url, {
++        signal: ac.signal,
++        redirect: 'error', // 다른 곳으로 가라는 응답은 따라가지 않는다
++        credentials: 'omit', // 쿠키·로그인 정보 없음
++        headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
++      })
++    } catch {
++      return { ok: false, reason: ac.signal.aborted ? 'timeout' : 'offline' }
++    }
++    if (res.url) {
++      let host = ''
++      try {
++        host = new URL(res.url).host
++      } catch {
++        /* host stays '' */
++      }
++      if (host !== API_HOST) return { ok: false, reason: 'bad-data' }
++    }
++    if (res.status === 404) return { ok: false, reason: 'not-found' }
++    if (res.status === 403 || res.status === 429) return { ok: false, reason: 'rate-limit' }
++    if (res.status !== 200) return { ok: false, reason: 'http' }
++    const declared = Number(res.headers.get('content-length') ?? '')
++    if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, reason: 'too-large' }
++    if (!res.body) return { ok: false, reason: 'bad-data' }
++
++    const reader = res.body.getReader()
++    const chunks: Uint8Array[] = []
++    let total = 0
++    try {
++      for (;;) {
++        const { done, value } = await reader.read()
++        if (done) break
++        if (value) {
++          total += value.byteLength
++          if (total > maxBytes) {
++            void reader.cancel().catch(() => undefined)
++            return { ok: false, reason: 'too-large' }
++          }
++          chunks.push(value)
++        }
++      }
++    } catch {
++      return { ok: false, reason: ac.signal.aborted ? 'timeout' : 'offline' }
++    }
++    const buf = new Uint8Array(total)
++    let at = 0
++    for (const c of chunks) {
++      buf.set(c, at)
++      at += c.byteLength
++    }
++    let json: unknown
++    try {
++      json = JSON.parse(new TextDecoder('utf-8').decode(buf))
++    } catch {
++      return { ok: false, reason: 'bad-data' }
++    }
++    return validateRelease(json)
++  } finally {
++    clearTimeout(timer)
++  }
++}
++
++// ---------- 확인 일정: 켠 뒤 한 번, 이후 6시간마다 ----------
++export const FIRST_CHECK_DELAY_MS = 8_000
++export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
++
++export interface Timers {
++  setTimeout(fn: () => void, ms: number): unknown
++  clearTimeout(handle: unknown): void
++}
++
++/** 앞 확인이 끝난 뒤에야 다음 시간을 잡으므로 겹쳐 돌지 않는다. 한 번 실패해도 다음 확인은 이어진다. */
++export function createScheduler(opts: {
++  run: () => Promise<unknown>
++  timers: Timers
++  firstDelayMs?: number
++  intervalMs?: number
++}): { start(): void; stop(): void } {
++  const first = opts.firstDelayMs ?? FIRST_CHECK_DELAY_MS
++  const every = opts.intervalMs ?? CHECK_EVERY_MS
++  let handle: unknown = null
++  let started = false
++  let stopped = false
++  const plan = (ms: number): void => {
++    if (stopped) return
++    handle = opts.timers.setTimeout(() => {
++      handle = null
++      void (async () => {
++        try {
++          await opts.run()
++        } catch {
++          /* 실패해도 다음 확인은 이어진다 */
++        } finally {
++          plan(every)
++        }
++      })()
++    }, ms)
++  }
++  return {
++    start() {
++      if (started) return
++      started = true
++      plan(first)
++    },
++    stop() {
++      stopped = true
++      if (handle !== null) opts.timers.clearTimeout(handle)
++      handle = null
++    }
++  }
++}
++
++// ---------- 상태·확인·페이지 열기 ----------
++export type TeamKind = 'unchecked' | 'checking' | 'latest' | 'new-release' | 'unavailable'
++
++export interface TeamState {
++  kind: TeamKind
++  /** 확인 실패 이유(FailReason). '' = 없음 */
++  reason: FailReason | ''
++  checkedAt: number | null
++  /** 찾은 새 버전. 이후 확인이 실패해도 남고, 더 낮은 버전이 최신이 되면 없어진다. */
++  release: ReleaseInfo | null
++  /** 백업 중 / 페이지 여는 중 */
++  opening: boolean
++  /** 백업 실패 등으로 못 열었을 때의 이유(쉬운 한국어). '' = 없음 */
++  openError: string
++}
++
++export interface TeamTexts {
++  backupFailed: string
++  openFailed: string
++  gone: string
++  busy: string
++}
++
++export type OpenResult = { ok: true } | { ok: false; message: string }
++
++export interface TeamDeps {
++  repo: string
++  currentVersion: string
++  fetchLatest: () => Promise<LatestResult>
++  backup: () => Promise<{ ok: boolean; error?: string }>
++  openExternal: (url: string) => Promise<void>
++  now: () => number
++  onState: (s: TeamState) => void
++  texts: TeamTexts
++  /** 같은 페이지를 연달아 두 번 열지 않는 시간 */
++  openCooldownMs?: number
++}
++
++export function createTeamUpdater(deps: TeamDeps): {
++  getState(): TeamState
++  check(): Promise<void>
++  openRelease(): Promise<OpenResult>
++} {
++  const cooldown = deps.openCooldownMs ?? 3000
++  let state: TeamState = { kind: 'unchecked', reason: '', checkedAt: null, release: null, opening: false, openError: '' }
++  let inflight: Promise<void> | null = null
++  let lastOpenAt = -Infinity
++
++  const set = (p: Partial<TeamState>): void => {
++    state = { ...state, ...p }
++    deps.onState(state)
++  }
++
++  const doCheck = async (): Promise<void> => {
++    if (!state.release) set({ kind: 'checking', reason: '' })
++    let r: LatestResult
++    try {
++      r = await deps.fetchLatest()
++    } catch {
++      r = { ok: false, reason: 'offline' }
++    }
++    const checkedAt = deps.now()
++    if (!r.ok) {
++      // 이미 찾은 새 버전은 지우지 않는다. 처음부터 못 찾았다면 "최신"이라 하지 않고 확인 못 한 것으로 둔다.
++      if (state.release) set({ checkedAt })
++      else set({ kind: 'unavailable', reason: r.reason, checkedAt })
++      return
++    }
++    const cmp = compareVersions(r.version, deps.currentVersion)
++    if (cmp === null) {
++      if (state.release) set({ checkedAt })
++      else set({ kind: 'unavailable', reason: 'bad-config', checkedAt })
++      return
++    }
++    if (cmp > 0) {
++      const changed = state.release?.tag !== r.tag
++      set({ kind: 'new-release', reason: '', checkedAt, release: { tag: r.tag, version: r.version, notes: r.notes }, ...(changed ? { openError: '' } : {}) })
++    } else {
++      // 같거나 낮다 = 최신. 내려간 릴리스 때문에 낮은 버전이 최신이 되면 표시도 없앤다.
++      set({ kind: 'latest', reason: '', checkedAt, release: null, openError: '' })
++    }
++  }
++
++  return {
++    getState: () => state,
++    check() {
++      inflight ??= doCheck().finally(() => {
++        inflight = null
++      })
++      return inflight
++    },
++    async openRelease(): Promise<OpenResult> {
++      if (state.opening) return { ok: false, message: deps.texts.busy }
++      if (!state.release) return { ok: false, message: deps.texts.gone }
++      if (deps.now() - lastOpenAt < cooldown) return { ok: true } // 방금 열었다: 한 번만
++      set({ opening: true, openError: '' })
++      const fail = (message: string): OpenResult => {
++        set({ opening: false, openError: message })
++        return { ok: false, message }
++      }
++      let b: { ok: boolean; error?: string }
++      try {
++        b = await deps.backup()
++      } catch (e) {
++        b = { ok: false, error: (e as Error)?.message }
++      }
++      if (!b.ok) {
++        const why = String(b.error ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
++        return fail(`${deps.texts.backupFailed}${why ? ` ${why}` : ''}`)
++      }
++      const rel = state.release // 백업하는 동안 바뀌었을 수 있으니 다시 읽는다
++      const url = rel ? releasePageUrl(deps.repo, rel.tag) : null
++      if (!url) return fail(deps.texts.gone)
++      try {
++        await deps.openExternal(url)
++      } catch {
++        return fail(deps.texts.openFailed)
++      }
++      lastOpenAt = deps.now()
++      set({ opening: false, openError: '' })
++      return { ok: true }
++    }
++  }
++}
+diff --git a/src/renderer/Settings/SettingsPanel.tsx b/src/renderer/Settings/SettingsPanel.tsx
+index 5b775ff..135d403 100644
+--- a/src/renderer/Settings/SettingsPanel.tsx
++++ b/src/renderer/Settings/SettingsPanel.tsx
+@@ -187,8 +187,8 @@ function VersionRow(): React.JSX.Element | null {
+     <>
+       <div className="cx-row">
+         <span className="grow">
+-          앱 버전 · {b.packaged ? `v${b.version}` : '개발 모드'}
+-          {b.shortCommit ? ` · ${b.shortCommit}` : ''}
++          앱 버전 · {b.packaged || b.mode === 'team' ? `v${b.version}` : '개발 모드'}
++          {b.shortCommit && b.mode !== 'team' ? ` · ${b.shortCommit}` : ''}
+         </span>
+         <button className="cx-btn" onClick={() => setOpen(true)}>
+           업데이트 확인
+diff --git a/src/renderer/Update/TeamPanel.tsx b/src/renderer/Update/TeamPanel.tsx
+new file mode 100644
+index 0000000..8e06a78
+--- /dev/null
++++ b/src/renderer/Update/TeamPanel.tsx
+@@ -0,0 +1,84 @@
++// [update] 설치 파일 방식(팀원용) 앱의 "앱 업데이트" 창. 문구는 config/app-update.default.json.
++// 커밋·소스 폴더·폴더 바꾸기·단계·로그는 없다. 화면은 "확인"과 "페이지 열기"만 요청하고 주소·버전은 보내지 않는다(main 이 정한다).
++import { useState } from 'react'
++import { RefreshCw } from 'lucide-react'
++import type { UpdateStatus } from '../../shared/ipc'
++import texts from '../../../config/app-update.default.json'
++
++export function TeamPanel({ st }: { st: UpdateStatus }): React.JSX.Element {
++  const [checking, setChecking] = useState(false)
++  const [note, setNote] = useState('')
++  const rel = st.release
++  const busyCheck = checking || st.kind === 'checking'
++
++  const check = async (): Promise<void> => {
++    setChecking(true)
++    setNote('')
++    try {
++      await window.hub.invoke('update:check')
++    } finally {
++      setChecking(false)
++    }
++  }
++  const open = async (): Promise<void> => {
++    setNote('')
++    const r = await window.hub.invoke('update:openRelease')
++    if (!r.ok) setNote(r.message)
++  }
++  const problem = st.openError || note
++
++  return (
++    <div className="up-body">
++      <section className="up-card">
++        <div className="up-kv">
++          <span>지금 보는 앱</span>
++          <b>{texts.appLabel.replace('{version}', st.build.version)}</b>
++        </div>
++        {st.build.releaseTest && <div className="cx-warn">{texts.testRepoHint}</div>}
++      </section>
++
++      {rel ? (
++        <section className="up-card">
++          <div className="up-title">{texts.newVersion.replace('{version}', rel.version)}</div>
++          <div className="cx-hint">{texts.notesTitle}</div>
++          <pre className="up-notes" aria-label={texts.notesTitle}>
++            {rel.notes || texts.noNotes}
++          </pre>
++          <p className="up-guide">{texts.installGuide}</p>
++          <div className="cx-hint">{texts.smartScreenGuide}</div>
++          <div className="cx-hint">{texts.backupNote}</div>
++          {problem && <div className="cx-warn">{problem}</div>}
++        </section>
++      ) : (
++        <TeamStatus st={st} />
++      )}
++
++      <div className="up-row">
++        {rel && (
++          <button className="cx-btn primary" disabled={st.opening} onClick={() => void open()}>
++            {st.opening ? texts.openingButton : st.openError ? texts.retryButton : texts.openButton}
++          </button>
++        )}
++        <button className="cx-btn" disabled={busyCheck} onClick={() => void check()}>
++          <RefreshCw size={14} strokeWidth={1.75} className={busyCheck ? 'up-spin' : ''} aria-hidden />
++          {!rel && st.kind === 'unavailable' ? texts.recheckButton : texts.checkButton}
++        </button>
++        {st.checkedAt && <span className="cx-hint">마지막 확인 {new Date(st.checkedAt).toLocaleTimeString('ko-KR')}</span>}
++      </div>
++    </div>
++  )
++}
++
++function TeamStatus({ st }: { st: UpdateStatus }): React.JSX.Element {
++  if (st.kind === 'latest') return <div className="cx-ok">{texts.latest}</div>
++  if (st.kind === 'checking') return <div className="cx-hint">{texts.checking}</div>
++  if (st.kind === 'unavailable') {
++    return (
++      <div className="cx-warn">
++        {texts.checkFailed}
++        {st.reason && <div className="cx-hint">{st.reason}</div>}
++      </div>
++    )
++  }
++  return <div className="cx-hint">{texts.unchecked}</div>
++}
+diff --git a/src/renderer/Update/UpdateBadge.tsx b/src/renderer/Update/UpdateBadge.tsx
+index 4dd6e2b..93f4346 100644
+--- a/src/renderer/Update/UpdateBadge.tsx
++++ b/src/renderer/Update/UpdateBadge.tsx
+@@ -12,10 +12,14 @@ export function UpdateBadge(): React.JSX.Element | null {
+   if (!st) return null
+ 
+   const { build } = st
++  const team = build.mode === 'team' // installer method: version only (no commit, no dev look)
++  const installed = build.packaged || team
+   const hash = build.shortCommit || '알 수 없음'
+-  const hasNew = st.kind === 'new-commits' || st.kind === 'rebuild-needed'
++  const hasNew = st.kind === 'new-commits' || st.kind === 'rebuild-needed' || st.kind === 'new-release'
+   const running = st.run.phase === 'running'
+-  const tip = [
++  const tip = team
++    ? [`설치된 앱 v${build.version}`, st.release ? `새 버전 ${st.release.version}이 있어요` : '', '클릭: 업데이트 확인'].filter(Boolean).join('\n')
++    : [
+     build.packaged ? `설치된 앱 v${build.version}` : '개발 모드 (소스에서 바로 실행 중)',
+     build.shortCommit ? `만들어진 커밋: ${build.shortCommit}${build.commitDate ? ` (${shortDate(build.commitDate)})` : ''}${build.dirty ? ' · 저장 안 한 변경 포함' : ''}` : '커밋 정보 없음',
+     st.kind === 'new-commits' ? 'GitHub 에 새 커밋이 있어요' : st.kind === 'rebuild-needed' ? '소스는 최신이에요. 앱을 다시 만들어야 해요' : '',
+@@ -27,16 +31,16 @@ export function UpdateBadge(): React.JSX.Element | null {
+   return (
+     <>
+       <button
+-        className={`up-badge${build.packaged ? '' : ' dev'}${hasNew ? ' has-new' : ''}`}
++        className={`up-badge${installed ? '' : ' dev'}${hasNew ? ' has-new' : ''}`}
+         onClick={() => setOpen(true)}
+         title={tip}
+         data-testid="version-badge"
+       >
+-        {build.packaged ? null : <Wrench size={12} strokeWidth={1.75} aria-hidden />}
++        {installed ? null : <Wrench size={12} strokeWidth={1.75} aria-hidden />}
+         <span className="up-badge-text">
+-          {build.packaged ? `v${build.version}` : '개발 모드'}
++          {installed ? `v${build.version}` : '개발 모드'}
+           {/* the commit part is dropped on a narrow tab bar (styles.css .tabbar.compact) */}
+-          <span className="up-badge-hash"> · {hash}</span>
++          {!team && <span className="up-badge-hash"> · {hash}</span>}
+         </span>
+         {running ? (
+           <span className="up-new">진행 중</span>
+diff --git a/src/renderer/Update/UpdatePanel.tsx b/src/renderer/Update/UpdatePanel.tsx
+index 2178efe..5b1576e 100644
+--- a/src/renderer/Update/UpdatePanel.tsx
++++ b/src/renderer/Update/UpdatePanel.tsx
+@@ -2,6 +2,7 @@
+ import { useEffect, useRef, useState } from 'react'
+ import { CircleAlert, CircleCheck, CircleDashed, CircleX, Loader, RefreshCw, SkipForward } from 'lucide-react'
+ import type { UpdateStatus, UpdateStepState } from '../../shared/ipc'
++import { TeamPanel } from './TeamPanel'
+ import { resetLogView, shortDate, useUpdateLog, useUpdateStatus } from './useUpdate'
+ 
+ const STEP_ICON: Record<UpdateStepState, React.JSX.Element> = {
+@@ -15,7 +16,14 @@ const STEP_STATE_LABEL: Record<UpdateStepState, string> = { todo: '대기', runn
+ 
+ type Ask = null | 'update' | 'install' | { busy: string[] }
+ 
++/** Which panel is decided by the build (build.mode), not by guessing. */
+ export function UpdatePanel(): React.JSX.Element {
++  const st = useUpdateStatus()
++  if (st?.build.mode === 'team') return <TeamPanel st={st} />
++  return <SourcePanel />
++}
++
++function SourcePanel(): React.JSX.Element {
+   const st = useUpdateStatus()
+   const log = useUpdateLog()
+   const [ask, setAsk] = useState<Ask>(null)
+diff --git a/src/renderer/Update/update.css b/src/renderer/Update/update.css
+index 72f8cb8..c9cd9dc 100644
+--- a/src/renderer/Update/update.css
++++ b/src/renderer/Update/update.css
+@@ -169,3 +169,21 @@
+     transform: rotate(360deg);
+   }
+ }
++
++/* 설치 파일 방식 창: 바뀐 점 목록만 안에서 스크롤되고 버튼은 늘 보인다 (1280x672) */
++.up-notes {
++  margin: 0;
++  max-height: 28vh;
++  overflow-y: auto;
++  padding: var(--space-2);
++  background: var(--bg);
++  border: 1px solid var(--border);
++  border-radius: var(--radius-md);
++  font-family: var(--font);
++  font-size: var(--font-sm);
++  white-space: pre-wrap;
++  overflow-wrap: anywhere;
++}
++.up-guide {
++  margin: 0;
++}
+diff --git a/src/shared/ipc/update.ts b/src/shared/ipc/update.ts
+index ce7a56e..8d47b73 100644
+--- a/src/shared/ipc/update.ts
++++ b/src/shared/ipc/update.ts
+@@ -13,8 +13,12 @@ export interface BuildInfo {
+   commitDate: string
+   /** the work folder had uncommitted changes when it was built */
+   dirty: boolean
+-  /** source folder baked in at build time */
++  /** source folder baked in at build time ('' in a team build) */
+   builtSourceDir: string
++  /** fixed at build time: 'source' = npm run dev / npm run dist (git pull + rebuild), 'team' = npm run dist:team (installer download page) */
++  mode: 'source' | 'team'
++  /** team build made against a TEST release repository (never a real release) */
++  releaseTest: boolean
+ }
+ 
+ export type UpdateKind =
+@@ -24,6 +28,7 @@ export type UpdateKind =
+   | 'new-commits' // GitHub has newer commits than the source folder
+   | 'rebuild-needed' // source folder is up to date, the installed app is an older build
+   | 'unavailable' // could not check (see reason)
++  | 'new-release' // team build: a newer installer version is published (see UpdateStatus.release)
+ 
+ export interface NewCommit {
+   hash: string
+@@ -59,6 +64,14 @@ export interface UpdateRun {
+   readyToInstall: boolean
+ }
+ 
++/** team build: the newer version found on the release repository (text only; the page address is built in main) */
++export interface UpdateRelease {
++  /** digits only, e.g. 0.9.6 */
++  version: string
++  /** what changed (plain text, length-limited in main) */
++  notes: string
++}
++
+ export interface UpdateStatus {
+   build: BuildInfo
+   /** folder actually used (settings update.sourceDir, else the build-time folder) */
+@@ -78,6 +91,12 @@ export interface UpdateStatus {
+   /** local commits GitHub does not have */
+   ahead: number
+   run: UpdateRun
++  /** team build only: newer version found (kept when a later check fails). null = none */
++  release: UpdateRelease | null
++  /** team build only: backing up before opening the download page */
++  opening: boolean
++  /** team build only: why the page was not opened (backup failed ...). '' = none */
++  openError: string
+ }
+ 
+ export interface UpdateBusy {
+@@ -87,6 +106,7 @@ export interface UpdateBusy {
+ 
+ export type UpdateStartResult = { ok: true } | { ok: false; message: string }
+ export type UpdatePickResult = { ok: true } | { ok: false; message: string }
++export type UpdateOpenResult = { ok: true } | { ok: false; message: string }
+ export type UpdateInstallResult = { ok: true } | { ok: false; message: string; busy?: UpdateBusy }
+ 
+ export interface UpdateInvoke {
+@@ -101,6 +121,8 @@ export interface UpdateInvoke {
+   /** start the update (git pull -> npm install if needed -> dist). Renderer already asked the user to confirm */
+   'update:run': { req: void; res: UpdateStartResult }
+   'update:cancel': { req: void; res: void }
++  /** team build: back up, then open the download page of the checked version. The renderer sends no address or version. */
++  'update:openRelease': { req: void; res: UpdateOpenResult }
+   /** run the new installer and quit. force = user confirmed even though AI work is in progress */
+   'update:installAndQuit': { req: { force?: boolean }; res: UpdateInstallResult }
+ }

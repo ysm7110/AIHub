@@ -169,3 +169,33 @@
     transform: rotate(360deg);
   }
 }
+
+/* 설치 파일 방식 창: 바뀐 점 목록만 안에서 스크롤되고 버튼은 늘 보인다 (1280x672) */
+.up-notes {
+  margin: 0;
+  max-height: 28vh;
+  overflow-y: auto;
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font);
+  font-size: var(--font-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.up-guide {
+  margin: 0;
+}
+/* 버튼 줄은 창 아래에 붙어 있다: 배율 125% 처럼 낮은 화면에서도 스크롤 없이 보인다 */
+.up-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--space-4));
+  margin: auto calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+.up-problem {
+  flex-basis: 100%;
+}
