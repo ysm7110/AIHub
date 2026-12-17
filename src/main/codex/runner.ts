@@ -469,7 +469,7 @@ export async function driveCodex(
     // made earlier, a thread Codex compacted, an app restart and a 수정 허용 -> 읽기만 switch all need it again.
     const lead = run.claudeReviewOnce
       ? ''
-      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? ''].filter(Boolean).join('\n\n')
+      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
     const input = codexInput(withLead(text, lead), att)
     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
     for await (const ev of events) handleEvent(run, ev)

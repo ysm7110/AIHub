@@ -18,6 +18,7 @@ import {
   CC_SECTIONS_MAX,
   CODEX_PERMISSIONS,
   type CcCollabMode,
+  type CcQuotaNoteMode,
   type CcEffort,
   type CcAttachmentInfo,
   type CcEngine,
@@ -359,11 +360,13 @@ export function isTeamRoom(id: string): boolean {
 }
 
 /** Returns the updated room and whether the work folder changed (session must restart). Claude 협업 was allowed for
- *  the old folder only: another folder switches it off (collabReset = it was on). */
+ *  the old folder only: another folder switches it off (collabReset = it was on). A Claude room's 잔여량 안내 allows
+ *  nothing and stays. */
 export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean } {
   const prev = getRoom(id)
   if (!prev) throw new Error('방을 찾을 수 없어요.')
   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
+  const collabReset = cwdChanged && prev.engine === 'codex' && !!prev.collab
   getDb()
     .prepare(
       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
@@ -387,7 +390,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
       cwdChanged ? 1 : 0,
       cwdChanged ? 1 : 0,
-      cwdChanged ? 1 : 0,
+      collabReset ? 1 : 0,
       input.planFirst !== undefined ? 1 : 0,
       input.planFirst ? 1 : 0,
       input.concise !== undefined ? 1 : 0,
@@ -398,7 +401,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.sectionId ?? null,
       id
     )
-  return { room: getRoom(id)!, cwdChanged, collabReset: cwdChanged && !!prev.collab }
+  return { room: getRoom(id)!, cwdChanged, collabReset }
 }
 
 /** Model / effort only (header chip, compare send). Keeps the session and the list order. */
@@ -439,8 +442,8 @@ export function setReviewMode(id: string, mode: CcReviewMode): void {
   getDb().prepare('UPDATE cc_rooms SET review_mode = ? WHERE id = ?').run(mode, id)
 }
 
-/** Claude 협업 room setting (the caller checked the engine, the value and that 'dev' has an 'edit' room). */
-export function setCollab(id: string, mode: CcCollabMode): void {
+/** Claude 협업 / 잔여량 안내 room setting (the caller checked the engine, the value and that 'dev' has an 'edit' room). */
+export function setCollab(id: string, mode: CcCollabMode | CcQuotaNoteMode): void {
   getDb().prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(mode, id)
 }
 

@@ -26,6 +26,8 @@ import {
 import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
 import { driveCodex } from '../codex/runner'
+import { withLead } from '../codex/winSandboxCore'
+import { quotaNoteFor } from '../usage/quotaNote'
 import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
 import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
@@ -1029,10 +1031,21 @@ export async function startRun(
   // set before 'cc:run-start' so ./cacheWarn.ts can tell its own keep-alive run from a run the user started
   if (opts.keepAlive) run.keepAlive = true
   runs.set(roomId, run) // reserve synchronously so a double send is rejected
+  // 잔여량 안내: goes to the CLI only, never into the saved message or the 끊긴 작업 mark
+  const note = quotaNoteFor({
+    engine: room.engine,
+    collab: room.collab,
+    human: run.human,
+    appMade: !!(opts.compact || opts.keepAlive || opts.reviewFix || opts.claudeReviewOnce),
+    teamRoom: !!room.teamId,
+    compareRoom: !!room.compareGroupId,
+    prompt
+  })
+  if (codex) run.quotaNote = note
   if (!codex && !agy) {
     // Claude: streaming input from the start, so messages sent during the run can be pushed (steer)
     const input = new InputQueue()
-    input.push(userMessage(prompt, att))
+    input.push(userMessage(withLead(prompt, note), att))
     run.input = input
   }
 
@@ -1177,7 +1190,19 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   if (!run || !run.input || run.input.closed) return { ok: false, closed: true }
   if (run.stopping) return { ok: false, error: '중지하는 중이에요. 끝난 뒤에 보내 주세요.' }
   const deny = run.pending.size > 0
-  if (!run.input.push(userMessage(text, att, true))) return { ok: false, closed: true }
+  const room = rooms.getRoom(roomId)
+  const note = room
+    ? quotaNoteFor({
+        engine: room.engine,
+        collab: room.collab,
+        human: true,
+        appMade: false,
+        teamRoom: !!room.teamId,
+        compareRoom: !!room.compareGroupId,
+        prompt: text
+      })
+    : ''
+  if (!run.input.push(userMessage(withLead(text, note), att, true))) return { ok: false, closed: true }
   // what was streamed so far stays above the new message (the rest of that block is saved below it)
   flushDelta(run)
   if (run.live.trim()) {

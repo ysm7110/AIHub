@@ -57,6 +57,8 @@ export interface Run {
   claudeReviewOnce?: boolean
   /** Codex: Claude 협업 applies to this run (../codex/collabCore.ts): ask_claude is pre-approved in this mode */
   collab?: 'review' | 'dev'
+  /** Codex: AI Hub 잔여량 안내 for this message (../usage/quotaNoteCore.ts), '' / absent = none. Never stored. */
+  quotaNote?: string
   /** Codex: Claude answered an ask_claude call in this run (자동 교차 검토 is skipped: Claude was already asked) */
   collabUsed?: boolean
   /** Claude: the run is in the CLI's plan mode until its plan card is answered with 이대로 진행 */

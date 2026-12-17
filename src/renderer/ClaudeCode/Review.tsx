@@ -6,6 +6,7 @@ import {
   CC_COLLAB_MODES,
   CC_REVIEW_FOCUS_MAX,
   type CcCollabMode,
+  type CcQuotaNoteMode,
   type CcMessage,
   type CcModelInfo,
   type CcReviewLive,
@@ -24,6 +25,10 @@ import {
   COLLAB_ROOM_PICK,
   COLLAB_ROOM_TITLE,
   collabRoomState,
+  COLLAB_QUOTA_NOTE,
+  QUOTA_MODE_LABEL,
+  QUOTA_ROOM_HELP,
+  QUOTA_ROOM_TITLE,
   REVIEW_ROOM_PICK,
   REVIEW_ROOM_TITLE,
   reviewModeLabel,
@@ -355,7 +360,7 @@ export function ReviewRoomOption({ room, reread }: { room: CcRoom; reread: numbe
  *  Saved at once. room = the room as the store has it (its saved permission decides whether 개발 맡기기 can be
  *  picked; main checks the same and lowers dev to review while the room is read-only). */
 export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element | null {
-  const saved: CcCollabMode = room.collab ?? 'off'
+  const saved: CcCollabMode = room.collab === 'review' || room.collab === 'dev' ? room.collab : 'off'
   const [mode, setMode] = useState<CcCollabMode>(saved)
   const [error, setError] = useState('')
   useEffect(() => setMode(saved), [saved])
@@ -374,7 +379,9 @@ export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element 
   return (
     <div className="cc-field cc-review-opts">
       <span>{COLLAB_ROOM_TITLE}</span>
-      <small className="cx-hint">{COLLAB_ROOM_HELP}</small>
+      <small className="cx-hint">
+        {COLLAB_ROOM_HELP} {COLLAB_QUOTA_NOTE}
+      </small>
       <label className="cc-review-mode">
         {COLLAB_ROOM_PICK}
         <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcCollabMode)}>
@@ -387,6 +394,37 @@ export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element 
         <small>{lowered ? COLLAB_DEV_LOWERED : collabRoomState(mode)}</small>
       </label>
       {!canDev && !lowered && <small className="cx-hint">{COLLAB_DEV_NEEDS_EDIT}</small>}
+      {error && <p className="cx-warn">{error}</p>}
+    </div>
+  )
+}
+
+/** Room dialog, Claude Code rooms only: tell Claude what is left of both subscriptions with every message. Saved at once. */
+export function QuotaNoteOption({ room }: { room: CcRoom }): React.JSX.Element | null {
+  const saved: CcQuotaNoteMode = room.collab === 'on' ? 'on' : 'off'
+  const [mode, setMode] = useState<CcQuotaNoteMode>(saved)
+  const [error, setError] = useState('')
+  useEffect(() => setMode(saved), [saved])
+  if (room.engine !== 'claude') return null
+  const saveMode = (v: CcQuotaNoteMode): void => {
+    setError('')
+    setMode(v)
+    window.hub.invoke('cc:setCollab', { roomId: room.id, mode: v }).then(upsertRoom, (e) => {
+      setError(errText(e))
+      setMode(saved)
+    })
+  }
+  return (
+    <div className="cc-field cc-review-opts">
+      <span>{QUOTA_ROOM_TITLE}</span>
+      <small className="cx-hint">{QUOTA_ROOM_HELP}</small>
+      <label className="cc-review-mode">
+        {COLLAB_ROOM_PICK}
+        <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcQuotaNoteMode)}>
+          <option value="off">{QUOTA_MODE_LABEL.off}</option>
+          <option value="on">{QUOTA_MODE_LABEL.on}</option>
+        </select>
+      </label>
       {error && <p className="cx-warn">{error}</p>}
     </div>
   )

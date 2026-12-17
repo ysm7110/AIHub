@@ -186,6 +186,13 @@ export function registerClaudeCodeIpc(): void {
     const id = notTeamRoom(rooms.checkId(req?.roomId))
     const room = rooms.getRoom(id)
     if (!room) throw new Error('방을 찾을 수 없어요.')
+    // Claude Code rooms: only 잔여량 안내 on / off (../usage/quotaNoteCore.ts)
+    if (room.engine === 'claude') {
+      if (req.mode !== 'on' && req.mode !== 'off') throw new Error('잘못된 값')
+      rooms.setCollab(id, req.mode)
+      sendRoom(id)
+      return rooms.getRoom(id)!
+    }
     if (room.engine !== 'codex') throw new Error('Claude 협업은 Codex 방에서만 쓸 수 있어요.')
     const mode = req.mode as CcCollabMode
     if (typeof mode !== 'string' || !CC_COLLAB_MODES.includes(mode)) throw new Error('잘못된 값')

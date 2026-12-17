@@ -23,8 +23,9 @@ const TIMEOUT_MAX_SEC = 3660
 
 // ---------- room setting ----------
 
-/** cc_rooms.collab -> CcRoom.collab (Codex rooms only; anything else = off = absent). */
-export function roomCollab(engine: CcEngine, raw: unknown): CollabMode | undefined {
+/** cc_rooms.collab -> CcRoom.collab (Codex: review / dev, Claude: on = 잔여량 안내 only; anything else = off = absent). */
+export function roomCollab(engine: CcEngine, raw: unknown): CollabMode | 'on' | undefined {
+  if (engine === 'claude') return raw === 'on' ? raw : undefined
   return engine === 'codex' && (raw === 'review' || raw === 'dev') ? raw : undefined
 }
 
@@ -38,7 +39,7 @@ export function clampCollabMax(v: unknown, fallback = COLLAB_MAX_DEFAULT): numbe
 export interface CollabTarget {
   engine: CcEngine
   /** CcRoom.collab */
-  collab: CollabMode | undefined
+  collab: CollabMode | 'on' | undefined
   /** the ROOM's permission (decides the Codex sandbox) */
   permission: CcPermission
   /** run.human: a person sent it in the room's own chat (not a compare send, not an AI 회의 participant) */

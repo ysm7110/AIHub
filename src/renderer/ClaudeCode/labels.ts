@@ -142,6 +142,14 @@ export const collabRoomState = (mode: 'off' | 'review' | 'dev'): string =>
       ? '지금 이 방에서는 Claude 가 읽기만 하면서 검토해요'
       : '지금 이 방에서는 Claude 가 이 폴더의 파일을 고칠 수 있어요'
 
+// ---------- 잔여량 안내 (Codex 방은 Claude 협업을 켜면 함께, Claude 방은 따로 켬: Review.tsx) ----------
+
+export const COLLAB_QUOTA_NOTE = '켜 두면 메시지를 보낼 때마다 Claude·Codex 잔여량도 Codex 에게 함께 알려 줘요(대화창에는 안 보여요).'
+export const QUOTA_ROOM_TITLE = 'AI 잔여량 안내'
+export const QUOTA_ROOM_HELP =
+  '켜면 메시지를 보낼 때마다 Claude·Codex 잔여량을 Claude 에게 함께 알려 줘요(대화창에는 안 보여요). 일을 직접 할지 Codex 에게 맡길지는 Claude 가 판단해요. Codex 에게 맡기려면 MCP 화면의 "서로 도우미로 쓰기"가 연결돼 있어야 하고, 승인 방식은 그대로예요.'
+export const QUOTA_MODE_LABEL: Record<'off' | 'on', string> = { off: '끔', on: '켬' }
+
 // ---------- 방 설정 → 앱 설정의 "방 공통 설정" (RoomDialog.tsx, CommonSettings.tsx) ----------
 
 export const COMMON_LINK_TEXT = '모든 방에 함께 적용되는 설정(자동 검토 기본값·작은 모델 제안·Unity 자동 확인)은 앱 설정 > 일반 > 방 공통 설정에 있어요.'
