@@ -161,7 +161,16 @@ export function registerClaudeCodeIpc(): void {
     const engine = rooms.checkEngine(req?.engine)
     if (engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
     const input = rooms.checkRoomInput(req, engine)
-    const room = rooms.createRoom({ ...input, sectionId: rooms.checkSectionRef(req?.sectionId, engine) ?? null })
+    const full = { ...input, sectionId: rooms.checkSectionRef(req?.sectionId, engine) ?? null }
+    let room = null
+    if (req?.copyFrom === undefined) room = rooms.createRoom(full)
+    else {
+      // take over another room's own switches: that room must exist, same engine and same work folder
+      const from = rooms.getRoom(notTeamRoom(rooms.checkId(req.copyFrom)))
+      if (!from) throw new Error('방을 찾을 수 없어요.')
+      if (!rooms.sameRoomPlace(from, engine, full.cwd)) throw new Error('같은 AI·같은 작업 폴더의 방 설정만 이어받을 수 있어요.')
+      room = rooms.createRoomFrom(full, from.id)
+    }
     sendRoom(room.id)
     return room
   })

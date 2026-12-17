@@ -971,6 +971,8 @@ export interface CcRoomInput {
   /** 간결 답변 / 긴 명령 결과 줄이기 (Claude rooms only; absent = off on create, unchanged on update) */
   concise?: boolean
   trimOutput?: boolean
+  /** create only: take over this room's own switches (same engine and work folder only; rooms.copyRoomSettings) */
+  copyFrom?: string
 }
 
 export interface CcRoomSnapshot {

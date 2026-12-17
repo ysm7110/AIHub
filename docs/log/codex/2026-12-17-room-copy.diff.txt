@@ -1,0 +1,91 @@
+﻿diff --git a/src/main/claudeCode/handoff.ts b/src/main/claudeCode/handoff.ts
+index cae1d80..89f11d9 100644
+--- a/src/main/claudeCode/handoff.ts
++++ b/src/main/claudeCode/handoff.ts
+@@ -196,10 +196,10 @@ async function handoffNow(
+     engine: target,
+     effort: pick ? pick.effort : same ? source.effort : 'default',
+     modelSlug: pick ? pick.modelSlug : same ? source.modelSlug : '',
+-    sectionId: section?.id ?? null,
+-    // 토큰 절약 settings go along within the same engine (Claude rooms only have them)
+-    ...(same ? { concise: !!source.concise, trimOutput: !!source.trimOutput } : {})
++    sectionId: section?.id ?? null
+   })
++  // within the same engine the room's own switches go along (Claude 협업, 자동 검토, 승인 규칙 ...)
++  if (same) rooms.copyRoomSettings(source.id, created.id)
+   persist(created.id, 'system', `← ${ENGINE_NAME[source.engine]} '${source.name}' 방에서 이어왔어요.`, undefined, undefined, {
+     link: { roomId: source.id, engine: source.engine, dir: 'from', name: source.name }
+   })
+diff --git a/src/main/claudeCode/index.ts b/src/main/claudeCode/index.ts
+index 6b9789c..ad300fd 100644
+--- a/src/main/claudeCode/index.ts
++++ b/src/main/claudeCode/index.ts
+@@ -161,9 +161,11 @@ export function registerClaudeCodeIpc(): void {
+     const engine = rooms.checkEngine(req?.engine)
+     if (engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
+     const input = rooms.checkRoomInput(req, engine)
++    const from = req?.copyFrom === undefined ? null : notTeamRoom(rooms.checkId(req.copyFrom))
+     const room = rooms.createRoom({ ...input, sectionId: rooms.checkSectionRef(req?.sectionId, engine) ?? null })
++    if (from) rooms.copyRoomSettings(from, room.id)
+     sendRoom(room.id)
+-    return room
++    return rooms.getRoom(room.id)!
+   })
+   handle(CcChannels.updateRoom, (req) => {
+     const id = notTeamRoom(rooms.checkId(req?.id))
+diff --git a/src/main/claudeCode/rooms.ts b/src/main/claudeCode/rooms.ts
+index a82fcf7..113413e 100644
+--- a/src/main/claudeCode/rooms.ts
++++ b/src/main/claudeCode/rooms.ts
+@@ -447,6 +447,23 @@ export function setCollab(id: string, mode: CcCollabMode | CcQuotaNoteMode): voi
+   getDb().prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(mode, id)
+ }
+ 
++/** A new room made from another room of the same engine and work folder ("새 방으로 이어가기", "작은 모델로 새 방")
++ *  takes over that room's own switches: 계획 먼저 · 토큰 절약 · Unity 안내 · 자동 검토 · Claude 협업 · 캐시 안내 ·
++ *  승인 규칙 (with "계속 허용" tools). Another engine or folder: nothing (Claude 협업 is allowed per folder).
++ *  dev 협업 needs an 'edit' room, else it is lowered to review. */
++export function copyRoomSettings(fromId: string, toId: string): void {
++  const a = getRoom(fromId)
++  const b = getRoom(toId)
++  if (!a || !b || a.engine !== b.engine || a.cwd.toLowerCase() !== b.cwd.toLowerCase()) return
++  setPlanFirst(toId, !!a.planFirst)
++  setSaver(toId, !!a.concise, !!a.trimOutput)
++  setUnityHint(toId, !!a.unityHint)
++  setReviewMode(toId, a.reviewMode ?? 'auto')
++  if (a.collab) setCollab(toId, a.collab === 'dev' && b.permission !== 'edit' ? 'review' : a.collab)
++  setCacheWarn(toId, !a.cacheWarnOff)
++  if (a.rules.length) setRules(toId, a.rules.map((r) => ({ ...r, id: randomUUID() })))
++}
++
+ /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */
+ export function setLastModel(id: string, modelId: string): void {
+   const v = modelId.trim().slice(0, 80)
+diff --git a/src/renderer/ClaudeCode/Composer.tsx b/src/renderer/ClaudeCode/Composer.tsx
+index c73f64f..ddaf827 100644
+--- a/src/renderer/ClaudeCode/Composer.tsx
++++ b/src/renderer/ClaudeCode/Composer.tsx
+@@ -406,8 +406,8 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
+           effort: s.effort,
+           permission: room.permission,
+           sectionId: room.sectionId,
+-          ...(room.planFirst !== undefined ? { planFirst: room.planFirst } : {}),
+-          ...(room.engine === 'claude' ? { concise: !!room.concise, trimOutput: !!room.trimOutput } : {})
++          // the room's own switches go along (Claude 협업, 자동 검토, 승인 규칙 ...)
++          copyFrom: room.id
+         })
+         setPrefill(created.id, question)
+         upsertRoom(created)
+diff --git a/src/shared/ipc/cc.ts b/src/shared/ipc/cc.ts
+index e5f328d..639b481 100644
+--- a/src/shared/ipc/cc.ts
++++ b/src/shared/ipc/cc.ts
+@@ -971,6 +971,8 @@ export interface CcRoomInput {
+   /** 간결 답변 / 긴 명령 결과 줄이기 (Claude rooms only; absent = off on create, unchanged on update) */
+   concise?: boolean
+   trimOutput?: boolean
++  /** create only: take over this room's own switches (same engine and work folder only; rooms.copyRoomSettings) */
++  copyFrom?: string
+ }
+ 
+ export interface CcRoomSnapshot {

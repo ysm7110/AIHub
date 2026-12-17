@@ -8,7 +8,7 @@
 // (summarize.ts only shortens tool inputs/results for the UI, so its helpers aren't a conversation summarizer.)
 import { tmpdir } from 'node:os'
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk'
-import { AGY_OFF_MSG, type CcEffort, type CcEngine, type CcMessage, type CcModel, type CcRoom } from '../../shared/ipc'
+import { AGY_OFF_MSG, type CcEffort, type CcEngine, type CcMessage, type CcModel, type CcRoom, type CcRoomInput } from '../../shared/ipc'
 import { agyAllowed } from '../antigravity/exe'
 import { getLimits } from '../usage/limits'
 import { isInstalled } from './compare'
@@ -183,12 +183,20 @@ async function handoffNow(
   const ai = await aiSummary(source, msgs)
   const summary = ai ?? recentSummary(source, msgs)
   const files = changedFiles(msgs)
+  // the summary can take a while: the new room follows the source as it is NOW (permission / model changed meanwhile)
+  const before = source
+  const fresh = rooms.getRoom(before.id)
+  if (!fresh) throw new Error('방을 찾을 수 없어요.')
+  source = fresh
+  if (source.cwd.toLowerCase() !== before.cwd.toLowerCase()) {
+    throw new Error('요약하는 동안 작업 폴더가 바뀌었어요. 다시 눌러 주세요.')
+  }
 
   // same-named section in the target tab (sections belong to one engine)
   const srcSection = source.sectionId ? rooms.getSection(source.sectionId) : null
   const section = same ? srcSection : srcSection ? rooms.sectionByName(target, srcSection.name) : null
   if (section && !same) send({ roomId: '', type: 'sections', engine: target, sections: rooms.listSections(target) })
-  const created = rooms.createRoom({
+  const input: CcRoomInput = {
     name: continuedName(source.name),
     cwd: source.cwd,
     model: pick ? pick.model : same ? source.model : 'default',
@@ -196,10 +204,10 @@ async function handoffNow(
     engine: target,
     effort: pick ? pick.effort : same ? source.effort : 'default',
     modelSlug: pick ? pick.modelSlug : same ? source.modelSlug : '',
-    sectionId: section?.id ?? null,
-    // 토큰 절약 settings go along within the same engine (Claude rooms only have them)
-    ...(same ? { concise: !!source.concise, trimOutput: !!source.trimOutput } : {})
-  })
+    sectionId: section?.id ?? null
+  }
+  // within the same engine the room's own switches go along (Claude 협업, 자동 검토, 승인 규칙 ...), in one transaction
+  const created = same ? rooms.createRoomFrom(input, source.id) : rooms.createRoom(input)
   persist(created.id, 'system', `← ${ENGINE_NAME[source.engine]} '${source.name}' 방에서 이어왔어요.`, undefined, undefined, {
     link: { roomId: source.id, engine: source.engine, dir: 'from', name: source.name }
   })

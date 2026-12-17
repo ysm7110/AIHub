@@ -406,8 +406,8 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
           effort: s.effort,
           permission: room.permission,
           sectionId: room.sectionId,
-          ...(room.planFirst !== undefined ? { planFirst: room.planFirst } : {}),
-          ...(room.engine === 'claude' ? { concise: !!room.concise, trimOutput: !!room.trimOutput } : {})
+          // the room's own switches go along (Claude 협업, 자동 검토, 승인 규칙 ...)
+          copyFrom: room.id
         })
         setPrefill(created.id, question)
         upsertRoom(created)

@@ -1,0 +1,11 @@
+코드 검토 부탁해요. 답은 한국어로, "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작해 주세요. 취향 지적은 빼고 틀린 동작, 빠진 경우, 승인·IPC 검증 구멍만 봐 주세요.
+
+배경: Electron 앱(AI Hub). 사용자는 개발자가 아닌 한 사람이에요. 방(room)마다 엔진(claude/codex/antigravity), 작업 폴더, 권한, 그리고 방마다 따로 켜는 스위치가 있어요:
+계획 먼저(plan_first, Claude만), 간결 답변/긴 결과 줄이기(concise/trim_output, Claude만), Unity 안내(unity_hint), 자동 검토(review_mode auto/on/off),
+Claude 협업(collab: Codex 방 review/dev — dev 는 권한 'edit' 방에서만, Claude 방 'on' = 잔여량 안내), 캐시 안내(cache_warn, Claude만), 승인 규칙(rules JSON, Claude 방만; allowed_tools 는 rules 에서 계산).
+사용자 불만: 같은 AI 로 "새 방으로 이어가기"(handoff same=true)나 "작은 모델로 새 방"을 하면 폴더·모델·권한만 따라오고 위 스위치들은 안 따라왔어요. 사용자가 승인 규칙·계속 허용 도구까지 모두 따라오게 해 달라고 했어요.
+
+변경: rooms.copyRoomSettings(from,to) 추가 — 같은 엔진 + 같은 작업 폴더(대소문자 무시)일 때만 복사. handoff 의 same 경로와 cc:createRoom 의 새 copyFrom 값(렌더러 Composer 의 "작은 모델로 새 방", 대화가 없는 방)에서 부름.
+참고: toRoom() 은 엔진에 맞지 않는 칸을 읽을 때 무시해요(예: codex 방의 concise=1 은 무시). setCollab/setReviewMode 등은 값 검사를 호출자에게 맡기는 저장 함수예요. notTeamRoom(id) 은 AI 회의 방이면 예외를 던져요. rooms.checkId 는 id 모양을 검사해요.
+
+diff:

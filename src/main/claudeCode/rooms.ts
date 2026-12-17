@@ -447,6 +447,37 @@ export function setCollab(id: string, mode: CcCollabMode | CcQuotaNoteMode): voi
   getDb().prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(mode, id)
 }
 
+/** A new room made from another room of the same engine and work folder ("새 방으로 이어가기", "작은 모델로 새 방")
+ *  takes over that room's own switches: 계획 먼저 · 토큰 절약 · Unity 안내 · 자동 검토 · Claude 협업 · 캐시 안내 ·
+ *  승인 규칙 (with "계속 허용" tools). Another engine or folder: nothing (Claude 협업 is allowed per folder).
+ *  dev 협업 needs an 'edit' room, else it is lowered to review. */
+export function copyRoomSettings(fromId: string, toId: string): void {
+  const a = getRoom(fromId)
+  const b = getRoom(toId)
+  if (!a || !b || !sameRoomPlace(a, b.engine, b.cwd)) return
+  setPlanFirst(toId, !!a.planFirst)
+  setSaver(toId, !!a.concise, !!a.trimOutput)
+  setUnityHint(toId, !!a.unityHint)
+  setReviewMode(toId, a.reviewMode ?? 'auto')
+  if (a.collab) setCollab(toId, a.collab === 'dev' && b.permission !== 'edit' ? 'review' : a.collab)
+  setCacheWarn(toId, !a.cacheWarnOff)
+  if (a.rules.length) setRules(toId, a.rules.map((r) => ({ ...r, id: randomUUID() })))
+}
+
+/** createRoom + copyRoomSettings in one transaction: a failure leaves no half-made room. */
+export function createRoomFrom(input: CcRoomInput, fromId: string): CcRoom {
+  return getDb().transaction(() => {
+    const room = createRoom(input)
+    copyRoomSettings(fromId, room.id)
+    return getRoom(room.id)!
+  })()
+}
+
+/** Same engine and same work folder (what copyRoomSettings needs). */
+export function sameRoomPlace(a: CcRoom, engine: CcEngine, cwd: string): boolean {
+  return a.engine === engine && a.cwd.toLowerCase() === cwd.toLowerCase()
+}
+
 /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */
 export function setLastModel(id: string, modelId: string): void {
   const v = modelId.trim().slice(0, 80)
