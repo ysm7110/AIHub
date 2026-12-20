@@ -43,7 +43,7 @@ export interface AppSettings {
   codex: { exePath: string }
   /** [cc] Antigravity tab. exePath '' = auto-detect (%LOCALAPPDATA%\agy\bin, then PATH) */
   /** enabled: default false. While not exactly true the app never runs agy (see antigravity/exe.ts agyAllowed()) */
-  antigravity: { exePath: string; enabled?: boolean }
+  antigravity: { exePath: string; enabled?: boolean; /** ISO time the terms were confirmed ([설치하고 켜기], antigravity/install.ts) */ termsAcceptedAt?: string }
   /** [activity] mini status window, notifications, taskbar, sounds. Read through activity/alerts.ts (fills missing keys) */
   alerts: AlertsSettings
   /** [quick] quick ask window: folder for "새 방으로", open the main window after sending, last target (room id or 'new:<engine>') */

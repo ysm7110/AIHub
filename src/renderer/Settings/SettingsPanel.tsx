@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
 import { isCliKind, type BackupInfo, type LayoutState, type ZoomInfo, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+import type { CcAgyInfo, CcAgyInstallState } from '../../shared/ipc' // [cc] Antigravity switch
 import { Fold, RoomCommonSettings } from '../ClaudeCode/CommonSettings'
 import { useOverlay } from '../layout/overlay'
 import { UpdatePanel } from '../Update/UpdatePanel'
@@ -373,64 +374,170 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
 
 // ---------- [cc] Antigravity switch (default off) ----------
 
-const AGY_TERMS =
-  'Google Antigravity 약관(추가 약관 6항, 2026-12 확인)은 고치지 않은 agy 를 화면 없이 실행하거나(agy -p) 다른 프로그램이 ' +
-  '도구·도우미로 부르는 것을 허용해요. AI Hub 는 공식 agy 를 그대로 실행하고, Antigravity 로그인 정보는 읽지 않아요. ' +
-  '다만 로그인 정보를 다른 도구에서 쓰기, agy 를 모델 중계기로 쓰기, 계정 공유는 금지예요. 어기면 Antigravity 사용만 정지돼요(Google 계정 전체는 아님). ' +
-  '약관은 바뀔 수 있으니 켜기 전에 antigravity.google/terms 를 확인해 주세요.'
-
-/** While off the app never runs agy and the Antigravity tab / choices are hidden. Turning on asks first. */
+/** While off the app never runs agy and the Antigravity tab / choices are hidden. Off = one [설치하고 켜기] button:
+ *  terms dialog -> cc:agyAcceptTerms (records the terms, turns on) -> cc:agyInstall (main looks for agy first and
+ *  opens the PowerShell window only when it is missing). Progress / failures show on the Antigravity tab, not here.
+ *  On + terms: a small [로그인 창 열기] in the switch row (installed PC); its state shows in the note / warn lines.
+ *  Texts and terms come from config/antigravity.default.json (cc:agyEnabled). */
 function AntigravitySwitch({ onChanged }: { onChanged: () => void }): React.JSX.Element {
-  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [info, setInfo] = useState<CcAgyInfo | null>(null)
+  const [loaded, setLoaded] = useState(false)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  /** the short line after the button (settings.opened / already installed); cleared when the window's state moves on */
+  const [note, setNote] = useState('')
+  const noteAt = useRef(0)
+  /** set while a [로그인 창 열기] from here is being followed: later window states show in the note / warn lines */
+  const loginAt = useRef(0)
+  const textRef = useRef<Record<string, string>>({})
+  textRef.current = info?.text ?? {}
+
+  /** one login-window state -> the note line (open / done) or the warn line (failed; unknown reasons show message) */
+  const showLogin = (s: CcAgyInstallState): void => {
+    const tx = textRef.current
+    noteAt.current = s.at
+    if (s.phase === 'failed') {
+      setNote('')
+      setError(s.message || tx['fail.notFound'] || '')
+    } else {
+      setError('')
+      setNote(s.phase === 'open' ? (tx['state.openLogin'] ?? '') : s.message || (tx['state.done'] ?? ''))
+    }
+  }
 
   useEffect(() => {
     void window.hub
       .invoke('cc:agyEnabled')
-      .then((r) => setEnabled(r.enabled))
-      .catch(() => setEnabled(false))
+      .then((r) => setInfo(r))
+      .catch(() => setInfo(null))
+      .finally(() => setLoaded(true))
+    const off = window.hub.on('cc:agyInstallEvent', (s: CcAgyInstallState) => {
+      if (loginAt.current && s.mode === 'login' && s.at >= loginAt.current) {
+        if (s.at > noteAt.current) showLogin(s)
+        if (s.phase === 'done' || s.phase === 'failed') loginAt.current = 0
+        return
+      }
+      if (s.at > noteAt.current) setNote('')
+    })
+    return off
+    // showLogin reads refs / state setters only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const apply = async (on: boolean): Promise<void> => {
+  const enabled = !!info?.enabled
+  const t = info?.text ?? {}
+  const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
+
+  const turnOff = async (): Promise<void> => {
     setBusy(true)
     setError('')
+    setNote('')
+    loginAt.current = 0
     try {
-      const r = await window.hub.invoke('cc:setAgyEnabled', { enabled: on })
-      setEnabled(r.enabled)
+      const r = await window.hub.invoke('cc:setAgyEnabled', { enabled: false })
+      setInfo((cur) => (cur ? { ...cur, enabled: r.enabled } : cur))
       onChanged()
     } catch (e) {
-      setError(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+      setError(errText(e))
     } finally {
       setBusy(false)
     }
   }
 
+  const installAndOn = async (): Promise<void> => {
+    setBusy(true)
+    setError('')
+    setNote('')
+    loginAt.current = 0
+    try {
+      const accepted = await window.hub.invoke('cc:agyAcceptTerms')
+      setInfo(accepted)
+      onChanged()
+      const r = await window.hub.invoke('cc:agyInstall', { mode: 'install' })
+      if (!r.ok) {
+        if (r.error) setError(r.error)
+        return
+      }
+      noteAt.current = r.state.at
+      setNote(r.state.phase === 'open' ? (accepted.text['settings.opened'] ?? '') : r.state.message)
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** [로그인 창 열기] (already installed PC): only a mode goes to main; refusals / failures show in the warn line */
+  const openLogin = async (): Promise<void> => {
+    setBusy(true)
+    setError('')
+    setNote('')
+    loginAt.current = Date.now()
+    try {
+      const r = await window.hub.invoke('cc:agyInstall', { mode: 'login' })
+      if (!r.ok) {
+        loginAt.current = 0
+        setError(r.error || r.state.message || t['fail.notFound'] || '')
+        return
+      }
+      if (r.state.at > noteAt.current) showLogin(r.state)
+      if (r.state.phase === 'done' || r.state.phase === 'failed') loginAt.current = 0
+    } catch (e) {
+      loginAt.current = 0
+      setError(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // switched on earlier without the terms record (before [설치하고 켜기]): the install starts from the terms again
+  const showInstall = !enabled || !info?.termsAccepted
+
   return (
     <>
       <h3 style={{ marginTop: 18 }}>Antigravity</h3>
-      <div className="cx-row">
-        <label className="cx-check grow">
-          <input
-            type="checkbox"
-            checked={!!enabled}
-            disabled={enabled === null || busy}
-            onChange={(e) => (e.target.checked ? setAsking(true) : void apply(false))}
-          />
-          Antigravity 사용 (기본 꺼짐)
-        </label>
-      </div>
-      <p className="cx-hint">
-        꺼져 있으면 Antigravity 탭이 숨겨지고, AI Hub 는 agy 프로그램을 어떤 경우에도 실행하지 않아요. 끄면 실행 중인 Antigravity
-        작업도 바로 멈춰요. 만들어 둔 방·예약·회의 참가 설정은 그대로 남아요.
-      </p>
+      {enabled && (
+        <div className="cx-row">
+          <label className="cx-check grow">
+            <input type="checkbox" checked disabled={busy} onChange={() => void turnOff()} />
+            Antigravity 사용 (기본 꺼짐)
+          </label>
+          {!showInstall && t['button.login'] && (
+            <button className="cx-btn" disabled={busy} onClick={() => void openLogin()}>
+              {t['button.login']}
+            </button>
+          )}
+        </div>
+      )}
+      {showInstall && info && (
+        <>
+          <div className="cx-row">
+            <button className="cx-btn primary" disabled={busy || !loaded} onClick={() => setAsking(true)}>
+              {t['button.install']}
+            </button>
+          </div>
+          {t['settings.hint'] && <p className="cx-hint">{t['settings.hint']}</p>}
+        </>
+      )}
+      {loaded && !info && <p className="cx-warn">Antigravity 설정을 읽지 못했어요.</p>}
+      {enabled && (
+        <p className="cx-hint">
+          꺼져 있으면 Antigravity 탭이 숨겨지고, AI Hub 는 agy 프로그램을 어떤 경우에도 실행하지 않아요. 끄면 실행 중인
+          Antigravity 작업도 바로 멈춰요. 만들어 둔 방·예약·회의 참가 설정은 그대로 남아요.
+        </p>
+      )}
+      {note && <p className="cx-hint">{note}</p>}
       {error && <p className="cx-warn">{error}</p>}
-      {asking && (
+      {asking && info && (
         <AgyConfirm
+          terms={info.terms}
+          title={t['confirm.title'] ?? ''}
+          yes={t['confirm.yes'] ?? ''}
+          no={t['confirm.no'] ?? ''}
           onYes={() => {
             setAsking(false)
-            void apply(true)
+            void installAndOn()
           }}
           onNo={() => setAsking(false)}
         />
@@ -439,7 +546,15 @@ function AntigravitySwitch({ onChanged }: { onChanged: () => void }): React.JSX.
   )
 }
 
-function AgyConfirm({ onYes, onNo }: { onYes: () => void; onNo: () => void }): React.JSX.Element {
+function AgyConfirm(p: {
+  terms: string
+  title: string
+  yes: string
+  no: string
+  onYes: () => void
+  onNo: () => void
+}): React.JSX.Element {
+  const { onYes, onNo } = p
   useOverlay(true)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const noRef = useRef(onNo)
@@ -458,18 +573,18 @@ function AgyConfirm({ onYes, onNo }: { onYes: () => void; onNo: () => void }): R
 
   return createPortal(
     <div className="cx-backdrop" style={{ zIndex: 110 }} onMouseDown={(e) => e.target === e.currentTarget && onNo()}>
-      <div className="cx-modal" style={{ width: 'min(480px, calc(100vw - 48px))', height: 'auto' }} role="alertdialog" aria-label="Antigravity 켜기">
+      <div className="cx-modal" style={{ width: 'min(480px, calc(100vw - 48px))', height: 'auto' }} role="alertdialog" aria-label={p.title}>
         <div className="cx-head">
-          <h2>Antigravity 를 켤까요?</h2>
+          <h2>{p.title}</h2>
         </div>
         <div className="cx-body" style={{ padding: 16 }}>
-          <p style={{ marginTop: 0, lineHeight: 1.6 }}>{AGY_TERMS}</p>
+          <p style={{ marginTop: 0, lineHeight: 1.6 }}>{p.terms}</p>
           <div className="cx-actions" style={{ justifyContent: 'flex-end' }}>
             <button className="cx-btn danger" onClick={onYes}>
-              켜기
+              {p.yes}
             </button>
             <button ref={cancelRef} className="cx-btn" onClick={onNo}>
-              취소
+              {p.no}
             </button>
           </div>
         </div>

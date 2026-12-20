@@ -292,12 +292,18 @@ function loadAgyEnabled(): void {
 let started = false
 let offEvent: (() => void) | null = null
 let offAgy: (() => void) | null = null
+let offAgyInstall: (() => void) | null = null
 function start(): void {
   if (started) return
   started = true
   offEvent = window.hub.on('cc:event', onEvent)
   // the switch emits services:changed (tabs refresh); the engine choices follow it here
   offAgy = window.hub.on('shell:servicesChanged', loadAgyEnabled)
+  // install / sign-in window ended with agy found: ask the status again even while the Antigravity pane is unmounted
+  // (another tab shown), so coming back shows the usual screen instead of the old "not found"
+  offAgyInstall = window.hub.on('cc:agyInstallEvent', (s) => {
+    if (s.phase === 'done') void refreshStatus('antigravity').catch(() => undefined)
+  })
   loadAgyEnabled()
   void window.hub.invoke('cc:listRooms').then((rooms) => set({ rooms: sortRooms(rooms), roomsLoaded: true }))
   void window.hub.invoke('cc:listSections').then((sections) => set({ sections: sortSections(sections) }))
@@ -458,6 +464,8 @@ if (import.meta.hot) {
       offEvent = null
       offAgy?.()
       offAgy = null
+      offAgyInstall?.()
+      offAgyInstall = null
       for (const e of [...retryTimer.keys()]) clearRetry(e)
       document.removeEventListener('visibilitychange', recheckMissing)
       window.removeEventListener('focus', recheckMissing)

@@ -1,6 +1,13 @@
 // [cc] Shown when the CLI (claude.exe / codex.exe / agy) cannot be found: install help + manual path setting.
-import { useState } from 'react'
-import type { CcEngine, CcStatus } from '../../shared/ipc'
+import { useEffect, useState } from 'react'
+import type {
+  CcAgyInfo,
+  CcAgyInstallMode,
+  CcAgyInstallPhase,
+  CcAgyInstallState,
+  CcEngine,
+  CcStatus
+} from '../../shared/ipc'
 import { refreshStatus, setStatus } from './store'
 
 function ClaudeSteps(): React.JSX.Element {
@@ -54,28 +61,96 @@ function CodexSteps(): React.JSX.Element {
   )
 }
 
-/** Antigravity CLI (agy). Install / login are done by the user in a terminal; the app never runs them. */
-function AgySteps(): React.JSX.Element {
+/** Antigravity CLI (agy). Install / sign-in run only when the person presses a button here (or [설치하고 켜기] in
+ *  Settings after the terms): main opens ONE visible PowerShell window (src/main/antigravity/install.ts). This
+ *  screen only shows main's state line; every text comes from config/antigravity.default.json (cc:agyEnabled). */
+function useAgyInstall(on: boolean): {
+  info: CcAgyInfo | null
+  install: CcAgyInstallState | null
+  take: (s: CcAgyInstallState) => void
+} {
+  const [info, setInfo] = useState<CcAgyInfo | null>(null)
+  const [install, setInstall] = useState<CcAgyInstallState | null>(null)
+  // an invoke reply may come after a newer event: keep the newest
+  const take = (s: CcAgyInstallState): void => setInstall((cur) => (cur && cur.at > s.at ? cur : s))
+  useEffect(() => {
+    if (!on) return
+    let alive = true
+    void window.hub
+      .invoke('cc:agyEnabled')
+      .then((r) => {
+        if (!alive) return
+        setInfo(r)
+        take(r.install)
+        // the window ended (agy found) while this pane was not shown: ask the status again now
+        if (r.install.phase === 'done') void refreshStatus('antigravity').catch(() => undefined)
+      })
+      .catch(() => undefined)
+    // state line only; a 'done' event re-asks the status in the store (subscribed once there, also while unmounted)
+    const off = window.hub.on('cc:agyInstallEvent', take)
+    return () => {
+      alive = false
+      off()
+    }
+  }, [on])
+  return { info, install, take }
+}
+
+function AgyState({ info, install }: { info: CcAgyInfo; install: CcAgyInstallState | null }): React.JSX.Element {
+  const phase = install?.phase ?? 'idle'
+  const t = info.text
+  const line =
+    phase === 'idle'
+      ? t['state.notFound']
+      : install?.message ||
+        (phase === 'checking'
+          ? t['state.checking']
+          : phase === 'open'
+            ? t[install?.mode === 'login' ? 'state.openLogin' : 'state.open']
+            : phase === 'failed'
+              ? t['fail.notFound']
+              : t['state.done'])
+  const tone = phase === 'open' ? 'wait' : phase === 'failed' ? 'error' : ''
   return (
     <>
       <h3>Antigravity 를 찾지 못했어요</h3>
-      <p>이 탭은 내 컴퓨터에 설치된 Google Antigravity CLI 프로그램(agy)을 사용해요.</p>
-      <ol>
-        <li>
-          PowerShell 을 열고 아래 명령으로 설치해요.
-          <pre>irm https://antigravity.google/cli/install.ps1 | iex</pre>
-        </li>
-        <li>
-          설치가 끝나면 터미널에서 <code>agy</code> 를 한 번 실행해 로그인하세요. (브라우저가 열려요. 로그인이 끝나면
-          터미널은 닫아도 돼요)
-        </li>
-        <li>아래 [다시 찾기] 를 누르세요.</li>
-      </ol>
-      <p className="cc-dim">
-        이미 설치했다면 agy.exe 의 전체 경로를 직접 넣어도 돼요. (보통
-        <code>%LOCALAPPDATA%\agy\bin\agy.exe</code>)
-      </p>
+      {line && (
+        <p className={`cc-agy-state${tone ? ` ${tone}` : ''}`} role="status">
+          {line}
+        </p>
+      )}
     </>
+  )
+}
+
+/** One row: the step for this phase first, then [다시 찾기] (the common part). [로그인 창 열기] only after a failure. */
+function AgyButtons(p: {
+  text: Record<string, string>
+  phase: CcAgyInstallPhase
+  busy: boolean
+  onInstall: () => void
+  onLogin: () => void
+  onRetry: () => void
+}): React.JSX.Element {
+  const t = p.text
+  const wait = p.busy || p.phase === 'checking'
+  const install = p.phase === 'failed' ? t['button.reopen'] : p.phase === 'open' ? '' : t['button.openInstall']
+  return (
+    <div className="cc-row-gap">
+      {install && p.phase !== 'checking' && (
+        <button className="cx-btn primary" disabled={wait} onClick={p.onInstall}>
+          {install}
+        </button>
+      )}
+      {p.phase === 'failed' && t['button.login'] && (
+        <button className="cx-btn" disabled={wait} onClick={p.onLogin}>
+          {t['button.login']}
+        </button>
+      )}
+      <button className={`cx-btn${p.phase === 'open' ? ' primary' : ''}`} disabled={wait} onClick={p.onRetry}>
+        {t['button.recheck'] || '다시 찾기'}
+      </button>
+    </div>
   )
 }
 
@@ -83,6 +158,23 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
   const [path, setPath] = useState(status.configuredPath)
   const [msg, setMsg] = useState(status.error ?? '')
   const [busy, setBusy] = useState(false)
+  const isAgy = engine === 'antigravity' && !status.disabled
+  const agy = useAgyInstall(isAgy)
+  const agyPhase = agy.install?.phase ?? 'idle'
+
+  const startAgy = async (mode: CcAgyInstallMode): Promise<void> => {
+    setBusy(true)
+    setMsg('')
+    try {
+      const r = await window.hub.invoke('cc:agyInstall', { mode })
+      agy.take(r.state)
+      if (!r.ok && r.error) setMsg(r.error)
+    } catch (e) {
+      setMsg(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const apply = async (p: string): Promise<void> => {
     setBusy(true)
@@ -122,7 +214,17 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
   return (
     <div className="cc-pane cc-center">
       <div className="cc-welcome cc-notfound">
-        {engine === 'codex' ? <CodexSteps /> : engine === 'antigravity' ? <AgySteps /> : <ClaudeSteps />}
+        {engine === 'codex' ? (
+          <CodexSteps />
+        ) : engine === 'antigravity' ? (
+          agy.info ? (
+            <AgyState info={agy.info} install={agy.install} />
+          ) : (
+            <h3>Antigravity 를 찾지 못했어요</h3>
+          )
+        ) : (
+          <ClaudeSteps />
+        )}
         <div className="cc-folder-row">
           <input
             className="cx-input"
@@ -134,11 +236,22 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
             경로 저장
           </button>
         </div>
-        <div className="cc-row-gap">
-          <button className="cx-btn primary" disabled={busy} onClick={() => void retry()}>
-            다시 찾기
-          </button>
-        </div>
+        {isAgy && agy.info ? (
+          <AgyButtons
+            text={agy.info.text}
+            phase={agyPhase}
+            busy={busy}
+            onInstall={() => void startAgy('install')}
+            onLogin={() => void startAgy('login')}
+            onRetry={() => void retry()}
+          />
+        ) : (
+          <div className="cc-row-gap">
+            <button className="cx-btn primary" disabled={busy} onClick={() => void retry()}>
+              다시 찾기
+            </button>
+          </div>
+        )}
         {msg && <p className="cx-warn">{msg}</p>}
       </div>
     </div>

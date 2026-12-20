@@ -1262,6 +1262,19 @@
   padding: 6px var(--space-2, 8px);
   white-space: pre-wrap;
 }
+/* Antigravity 못 찾음 화면의 상태 한 줄: 열림 = 내 답을 기다림(--st-wait), 실패 = 문제 생김(--st-error) */
+.cc-agy-state {
+  border-left: 3px solid var(--border);
+  padding-left: var(--space-2, 8px);
+}
+.cc-agy-state.wait {
+  border-left-color: var(--st-wait);
+  color: var(--st-wait);
+}
+.cc-agy-state.error {
+  border-left-color: var(--st-error);
+  color: var(--st-error);
+}
 .cc-dim {
   color: var(--text-dim);
   font-size: var(--font-sm, 12px);

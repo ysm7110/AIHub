@@ -10,6 +10,11 @@
 // tool/subagent of another program, but forbid using its OAuth tokens elsewhere, raw-model-proxy use and account
 // sharing — so we only spawn agy itself and never read ~/.gemini credentials. While it is off NOTHING here runs: no `where agy`, no `agy --version`,
 // no `agy models`, no turn (antigravity/runner.ts checks agyAllowed() right before its spawn too).
+//
+// INSTALL: this file never installs or signs in. Since 2026-12-20 the app may open ONE visible PowerShell window
+// with Google's official installer + the agy sign-in (./install.ts, fixed command in ./installCore.ts), only when
+// the person pressed [설치하고 켜기] / [설치 창 열기] AND confirmed the terms (antigravity.termsAcceptedAt). The
+// sign-in itself happens in that window and the browser; the app never reads or checks it.
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'

@@ -953,6 +953,37 @@ export interface CcStatus {
   disabled?: boolean
 }
 
+// ---------- Antigravity [설치하고 켜기] (src/main/antigravity/install.ts, one state in main) ----------
+/** 'install' = official installer then sign-in; 'login' = sign-in only (agy already found) */
+export type CcAgyInstallMode = 'install' | 'login'
+/** idle = no window this session (or switched off) / checking = looking for agy / open = the PowerShell window is
+ *  open (waits for the person) / done = agy found / failed = the window closed (or could not open) and no agy */
+export type CcAgyInstallPhase = 'idle' | 'checking' | 'open' | 'done' | 'failed'
+/** skipped = already installed, no window (done) / notFound | badPath | spawn = why it failed /
+ *  needInstall = login asked but no agy (no window; press install) / lookup = the lookup itself errored (no window) */
+export type CcAgyInstallReason = 'skipped' | 'notFound' | 'badPath' | 'spawn' | 'needInstall' | 'lookup'
+export interface CcAgyInstallState {
+  phase: CcAgyInstallPhase
+  /** what the open (or last) window does; null while idle / when no window was opened */
+  mode: CcAgyInstallMode | null
+  reason?: CcAgyInstallReason
+  /** the line to show (Korean, from config/antigravity.default.json text; '' = nothing) */
+  message: string
+  /** ms epoch of the last change (0 = never) */
+  at: number
+}
+/** cc:agyEnabled / cc:agyAcceptTerms answer: the switch, the terms record and the texts the screens show */
+export interface CcAgyInfo {
+  enabled: boolean
+  /** main has a valid settings antigravity.termsAcceptedAt (cc:agyInstall needs this AND enabled) */
+  termsAccepted: boolean
+  install: CcAgyInstallState
+  /** terms note (config/antigravity.default.json only, the user file cannot change it) */
+  terms: string
+  /** button / state lines by key (config text, user file may change them) */
+  text: Record<string, string>
+}
+
 export interface CcRoomInput {
   name: string
   cwd: string
@@ -1475,6 +1506,8 @@ export const CcChannels = {
   dismissInterrupted: 'cc:dismissInterrupted',
   agyEnabled: 'cc:agyEnabled',
   setAgyEnabled: 'cc:setAgyEnabled',
+  agyAcceptTerms: 'cc:agyAcceptTerms',
+  agyInstall: 'cc:agyInstall',
   mcpList: 'cc:mcpList',
   mcpGet: 'cc:mcpGet',
   mcpPreview: 'cc:mcpPreview',
@@ -1593,8 +1626,18 @@ export interface CcInvoke {
   /** slash commands for an engine (default + user file merged). With roomId of a claude room: also the skills /
    *  commands found in that room's folders (source set), name clashes already resolved, app commands first. */
   'cc:commands': { req: { engine: CcEngine; roomId?: string }; res: CcCommand[] }
-  /** settings antigravity.enabled (default false) */
-  'cc:agyEnabled': { req: void; res: { enabled: boolean } }
+  /** settings antigravity.enabled (default false) + terms record, [설치하고 켜기] state and texts */
+  'cc:agyEnabled': { req: void; res: CcAgyInfo }
+  /** The person confirmed the terms dialog: main records antigravity.termsAcceptedAt and turns Antigravity on
+   *  (same path as cc:setAgyEnabled true). Nothing is installed or run by this call. */
+  'cc:agyAcceptTerms': { req: void; res: CcAgyInfo }
+  /** [설치하고 켜기] / [설치 창 열기] / [로그인 창 열기]: only a mode, never a command, address or path. Needs enabled
+   *  AND termsAccepted. Looks for agy first: found + install = done without a window. One window at a time.
+   *  ok false + error = refused (off / no terms / already open); the state also comes as cc:agyInstallEvent. */
+  'cc:agyInstall': {
+    req: { mode?: CcAgyInstallMode } | void
+    res: { ok: boolean; error?: string; state: CcAgyInstallState }
+  }
   /** Turn Antigravity on / off (the renderer shows the terms warning before turning it on). Off = running agy
    *  runs are killed and their waiting messages dropped. Emits services:changed (tabs refresh). */
   'cc:setAgyEnabled': { req: { enabled: boolean }; res: { enabled: boolean } }
@@ -1825,4 +1868,6 @@ export interface CcEvents {
   'cc:mcpEvent': CcMcpEvent
   /** 캐시 만료 전 안내 of one room changed (info null = hide) */
   'cc:cacheWarnEvent': { roomId: string; info: CcCacheWarn | null }
+  /** Antigravity [설치하고 켜기] state changed (src/main/antigravity/install.ts) */
+  'cc:agyInstallEvent': CcAgyInstallState
 }

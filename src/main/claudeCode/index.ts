@@ -24,6 +24,7 @@ import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
 import { getMainWindow } from '../windows/mainWindow'
 import { agyAllowed, getAgyStatus, listAgyModels, resetAgyCache, setAgyPath } from '../antigravity/exe'
+import { agyInfo, recordAgyTerms, registerAgyInstallIpc } from '../antigravity/install'
 import { hubEvents } from '../events'
 import { getCodexStatus, setCodexExePath } from '../codex/exe'
 import { getStatus, setConfiguredExePath } from './exe'
@@ -151,12 +152,19 @@ export function registerClaudeCodeIpc(): void {
     const engine = (req as { engine?: unknown } | undefined)?.engine
     return rooms.listRooms(engine === undefined ? undefined : rooms.checkEngine(engine))
   })
-  handle(CcChannels.agyEnabled, () => ({ enabled: agyAllowed() }))
+  handle(CcChannels.agyEnabled, () => agyInfo())
   handle(CcChannels.setAgyEnabled, (req) => {
     if (typeof req?.enabled !== 'boolean') throw new Error('잘못된 값')
     setAgyEnabled(req.enabled)
     return { enabled: agyAllowed() }
   })
+  // [설치하고 켜기] terms confirmed: record it, then the same switch path (../antigravity/install.ts)
+  handle(CcChannels.agyAcceptTerms, () => {
+    recordAgyTerms()
+    setAgyEnabled(true)
+    return agyInfo()
+  })
+  registerAgyInstallIpc() // cc:agyInstall (Antigravity 설치 창, ../antigravity/install.ts)
   handle(CcChannels.createRoom, (req) => {
     const engine = rooms.checkEngine(req?.engine)
     if (engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)

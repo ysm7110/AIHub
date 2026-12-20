@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-20 | 이 PC·agy 방 | Antigravity [설치하고 켜기] 버튼 | src/main/antigravity/, src/renderer/ClaudeCode/NotFound.tsx, 설정 화면 Antigravity 칸, src/shared/ipc(antigravity 줄) |
