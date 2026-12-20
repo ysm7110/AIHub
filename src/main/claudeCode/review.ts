@@ -43,6 +43,7 @@ import { exePath } from './exe'
 import { toolStartBlock } from './toolGate'
 import * as midrun from './midrun'
 import * as rooms from './rooms'
+import { mergeHelperText } from './subagentsCore'
 import { emitRoom, persist, runs, send, setAfterRun, type Run } from './runCore'
 import {
   REVIEWER_NAME,
@@ -142,7 +143,8 @@ function reviewSettings(): CcReviewSettings {
     claudeModel: c.claudeModel,
     codexModel: c.codexModel,
     codexEffort: c.codexEffort,
-    focus: c.focus
+    focus: c.focus,
+    text: mergeHelperText((reviewDefaults as { text?: unknown }).text, (readJson(userFile()) as { text?: unknown } | null)?.text)
   }
 }
 
@@ -380,7 +382,7 @@ export async function reviewClaudeOnce(roomId: string, request: string, signal: 
 
 // ---------- Claude 협업 (../codex/collabCore.ts): subscription login check before a collab run ----------
 
-/** must equal COLLAB_ENV_STRIP in resources/aihub-agents-mcp.cjs (what the script removes from Claude's env) */
+/** must equal the Claude part of COLLAB_ENV_STRIP in resources/aihub-agents-mcp.cjs (what the script removes from Claude's env) */
 const COLLAB_ENV_STRIP_RE = /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY))$/i
 const COLLAB_AUTH_OK_MS = 5 * 60_000
 const COLLAB_AUTH_FAIL_MS = 30_000

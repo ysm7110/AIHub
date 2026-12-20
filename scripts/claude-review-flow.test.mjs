@@ -55,7 +55,9 @@ const modules = {
   events: { hubEvents: { on: noop, emit: noop } },
   models: { supportedEffort: r => ({ effort: r.effort }) },
   exe: { codexExePath: () => 'test.exe', codexPathDirs: () => [] },
-  winSandboxCore: { withLead: text => text }
+  winSandboxCore: { withLead: text => text },
+  // 방 도우미: no helpers in these rooms (rules: scripts/codex-collab.test.mjs)
+  roomHelpers: { prepareHelpers: async () => undefined, writeLive: noop, registerRoomHelpers: noop }
 }
 // Stub unrelated registrations and UI notifications, never load the installed CLI packages.
 function load(file) {

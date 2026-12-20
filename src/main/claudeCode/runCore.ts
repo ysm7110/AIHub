@@ -55,11 +55,19 @@ export interface Run {
   human: boolean
   /** Explicit Claude review, followed by a single read-only Codex turn. */
   claudeReviewOnce?: boolean
-  /** Codex: Claude 협업 applies to this run (../codex/collabCore.ts): ask_claude is pre-approved in this mode */
+  /** the message was written by the app ([반영해 줘] of 자동 교차 검토 …), not typed by a person: no 도우미 */
+  appMade?: boolean
+  /** 방 도우미 apply to this run (../codex/collabCore.ts, ./roomHelpers.ts) in this mode. Codex: their tools are
+   *  pre-approved; Claude: every call still gets the approval card. */
   collab?: 'review' | 'dev'
+  /** the helpers of this run (absent = none) */
+  helpers?: ('claude' | 'codex' | 'antigravity')[]
+  /** Claude: full tool names of this run's helpers (mcp__aihub-room__ask_codex …); null / absent = none */
+  helperTools?: string[] | null
   /** Codex: AI Hub 잔여량 안내 for this message (../usage/quotaNoteCore.ts), '' / absent = none. Never stored. */
   quotaNote?: string
-  /** Codex: Claude answered an ask_claude call in this run (자동 교차 검토 is skipped: Claude was already asked) */
+  /** the room's reviewer already answered as a helper in this run (Codex room: ask_claude, Claude room: ask_codex):
+   *  자동 교차 검토 is skipped */
   collabUsed?: boolean
   /** Claude: the run is in the CLI's plan mode until its plan card is answered with 이대로 진행 */
   planMode?: boolean

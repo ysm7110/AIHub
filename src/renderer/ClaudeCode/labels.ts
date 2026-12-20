@@ -113,33 +113,18 @@ export const reviewRoomState = (on: boolean, plan: boolean | undefined, timeoutM
     ? '지금 이 방은 검토하지 않아요'
     : `지금 이 방은 검토해요${plan === undefined ? '' : plan ? ' · 계획도 검토해요' : ' · 계획은 검토하지 않아요'} (최대 ${timeoutMin}분)`
 
-// ---------- Codex 방의 Claude 협업 (RoomOptions.tsx) ----------
-
-export const COLLAB_ROOM_TITLE = 'Claude 협업'
-export const COLLAB_ROOM_HELP =
-  '허용하면 이 방에서 Codex 가 나에게 묻지 않고 Claude 에게 검토나 작업을 맡겨요. 이 폴더의 내용이 Claude 계정으로도 전달되고, 두 서비스의 사용량이 함께 들어요. 회사 자료가 있는 폴더라면 두 계정 모두에 보내도 되는 내용인지 먼저 확인해 주세요.'
-export const COLLAB_MODE_LABEL: Record<'off' | 'review' | 'dev', string> = {
-  off: '끔',
-  review: '검토만 (Claude 가 읽기만)',
-  dev: '개발 맡기기 (Claude 가 이 폴더 파일을 고침)'
-}
-/** 방 권한이 수정 허용이 아닐 때 "개발 맡기기"를 고를 수 없는 이유 */
-export const COLLAB_DEV_NEEDS_EDIT =
-  '"개발 맡기기"는 이 방의 권한 단계를 "작업 폴더 수정 허용"으로 선택하면 고를 수 있어요.'
-// ---------- 잔여량 안내 (Codex 방은 Claude 협업을 켜면 함께, Claude 방은 따로 켬: Review.tsx) ----------
-
-export const COLLAB_QUOTA_NOTE = '켜 두면 메시지를 보낼 때마다 Claude·Codex 잔여량도 Codex 에게 함께 알려 줘요(대화창에는 안 보여요).'
-export const QUOTA_ROOM_TITLE = 'AI 잔여량 안내'
-export const QUOTA_ROOM_HELP =
-  '켜면 메시지를 보낼 때마다 Claude·Codex 잔여량을 Claude 에게 함께 알려 줘요(대화창에는 안 보여요). 일을 직접 할지 Codex 에게 맡길지는 Claude 가 판단해요. Codex 에게 맡기려면 MCP 화면의 "서로 도우미로 쓰기"가 연결돼 있어야 하고, 승인 방식은 그대로예요.'
-export const QUOTA_MODE_LABEL: Record<'off' | 'on', string> = { off: '끔', on: '켬' }
+// (방 도우미·맡기는 정도·잔여량 안내의 글은 config/subagents.default.json "text": helperWords.ts)
 
 // ---------- 방 설정 → 앱 설정의 "방 공통 설정" (RoomDialog.tsx, CommonSettings.tsx) ----------
 
-export const COMMON_LINK_TEXT = '모든 방에 함께 적용되는 설정(자동 검토 기본값·작은 모델 제안·Unity 자동 확인)은 앱 설정 > 일반 > 방 공통 설정에 있어요.'
+/** helperWord: subagents text commonLinkWord ("도우미 모델") */
+export const commonLinkText = (helperWord: string): string =>
+  `모든 방에 함께 적용되는 설정(${helperWord ? `${helperWord}·` : ''}자동 검토 기본값·작은 모델 제안·Unity 자동 확인)은 앱 설정 > 일반 > 방 공통 설정에 있어요.`
 export const COMMON_LINK_OPEN = '열기'
 export const COMMON_LINK_TIP = '앱 설정의 방 공통 설정을 열어요. 닫으면 이 창으로 돌아와요'
-export const COMMON_FOLD_LABEL = '방 공통 설정 (자동 검토 · 작은 모델 제안 · Unity 자동 확인)'
+/** group: subagents text commonGroup ("도우미") */
+export const commonFoldLabel = (group: string): string =>
+  `방 공통 설정 (${group ? `${group} · ` : ''}자동 검토 · 작은 모델 제안 · Unity 자동 확인)`
 export const COMMON_FOLD_TIP = 'Claude Code · Codex 방 모두에 함께 적용되는 설정이에요. 눌러서 보고 고쳐요'
 export const COMMON_INTRO = '여기서 바꾸면 모든 방에 바로 적용돼요. 방마다 따로 정하려면 그 방의 방 설정에서 골라요.'
 export const COMMON_REVIEW_ON = '방의 기본값으로 자동 검토 켜기'

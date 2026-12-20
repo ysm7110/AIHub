@@ -1,19 +1,29 @@
-// Claude 협업(Codex 방이 스스로 Claude 를 부름) 시험, 앱·AI 호출 없이: node scripts/codex-collab.test.mjs (Node 22.18+)
+// 방 도우미(Claude·Codex 방이 스스로 다른 AI 를 부름) 시험, 앱·AI 호출 없이: node scripts/codex-collab.test.mjs (Node 22.18+)
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// main 쪽 코드는 확장자 없이 import 하므로 .ts 를 붙여 줌
+// main 쪽 코드는 확장자 없이 import 하므로 .ts(폴더면 /index.ts)를 붙여 줌
 const hooks = registerHooks({
   resolve(id, context, next) {
-    return next(id === './winSandboxCore' ? id + '.ts' : id, context)
+    if (id.startsWith('.') && !/\.[a-z]+$/i.test(id)) {
+      try {
+        return next(id + '.ts', context)
+      } catch {
+        return next(id + '/index.ts', context)
+      }
+    }
+    return next(id, context)
   }
 })
 const core = await import('../src/main/codex/collabCore.ts')
+const rulesMod = await import('../src/main/claudeCode/rules.ts')
+const tplCore = await import('../src/main/claudeCode/templatesCore.ts')
+const moveCore = await import('../src/main/claudeCode/helperMoveCore.ts')
 hooks.deregister()
 const helper = createRequire(import.meta.url)('../resources/aihub-agents-mcp.cjs')
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -35,9 +45,12 @@ const dataDir = join(tmp, 'data')
 for (const d of [subDir, otherDir, sibling, dataDir]) mkdirSync(d, { recursive: true })
 
 const paths = { exe: process.execPath, script: SCRIPT, data: dataDir }
-const make = (mode = 'review', cwd = roomDir, max = 3, sec = 660) => core.collabConfig(paths, mode, cwd, max, sec)
+const ROOM = 'room-1'
+const RUN = 'run-1'
+const make = (mode = 'review', cwd = roomDir, max = 3, sec = 660, helpers = ['claude']) =>
+  core.collabConfig(paths, mode, cwd, max, sec, helpers, ROOM, RUN)
 const clone = (o) => JSON.parse(JSON.stringify(o))
-const server = (c) => c.mcp_servers['aihub-agents']
+const server = (c) => c.mcp_servers['aihub-room']
 
 try {
   // ---------- 같은 폴더에서 일하는 다른 방 ----------
@@ -59,26 +72,103 @@ try {
       assert.equal(hit(r('a', roomDir.toUpperCase())), 'a')
       assert.equal(core.foldersOverlap('C:\\work', 'D:\\work'), false)
     }
-    assert.match(core.collabBusyLine('방1'), /'방1'.*검토만/)
+    assert.match(core.collabBusyLine('방1'), /'방1'.*의견만/)
   })
 
-  // ---------- 설정 객체 ----------
+  // ---------- 방 설정 값 ----------
 
-  await test('협업 설정 객체의 모양', () => {
+  await test('도우미 목록·맡기는 정도·옛 설정 옮기기', () => {
+    assert.deepEqual(core.cleanHelpers('claude', 'antigravity,codex'), ['codex', 'antigravity'])
+    assert.deepEqual(core.cleanHelpers('claude', ['codex', 'claude', 'x', 'codex']), ['codex']) // 자기 자신·모르는 이름 뺌
+    assert.deepEqual(core.cleanHelpers('codex', 'claude'), ['claude'])
+    assert.deepEqual(core.cleanHelpers('antigravity', 'claude,codex'), []) // Antigravity 방은 아직 없음
+    for (const v of [null, undefined, '', 42, {}]) assert.deepEqual(core.cleanHelpers('claude', v), [])
+    assert.equal(core.helpersText(['antigravity', 'codex']), 'codex,antigravity')
+    assert.equal(core.roomDelegate('edit', 'edit', ['codex']), 'edit')
+    assert.equal(core.roomDelegate('ask', 'edit', ['codex']), undefined) // 수정 허용 방만
+    assert.equal(core.roomDelegate('read', 'edit', ['codex']), undefined)
+    assert.equal(core.roomDelegate('edit', 'edit', ['antigravity']), undefined) // Antigravity 는 늘 읽기만
+    assert.equal(core.roomDelegate('edit', 'advice', ['codex']), undefined)
+    // 옛 값: 권한이 넓어지는 방향 없음 (Claude 의 on 은 잔여량 안내만)
+    assert.deepEqual(core.fromLegacyCollab('codex', 'review'), { helpers: ['claude'], delegate: 'advice' })
+    assert.deepEqual(core.fromLegacyCollab('codex', 'dev'), { helpers: ['claude'], delegate: 'edit' })
+    assert.deepEqual(core.fromLegacyCollab('codex', 'off'), { helpers: [], delegate: 'advice' })
+    assert.deepEqual(core.fromLegacyCollab('claude', 'on'), { helpers: [], delegate: 'advice', quotaNote: true })
+    assert.deepEqual(core.fromLegacyCollab('claude', 'off'), { helpers: [], delegate: 'advice', quotaNote: false })
+    for (const [e, v] of [['claude', 'dev'], ['codex', 'on'], ['antigravity', 'review'], ['codex', 'DEV']]) assert.equal(core.fromLegacyCollab(e, v), null)
+    assert.equal(core.legacyCollab('codex', ['claude'], 'edit', false), 'dev')
+    assert.equal(core.legacyCollab('codex', ['claude', 'antigravity'], undefined, false), 'review')
+    assert.equal(core.legacyCollab('codex', ['antigravity'], undefined, false), undefined)
+    assert.equal(core.legacyCollab('claude', ['codex'], 'edit', true), 'on')
+    assert.equal(core.legacyCollab('claude', ['codex'], 'edit', false), undefined)
+    assert.equal(core.clampCollabMax(1), 1)
+    assert.equal(core.clampCollabMax(10), 10)
+    for (const v of [0, 11, 2.5, '3', null, undefined]) assert.equal(core.clampCollabMax(v), 3)
+  })
+
+  // ---------- 대상 판정 ----------
+
+  await test('도우미를 붙이는 실행', () => {
+    const base = {
+      engine: 'codex', helpers: ['claude'], delegate: undefined, permission: 'read', human: true, scheduled: false,
+      claudeReviewOnce: false, compacting: false, teamRoom: false, compareRoom: false, agyOn: true
+    }
+    const of = (patch) => core.collabPlanFor({ ...base, ...patch })
+    assert.deepEqual(of({}), { mode: 'review', helpers: ['claude'] })
+    assert.deepEqual(of({ permission: 'edit' }), { mode: 'review', helpers: ['claude'] })
+    assert.deepEqual(of({ delegate: 'edit', permission: 'edit' }), { mode: 'dev', helpers: ['claude'] })
+    assert.equal(of({ delegate: 'edit', permission: 'read' }).mode, 'review') // 읽기 방은 의견만
+    assert.equal(of({ delegate: 'edit', permission: 'ask' }).mode, 'review')
+    assert.equal(of({ delegate: 'edit', permission: 'edit', helpers: ['antigravity'] }).mode, 'review') // Antigravity 는 읽기만
+    assert.deepEqual(of({ helpers: ['claude', 'antigravity'] }).helpers, ['claude', 'antigravity'])
+    assert.deepEqual(of({ helpers: ['claude', 'antigravity'], agyOn: false }).helpers, ['claude']) // 설정에서 꺼짐
+    assert.equal(of({ helpers: ['antigravity'], agyOn: false }), null)
+    assert.equal(of({ helpers: ['codex'] }), null) // 자기 자신
+    assert.equal(of({ helpers: [] }), null)
+    assert.equal(of({ helpers: undefined }), null)
+    assert.equal(of({ scheduled: true }), null) // 예약
+    assert.equal(of({ human: false }), null) // 비교 보내기 · 회의 참가자
+    assert.equal(of({ claudeReviewOnce: true }), null)
+    assert.equal(of({ compacting: true }), null)
+    assert.equal(of({ teamRoom: true }), null)
+    assert.equal(of({ compareRoom: true }), null)
+    assert.equal(of({ keepAlive: true }), null)
+    assert.equal(of({ appMade: true }), null) // [반영해 줘] 처럼 앱이 쓴 요청
+    assert.deepEqual(of({ engine: 'claude', helpers: ['codex', 'antigravity'] }), { mode: 'review', helpers: ['codex', 'antigravity'] })
+    assert.equal(of({ engine: 'claude', helpers: ['claude'] }), null)
+    assert.equal(of({ engine: 'antigravity', helpers: ['claude'] }), null)
+  })
+
+  // ---------- Codex 설정 객체 ----------
+
+  await test('Codex 도우미 설정 객체의 모양', () => {
     assert.deepEqual(make('dev', roomDir, 5, 660), {
       mcp_servers: {
-        'aihub-agents': {
+        'aihub-room': {
           command: process.execPath,
           args: [SCRIPT, '--for', 'codex', '--data', dataDir],
           enabled: true,
           tool_timeout_sec: 660,
-          env: { ELECTRON_RUN_AS_NODE: '1', AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '5' },
+          env: {
+            ELECTRON_RUN_AS_NODE: '1', AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '5',
+            AIHUB_COLLAB_HELPERS: 'claude', AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN
+          },
           tools: { ask_claude: { approval_mode: 'approve' } }
         }
       }
     })
+    const both = make('review', roomDir, 3, 660, ['antigravity', 'claude', 'codex'])
+    assert.deepEqual(Object.keys(server(both).tools), ['ask_claude', 'ask_antigravity']) // codex(자기 자신)는 빠짐
+    assert.equal(server(both).env.AIHUB_COLLAB_HELPERS, 'claude,antigravity')
     assert.equal(core.isCollabConfig(make()), true)
     assert.equal(core.isCollabConfig(make('dev')), true)
+    assert.equal(core.isCollabConfig(both), true)
+    assert.equal(core.isCollabConfig(make('review', roomDir, 3, 660, ['antigravity'])), true)
+    assert.equal(core.isCollabConfig(make('dev', roomDir, 3, 660, ['antigravity'])), false) // dev 인데 고칠 수 있는 도우미 없음
+    assert.equal(core.isCollabConfig(core.USER_SERVER_OFF), true)
+    assert.equal(core.isCollabConfig({ mcp_servers: { 'aihub-room': { enabled: false } } }), true) // 사용자의 같은 이름 서버 끄기
+    assert.equal(core.isCollabConfig({ mcp_servers: { 'aihub-room': { enabled: false, command: 'x' } } }), false)
+    assert.equal(core.isCollabConfig({ mcp_servers: { 'aihub-room': { enabled: true } } }), false)
     // 한도는 1~10 으로, 기다리는 시간은 2분~61분으로 맞춰짐
     assert.equal(server(make('review', roomDir, 99)).env.AIHUB_COLLAB_MAX, '3')
     assert.equal(server(make('review', roomDir, 0)).env.AIHUB_COLLAB_MAX, '3')
@@ -88,19 +178,22 @@ try {
   })
 
   await test('한 글자라도 다른 키·값은 거부', () => {
-    const bad = (change) => {
-      const c = clone(make())
+    const bad = (change, base = make()) => {
+      const c = clone(base)
       change(c, server(c))
       assert.equal(core.isCollabConfig(c), false, change.toString())
     }
     bad((c) => { c.approval_policy = 'never' })
     bad((c) => { c.mcp_servers.other = { command: 'x' } })
-    bad((c) => { c.mcp_servers['aihub_agents'] = c.mcp_servers['aihub-agents']; delete c.mcp_servers['aihub-agents'] })
+    bad((c) => { c.mcp_servers['aihub_room'] = c.mcp_servers['aihub-room']; delete c.mcp_servers['aihub-room'] })
+    bad((c) => { c.mcp_servers['aihub-agents'] = c.mcp_servers['aihub-room']; delete c.mcp_servers['aihub-room'] }) // 사용자 이름으로는 안 됨
+    bad((c) => { c.mcp_servers['aihub-agents'] = { enabled: true } })
+    bad((c) => { c.mcp_servers['aihub-agents'] = { enabled: false, tools: { ask_codex: { approval_mode: 'approve' } } } })
     bad((_, s) => { s.default_tools_approval_mode = 'approve' })
     bad((_, s) => { s.tools.ask_claude.approval_mode = 'auto' })
     bad((_, s) => { s.tools.ask_claude.approval_mod = 'approve'; delete s.tools.ask_claude.approval_mode })
     bad((_, s) => { s.tools.ask_claude.extra = 1 })
-    bad((_, s) => { s.tools.ask_antigravity = { approval_mode: 'approve' } })
+    bad((_, s) => { s.tools.ask_antigravity = { approval_mode: 'approve' } }) // 고르지 않은 도구
     bad((_, s) => { s.tools = { ask_codex: { approval_mode: 'approve' } } })
     bad((_, s) => { s.tools = { 'ask_claude ': { approval_mode: 'approve' } } })
     bad((_, s) => { s.command = 'node' }) // 절대 경로가 아님
@@ -118,25 +211,45 @@ try {
     bad((_, s) => { s.env.AIHUB_COLLAB_CWD = 'room' })
     bad((_, s) => { s.env.AIHUB_COLLAB_MAX = '11' })
     bad((_, s) => { s.env.AIHUB_COLLAB_MAX = 3 })
+    bad((_, s) => { s.env.AIHUB_COLLAB_HELPERS = 'codex' }) // Codex 쪽에서 자기 자신
+    bad((_, s) => { s.env.AIHUB_COLLAB_HELPERS = 'antigravity,claude' }) // 순서까지 정해진 모양만
+    bad((_, s) => { s.env.AIHUB_COLLAB_HELPERS = 'claude,claude' })
+    bad((_, s) => { s.env.AIHUB_COLLAB_HELPERS = '' })
+    bad((_, s) => { s.env.AIHUB_COLLAB_ROOM = '../x' })
+    bad((_, s) => { delete s.env.AIHUB_COLLAB_ROOM })
+    bad((_, s) => { delete s.env.AIHUB_COLLAB_RUN })
+    bad((_, s) => { s.env.AIHUB_COLLAB_RUN = 'a b' })
     bad((_, s) => { s.env.ELECTRON_RUN_AS_NODE = '0' })
     bad((_, s) => { s.env.ANTHROPIC_API_KEY = 'x' })
     bad((_, s) => { delete s.env.AIHUB_COLLAB_MAX })
     bad((_, s) => { s.startup_timeout_sec = 5 })
-    for (const v of [null, undefined, [], 'x', {}, { mcp_servers: [] }, [make()]]) assert.equal(core.isCollabConfig(v), false)
+    for (const v of [null, undefined, [], 'x', {}, { mcp_servers: [] }, { mcp_servers: {} }, [make()]]) assert.equal(core.isCollabConfig(v), false)
   })
 
-  await test('실행에 넘길 수 있는 config: 없음 / Windows 값 / 협업 / 둘 다', () => {
+  await test('실행에 넘길 수 있는 config: 없음 / Windows 값 / 도우미 / 사용자 서버 끄기 / 함께', () => {
     const win = { windows: { sandbox: 'unelevated' } }
     const ok = (c, sandbox = 'read-only', cwd = roomDir) => assert.equal(core.codexConfigProblem(c, sandbox, cwd), null)
     const no = (c, sandbox = 'read-only', cwd = roomDir) => assert.ok(core.codexConfigProblem(c, sandbox, cwd))
     assert.equal(core.mergeCodexConfig(undefined, undefined), undefined)
     assert.deepEqual(core.mergeCodexConfig(win, undefined), win)
+    const seen = (agents, room, ok = true) => ({ ok, agents, room })
+    assert.deepEqual(core.mergeCodexConfig(undefined, undefined, seen(true, false)), core.USER_SERVER_OFF)
+    assert.deepEqual(core.mergeCodexConfig(undefined, undefined, seen(false, false)), undefined)
+    assert.deepEqual(core.mergeCodexConfig(undefined, undefined, seen(true, true, false)), undefined) // 확실하지 않으면 끄지도 않음
+    // 도우미가 없는 방에서도 사용자의 aihub-room / aihub-agents 는 끔
+    assert.deepEqual(core.mergeCodexConfig(undefined, undefined, seen(true, true)), {
+      mcp_servers: { 'aihub-agents': { enabled: false }, 'aihub-room': { enabled: false } }
+    })
+    const all = core.mergeCodexConfig(win, make(), seen(true, false))
+    assert.deepEqual(Object.keys(all.mcp_servers).sort(), ['aihub-agents', 'aihub-room'])
+    ok(core.mergeCodexConfig(undefined, undefined, seen(true, true)))
     ok(undefined)
     ok(win)
     ok(make())
-    ok(core.mergeCodexConfig(win, make()))
+    ok(all)
+    ok(core.mergeCodexConfig(undefined, undefined, seen(true, false)))
     ok(core.mergeCodexConfig(win, make('dev')), 'workspace-write')
-    ok(make('review'), 'workspace-write') // 수정 허용 방에서 검토만
+    ok(make('review'), 'workspace-write') // 수정 허용 방에서 의견만
     no(make('dev')) // 읽기 전용 실행에 dev 는 안 됨
     no(make('review', otherDir)) // 다른 폴더
     assert.ok(core.codexConfigProblem(make(), 'read-only', undefined)) // 실행 폴더를 모름
@@ -156,51 +269,154 @@ try {
     ok(make('review', odd), 'read-only', odd)
   })
 
-  // ---------- 대상 판정 ----------
-
-  await test('협업을 적용하는 실행', () => {
-    const base = {
-      engine: 'codex', collab: 'review', permission: 'read', human: true, scheduled: false,
-      claudeReviewOnce: false, compacting: false, teamRoom: false, compareRoom: false
+  await test('Codex config.toml 의 예약 이름(aihub-agents / aihub-room): TOML 표기 모두, 해석 실패는 불확실', () => {
+    const r = (tomls, unreadable = false) => core.codexReserved(tomls, unreadable)
+    const both = (tomls, want, unreadable = false) => {
+      assert.deepEqual(r(tomls, unreadable), want, JSON.stringify(tomls))
+      assert.deepEqual(helper.codexReserved(tomls, unreadable), want, 'script: ' + JSON.stringify(tomls)) // 스크립트도 같은 답
     }
-    const of = (patch) => core.collabModeFor({ ...base, ...patch })
-    assert.equal(of({}), 'review')
-    assert.equal(of({ permission: 'edit' }), 'review')
-    assert.equal(of({ collab: 'dev', permission: 'edit' }), 'dev')
-    assert.equal(of({ collab: 'dev', permission: 'read' }), 'review') // 읽기 방의 dev 는 검토로 낮춤
-    assert.equal(of({ collab: undefined }), null) // 끔
-    assert.equal(of({ collab: 'off' }), null)
-    assert.equal(of({ scheduled: true }), null) // 예약
-    assert.equal(of({ human: false }), null) // 비교 보내기 · 회의 참가자
-    assert.equal(of({ claudeReviewOnce: true }), null)
-    assert.equal(of({ compacting: true }), null)
-    assert.equal(of({ teamRoom: true }), null)
-    assert.equal(of({ compareRoom: true }), null)
-    assert.equal(of({ engine: 'claude' }), null)
-    assert.equal(of({ engine: 'antigravity' }), null)
+    const yes = (agents, room) => ({ ok: true, agents, room })
+    both([], yes(false, false))
+    both(['[mcp_servers.aihub-agents]\ncommand = "x"'], yes(true, false))
+    both(['[mcp_servers."aihub-agents"]\ncommand = "x"'], yes(true, false))
+    both(["[mcp_servers.'aihub-room']\ncommand = 'x'"], yes(false, true)) // 작은따옴표
+    both(['[ mcp_servers . "aihub-room" ]\ncommand = "x"'], yes(false, true)) // 띄어쓰기
+    both(['mcp_servers.aihub-room.command = "x"'], yes(false, true)) // 점 표기
+    both(['mcp_servers = { "aihub-agents" = { command = "x" }, aihub-room = { command = "y" } }'], yes(true, true)) // 인라인
+    both(['[mcp_servers]\naihub-room = { command = "x" }'], yes(false, true))
+    both(['[mcp_servers]\n"aihub\\u002droom" = { command = "x" }'], yes(false, true)) // 이스케이프
+    both(['[mcp_servers.aihub-agents.env]\nA = "1"'], yes(true, false)) // 하위 표만 있어도 그 서버는 있음
+    both(['[profiles.work.mcp_servers.aihub-room]\ncommand = "x"'], yes(false, true))
+    both(['[mcp_servers.other]\ncommand = "x"\n# [mcp_servers.aihub-room]\nnote = "[mcp_servers.aihub-agents]"'], yes(false, false)) // 주석·글자 속은 아님
+    both(['\uFEFF[mcp_servers.aihub-agents]\ncommand = "x"'], yes(true, false))
+    both(['[mcp_servers.aihub-room]\ncommand = "x"', '[mcp_servers.aihub-agents]\ncommand = "y"'], yes(true, true)) // 여러 파일
+    // 해석 실패 / 읽기 실패 = 확실하지 않음(ok false)
+    assert.equal(r(['[mcp_servers.aihub-room\ncommand = "x"']).ok, false)
+    assert.equal(r(['a = 1\na = 2']).ok, false) // 같은 키 두 번
+    assert.equal(r(['[mcp_servers.x]\ncommand = "x"'], true).ok, false)
+    assert.equal(helper.codexReserved(['[mcp_servers.x]'], false, null).ok, false) // 스크립트에서 파서를 못 불러옴
+    assert.equal(helper.codexReserved(['a = '], false).ok, false)
+    // 도우미 Codex 인자: 있는 이름만 끔
+    const o = helper.mergeOptions({})
+    const args = (seen) => helper.codexArgs(o, roomDir, 'last.txt', seen, [], null)
+    assert.ok(!args(yes(false, false)).some((a) => a.startsWith('mcp_servers.')))
+    assert.deepEqual(args(yes(true, true)).filter((a) => a.startsWith('mcp_servers.')), ['mcp_servers.aihub-agents.enabled=false', 'mcp_servers.aihub-room.enabled=false'])
   })
 
-  await test('방 설정 읽기와 한도 값', () => {
-    assert.equal(core.roomCollab('codex', 'review'), 'review')
-    assert.equal(core.roomCollab('codex', 'dev'), 'dev')
-    assert.equal(core.roomCollab('codex', 'off'), undefined)
-    assert.equal(core.roomCollab('codex', null), undefined)
-    assert.equal(core.roomCollab('codex', 'DEV'), undefined)
-    assert.equal(core.roomCollab('claude', 'dev'), undefined)
-    assert.equal(core.clampCollabMax(1), 1)
-    assert.equal(core.clampCollabMax(10), 10)
-    for (const v of [0, 11, 2.5, '3', null, undefined]) assert.equal(core.clampCollabMax(v), 3)
+  // ---------- Claude 방 (Agent SDK mcpServers) ----------
+
+  await test('Claude 방에 넘기는 서버와 그 검사', () => {
+    const one = (mode = 'review', helpers = ['codex'], cwd = roomDir) => core.roomMcpServers(paths, mode, cwd, 3, 660, helpers, ROOM, RUN)
+    assert.deepEqual(one(), {
+      'aihub-room': {
+        type: 'stdio',
+        command: process.execPath,
+        args: [SCRIPT, '--for', 'claude', '--data', dataDir],
+        env: {
+          ELECTRON_RUN_AS_NODE: '1', AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3',
+          AIHUB_COLLAB_HELPERS: 'codex', AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN
+        },
+        timeout: 660000
+      }
+    })
+    assert.equal(one('review', ['claude', 'codex', 'antigravity'])['aihub-room'].env.AIHUB_COLLAB_HELPERS, 'codex,antigravity')
+    const p = core.claudeMcpProblem
+    assert.equal(p(undefined, roomDir, 'read'), null)
+    assert.equal(p(one(), roomDir, 'read'), null)
+    assert.equal(p(one('dev'), roomDir, 'edit'), null)
+    assert.ok(p(one('dev'), roomDir, 'ask')) // dev 는 수정 허용 실행만
+    assert.ok(p(one(), otherDir, 'read')) // 다른 폴더
+    assert.ok(p(one('dev', ['antigravity']), roomDir, 'edit'))
+    const badS = (change) => {
+      const c = clone(one())
+      change(c['aihub-room'], c)
+      assert.ok(p(c, roomDir, 'edit'), change.toString())
+    }
+    badS((_, c) => { c['aihub-agents'] = c['aihub-room'] })
+    badS((_, c) => { c.other = { type: 'stdio', command: 'x' } })
+    badS((s) => { s.type = 'http' })
+    badS((s) => { s.args[2] = 'codex' })
+    badS((s) => { s.env.AIHUB_COLLAB_HELPERS = 'claude' })
+    badS((s) => { s.env.EXTRA = '1' })
+    badS((s) => { s.timeout = 1 })
+    badS((s) => { s.alwaysLoad = true })
+    assert.deepEqual(core.roomToolNames(['codex', 'antigravity']), ['mcp__aihub-room__ask_codex', 'mcp__aihub-room__ask_antigravity'])
+  })
+
+  await test('Claude 도구 호출 판정: 사용자 서버는 늘 막고, 방 도구는 늘 카드', () => {
+    const tools = core.roomToolNames(['codex'])
+    const d = core.helperToolDecision
+    assert.equal(d('mcp__aihub-agents__ask_codex', tools), 'deny-user')
+    assert.equal(d('mcp__aihub-agents__ask_codex', null), 'deny-user')
+    assert.equal(d('mcp__aihub-agents', null), 'deny-user')
+    const ours = { name: 'aihub-room', source: 'dynamic' }
+    assert.equal(d('mcp__aihub-room__ask_codex', tools, ours), 'ask') // 앱이 넘긴 서버(--mcp-config = dynamic)만
+    assert.equal(core.ROOM_SERVER_SOURCE, 'dynamic')
+    // 출처 없음 · 모르는 값 · 설정 파일 · sdk(앱은 프로세스 안 서버가 없음) · 이름이 다름 = 거절
+    assert.equal(d('mcp__aihub-room__ask_codex', tools), 'deny-room')
+    assert.equal(d('mcp__aihub-room__ask_codex', tools, 'dynamic'), 'deny-room') // 글자만(모양이 아님)
+    for (const src of ['sdk', 'user', 'project', 'local', 'plugin', 'managed', 'enterprise', 'claudeai', 'agent', 'future', '', undefined, 1]) {
+      assert.equal(d('mcp__aihub-room__ask_codex', tools, { name: 'aihub-room', source: src }), 'deny-room', String(src))
+    }
+    assert.equal(d('mcp__aihub-room__ask_codex', tools, { name: 'aihub-agents', source: 'dynamic' }), 'deny-room')
+    assert.equal(d('mcp__aihub-room__ask_antigravity', tools, ours), 'deny-room') // 고르지 않은 도구
+    assert.equal(d('mcp__aihub-room__ask_codex', null, ours), 'deny-room') // 도우미 없는 실행
+    assert.equal(d('mcp__aihub-roomx__ask_codex', null), null)
+    assert.equal(d('Read', tools), null)
+    assert.equal(d('mcp__github__get', tools), null)
+  })
+
+  await test('같은 이름 서버(aihub-room)가 Claude 설정에 있는지', () => {
+    const has = core.claudeHasRoomServer
+    assert.equal(has(null, null, roomDir), false)
+    assert.equal(has({ mcpServers: { 'aihub-agents': {} } }, null, roomDir), false)
+    assert.equal(has({ mcpServers: { 'aihub-room': {} } }, null, roomDir), true)
+    assert.equal(has(null, { mcpServers: { 'aihub-room': {} } }, roomDir), true)
+    assert.equal(has({ projects: { [roomDir]: { mcpServers: { 'aihub-room': {} } } } }, null, roomDir), true)
+    assert.equal(has({ projects: { [roomDir.replace(/\\/g, '/') + '/']: { mcpServers: { 'aihub-room': {} } } } }, null, roomDir), true)
+    assert.equal(has({ projects: { [otherDir]: { mcpServers: { 'aihub-room': {} } } } }, null, roomDir), false)
+  })
+
+  await test('처음 켤 때 옮기기: 이 앱을 정확히 가리키는 등록만', () => {
+    const win = process.platform === 'win32'
+    const reg = { type: 'stdio', command: paths.exe, args: [SCRIPT, '--for', 'claude', '--data', dataDir], env: { ELECTRON_RUN_AS_NODE: '1' } }
+    const m = (e) => core.registrationMatches(e, paths, win)
+    assert.equal(m(reg), true)
+    const { type: _t, ...noType } = reg
+    assert.equal(m(noType), true)
+    if (win) assert.equal(m({ ...reg, command: paths.exe.toUpperCase() }), true)
+    for (const change of [
+      { type: 'http' },
+      { command: join(tmp, 'other.exe') },
+      { args: [SCRIPT, '--for', 'codex', '--data', dataDir] },
+      { args: [SCRIPT, '--for', 'claude', '--data', otherDir] }, // 다른 데이터 폴더(시험 프로필 등)
+      { args: [join(tmp, 'aihub-agents-mcp.cjs'), '--for', 'claude', '--data', dataDir] },
+      { args: [SCRIPT, '--for', 'claude', '--data', dataDir, '--x'] },
+      { env: undefined },
+      { env: { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require x' } },
+      { env: { ELECTRON_RUN_AS_NODE: '0' } },
+      { cwd: tmp }, // 최상위에 다른 칸이 하나라도 있으면 아님
+      { url: 'http://x' },
+      { timeout: 5 },
+      { alwaysAllow: ['ask_codex'] }
+    ]) assert.equal(m({ ...reg, ...change }), false, JSON.stringify(change))
+    for (const v of [null, undefined, 'x', []]) assert.equal(m(v), false)
+    assert.deepEqual(core.movedHelpers(false, false, 'edit'), { helpers: ['codex'], delegate: 'advice' })
+    assert.deepEqual(core.movedHelpers(true, true, 'edit'), { helpers: ['codex', 'antigravity'], delegate: 'edit' })
+    assert.deepEqual(core.movedHelpers(false, true, 'ask'), { helpers: ['codex'], delegate: 'advice' }) // 수정은 수정 허용 방만
   })
 
   await test('Codex 에게 주는 안내 글', () => {
     const review = core.collabLead('review', 3)
-    const dev = core.collabLead('dev', 5)
-    assert.match(review, /ask_claude/)
-    assert.match(review, /읽기 전용 검토/)
+    const dev = core.collabLead('dev', 5, ['claude', 'antigravity'])
+    assert.match(review, /ask_claude\(Claude\)/)
+    assert.doesNotMatch(review, /ask_antigravity/)
+    assert.match(review, /의견만/)
     assert.match(review, /최대 3번/)
     assert.match(review, /그대로 실행하지 말고/)
     assert.doesNotMatch(review, /같은 파일을 고치지/)
-    assert.match(dev, /개발 맡기기/)
+    assert.match(dev, /ask_antigravity\(Antigravity, 늘 읽기만\)/)
+    assert.match(dev, /수정 맡기기/)
     assert.match(dev, /최대 5번/)
     assert.match(dev, /같은 파일을 고치지/)
   })
@@ -215,7 +431,13 @@ try {
     assert.equal(core.collabCallFailed('failed', undefined, ''), true)
     assert.equal(core.collabCallFailed('completed', 'boom', ''), true)
     assert.equal(core.collabCallFailed('completed', undefined, `${core.COLLAB_FAIL_MARK} x`), true)
+    assert.equal(core.collabCallFailed('completed', undefined, '[ask_antigravity 실패] x', 'ask_antigravity'), true)
+    assert.equal(core.collabCallFailed('completed', undefined, '[ask_claude 실패] x', 'ask_antigravity'), false)
     assert.equal(core.COLLAB_FAIL_MARK, helper.COLLAB_FAIL_MARK)
+    for (const t of ['ask_claude', 'ask_codex', 'ask_antigravity']) assert.equal(core.failMark(t), helper.failMark(t))
+    assert.deepEqual(core.HELPER_TOOL, helper.HELPER_TOOL)
+    assert.equal(core.helperOfTool('ask_antigravity'), 'antigravity')
+    assert.equal(core.helperOfTool('ask_x'), null)
     const kind = core.collabFailKind
     assert.equal(kind('tool call requires approval but the approval policy is never'), 'off')
     assert.equal(kind(helper.COLLAB_TEXT.limit(3)), 'limit')
@@ -232,56 +454,157 @@ try {
     assert.equal(kind('MCP startup failed'), 'connect')
     assert.equal(kind(''), 'connect')
     for (const k of ['off', 'limit', 'notAllowed', 'busy', 'input', 'login', 'usage', 'timeout', 'cancelled', 'connect']) {
-      assert.ok(core.collabFailLine(k).length > 5)
-      assert.doesNotMatch(core.collabFailLine(k), /\n/)
+      for (const h of ['claude', 'antigravity']) {
+        assert.ok(core.collabFailLine(k, h).length > 5)
+        assert.doesNotMatch(core.collabFailLine(k, h), /\n/)
+      }
     }
+    assert.match(core.collabFailLine('usage', 'antigravity'), /Antigravity/)
     assert.match(core.COLLAB_OFF_LINE, /\/claude-review/)
+    assert.doesNotMatch(core.collabOffLine('antigravity'), /claude-review/)
   })
 
   // ---------- MCP 스크립트 (순수 함수) ----------
 
-  await test('스크립트: collab 환경값 읽기', () => {
+  const env0 = (more = {}) => ({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_HELPERS: 'claude', ...more })
+
+  await test('스크립트: 방 환경값 읽기', () => {
     const of = (env, side = 'codex') => helper.collabOf(env, side)
     assert.equal(of({}), null)
-    assert.equal(of({ AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3' }), null) // 모드가 없으면 협업 아님
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir }), { mode: 'review', cwd: roomDir, max: 3 })
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '10' }), { mode: 'dev', cwd: roomDir, max: 10 })
-    for (const max of ['0', '11', 'abc', '3.5', '-1', '']) {
-      assert.equal(of({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: max }).max, 3)
-    }
+    assert.equal(of({ AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3' }), null) // 모드가 없으면 방 모드 아님
+    assert.deepEqual(of(env0()), { mode: 'review', cwd: roomDir, max: 3, room: ROOM, run: RUN, helpers: ['claude'], tools: ['ask_claude'] })
+    assert.deepEqual(of(env0({ AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_MAX: '10', AIHUB_COLLAB_HELPERS: 'claude,antigravity' })),
+      { mode: 'dev', cwd: roomDir, max: 10, room: ROOM, run: RUN, helpers: ['claude', 'antigravity'], tools: ['ask_claude', 'ask_antigravity'] })
+    assert.deepEqual(of(env0({ AIHUB_COLLAB_HELPERS: 'codex,antigravity' }), 'claude').tools, ['ask_codex', 'ask_antigravity'])
+    for (const max of ['0', '11', 'abc', '3.5', '-1', '']) assert.equal(of(env0({ AIHUB_COLLAB_MAX: max })).max, 3)
     const refused = { error: true }
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: '', AIHUB_COLLAB_CWD: roomDir }), refused)
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'full', AIHUB_COLLAB_CWD: roomDir }), refused)
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'review' }), refused)
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: 'room' }), refused)
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: join(tmp, 'missing') }), refused)
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: SCRIPT }), refused) // 폴더가 아니라 파일
-    assert.deepEqual(of({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir }, 'claude'), refused)
+    for (const bad of [
+      { AIHUB_COLLAB_MODE: '' }, { AIHUB_COLLAB_MODE: 'full' }, { AIHUB_COLLAB_CWD: undefined }, { AIHUB_COLLAB_CWD: 'room' },
+      { AIHUB_COLLAB_CWD: join(tmp, 'missing') }, { AIHUB_COLLAB_CWD: SCRIPT }, { AIHUB_COLLAB_ROOM: undefined },
+      { AIHUB_COLLAB_ROOM: 'a/b' }, { AIHUB_COLLAB_RUN: undefined }, { AIHUB_COLLAB_RUN: '' }, { AIHUB_COLLAB_RUN: 'a/b' },
+      { AIHUB_COLLAB_HELPERS: '' }, { AIHUB_COLLAB_HELPERS: 'codex' },
+      { AIHUB_COLLAB_HELPERS: 'claude,claude' }, { AIHUB_COLLAB_HELPERS: 'claude,x' },
+      { AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_HELPERS: 'antigravity' }
+    ]) assert.deepEqual(of(env0(bad)), refused, JSON.stringify(bad))
+    assert.deepEqual(of(env0(), 'claude'), refused) // Claude 쪽에서 자기 자신
+    assert.deepEqual(of(env0(), 'other'), refused)
   })
 
-  await test('스크립트: 도구 목록은 ask_claude 하나', () => {
-    assert.deepEqual(helper.toolNames('codex', 0, true, true), ['ask_claude'])
-    assert.deepEqual(helper.toolNames('codex', 0, false, true), ['ask_claude'])
-    assert.deepEqual(helper.toolNames('claude', 0, true, true), [])
-    assert.deepEqual(helper.toolNames('codex', 1, false, true), []) // 도우미 안에서는 없음
-    // 협업이 아닐 때는 그대로
+  await test('스크립트: 도구 목록은 방이 고른 것만', () => {
+    assert.deepEqual(helper.toolNames('codex', 0, true, ['ask_claude']), ['ask_claude'])
+    assert.deepEqual(helper.toolNames('codex', 0, false, ['ask_antigravity', 'ask_claude']), ['ask_claude', 'ask_antigravity'])
+    assert.deepEqual(helper.toolNames('codex', 0, true, ['ask_codex']), []) // 자기 자신은 없음
+    assert.deepEqual(helper.toolNames('claude', 0, true, ['ask_codex']), ['ask_codex'])
+    assert.deepEqual(helper.toolNames('claude', 0, true, []), [])
+    assert.deepEqual(helper.toolNames('codex', 1, false, ['ask_claude']), []) // 도우미 안에서는 없음
+    // 방 모드가 아닐 때는 그대로
     assert.deepEqual(helper.toolNames('codex', 0, true), ['ask_claude', 'ask_antigravity'])
     assert.deepEqual(helper.toolNames('codex', 0, false), ['ask_claude'])
     assert.deepEqual(helper.toolNames('claude', 0, false), ['ask_codex'])
   })
 
-  await test('스크립트: cwd 는 방 폴더이거나 그 안', () => {
-    assert.equal(helper.collabCwd(roomDir, roomDir), roomDir)
-    assert.equal(helper.collabCwd(roomDir, subDir), subDir)
-    assert.equal(helper.collabCwd(roomDir, join(roomDir, 'src', '..')), roomDir)
+  await test('스크립트: 부를 때마다 방 상태 다시 보기 (새 파일 · 이 실행 · 권한)', () => {
+    const NOW = 1_800_000_000_000
+    const collab = { mode: 'dev', room: ROOM, run: RUN }
+    const me = (more = {}) => ({ id: ROOM, cwd: roomDir, permission: 'edit', helpers: ['claude'], delegate: 'edit', ...more })
+    const mine = (more = {}) => ({ id: ROOM, run: RUN, cwd: roomDir, permission: 'edit', ...more })
+    const live = (room = me(), running = [mine()], more = {}) => ({ version: helper.LIVE_VERSION, at: NOW - 1000, rooms: [room], running, ...more })
+    const c = (l, h = 'claude', col = collab) => helper.liveCheck(l, col, h, roomDir, NOW)
+    assert.equal(helper.LIVE_VERSION, core.LIVE_VERSION)
+    assert.equal(helper.LIVE_MAX_AGE_MS, core.LIVE_MAX_AGE_MS)
+    assert.ok(core.LIVE_BEAT_MS * 3 <= core.LIVE_MAX_AGE_MS) // 살아 있는 실행은 몇 번 놓쳐도 새 파일
+    assert.deepEqual(c(live()), { ok: true, edit: true, why: '' })
+    assert.deepEqual(c(null), { ok: false }) // 파일 없음
+    assert.deepEqual(c({ version: 0 }), { ok: false }) // 무효 표시된 파일
+    assert.deepEqual(c(live(me(), [mine()], { version: 1 })), { ok: false }) // 옛 모양
+    assert.deepEqual(c(live(me(), [mine()], { at: NOW - core.LIVE_MAX_AGE_MS - 1 })), { ok: false }) // 오래됨
+    assert.deepEqual(c(live(me(), [mine()], { at: NOW + 5 * 60_000 })), { ok: false }) // 앞날
+    assert.deepEqual(c(live(me(), [mine()], { at: '1' })), { ok: false })
+    assert.deepEqual(c(live(me(), [])), { ok: false }) // 실행이 끝남(수정 허용 방이어도)
+    assert.deepEqual(c(live(me(), [mine({ run: 'run-0' })])), { ok: false }) // 다른(지난) 실행
+    assert.deepEqual(c(live(me(), [mine({ id: 'other' })])), { ok: false })
+    assert.deepEqual(c(live(me(), undefined, { running: undefined })), { ok: false })
+    assert.deepEqual(c(live(me(), [mine()], { rooms: [] })), { ok: false }) // 방이 없어짐
+    assert.deepEqual(c(live(me({ helpers: [] }))), { ok: false }) // 도우미를 끔
+    assert.deepEqual(c(live(me({ helpers: ['antigravity'] }))), { ok: false })
+    assert.deepEqual(c(live(me({ cwd: otherDir }))), { ok: false }) // 폴더가 바뀜
+    assert.deepEqual(c(live(me({ id: 'other' }))), { ok: false })
+    assert.deepEqual(c(live(me({ permission: 'ask' }))), { ok: true, edit: false, why: 'permission' }) // 권한을 낮춤
+    assert.deepEqual(c(live(me({ delegate: 'advice' }))), { ok: true, edit: false, why: 'permission' })
+    assert.deepEqual(c(live(me(), [mine({ permission: 'ask' })])), { ok: true, edit: false, why: 'permission' }) // 이 실행의 권한
+    const busy = (r) => c(live(me(), [mine(), r]))
+    assert.deepEqual(busy({ id: 'b', run: 'r', cwd: roomDir, permission: 'edit' }), { ok: true, edit: false, why: 'busy' }) // 다른 방이 같은 폴더
+    assert.deepEqual(busy({ id: 'b', run: 'r', cwd: subDir, permission: 'ask' }), { ok: true, edit: false, why: 'busy' })
+    assert.deepEqual(busy({ id: 'b', run: 'r', cwd: roomDir, permission: 'read' }), { ok: true, edit: true, why: '' })
+    assert.deepEqual(busy({ id: 'b', run: 'r', cwd: otherDir, permission: 'edit' }), { ok: true, edit: true, why: '' })
+    assert.deepEqual(c(live(me({ helpers: ['claude', 'antigravity'] })), 'antigravity'), { ok: true, edit: false, why: '' }) // 늘 읽기만
+    assert.deepEqual(c(live(), 'claude', { mode: 'review', room: ROOM, run: RUN }), { ok: true, edit: false, why: '' })
+    if (process.platform === 'win32') assert.deepEqual(c(live(me({ cwd: roomDir.toUpperCase() }))), { ok: true, edit: true, why: '' })
+    assert.ok(helper.COLLAB_TEXT.readOnly.busy.length > 10 && helper.COLLAB_TEXT.readOnly.permission.length > 10)
+  })
+
+  await test('rooms.live.json 쓰기: 실행 중인 방만, 실패하면 지우거나 무효로', () => {
+    const room = (id, helpers = ['codex']) => ({ id, cwd: roomDir, permission: 'edit', helpers, delegate: 'edit' })
+    const run = (id) => ({ id, run: `${id}-run`, cwd: roomDir, permission: 'edit' })
+    const j = JSON.parse(core.liveText([room('a'), room('b'), room('c', [])], [run('a'), run('c')], 5))
+    assert.deepEqual(j, { version: core.LIVE_VERSION, at: 5, rooms: [room('a')], running: [run('a'), run('c')] }) // 쉬는 방 b, 도우미 없는 c 는 빠짐
+    const many = Array.from({ length: 3000 }, (_, i) => run(`r${i}`))
+    assert.equal(core.liveText([], many, 1), null) // 너무 크면 쓰지 않음(무효로)
+    // 가짜 파일 함수: 어느 단계에서 실패하는지 고름
+    const fake = (fail = {}) => {
+      const files = new Map([['live', 'OLD-EDIT']])
+      const step = (k, fn) => (...a) => {
+        if (fail[k]) throw new Error(k)
+        return fn(...a)
+      }
+      return {
+        files,
+        fs: {
+          writeNew: step('writeNew', (p, t) => {
+            if (files.has(p)) throw new Error('exists')
+            files.set(p, t)
+          }),
+          rename: step('rename', (a, b) => {
+            files.set(b, files.get(a))
+            files.delete(a)
+          }),
+          remove: step('remove', (p) => files.delete(p)),
+          writeOver: step('writeOver', (p, t) => files.set(p, t))
+        }
+      }
+    }
+    let f = fake()
+    assert.equal(core.saveLive('live', 'NEW', f.fs, 't'), 'ok')
+    assert.deepEqual([...f.files], [['live', 'NEW']])
+    f = fake({ rename: true }) // 바꿔 넣기 실패: 옛 파일을 지움, 임시 파일도 치움
+    assert.equal(core.saveLive('live', 'NEW', f.fs, 't'), 'removed')
+    assert.deepEqual([...f.files], [])
+    f = fake({ writeNew: true, remove: true }) // 지우기도 실패: 무효 표시로 덮어씀
+    assert.equal(core.saveLive('live', 'NEW', f.fs, 't'), 'invalid')
+    assert.equal(f.files.get('live'), core.LIVE_INVALID)
+    assert.deepEqual(helper.liveCheck(JSON.parse(core.LIVE_INVALID), { mode: 'dev', room: ROOM, run: RUN }, 'claude', roomDir), { ok: false })
+    f = fake({ writeNew: true, remove: true, writeOver: true })
+    assert.equal(core.saveLive('live', 'NEW', f.fs, 't'), 'failed')
+    f = fake()
+    assert.equal(core.saveLive('live', null, f.fs, 't'), 'removed') // 너무 큼 = 옛 파일 지움
+    f = fake()
+    f.files.set('live.t.tmp', 'someone else') // 임시 파일 이름이 이미 있음: 덮어쓰지 않음(배타적 생성)
+    assert.equal(core.saveLive('live', 'NEW', f.fs, 't'), 'removed')
+  })
+
+  await test('스크립트: cwd 는 방 폴더이거나 그 안 (검사한 실제 경로로 실행)', () => {
+    const real = (p) => realpathSync.native(p)
+    assert.equal(helper.collabCwd(roomDir, roomDir), real(roomDir))
+    assert.equal(helper.collabCwd(roomDir, subDir), real(subDir))
+    assert.equal(helper.collabCwd(roomDir, join(roomDir, 'src', '..')), real(roomDir))
     assert.equal(helper.collabCwd(roomDir, otherDir), null)
     assert.equal(helper.collabCwd(roomDir, sibling), null)
     assert.equal(helper.collabCwd(roomDir, tmp), null) // 윗 폴더
     assert.equal(helper.collabCwd(roomDir, join(subDir, '..', '..', 'other')), null)
     assert.equal(helper.collabCwd(roomDir, join(roomDir, 'missing')), null)
     if (process.platform === 'win32') {
-      assert.equal(helper.collabCwd(roomDir, subDir.toUpperCase()), subDir.toUpperCase()) // 대소문자만 다름
-      assert.equal(helper.collabCwd(roomDir.toUpperCase(), roomDir.toLowerCase()), roomDir.toUpperCase())
+      assert.equal(helper.collabCwd(roomDir, subDir.toUpperCase()), real(subDir)) // 대소문자만 다름
+      assert.equal(helper.collabCwd(roomDir.toUpperCase(), roomDir.toLowerCase()), real(roomDir))
     }
   })
 
@@ -302,28 +625,30 @@ try {
     assert.deepEqual(helper.claudeArgs(off, null, 'dev'), dev)
     assert.deepEqual(helper.claudeArgs(on, null, 'dev'), dev)
     for (const a of [readOnly, dev]) helper.assertSafe(a, -1)
-    // 협업이 아닐 때는 그대로
+    // 방 모드가 아닐 때는 그대로
     assert.deepEqual(helper.claudeArgs(off, null), readOnly)
     assert.deepEqual(helper.claudeArgs(on, null), [
       '-p', '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config', '--permission-mode', 'acceptEdits'
     ])
     assert.deepEqual(helper.claudeArgs(helper.mergeOptions({ claudeModel: 'sonnet' }), null, 'dev').slice(-2), ['--model', 'sonnet'])
+    assert.equal(helper.mergeOptions({ antigravityRole: ' 문서 \u0001 읽기 ' }).antigravityRole, '문서   읽기')
   })
 
-  await test('스크립트: 협업일 때만 API 키·다른 서비스 환경값 제거', () => {
+  await test('스크립트: 방 모드일 때만 API 키·다른 서비스 환경값 제거', () => {
     const env = {
       Path: 'x', ANTHROPIC_API_KEY: 'k', Anthropic_Auth_Token: 't', ANTHROPIC_BASE_URL: 'u',
       CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_FOUNDRY: '1',
-      AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3',
+      OPENAI_API_KEY: 'o', codex_api_key: 'c', OPENAI_BASE_URL: 'b', GEMINI_API_KEY: 'g', GOOGLE_API_KEY: 'g2', AZURE_OPENAI_API_KEY: 'a',
+      AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3', AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_HELPERS: 'claude',
       CLAUDECODE: '1', ELECTRON_RUN_AS_NODE: '1', OTHER: 'keep'
     }
     assert.deepEqual(helper.childEnv(env, 0, true), { Path: 'x', OTHER: 'keep', AIHUB_SUBAGENT_DEPTH: '1', NO_COLOR: '1' })
     const plain = { ...env, AIHUB_SUBAGENT_DEPTH: '1', NO_COLOR: '1' }
     delete plain.CLAUDECODE
     delete plain.ELECTRON_RUN_AS_NODE
-    assert.deepEqual(helper.childEnv(env, 0), plain) // 협업이 아니면 지금과 같음
+    assert.deepEqual(helper.childEnv(env, 0), plain) // 방 모드가 아니면 지금과 같음
     assert.deepEqual(helper.childEnv(env, 0, false), plain)
-    assert.equal(Object.keys(env).length, 13) // 원본은 건드리지 않음
+    assert.equal(Object.keys(env).length, 21) // 원본은 건드리지 않음
   })
 
   await test('스크립트: Claude 실패 글 분류', () => {
@@ -342,6 +667,15 @@ try {
   // Windows 가 아닌 곳(GitHub 검사)에서는 .exe 가 없어 "찾지 못함" 실패가 됨: 어느 쪽이든 실패한 호출로 셈
   const failHead = process.platform === 'win32' ? 'Claude Code 실행이 실패했어요.' : 'Claude Code(claude.exe)를 찾지 못했어요.'
   writeFileSync(join(dataDir, 'subagents.runtime.json'), JSON.stringify({ version: 1, claudeExe: process.execPath, codexExe: null, agy: null, defaults: {} }))
+  const liveFile = join(dataDir, 'rooms.live.json')
+  const writeLive = (helpers = ['claude'], more = {}, top = {}) =>
+    writeFileSync(liveFile, JSON.stringify({
+      version: core.LIVE_VERSION, at: Date.now(),
+      rooms: [{ id: ROOM, cwd: roomDir, permission: 'edit', helpers, delegate: 'advice', ...more }],
+      running: [{ id: ROOM, run: RUN, cwd: roomDir, permission: 'edit' }],
+      ...top
+    }))
+  writeLive()
 
   function startServer(extraEnv, side = 'codex') {
     const env = { ...process.env, ...extraEnv }
@@ -373,8 +707,8 @@ try {
         })
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: my, method, params })}\n`)
       })
-    const ask = async (args) => {
-      const r = await request('tools/call', { name: 'ask_claude', arguments: args })
+    const ask = async (args, name = 'ask_claude') => {
+      const r = await request('tools/call', { name, arguments: args })
       return { isError: r.isError, text: r.content[0].text }
     }
     const close = () =>
@@ -385,12 +719,13 @@ try {
     return { request, ask, close }
   }
 
-  await test('실행: 협업 모드는 ask_claude 만, 폴더 밖 cwd 거절, 한도는 실패도 셈', async () => {
-    const s = startServer({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '2' })
+  await test('실행: 방 모드는 고른 도구만, 폴더 밖 cwd 거절, 한도는 실패도 셈', async () => {
+    const s = startServer(env0({ AIHUB_COLLAB_MAX: '2' }))
     try {
       const list = await s.request('tools/list')
       assert.deepEqual(list.tools.map((t) => t.name), ['ask_claude'])
       assert.match(list.tools[0].description, /Read-only/)
+      assert.match(list.tools[0].description, /at most 2 calls/)
       const mark = helper.COLLAB_FAIL_MARK
       // 거절된 요청은 한도에 들지 않음
       const outside = await s.ask({ prompt: 'x', cwd: otherDir })
@@ -398,8 +733,9 @@ try {
       assert.equal(outside.text, `${mark} ${helper.COLLAB_TEXT.outside}`)
       const empty = await s.ask({ prompt: '' })
       assert.equal(empty.text, `${mark} prompt is required.`)
-      const agy = await s.request('tools/call', { name: 'ask_antigravity', arguments: { prompt: 'x' } })
+      const agy = await s.ask({ prompt: 'x' }, 'ask_antigravity')
       assert.equal(agy.isError, true)
+      assert.equal(agy.text, `[ask_antigravity 실패] ${helper.COLLAB_TEXT.notAllowed}`)
       // 실행된(여기서는 실패한) 두 번
       const first = await s.ask({ prompt: 'x' })
       assert.equal(first.isError, true)
@@ -417,8 +753,54 @@ try {
     }
   })
 
+  await test('실행: 방 설정이 바뀌면 다음 호출부터 거절 (한도에 안 셈)', async () => {
+    const s = startServer(env0())
+    try {
+      writeLive([]) // 실행 중에 도우미를 끔
+      const off = await s.ask({ prompt: 'x' })
+      assert.equal(off.text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
+      rmSync(liveFile)
+      const none = await s.ask({ prompt: 'x' }) // 파일이 없으면 거절
+      assert.equal(none.text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
+      writeLive(['claude'], { cwd: otherDir }) // 다른 폴더
+      assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
+      writeLive(['claude'], {}, { running: [] }) // 실행이 끝난 뒤의 파일
+      assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
+      writeLive(['claude'], {}, { running: [{ id: ROOM, run: 'run-0', cwd: roomDir, permission: 'edit' }] }) // 다른 실행
+      assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
+      writeLive(['claude'], {}, { at: Date.now() - core.LIVE_MAX_AGE_MS - 60_000 }) // 오래된 파일
+      assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
+      writeLive()
+      const again = await s.ask({ prompt: 'x' })
+      assert.ok(again.text.startsWith(`${helper.COLLAB_FAIL_MARK} ${failHead}`), again.text.slice(0, 80))
+    } finally {
+      writeLive()
+      await s.close()
+    }
+  })
+
+  await test('실행: Claude 방 쪽(ask_codex), Antigravity 는 설정에서 꺼져 있으면 빠짐', async () => {
+    const s = startServer(env0({ AIHUB_COLLAB_HELPERS: 'codex,antigravity' }), 'claude')
+    try {
+      writeLive(['codex', 'antigravity'])
+      const list = await s.request('tools/list')
+      assert.deepEqual(list.tools.map((t) => t.name), ['ask_codex']) // settings.json 이 없음 = Antigravity 꺼짐
+      const agy = await s.ask({ prompt: 'x' }, 'ask_antigravity')
+      assert.equal(agy.isError, true)
+      assert.ok(agy.text.startsWith('[ask_antigravity 실패] Antigravity 도우미가 꺼져'), agy.text.slice(0, 80))
+      const claude = await s.ask({ prompt: 'x' }, 'ask_claude')
+      assert.equal(claude.text, `[ask_claude 실패] ${helper.COLLAB_TEXT.notAllowed}`)
+      const codex = await s.ask({ prompt: 'x' }, 'ask_codex') // codex.exe 를 모름: 실패(한 번 셈)
+      assert.equal(codex.isError, true)
+      assert.ok(codex.text.startsWith('[ask_codex 실패] Codex(codex.exe)를 찾지 못했어요.'), codex.text.slice(0, 80))
+    } finally {
+      writeLive()
+      await s.close()
+    }
+  })
+
   await test('실행: dev 모드 설명, 이상한 환경값이면 모두 거절', async () => {
-    const dev = startServer({ AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir })
+    const dev = startServer(env0({ AIHUB_COLLAB_MODE: 'dev' }))
     try {
       const list = await dev.request('tools/list')
       assert.deepEqual(list.tools.map((t) => t.name), ['ask_claude'])
@@ -427,12 +809,16 @@ try {
       await dev.close()
     }
     for (const env of [
-      { AIHUB_COLLAB_MODE: 'full', AIHUB_COLLAB_CWD: roomDir },
-      { AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: 'relative' },
-      { AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: join(tmp, 'missing') }
+      env0({ AIHUB_COLLAB_MODE: 'full' }),
+      env0({ AIHUB_COLLAB_CWD: 'relative' }),
+      env0({ AIHUB_COLLAB_CWD: join(tmp, 'missing') }),
+      env0({ AIHUB_COLLAB_ROOM: '' }),
+      env0({ AIHUB_COLLAB_RUN: '' }),
+      env0({ AIHUB_COLLAB_HELPERS: 'codex' })
     ]) {
       const s = startServer(env)
       try {
+        assert.deepEqual((await s.request('tools/list')).tools, [])
         const r = await s.ask({ prompt: 'x' })
         assert.equal(r.isError, true)
         assert.equal(r.text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.notAllowed}`)
@@ -440,8 +826,8 @@ try {
         await s.close()
       }
     }
-    // 도우미 안(깊이 1)에서는 협업이어도 도구 없음
-    const nested = startServer({ AIHUB_COLLAB_MODE: 'review', AIHUB_COLLAB_CWD: roomDir, AIHUB_SUBAGENT_DEPTH: '1' })
+    // 도우미 안(깊이 1)에서는 방 모드여도 도구 없음
+    const nested = startServer(env0({ AIHUB_SUBAGENT_DEPTH: '1' }))
     try {
       assert.deepEqual((await nested.request('tools/list')).tools, [])
     } finally {
@@ -449,7 +835,7 @@ try {
     }
   })
 
-  await test('실행: 협업 환경값이 없으면 지금과 같음(표시 없는 실패 글, 한도 없음)', async () => {
+  await test('실행: 방 환경값이 없으면 지금과 같음(표시 없는 실패 글, 한도 없음)', async () => {
     const s = startServer({})
     try {
       const list = await s.request('tools/list')
@@ -468,31 +854,157 @@ try {
 
   // ---------- 마이그레이션 ----------
 
-  await test('마이그레이션 0023: 기존 방·새 방 모두 기본값 off', async () => {
+  await test('마이그레이션 0024: 옛 협업 값을 넓히지 않고 옮김', async () => {
     const { DatabaseSync } = await import('node:sqlite')
     const dir = join(root, 'src', 'main', 'storage', 'migrations')
     const files = readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort()
-    assert.equal(files.at(-1), '0023_cc_collab.sql') // 가장 큰 번호 다음
+    assert.ok(files.includes('0024_cc_helpers.sql') && files.includes('0025_cc_helper_move.sql'))
     const db = new DatabaseSync(':memory:')
-    const insert = (id) =>
-      db.prepare("INSERT INTO cc_rooms (id, name, cwd, model, permission, created_at, updated_at) VALUES (?, 'n', 'c', 'default', 'read', 1, 1)").run(id)
+    db.exec('PRAGMA foreign_keys = OFF') // AI 회의 방(team_id)을 회의 표 없이 넣기
+    const insert = (id, engine, permission, collab, team = null) => {
+      db.prepare("INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, created_at, updated_at, team_id) VALUES (?, ?, 'n', 'c', 'default', ?, 1, 1, ?)")
+        .run(id, engine, permission, team)
+      db.prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(collab, id)
+    }
     for (const f of files) {
-      if (f === '0023_cc_collab.sql') insert('old') // 0023 전에 있던 방
+      if (f === '0024_cc_helpers.sql') {
+        insert('cx-review', 'codex', 'read', 'review')
+        insert('cx-dev', 'codex', 'edit', 'dev')
+        insert('cx-dev-read', 'codex', 'read', 'dev') // 쉬던 개발 맡기기: 살리지 않음
+        insert('cx-off', 'codex', 'edit', 'off')
+        insert('cl-on', 'claude', 'edit', 'on') // 잔여량 안내만: 도우미 권한은 생기지 않음
+        insert('cl-off', 'claude', 'edit', 'off')
+        insert('team', 'codex', 'edit', 'dev', 'team-1')
+      }
+      if (f === '0025_cc_helper_move.sql') {
+        insert('cl-read', 'claude', 'read', 'off')
+        insert('cl-team', 'claude', 'edit', 'off', 'team-2')
+        insert('cl-has', 'claude', 'ask', 'off')
+        db.prepare("UPDATE cc_rooms SET helpers = 'codex' WHERE id = 'cl-has'").run()
+      }
       db.exec(readFileSync(join(dir, f), 'utf8'))
     }
-    insert('new')
-    const rows = db.prepare('SELECT id, collab FROM cc_rooms ORDER BY id').all()
-    assert.deepEqual(rows.map((r) => ({ ...r })), [{ id: 'new', collab: 'off' }, { id: 'old', collab: 'off' }])
-    for (const r of rows) assert.equal(core.roomCollab('codex', r.collab), undefined)
-    db.prepare("UPDATE cc_rooms SET collab = 'dev' WHERE id = 'old'").run()
-    assert.equal(core.roomCollab('codex', db.prepare("SELECT collab FROM cc_rooms WHERE id = 'old'").get().collab), 'dev')
+    // 0025: 그때 있던, 옮길 수 있는 Claude 방만 표시
+    const marks = Object.fromEntries(db.prepare("SELECT id, helper_move FROM cc_rooms WHERE engine = 'claude'").all().map((r) => [r.id, r.helper_move]))
+    assert.deepEqual(marks, { 'cl-on': 1, 'cl-off': 1, 'cl-read': 0, 'cl-team': 0, 'cl-has': 0 })
+    assert.deepEqual(db.prepare('SELECT * FROM cc_helper_move').all(), [])
+    assert.throws(() => db.prepare('INSERT INTO cc_helper_move VALUES (2, 1, 0, 0, 0)').run()) // 한 줄만
+    // 옮기기: 표시된 방만, 한 번만. 사람이 그 사이 도우미를 바꾼(표시가 지워진) 방은 건너뜀
+    db.prepare("UPDATE cc_rooms SET helper_move = 0 WHERE id = 'cl-off'").run() // 사람이 방 설정을 저장함
+    const moved = (permission) => core.movedHelpers(false, true, permission)
+    const tx = (fn) => {
+      db.exec('BEGIN')
+      try {
+        const r = fn()
+        db.exec('COMMIT')
+        return r
+      } catch (e) {
+        db.exec('ROLLBACK')
+        throw e
+      }
+    }
+    assert.equal(tx(() => moveCore.moveHelpersIn(db, moved, { matched: true, templates: 2 }, 7)), 1)
+    const helperOf = (id) => db.prepare('SELECT helpers, delegate, helper_move FROM cc_rooms WHERE id = ?').get(id)
+    assert.deepEqual({ ...helperOf('cl-on') }, { helpers: 'codex', delegate: 'edit', helper_move: 0 })
+    assert.deepEqual({ ...helperOf('cl-off') }, { helpers: '', delegate: 'advice', helper_move: 0 })
+    assert.deepEqual({ ...helperOf('cl-read') }, { helpers: '', delegate: 'advice', helper_move: 0 })
+    assert.deepEqual({ ...helperOf('cl-team') }, { helpers: '', delegate: 'advice', helper_move: 0 })
+    // 사람이 옮겨진 도우미를 끈 뒤 다시 시작: 다시 켜지지 않음(완료 줄이 있음)
+    db.prepare("UPDATE cc_rooms SET helpers = '' WHERE id = 'cl-on'").run()
+    assert.equal(tx(() => moveCore.moveHelpersIn(db, moved, { matched: true, templates: 0 }, 8)), null)
+    assert.equal(helperOf('cl-on').helpers, '')
+    assert.deepEqual({ ...db.prepare('SELECT * FROM cc_helper_move').get() }, { id: 1, done_at: 7, matched: 1, rooms: 1, templates: 2 })
+    // 완료 줄을 쓰다 실패하면 방 변경도 함께 되돌아감(한 트랜잭션)
+    db.exec('DELETE FROM cc_helper_move')
+    db.prepare("UPDATE cc_rooms SET helper_move = 1 WHERE id = 'cl-off'").run()
+    const broken = { prepare: (sql) => (sql.startsWith('INSERT INTO cc_helper_move') ? { run: () => { throw new Error('disk') } } : db.prepare(sql)) }
+    assert.throws(() => tx(() => moveCore.moveHelpersIn(broken, moved, { matched: true, templates: 0 }, 9)))
+    assert.deepEqual({ ...helperOf('cl-off') }, { helpers: '', delegate: 'advice', helper_move: 1 })
+    // 등록이 일치하지 않음(moved = null): 아무 방도 바꾸지 않고 끝 표시만
+    assert.equal(tx(() => moveCore.moveHelpersIn(db, null, { matched: false, templates: 0 }, 10)), 0)
+    assert.deepEqual({ ...helperOf('cl-off') }, { helpers: '', delegate: 'advice', helper_move: 0 })
+    for (const id of ['cl-read', 'cl-team', 'cl-has']) db.prepare('DELETE FROM cc_rooms WHERE id = ?').run(id)
+    db.prepare("UPDATE cc_rooms SET helpers = '', delegate = 'advice' WHERE engine = 'claude'").run()
+    const rows = Object.fromEntries(db.prepare('SELECT id, helpers, delegate, quota_note FROM cc_rooms').all().map((r) => [r.id, [r.helpers, r.delegate, r.quota_note]]))
+    assert.deepEqual(rows, {
+      'cx-review': ['claude', 'advice', 0],
+      'cx-dev': ['claude', 'edit', 0],
+      'cx-dev-read': ['claude', 'advice', 0],
+      'cx-off': ['', 'advice', 0],
+      'cl-on': ['', 'advice', 1],
+      'cl-off': ['', 'advice', 0],
+      team: ['', 'advice', 0]
+    })
     db.close()
   })
 
-  await test('기본 설정 파일의 한도', () => {
+  await test('승인 카드 상세: 보내는 내용 전문(20,000자까지)과 수정 맡기기 여부', () => {
+    const long = 'ㄱ'.repeat(25_000)
+    const d = core.helperCardDetail({ prompt: long, cwd: subDir }, true, { cardEditYes: 'YES', cardEditNo: 'NO', cardPrompt: 'P', cardFolder: 'F' })
+    assert.ok(d.startsWith('YES\n'))
+    assert.ok(d.includes(`F: ${subDir}`))
+    assert.ok(d.includes('P (25000자)'))
+    assert.ok(d.includes('ㄱ'.repeat(core.HELPER_CARD_PROMPT_MAX)))
+    assert.ok(!d.includes('ㄱ'.repeat(core.HELPER_CARD_PROMPT_MAX + 1)))
+    assert.ok(d.includes('5000자 더 있음'))
+    const short = core.helperCardDetail({ prompt: '검토해 줘' }, false)
+    assert.match(short, /^수정 맡기기: 아니요/)
+    assert.ok(short.endsWith('검토해 줘'))
+    assert.equal(core.HELPER_CARD_PROMPT_MAX, 20_000)
+  })
+
+  await test('옛 서버(aihub-agents) 거절 규칙은 새 이름(aihub-room)에도, 허용·묻기는 옮기지 않음', () => {
+    const rule = (action, tool) => ({ id: `r-${action}-${tool}`, tool, action })
+    const ev = (rules, tool = 'mcp__aihub-room__ask_codex') => rulesMod.evaluateRules(rules, tool, { prompt: 'x' }, roomDir)
+    assert.equal(rulesMod.legacyHelperTool('mcp__aihub-room__ask_codex'), 'mcp__aihub-agents__ask_codex')
+    assert.equal(rulesMod.legacyHelperTool('mcp__aihub-roomx__ask_codex'), null)
+    assert.equal(rulesMod.legacyHelperTool('Bash'), null)
+    assert.equal(ev([rule('deny', 'mcp__aihub-agents__ask_codex')])?.action, 'deny')
+    assert.equal(ev([rule('deny', 'mcp__aihub-agents__ask_codex')], 'mcp__aihub-room__ask_antigravity'), null) // 다른 도구
+    assert.equal(ev([rule('allow', 'mcp__aihub-agents__ask_codex')]), null) // 허용은 안 옮김
+    assert.equal(ev([rule('ask', 'mcp__aihub-agents__ask_codex')]), null)
+    assert.equal(ev([rule('allow', 'mcp__aihub-room__ask_codex'), rule('deny', 'mcp__aihub-agents__ask_codex')])?.action, 'deny') // 거절이 먼저
+    assert.equal(ev([rule('deny', 'mcp__aihub-room__ask_codex')])?.action, 'deny')
+  })
+
+  await test('템플릿: 폴더가 사라지면 도우미도 끔, 배열이 아닌 목록은 빈 목록, 옮기기는 helpers 칸 없는 옛 항목만', () => {
+    const deps = { isDir: (p) => existsSync(p), model: () => ({ model: 'default', modelSlug: '', effort: 'default' }) }
+    const tpl = (more) => tplCore.cleanTemplate({ name: 't', engine: 'claude', permission: 'edit', cwd: roomDir, helpers: ['codex'], delegate: 'edit', ...more }, 'id', deps)
+    assert.deepEqual([tpl({}).t.helpers, tpl({}).t.delegate], [['codex'], 'edit'])
+    const gone = tpl({ cwd: join(tmp, 'gone') })
+    assert.deepEqual([gone.t.cwd, gone.t.helpers, gone.t.delegate], ['', [], 'advice'])
+    assert.ok(gone.notes.some((x) => /도우미도 껐어요/.test(x)))
+    const badPath = tpl({ cwd: 'relative\\x' })
+    assert.deepEqual([badPath.t.helpers, badPath.t.delegate], [[], 'advice'])
+    const text = tpl({ helpers: 'codex,antigravity' }) // 문자열 목록
+    assert.deepEqual([text.t.helpers, text.t.delegate], [[], 'advice'])
+    assert.ok(text.notes.some((x) => /형식이 맞지 않아/.test(x)))
+    assert.deepEqual(tpl({ cwd: '' }).t.helpers, ['codex']) // 폴더 없는 템플릿은 그대로
+    const moved = (permission) => core.movedHelpers(false, false, permission)
+    const list = [
+      { name: 'old', engine: 'claude', permission: 'ask' }, // helpers 칸 없음 = 옮김
+      { name: 'off', engine: 'claude', permission: 'ask', helpers: [] }, // 사람이 고른 빈 목록 = 그대로
+      { name: 'odd', engine: 'claude', permission: 'ask', helpers: 'codex' },
+      { name: 'read', engine: 'claude', permission: 'read' },
+      { name: 'cx', engine: 'codex', permission: 'edit' }
+    ]
+    const r = tplCore.withMovedHelpers(list, moved)
+    assert.equal(r.n, 1)
+    assert.deepEqual(r.list[0], { ...list[0], helpers: ['codex'], delegate: 'advice' })
+    assert.deepEqual(r.list.slice(1), list.slice(1))
+    assert.equal(tplCore.withMovedHelpers(r.list, moved).n, 0) // 다시 해도 바뀌지 않음
+  })
+
+  await test('기본 설정 파일의 한도와 화면 문구', () => {
     const d = JSON.parse(readFileSync(join(root, 'config', 'subagents.default.json'), 'utf8'))
     assert.equal(d.collabMaxCalls, 3)
     assert.equal(core.COLLAB_MAX_DEFAULT, 3)
+    for (const k of ['helpersTitle', 'agyReadOnly', 'agyOff', 'delegateTitle', 'delegateAdvice', 'delegateEdit', 'delegateEditOff', 'sendNote', 'quotaNote', 'cardReason', 'cardEditYes', 'cardEditNo', 'cardPrompt', 'cardFolder']) {
+      assert.equal(typeof d.text[k], 'string', k)
+    }
+    const r = JSON.parse(readFileSync(join(root, 'config', 'review.default.json'), 'utf8'))
+    for (const k of ['separate', 'ownModel', 'followHelper']) assert.equal(typeof r.text[k], 'string', k)
+    assert.match(r.text.separate, /건너뛰어요/) // 도우미에게 이미 물어본 턴은 검토 생략(실제 동작)
   })
 } finally {
   rmSync(tmp, { recursive: true, force: true })

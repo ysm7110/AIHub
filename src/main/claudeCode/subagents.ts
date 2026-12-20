@@ -13,6 +13,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { CcChannels, type CcMcpEngine, type CcMcpResult, type CcSubagentStatus, type CcSubagentTarget } from '../../shared/ipc'
+import type { Helper } from '../codex/collabCore'
 import { ccFindModel } from '../../shared/ccModels'
 import subagentDefaults from '../../../config/subagents.default.json'
 import { handle } from '../ipc/handle'
@@ -28,7 +29,9 @@ import {
   helpersFor,
   cleanRole,
   helperModelPatch,
+  mergeHelperText,
   mergeSubagentOptions,
+  roleKey,
   subagentAddSpec,
   subagentState,
   withToolTimeout,
@@ -41,7 +44,7 @@ const USER_FILE = 'subagents.json'
 const MAX_JSON_BYTES = 1024 * 1024
 
 /** resources/ is asarUnpack-ed: a real file next to app.asar in the installed app, the project folder in dev. */
-function paths(): SubagentPaths {
+export function paths(): SubagentPaths {
   const script = join(app.getAppPath(), 'resources', SCRIPT).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
   return { exe: process.execPath, script, data: app.getPath('userData') }
 }
@@ -75,42 +78,56 @@ function saveOptions(patch: Record<string, string | boolean>): void {
   writeAtomic(file, text)
 }
 
-/** Paths the script may run. Only what the app's own lookups found. agy: only while Antigravity is on AND its
- *  helper switch is on (otherwise null; the script also re-checks both switches before every call). */
-async function writeRuntime(): Promise<{ claudeExe: string | null }> {
-  const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
-  const wantAgy = agyAllowed() && opts.antigravityHelper
+/** subagents.json merged over the defaults (read fresh every time) */
+export const subagentOptions = (): ReturnType<typeof mergeSubagentOptions> => mergeSubagentOptions(subagentDefaults, readJson(userFile()))
+
+/** Paths the script may run. Only what the app's own lookups found. agy: only while Antigravity is on in Settings
+ *  (room helpers need just that; outside the app the script also wants the helper switch, re-checked every call). */
+async function writeRuntime(): Promise<{ claudeExe: string | null; codexExe: string | null; agy: boolean }> {
+  const wantAgy = agyAllowed()
   const [claudeExe, codexExe, agy] = await Promise.all([
     exePath().catch(() => null),
     codexExePath().catch(() => null),
     wantAgy ? agySpawn().catch(() => null) : Promise.resolve(null)
   ])
-  const data = { version: 1, claudeExe, codexExe, agy: wantAgy && agyAllowed() ? agy : null, defaults: subagentDefaults }
+  const agyOk = wantAgy && agyAllowed() ? agy : null
+  const data = { version: 1, claudeExe, codexExe, agy: agyOk, defaults: subagentDefaults }
   writeAtomic(join(app.getPath('userData'), RUNTIME_FILE), `${JSON.stringify(data, null, 2)}\n`)
-  return { claudeExe }
+  return { claudeExe, codexExe, agy: !!agyOk }
 }
 
 const runtimeQuiet = (): Promise<void> => writeRuntime().then(() => undefined, () => undefined)
 
 /**
- * Claude 협업 (../codex/collabCore.ts): what a collab Codex run needs from here. The same exe / script / data paths
- * the registration uses, the runtime file freshly written (the script finds claude.exe only through it) and the
- * person's options. `problem` = why collab cannot be used in this run (Korean, shown in the room).
+ * 방 도우미 (../codex/collabCore.ts): what a room run with helpers needs from here. The same exe / script / data paths
+ * the registration uses, the runtime file freshly written (the script finds the programs only through it) and the
+ * person's options. missing = chosen helpers whose program was not found (left out of this run). `problem` = why no
+ * helper can be used in this run (Korean, shown in the room).
  */
-export async function collabSetup(): Promise<
-  { ok: true; paths: SubagentPaths; claudeExe: string; maxCalls: number; timeoutSec: number } | { ok: false; problem: string }
+export async function collabSetup(helpers: readonly Helper[]): Promise<
+  | { ok: true; paths: SubagentPaths; claudeExe: string | null; missing: Helper[]; maxCalls: number; timeoutSec: number }
+  | { ok: false; problem: string }
 > {
   const p = paths()
   if (!existsSync(p.script)) return { ok: false, problem: '도우미 파일을 찾지 못했어요.' }
-  let claudeExe: string | null = null
+  let rt: Awaited<ReturnType<typeof writeRuntime>>
   try {
-    claudeExe = (await writeRuntime()).claudeExe
+    rt = await writeRuntime()
   } catch {
     return { ok: false, problem: '도우미 설정 파일을 쓰지 못했어요.' }
   }
-  if (!claudeExe) return { ok: false, problem: 'Claude Code(claude.exe)를 찾지 못했어요.' }
-  const opts = mergeSubagentOptions(subagentDefaults, readJson(userFile()))
-  return { ok: true, paths: p, claudeExe, maxCalls: opts.collabMaxCalls, timeoutSec: opts.timeoutMin * 60 + 60 }
+  const missing = helpers.filter((h) => (h === 'claude' ? !rt.claudeExe : h === 'codex' ? !rt.codexExe : !rt.agy))
+  const opts = subagentOptions()
+  return { ok: true, paths: p, claudeExe: rt.claudeExe, missing, maxCalls: opts.collabMaxCalls, timeoutSec: opts.timeoutMin * 60 + 60 }
+}
+
+/** screen words + the room approval card line (config/subagents.default.json "text", subagents.json "text" over it) */
+export function helperText(): Record<string, string> {
+  const u = readJson(userFile())
+  return mergeHelperText(
+    (subagentDefaults as { text?: unknown }).text,
+    u && typeof u === 'object' ? (u as { text?: unknown }).text : undefined
+  )
 }
 
 function codexConfigFile(): string {
@@ -161,7 +178,8 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
       : null,
     allowEdits: opts.allowEdits,
     timeoutMin: opts.timeoutMin,
-    roles: { claude: opts.claudeRole, codex: opts.codexRole },
+    roles: { claude: opts.claudeRole, codex: opts.codexRole, antigravity: opts.antigravityRole },
+    text: helperText(),
     models: opts.models,
     efforts: opts.efforts,
     optionsFile: userFile()
@@ -169,10 +187,11 @@ export async function status(refresh = false): Promise<CcSubagentStatus> {
 }
 
 /** Save one helper's role into the user's subagents.json, keeping every other key the user wrote there. */
-export async function setRole(helper: CcMcpEngine, role: unknown): Promise<CcSubagentStatus> {
+export async function setRole(helper: unknown, role: unknown): Promise<CcSubagentStatus> {
+  const key = roleKey(helper)
   const text = cleanRole(role)
   if (text === null) throw new Error('용도는 글자로 적어 주세요.')
-  saveOptions({ [helper === 'claude' ? 'claudeRole' : 'codexRole']: text })
+  saveOptions({ [key]: text })
   return status(false)
 }
 
@@ -284,7 +303,7 @@ export function registerSubagentIpc(): void {
   handle(CcChannels.subagentStatus, (req) => status((req as { refresh?: unknown } | undefined)?.refresh === true))
   handle(CcChannels.subagentConnect, (req) => safe(() => connect(checkMcpEngine(req?.engine))))
   handle(CcChannels.subagentDisconnect, (req) => safe(() => disconnect(checkMcpEngine(req?.engine))))
-  handle(CcChannels.subagentSetRole, (req) => setRole(checkMcpEngine(req?.helper), req?.role))
+  handle(CcChannels.subagentSetRole, (req) => setRole(req?.helper, req?.role))
   handle(CcChannels.subagentSetModel, (req) => setModel(req?.helper, req?.model, req?.effort))
   handle(CcChannels.subagentSetAgy, (req) => setAgyHelper(req?.on))
   handle(CcChannels.subagentTestAgy, () => testAgy())

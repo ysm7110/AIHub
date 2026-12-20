@@ -26,6 +26,19 @@ import {
 import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
 import { driveCodex } from '../codex/runner'
+import {
+  ROOM_SERVER,
+  ROOM_SERVER_SOURCE,
+  ROOM_TOOL_PREFIX,
+  USER_SERVER,
+  claudeMcpProblem,
+  helperCardDetail,
+  helperToolDecision,
+  roomMcpServers,
+  roomToolNames
+} from '../codex/collabCore'
+import { prepareHelpers } from './roomHelpers'
+import { helperText } from './subagents'
 import { withLead } from '../codex/winSandboxCore'
 import { quotaNoteFor } from '../usage/quotaNote'
 import { codexExePath } from '../codex/exe'
@@ -94,6 +107,10 @@ const READ_ONLY_DENY = '읽기 전용 방입니다'
 const SCHEDULED_DENY =
   '예약 실행이라 승인해 줄 사람이 없어 이 도구 사용을 자동으로 거절했어요. 승인 없이 할 수 있는 작업만 하고, 필요한 승인은 답변에 적어 주세요.'
 const KEEP_ALIVE_DENY = '캐시 유지용 확인 메시지예요. 도구는 쓰지 말고 "확인"이라고만 답해 주세요.'
+/** the person's own aihub-agents registration inside an app room (방 도우미 replace it) */
+const USER_HELPER_DENY =
+  '앱 안의 방에서는 사용자 설정의 aihub-agents 도우미를 쓰지 않아요. 다른 AI 가 필요하면 사용자에게 방 설정 → AI 협업에서 도우미를 켜 달라고 알려 주세요.'
+const ROOM_HELPER_DENY = '이 실행에서는 이 도우미를 부를 수 없어요. 다시 부르지 말고 필요하면 사용자에게 알려 주세요.'
 const STOP_GRACE_MS = 3000
 /** after a result without an 'idle' state message, the input is closed this long after (no more mid-run input) */
 const INPUT_CLOSE_FALLBACK_MS = 5000
@@ -166,7 +183,7 @@ function closeInput(run: Run): void {
 // ---------- safety guard ----------
 
 /** Throws if options would ever skip permission checks. */
-export function assertSafeOptions(o: Options): void {
+export function assertSafeOptions(o: Options, permission?: CcRoom['permission']): void {
   const mode = o.permissionMode as string | undefined
   // plan = 계획 먼저 받기: the CLI's read-only planning mode (stricter than 'default', never looser)
   if (mode !== undefined && mode !== 'default' && mode !== 'acceptEdits' && mode !== 'plan') {
@@ -174,6 +191,12 @@ export function assertSafeOptions(o: Options): void {
   }
   for (const k of Object.keys(o)) if (/danger|bypass/i.test(k)) throw new Error(`blocked option ${k}`)
   for (const k of Object.keys(o.extraArgs ?? {})) if (/danger|bypass/i.test(k)) throw new Error(`blocked arg ${k}`)
+  // MCP servers the app hands over: none, or exactly the room helper server for this folder (../codex/collabCore.ts)
+  if (o.mcpServers !== undefined) {
+    const problem = claudeMcpProblem(o.mcpServers, o.cwd ?? '', permission ?? 'read')
+    if (problem) throw new Error(problem)
+  }
+  if (o.allowedTools?.some((t) => t.startsWith('mcp__'))) throw new Error('blocked allowedTools')
 }
 
 function childEnv(): Record<string, string | undefined> {
@@ -258,17 +281,41 @@ function originalInput(run: Run, toolUseId: string | undefined, input: Record<st
  * 긴 명령 결과 줄이기: after the rules (a denied call is never rewritten), a matching Bash command is replaced through
  * updatedInput without an 'allow' decision, so the CLI's own permission check and canUseTool still decide.
  */
+/** per run: tool_use ids of helper calls whose server the PreToolUse hook saw to be exactly the app's (name + source) */
+const helperCallsSeen = new WeakMap<Run, Set<string>>()
+
 function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
   return async (h) => {
     try {
       if (h.hook_event_name !== 'PreToolUse') return {}
       const input = (h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}) as Record<string, unknown>
+      // 방 도우미: the person's own aihub-agents is never used in an app room; an aihub-room tool of this run from the
+      // app's own server (name + source, ../codex/collabCore.ts) always gets the card ('ask' makes the CLI ask
+      // canUseTool even where an allow rule matches), any other one is refused (no / unknown source too)
+      const helper = helperToolDecision(h.tool_name, run.helperTools ?? null, (h as { mcp_server?: unknown }).mcp_server)
+      if (helper === 'ask' && h.tool_use_id) {
+        let seen = helperCallsSeen.get(run)
+        if (!seen) helperCallsSeen.set(run, (seen = new Set()))
+        seen.add(h.tool_use_id)
+      }
+      if (helper === 'deny-user' || helper === 'deny-room') {
+        return {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: helper === 'deny-user' ? USER_HELPER_DENY : ROOM_HELPER_DENY
+          }
+        }
+      }
       const hit = ruleHit(run, h.tool_name, input)
       if (hit?.action === 'deny') {
         logRuleDeny(run, h.tool_name, input, hit)
         return {
           hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ruleDeny(hit) }
         }
+      }
+      if (helper === 'ask') {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '도우미 호출' } }
       }
       let updatedInput: Record<string, unknown> | null = null
       try {
@@ -382,16 +429,32 @@ function makeCanUseTool(run: Run): CanUseTool {
       }
       return askPerson(run, ask, toolName, callInput, opts.signal)
     }
-    if (run.permission === 'read' && !READ_TOOLS.has(toolName)) return { behavior: 'deny', message: READ_ONLY_DENY }
+    // 방 도우미 (mcp__aihub-room__*): never allowed by a rule, "계속 허용" or the room's level: always the card, also
+    // in a 읽기만 room (the helper itself reads only there). The person's own aihub-agents: never.
+    // the server's provenance as canUseTool reports it; a CLI that leaves it out here: the hook's check of this very
+    // call (by tool_use id) counts, nothing else
+    const server =
+      opts.mcpServer ??
+      (opts.toolUseID && helperCallsSeen.get(run)?.has(opts.toolUseID) ? { name: ROOM_SERVER, source: ROOM_SERVER_SOURCE } : undefined)
+    const helper = helperToolDecision(toolName, run.helperTools ?? null, server)
+    if (helper === 'deny-user') return { behavior: 'deny', message: USER_HELPER_DENY }
+    if (helper === 'deny-room') return { behavior: 'deny', message: ROOM_HELPER_DENY }
+    const helperCall = helper === 'ask'
+    if (run.permission === 'read' && !READ_TOOLS.has(toolName) && !helperCall) return { behavior: 'deny', message: READ_ONLY_DENY }
     if (hit?.action === 'deny') {
       logRuleDeny(run, toolName, input, hit)
       return { behavior: 'deny', message: ruleDeny(hit) }
     }
-    const mustAsk = hit?.action === 'ask'
+    const mustAsk = hit?.action === 'ask' || helperCall
     if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()
     if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
 
-    const { summary, detail } = summarizeToolInput(toolName, input)
+    const s = summarizeToolInput(toolName, input)
+    const summary = s.summary
+    // a helper call: the whole request it sends (not the short cut) and whether it may change files
+    const detail = helperCall
+      ? helperCardDetail(input, run.collab === 'dev' && !toolName.endsWith('__ask_antigravity'), helperText())
+      : s.detail
     if (run.scheduled) {
       // scheduled run: nobody is there to answer a card -> deny right away and keep it in the log
       run.autoDenied++
@@ -409,10 +472,13 @@ function makeCanUseTool(run: Run): CanUseTool {
       toolName,
       summary,
       detail,
-      // the reason of an ask rule is shown as the rule line instead
-      reason: !mustAsk && typeof opts.decisionReason === 'string' ? reasonFor(opts.decisionReason.slice(0, 300)) || undefined : undefined,
-      ...(mustAsk && hit ? { rule: ruleLabel(hit.rule) } : {}),
-      suggest: suggestRule(toolName, input),
+      // the reason of an ask rule is shown as the rule line instead; a helper call has its own fixed line
+      reason: helperCall
+        ? helperText().cardReason || undefined
+        : !mustAsk && typeof opts.decisionReason === 'string' ? reasonFor(opts.decisionReason.slice(0, 300)) || undefined : undefined,
+      ...(hit?.action === 'ask' ? { rule: ruleLabel(hit.rule) } : {}),
+      // no "계속 허용" for a helper call: it is asked every time
+      suggest: helperCall ? undefined : suggestRule(toolName, input),
       ...(explain.length ? { explain } : {}),
       ...(diff ? { diff } : {})
     }
@@ -772,7 +838,11 @@ function handleMessage(run: Run, m: SDKMessage): void {
         }
         // 서로 도우미: a picture Codex drew for Claude is shown here as a card (path read from the answer)
         // only Codex can draw; only pictures made during this run count (not paths of older / other conversations)
-        if (!b.is_error && msg.tool.name === 'mcp__aihub-agents__ask_codex') postHelperImages(roomId, b.content, run.startedAt)
+        if (!b.is_error && msg.tool.name === `${ROOM_TOOL_PREFIX}ask_codex`) {
+          postHelperImages(roomId, b.content, run.startedAt)
+          // Codex (this room's reviewer) already answered: 자동 교차 검토 is skipped for this run
+          run.collabUsed = true
+        }
       }
       return
     }
@@ -880,6 +950,17 @@ function trimSetup(room: CcRoom): TrimSetup | null {
 }
 
 async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
+  // 방 도우미: only for runs a person sent here (../codex/collabCore.ts collabPlanFor); never throws
+  const helpers = await prepareHelpers(run, room).catch(() => undefined)
+  // 계획 먼저 받기: nothing may change files before the plan card is answered, so helpers only read in this run
+  if (helpers && run.planMode && helpers.mode === 'dev') helpers.mode = run.collab = 'review'
+  run.helperTools = helpers ? roomToolNames(helpers.helpers) : null
+  if (run.stopping) {
+    closeInput(run)
+    persist(run.roomId, 'system', '중지했어요.')
+    await endRun(run)
+    return
+  }
   const options: Options = {
     cwd: room.cwd,
     pathToClaudeCodeExecutable: exe,
@@ -892,7 +973,14 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
     canUseTool: makeCanUseTool(run),
     // 승인 규칙 (deny / ask) for every tool call, before the CLI's own permission check
     hooks: { PreToolUse: [{ hooks: [makeRuleHook(run, trimSetup(room))] }] },
-    disallowedTools: [...(run.human ? [] : NO_PERSON_DISALLOWED), ...(run.permission === 'read' ? WRITE_TOOLS : [])],
+    // the person's own aihub-agents is never offered in an app room; a same-named aihub-room from their settings
+    // neither, unless this run hands its own (then the PreToolUse hook still refuses one from a settings file)
+    disallowedTools: [
+      ...(run.human ? [] : NO_PERSON_DISALLOWED),
+      ...(run.permission === 'read' ? WRITE_TOOLS : []),
+      `mcp__${USER_SERVER}`,
+      ...(helpers ? [] : [`mcp__${ROOM_SERVER}`])
+    ],
     stderr: (d: string) => {
       run.stderr = (run.stderr + d).slice(-2000)
     }
@@ -909,7 +997,10 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   // 승인 카드·진행 로그에 보이는 도구 설명을 한국어로: config/permission-explain.default.json toolNoteHint
   const hint = [richHint(), toolNoteHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room)].filter(Boolean).join('\n\n')
   if (hint) options.systemPrompt = hint
-  assertSafeOptions(options)
+  if (helpers) {
+    options.mcpServers = roomMcpServers(helpers.paths, helpers.mode, room.cwd, helpers.maxCalls, helpers.timeoutSec, helpers.helpers, run.roomId, run.runId)
+  }
+  assertSafeOptions(options, run.permission)
 
   try {
     // streaming input: the first message was pushed by startRun, messages sent during the run follow
@@ -1023,6 +1114,8 @@ export async function startRun(
   const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
   run.cwd = room.cwd
   if (opts.claudeReviewOnce) run.claudeReviewOnce = true
+  // [반영해 줘] of 자동 교차 검토: the app wrote this message, so no 도우미 (../codex/collabCore.ts collabPlanFor)
+  if (opts.reviewFix) run.appMade = true
   // a person sent this in the room's own chat (cc:send, 이어서 하기): cards can be answered there. A schedule, a
   // compare send (its result window shows no cards) and an AI 회의 participant (opts.override) have nobody.
   run.human = !opts.scheduled && !opts.override && !saved.teamId
@@ -1034,7 +1127,7 @@ export async function startRun(
   // 잔여량 안내: goes to the CLI only, never into the saved message or the 끊긴 작업 mark
   const note = quotaNoteFor({
     engine: room.engine,
-    collab: room.collab,
+    on: !!room.quotaNote || !!room.helpers?.length,
     human: run.human,
     appMade: !!(opts.compact || opts.keepAlive || opts.reviewFix || opts.claudeReviewOnce),
     teamRoom: !!room.teamId,
@@ -1194,7 +1287,7 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   const note = room
     ? quotaNoteFor({
         engine: room.engine,
-        collab: room.collab,
+        on: !!room.quotaNote || !!room.helpers?.length,
         human: true,
         appMade: false,
         teamRoom: !!room.teamId,
@@ -1242,6 +1335,8 @@ export function answerPermission(roomId: string, requestId: string, decision: Cc
     resolvePending(run, requestId, decision)
     return
   }
+  // a helper call is asked every time: "계속 허용" counts as this once only
+  if (p.request.toolName.startsWith(ROOM_TOOL_PREFIX) && decision === 'allowAlways') decision = 'allow'
   if (decision === 'allowAlways') {
     rooms.addAllowedTool(roomId, p.request.toolName)
     emitRoom(roomId)

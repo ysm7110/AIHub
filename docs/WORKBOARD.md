@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-20 | 이 PC·agy 방 | 도우미 설정 한 곳으로 정리 | 방 설정 AI 협업(RoomOptions/RoomDialog), 도구→연결 서로 도우미로 쓰기(Mcp.tsx), src/main/claudeCode/{subagents,collab*,review}.ts, resources/aihub-agents-mcp.cjs, config/subagents·review default, migrations(새 번호) |

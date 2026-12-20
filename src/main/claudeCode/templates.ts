@@ -10,7 +10,8 @@ import examples from '../../../config/room-templates.default.json'
 import { CC_TEMPLATES_MAX, type CcRoomTemplate, type CcTemplateList } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
 import * as rooms from './rooms'
-import { cleanName, cleanTemplate, idsOf, listOf, newId, storedForm, type TemplateDeps } from './templatesCore'
+import { cleanName, cleanTemplate, idsOf, listOf, newId, storedForm, withMovedHelpers, type TemplateDeps } from './templatesCore'
+import type { CcDelegate, CcHelper, CcPermission } from '../../shared/ipc'
 
 const FILE = 'room-templates.json'
 const filePath = (): string => join(app.getPath('userData'), FILE)
@@ -88,6 +89,20 @@ function writeRaw(change: (list: unknown[], ids: string[]) => unknown[]): CcTemp
     throw new Error(`템플릿을 저장하지 못했어요 (기존 파일은 그대로예요): ${String((e as Error).message).slice(0, 150)}`)
   }
   return listTemplates()
+}
+
+/** 처음 켤 때 한 번 옮기기 (./roomHelpers.ts): Claude templates of the person's own file get helpers. Only an
+ *  existing, readable file is changed (the built-in examples never). Returns how many templates changed. */
+export function moveTemplateHelpers(moved: (permission: CcPermission) => { helpers: CcHelper[]; delegate: CcDelegate }): number {
+  const raw = readRaw()
+  if (raw.examples || raw.broken || !withMovedHelpers(raw.list, moved).n) return 0
+  let n = 0
+  writeRaw((list) => {
+    const r = withMovedHelpers(list, moved)
+    n = r.n
+    return r.list
+  })
+  return n
 }
 
 const checkTplId = (v: unknown): string => {

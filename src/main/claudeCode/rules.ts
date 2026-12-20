@@ -164,17 +164,26 @@ export interface RuleHit {
 }
 
 /** deny rules first, then ask, then allow; null = no rule says anything about this call. */
+/** 도우미: the tool's name under the old server (mcp__aihub-room__ask_codex -> mcp__aihub-agents__ask_codex), or null.
+ *  A deny rule written for the old name still refuses the new one; allow / ask rules are NOT carried over. */
+export const legacyHelperTool = (tool: string): string | null => {
+  const m = /^mcp__aihub-room__(ask_[a-z]{1,20})$/.exec(tool)
+  return m ? `mcp__aihub-agents__${m[1]}` : null
+}
+
 export function evaluateRules(
   rules: CcRule[],
   tool: string,
   input: Record<string, unknown>,
   cwd: string
 ): RuleHit | null {
+  const legacy = legacyHelperTool(tool)
   for (const action of ['deny', 'ask', 'allow'] as const) {
     for (const rule of rules) {
       if (rule.action !== action) continue
       try {
         if (matches(rule, tool, input, cwd)) return { action, rule }
+        if (action === 'deny' && legacy && matches(rule, legacy, input, cwd)) return { action, rule }
       } catch {
         /* a rule that cannot be checked never matches */
       }

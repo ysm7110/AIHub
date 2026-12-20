@@ -13,7 +13,7 @@ import { emitApp, useAppEvent } from '../layout/appBus'
 import { useOverlay } from '../layout/overlay'
 import {
   COMMON_LINK_OPEN,
-  COMMON_LINK_TEXT,
+  commonLinkText,
   COMMON_LINK_TIP,
   ENGINE_NAME,
   ENGINE_SPEAKER,
@@ -28,6 +28,8 @@ import {
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
 import { RoomOptions, type OptionDraft } from './RoomOptions'
+import { cleanRoomDelegate, cleanRoomHelpers } from './roomPresets'
+import { helperWords } from './helperWords'
 import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
 import { UnityRoomCheckOption, useUnityRoomCheck } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
@@ -84,30 +86,61 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   // Only explicit edits override values the room may receive while the dialog is open.
   const [changes, setChanges] = useState<OptionDraft>({})
   const patch = (v: OptionDraft): void => setChanges((prev) => ({ ...prev, ...v }))
-  const folderChanged = !!room && room.cwd.toLowerCase() !== cwd.toLowerCase()
+  // new room: the folder the picked template / new-room default named (null = it named none, its 도우미 stay)
+  const [templateCwd, setTemplateCwd] = useState<string | null>(null)
+  const folderChanged = room
+    ? room.cwd.toLowerCase() !== cwd.toLowerCase()
+    : templateCwd !== null && templateCwd.toLowerCase() !== cwd.toLowerCase()
   const options: OptionDraft = {
     reviewMode: liveRoom?.reviewMode ?? 'auto',
-    collab: liveRoom?.collab === 'dev' && liveRoom.permission !== 'edit' ? 'review' : liveRoom?.collab ?? 'off',
+    helpers: liveRoom?.helpers ?? [],
+    delegate: liveRoom?.delegate ?? 'advice',
+    ...(engine === 'claude' ? { quotaNote: !!liveRoom?.quotaNote } : {}),
     cacheWarnOff: !!liveRoom?.cacheWarnOff,
     ...changes
   }
-  if (codex && folderChanged) options.collab = 'off'
-  if (options.collab === 'dev' && permission !== 'edit') options.collab = 'review'
+  // 도우미 were allowed for the old folder only (main clears them too)
+  if (folderChanged) options.helpers = []
+  options.delegate = cleanRoomDelegate(permission, options.helpers ?? [], options.delegate)
   const changePermission = (next: CcPermission): void => {
-    if (codex && next !== 'edit' && options.collab === 'dev') patch({ collab: 'review' })
+    if (next !== 'edit' && options.delegate === 'edit') patch({ delegate: 'advice' })
     setPermission(next)
+  }
+  /** what is sent: only the fields the person changed, in the new form (never the old collab) */
+  const sentOptions = (): OptionDraft => {
+    const out: OptionDraft = { ...changes }
+    delete out.collab
+    if (folderChanged && room) {
+      delete out.helpers
+      delete out.delegate
+    } else if (folderChanged) {
+      // new room moved off the template's folder: its 도우미 were meant for that folder only
+      out.helpers = []
+      out.delegate = 'advice'
+    } else if (out.helpers !== undefined || out.delegate !== undefined) out.delegate = options.delegate
+    if (engine !== 'claude') delete out.quotaNote
+    return out
   }
   // Only Unity detection still needs a saved room.
   const [extras, setExtras] = useState<TemplateExtras | null>(null)
   const pickTemplate = (t: CcRoomTemplate): void => {
     if (t.cwd) setCwd(t.cwd)
+    if (!room) setTemplateCwd(t.cwd ? t.cwd : null)
     if (t.cwd && !name.trim()) setName(baseName(t.cwd))
     setMv({ model: t.model, modelSlug: t.modelSlug, effort: t.effort })
     setPermission(t.permission)
     setPlanFirst(t.planFirst)
     setConcise(t.concise)
     setTrimOutput(t.trimOutput)
-    if (!agy) patch({ reviewMode: t.reviewMode, collab: 'off' })
+    if (!agy) {
+      const helpers = cleanRoomHelpers(engine, t.helpers)
+      patch({
+        reviewMode: t.reviewMode,
+        helpers,
+        delegate: cleanRoomDelegate(t.permission, helpers, t.delegate),
+        ...(engine === 'claude' ? { quotaNote: !!t.quotaNote } : {})
+      })
+    }
     setExtras({ unityHint: t.unityHint })
   }
   const templateNow = (): CcRoomTemplateInput => ({
@@ -122,7 +155,10 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     concise: engine === 'claude' && concise,
     trimOutput: engine === 'claude' && trimOutput,
     unityHint: room ? !!room.unityHint : !!extras?.unityHint,
-    reviewMode: options.reviewMode ?? 'auto'
+    reviewMode: options.reviewMode ?? 'auto',
+    helpers: agy ? [] : options.helpers ?? [],
+    delegate: agy ? 'advice' : options.delegate ?? 'advice',
+    quotaNote: engine === 'claude' && !!options.quotaNote
   })
   const modelOk = !modelProblem(engine, mv)
 
@@ -187,9 +223,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
         cwd,
         permission,
         engine,
-        ...(supportsOptions && Object.keys(changes).length ? {
-          roomOptions: { ...changes, ...(codex && folderChanged ? { collab: 'off' as const } : {}) }
-        } : {}),
+        ...(supportsOptions && Object.keys(sentOptions()).length ? { roomOptions: sentOptions() } : {}),
         ...modelInput(engine, mv),
         ...(engine === 'claude' ? { planFirst: planFirst && permission !== 'read', concise, trimOutput } : {})
       }
@@ -360,7 +394,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
           )}
           {supportsOptions && (
             <p className="cx-hint cc-common-link">
-              {COMMON_LINK_TEXT}{' '}
+              {commonLinkText(helperWords()('commonLinkWord'))}{' '}
               <button type="button" ref={commonBtn} className="cx-btn cx-small" title={COMMON_LINK_TIP} onClick={openCommon}>
                 {COMMON_LINK_OPEN}
               </button>

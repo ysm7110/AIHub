@@ -82,6 +82,7 @@ export interface SubagentOptions {
   collabMaxCalls: number
   claudeRole: string
   codexRole: string
+  antigravityRole: string
   models: Record<CcEngine, string>
   efforts: Record<CcEngine, CcHelperEffort>
 }
@@ -127,6 +128,7 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
     collabMaxCalls: 3,
     claudeRole: '',
     codexRole: '',
+    antigravityRole: '',
     models: { claude: '', codex: '', antigravity: '' },
     efforts: { claude: 'default', codex: 'default', antigravity: 'default' }
   }
@@ -148,10 +150,32 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
       const effort = r[`${helper}Effort`]
       if (isEffort(helper, effort)) o.efforts[helper] = effort
     }
-    for (const k of ['claudeRole', 'codexRole'] as const) {
+    for (const k of ['claudeRole', 'codexRole', 'antigravityRole'] as const) {
       const v = cleanRole(r[k])
       if (v !== null) o[k] = v
     }
   }
   return o
+}
+
+/** Role key of a helper in subagents.json */
+export function roleKey(helper: unknown): 'claudeRole' | 'codexRole' | 'antigravityRole' {
+  if (helper !== 'claude' && helper !== 'codex' && helper !== 'antigravity') throw new Error('도우미 이름이 올바르지 않아요.')
+  return `${helper}Role`
+}
+
+const TEXT_KEY_RE = /^[A-Za-z][A-Za-z0-9]{0,40}$/
+
+/** Screen words of the 도우미 settings: the default "text" object, the user's "text" over it (one-line strings only,
+ *  at most 300 characters, known keys only). */
+export function mergeHelperText(defaults: unknown, user: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  const d = defaults && typeof defaults === 'object' && !Array.isArray(defaults) ? (defaults as Record<string, unknown>) : {}
+  for (const [k, v] of Object.entries(d)) if (TEXT_KEY_RE.test(k) && typeof v === 'string') out[k] = v
+  const u = user && typeof user === 'object' && !Array.isArray(user) ? (user as Record<string, unknown>) : {}
+  for (const [k, v] of Object.entries(u)) {
+    // eslint-disable-next-line no-control-regex
+    if (k in out && typeof v === 'string' && v.length <= 300) out[k] = v.replace(/[\u0000-\u001f\u007f]/g, ' ')
+  }
+  return out
 }

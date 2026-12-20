@@ -1,13 +1,14 @@
 // [cc] 방 공통 설정: the switches every Claude Code / Codex room shares, shown as one folded line in the app settings
 // (설정 > 일반). They used to sit inside each room's dialog. Only the screen moved: the channels and the files they
-// are saved in are the same (cc:reviewSettings, cc:setModelHint, cc:unityCheckSettings without a room id).
+// are saved in are the same (cc:reviewSettings, cc:setModelHint, cc:unityCheckSettings without a room id). The
+// "도우미" group (each AI's model and 용도, cc:subagent*) came here from 도구 → 연결: HelperCommon.tsx.
 // Also the folded line itself (Fold), which the room dialog uses for its own groups.
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import type { CcReviewSettings, CcReviewSettingsPatch, CcUnityCheckSettings } from '../../shared/ipc'
 import { Ic } from './icons'
 import {
-  COMMON_FOLD_LABEL,
+  commonFoldLabel,
   COMMON_FOLD_TIP,
   COMMON_INTRO,
   COMMON_MODEL_HINT,
@@ -24,6 +25,8 @@ import {
   FOLD_OPEN
 } from './labels'
 import { ReviewModels } from './Review'
+import { HelperCommon } from './HelperCommon'
+import { helperWords } from './helperWords'
 import { setModelHint, useSaverHints } from './TokenSaver'
 
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
@@ -248,8 +251,9 @@ export function RoomCommonSettings({ startOpen }: { startOpen?: boolean }): Reac
   return (
     <div className="cc-common" ref={ref}>
       {/* lazy: nothing is asked of main until the line is opened */}
-      <Fold id="cc-fold-common" label={COMMON_FOLD_LABEL} tip={COMMON_FOLD_TIP} startOpen={startOpen} lazy onOpen={() => setReread((n) => n + 1)}>
+      <Fold id="cc-fold-common" label={commonFoldLabel(helperWords()('commonGroup'))} tip={COMMON_FOLD_TIP} startOpen={startOpen} lazy onOpen={() => setReread((n) => n + 1)}>
         <p className="cx-hint">{COMMON_INTRO}</p>
+        <HelperCommon reread={reread} track={track} />
         <ReviewCommon reread={reread} />
         <ModelHintCommon />
         <UnityCommon reread={reread} />

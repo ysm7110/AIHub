@@ -112,19 +112,19 @@ test('다른 날 표시: 하루 안의 회복은 시각까지, 어제 읽은 값
 })
 
 test('어느 메시지에 붙나: 양쪽 총괄, 사람이 보낸 것만', () => {
-  const base = { engine: 'codex', collab: 'review', human: true, appMade: false, teamRoom: false, compareRoom: false, prompt: '해 줘' }
+  // on = 방의 잔여량 안내 스위치(Claude) 또는 도우미가 하나라도 있음 (runner.ts 가 정함)
+  const base = { engine: 'codex', on: true, human: true, appMade: false, teamRoom: false, compareRoom: false, prompt: '해 줘' }
   assert.ok(wantsQuotaNote(base))
-  assert.ok(wantsQuotaNote({ ...base, collab: 'dev' }))
-  assert.ok(wantsQuotaNote({ ...base, engine: 'claude', collab: 'on' }))
+  assert.ok(wantsQuotaNote({ ...base, engine: 'claude' }))
   for (const x of [
-    { collab: undefined },
-    { collab: 'off' },
+    { on: false },
+    { on: undefined },
     { human: false },
     { appMade: true },
     { teamRoom: true },
     { compareRoom: true },
     { engine: 'antigravity' },
-    { engine: 'claude', collab: 'on', prompt: ' /compact' }
+    { engine: 'claude', prompt: ' /compact' }
   ])
     assert.ok(!wantsQuotaNote({ ...base, ...x }), JSON.stringify(x))
 })

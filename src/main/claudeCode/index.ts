@@ -6,13 +6,11 @@ import { isAbsolute } from 'node:path'
 import {
   AGY_OFF_MSG,
   CC_ATTACH_LIMITS,
-  CC_COLLAB_MODES,
   CC_COMPACT_NOTE_MAX,
   CC_SECTIONS_MAX,
   CC_SEND_MODES,
   CcChannels,
   type CcAiExplain,
-  type CcCollabMode,
   type CcDecision,
   type CcEffort,
   type CcModel,
@@ -48,6 +46,8 @@ import { disposeMcp, registerMcpIpc } from './mcp'
 import { registerHealthIpc } from './health'
 import { registerMcpSyncIpc } from './mcpSync'
 import { registerSubagentIpc } from './subagents'
+import { registerRoomHelpers, writeLive } from './roomHelpers'
+import { fromLegacyCollab } from '../codex/collabCore'
 import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
 import { registerUnityIpc } from './unity'
 import { forgetComposedSoon, postCodexImages, postComposedImages, registerGenImageIpc } from '../codex/genImages'
@@ -112,6 +112,7 @@ export function registerClaudeCodeIpc(): void {
   registerHealthIpc() // cc:health* (도구 점검, ./health.ts)
   registerMcpSyncIpc() // cc:mcpSync* (MCP 양쪽 맞추기, ./mcpSync.ts)
   registerSubagentIpc() // cc:subagent* (서로 도우미로 쓰기, ./subagents.ts)
+  registerRoomHelpers() // 방 도우미: one-time move of the person's registration + rooms.live.json (./roomHelpers.ts)
   registerReviewIpc() // cc:review* (자동 교차 검토, ./review.ts)
   registerUnityIpc() // cc:unity* (Unity 연결, ./unity.ts)
   registerLocalFileIpc() // cc:openLocalFile (답변 속 내 PC 파일 링크, ./localFile.ts)
@@ -192,33 +193,35 @@ export function registerClaudeCodeIpc(): void {
     const sectionId = rooms.checkSectionRef(req?.sectionId, prev.engine)
     const { room, cwdChanged, collabReset } = rooms.updateRoom(id, { ...input, sectionId })
     if (input.roomOptions?.cacheWarnOff) forgetCacheWarn(id)
+    writeLive() // a helper server of a running run checks the room as it is now
     if (cwdChanged) {
-      const off = collabReset ? '\nClaude 협업은 이전 폴더에서만 허용한 것이라 껐어요. 새 폴더에서도 쓰려면 방 설정에서 다시 켜 주세요.' : ''
+      const off = collabReset ? '\n도우미(다른 AI 부르기)는 이전 폴더에서만 허용한 것이라 껐어요. 새 폴더에서도 쓰려면 방 설정 → AI 협업에서 다시 골라 주세요.' : ''
       const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}${off}`)
       getMainWindow()?.webContents.send('cc:event', { roomId: id, type: 'message', message: m })
     }
     sendRoom(id)
     return room
   })
-  // Claude 협업 (../codex/collabCore.ts): a Codex room may call ask_claude by itself. Applies from the next run.
+  // OLD switch (screens not moved yet): Codex = Claude 도우미 off / 의견만 / 수정 맡기기, Claude = 잔여량 안내 on / off.
+  // Turned into the new room fields (../codex/collabCore.ts fromLegacyCollab). Applies from the next run; a running
+  // helper server sees it at its next call (rooms.live.json).
   handle(CcChannels.setCollab, (req) => {
     const id = notTeamRoom(rooms.checkId(req?.roomId))
     const room = rooms.getRoom(id)
     if (!room) throw new Error('방을 찾을 수 없어요.')
-    // Claude Code rooms: only 잔여량 안내 on / off (../usage/quotaNoteCore.ts)
-    if (room.engine === 'claude') {
-      if (req.mode !== 'on' && req.mode !== 'off') throw new Error('잘못된 값')
-      rooms.setCollab(id, req.mode)
-      sendRoom(id)
-      return rooms.getRoom(id)!
+    if (room.engine !== 'claude' && room.engine !== 'codex') throw new Error('도우미는 Claude Code · Codex 방에서만 쓸 수 있어요.')
+    const moved = fromLegacyCollab(room.engine, req?.mode)
+    if (!moved) throw new Error('잘못된 값')
+    if (room.engine === 'claude') rooms.setQuotaNote(id, !!moved.quotaNote)
+    else {
+      if (moved.delegate === 'edit' && room.permission !== 'edit') {
+        throw new Error('수정 맡기기는 방 권한이 작업 폴더 수정 허용일 때만 고를 수 있어요. 방 권한을 먼저 바꿔 주세요.')
+      }
+      // other helpers of the room (Antigravity) stay; only Claude is switched
+      const others = (room.helpers ?? []).filter((h) => h !== 'claude')
+      rooms.setHelpers(id, [...others, ...moved.helpers], moved.delegate)
     }
-    if (room.engine !== 'codex') throw new Error('Claude 협업은 Codex 방에서만 쓸 수 있어요.')
-    const mode = req.mode as CcCollabMode
-    if (typeof mode !== 'string' || !CC_COLLAB_MODES.includes(mode)) throw new Error('잘못된 값')
-    if (mode === 'dev' && room.permission !== 'edit') {
-      throw new Error('개발 맡기기는 방 권한이 수정 허용일 때만 고를 수 있어요. 방 권한을 먼저 바꿔 주세요.')
-    }
-    rooms.setCollab(id, mode)
+    writeLive()
     sendRoom(id)
     return rooms.getRoom(id)!
   })
@@ -231,6 +234,7 @@ export function registerClaudeCodeIpc(): void {
     changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
     schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
     rooms.deleteRoom(id)
+    writeLive()
     forgetComposedSoon()
     sendRoom(id) // room: null => deleted
     schedules.emitSchedules()

@@ -156,10 +156,17 @@ export interface CcRoom {
   /** 자동 교차 검토 (Claude Code + Codex rooms; 0020): on = always, off = never, absent = follow the global switch
    *  (settings claudeCode.autoReview, default on) */
   reviewMode?: 'on' | 'off'
-  /** Claude 협업 (Codex rooms only; 0023): Codex may call ask_claude by itself in this room's runs. absent = off.
-   *  review = Claude reads only; dev = Claude may edit files in the room folder (only while the room is 'edit').
-   *  Claude Code rooms: only 'on' = 잔여량 안내 (src/main/usage/quotaNoteCore.ts). It allows nothing. */
+  /** OLD form, read only (worked out from helpers / delegate / quotaNote below; kept for screens not moved yet).
+   *  Codex: 'review' | 'dev' = helpers has 'claude' (dev = delegate 'edit'); Claude: 'on' = quotaNote. */
   collab?: 'review' | 'dev' | 'on'
+  /** 도우미 (Claude Code + Codex rooms; 0024): the AIs this room's AI may call by itself (never its own engine).
+   *  Only in runs a person sent in the room's own chat. absent = none. src/main/codex/collabCore.ts */
+  helpers?: CcHelper[]
+  /** 맡기는 정도 (0024): 'edit' = Claude / Codex helpers may change files in the room folder. Only while the room is
+   *  'edit' (absent = 'advice' = read only). Antigravity always reads only. */
+  delegate?: CcDelegate
+  /** AI 잔여량 안내 (Claude Code rooms; 0024, was collab 'on'): its own switch. A room with helpers gets it anyway. */
+  quotaNote?: boolean
   /** 캐시 만료 전 안내 switched off for this room (Claude Code rooms; 0022; absent = on) */
   cacheWarnOff?: boolean
 }
@@ -177,6 +184,18 @@ export type CcCollabMode = 'off' | 'review' | 'dev'
 export const CC_COLLAB_MODES: CcCollabMode[] = ['off', 'review', 'dev']
 /** Claude Code rooms: 잔여량 안내 off / on (cc:setCollab takes these there) */
 export type CcQuotaNoteMode = 'off' | 'on'
+
+// ---------- 도우미 (방에서 다른 AI 부르기: src/main/codex/collabCore.ts, 0024) ----------
+
+/** an AI a room may call (a room never lists its own engine) */
+export type CcHelper = 'claude' | 'codex' | 'antigravity'
+export const CC_HELPERS: CcHelper[] = ['claude', 'codex', 'antigravity']
+/** advice = helpers read only; edit = Claude / Codex helpers may change files in the room folder ('edit' rooms only) */
+export type CcDelegate = 'advice' | 'edit'
+export const CC_DELEGATES: CcDelegate[] = ['advice', 'edit']
+/** helpers a room of this engine may choose (Antigravity rooms: none yet) */
+export const helpersOfEngine = (engine: CcEngine): CcHelper[] =>
+  engine === 'claude' ? ['codex', 'antigravity'] : engine === 'codex' ? ['claude', 'antigravity'] : []
 /** who reviews: a Claude room is reviewed by Codex, a Codex room by Claude */
 export type CcReviewer = 'claude' | 'codex'
 
@@ -228,6 +247,9 @@ export interface CcReviewSettings {
   focus: string
   /** 계획 검토: Codex also reads a Claude plan card (settings claudeCode.planReview; absent = true) */
   planReview: boolean
+  /** screen words (config/review.default.json "text", review.user.json "text" over it): separate / ownModel /
+   *  followHelper ({model} = the model name). [도우미 모델 따르기] = save claudeModel / codexModel / codexEffort ''. */
+  text: Record<string, string>
 }
 
 export const CC_REVIEW_FOCUS_MAX = 500
@@ -988,9 +1010,16 @@ export interface CcRoomInput {
   /** Saved with the room. Omitted fields keep their values on edit. */
   roomOptions?: {
     reviewMode?: CcReviewMode
-    /** Codex collaboration or Claude quota note, depending on the room engine. */
+    /** OLD form (still accepted): Codex = helpers claude + delegate, Claude = quotaNote. Not together with the
+     *  fields below. */
     collab?: CcCollabMode | CcQuotaNoteMode
     cacheWarnOff?: boolean
+    /** 도우미 (Claude / Codex rooms): unique, never the room's own engine. A new folder clears them (see updateRoom). */
+    helpers?: CcHelper[]
+    /** 'edit' only while permission is 'edit' (refused otherwise) */
+    delegate?: CcDelegate
+    /** Claude rooms only */
+    quotaNote?: boolean
   }
   name: string
   cwd: string
@@ -1229,8 +1258,11 @@ export interface CcSubagentStatus {
   /** options from config/subagents.default.json + %APPDATA%\ai-hub\subagents.json */
   allowEdits: boolean
   timeoutMin: number
-  /** what each helper is for (subagents.json claudeRole / codexRole, '' = general). Keyed by the HELPER engine. */
-  roles: Record<CcMcpEngine, string>
+  /** what each helper is for (subagents.json claudeRole / codexRole / antigravityRole, '' = general). Keyed by the
+   *  HELPER engine. Used in rooms (방 도우미) and outside the app alike. */
+  roles: Record<CcEngine, string>
+  /** screen words of the 도우미 settings (config/subagents.default.json "text", subagents.json "text" over it) */
+  text: Record<string, string>
   /** Default model of each helper across rooms. Empty means the helper CLI chooses. */
   models: Record<CcEngine, string>
   /** Only Claude and Codex helpers accept an effort override. */
@@ -1806,7 +1838,7 @@ export interface CcInvoke {
   'cc:subagentConnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
   'cc:subagentDisconnect': { req: { engine: CcMcpEngine }; res: CcMcpResult }
   /** Save what a helper is for (helper = the engine that gets CALLED, e.g. 'codex' = ask_codex). '' = general. */
-  'cc:subagentSetRole': { req: { helper: CcMcpEngine; role: string }; res: CcSubagentStatus }
+  'cc:subagentSetRole': { req: { helper: CcEngine; role: string }; res: CcSubagentStatus }
   'cc:subagentSetModel': { req: { helper: CcEngine; model: string; effort?: CcHelperEffort }; res: CcSubagentStatus }
   /** Antigravity 도우미 on / off (subagents.json antigravityHelper). On is refused while Antigravity is off. */
   'cc:subagentSetAgy': { req: { on: boolean }; res: CcSubagentStatus }

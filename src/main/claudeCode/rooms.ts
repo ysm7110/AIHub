@@ -20,7 +20,7 @@ import {
   CC_SECTIONS_MAX,
   CODEX_PERMISSIONS,
   type CcCollabMode,
-  type CcQuotaNoteMode,
+  type CcDelegate,
   type CcEffort,
   type CcAttachmentInfo,
   type CcEngine,
@@ -45,7 +45,8 @@ import {
   type CcUnityCheckInfo
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
-import { roomCollab } from '../codex/collabCore'
+import { ENGINE_HELPERS, cleanHelpers, fromLegacyCollab, helpersText, legacyCollab, roomDelegate, type Helper } from '../codex/collabCore'
+import { moveHelpersIn, type MovedFor } from './helperMoveCore'
 import { supportedEffort } from './models'
 import { cleanReviewInfo } from './reviewCore'
 import { cleanUnityCheck } from './unityCheckCore'
@@ -75,8 +76,12 @@ interface RoomRow {
   unity_hint?: number | null
   /** 0020: 자동 교차 검토 'auto' | 'on' | 'off' */
   review_mode?: string | null
-  /** 0023: Claude 협업 'off' | 'review' | 'dev' (Codex rooms) */
+  /** 0023: Claude 협업 'off' | 'review' | 'dev' (Codex rooms). No longer read: moved to helpers / delegate (0024). */
   collab?: string | null
+  /** 0024: 도우미 comma list ('' = none), 맡기는 정도 'advice' | 'edit', Claude 잔여량 안내 (1 = on) */
+  helpers?: string | null
+  delegate?: string | null
+  quota_note?: number | null
   /** 0022: 캐시 만료 전 안내 (Claude rooms; 0 = off) */
   cache_warn?: number | null
   session_id: string | null
@@ -121,24 +126,65 @@ export function checkEngine(v: unknown): CcEngine {
   return v as CcEngine
 }
 
-type RoomOptions = NonNullable<CcRoomInput['roomOptions']>
+type RoomOptions = Omit<NonNullable<CcRoomInput['roomOptions']>, 'collab'>
 
+const OPTION_KEYS = ['reviewMode', 'collab', 'cacheWarnOff', 'helpers', 'delegate', 'quotaNote']
+
+/** 도우미 list from IPC: an array of names this engine may call, no repeats. Anything else is refused. */
+function checkHelpers(v: unknown, engine: CcEngine): Helper[] {
+  const allowed = ENGINE_HELPERS[engine] ?? []
+  if (!Array.isArray(v) || v.length > allowed.length || new Set(v).size !== v.length ||
+      v.some((h) => typeof h !== 'string' || !allowed.includes(h as Helper)))
+    throw new Error(engine === 'antigravity' ? 'Antigravity 방에서는 아직 다른 AI 를 부를 수 없어요.' : '이 방에서 고를 수 없는 도우미예요.')
+  return cleanHelpers(engine, v)
+}
+
+/** Room options of a save. The OLD collab value is turned into the new fields (never wider than before). Returned
+ *  without collab. 수정 맡기기 is refused unless the room may edit. */
 function checkRoomOptions(value: unknown, engine: CcEngine, permission: CcPermission): RoomOptions {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(k => !['reviewMode', 'collab', 'cacheWarnOff'].includes(k)))
+      Object.keys(value).some(k => !OPTION_KEYS.includes(k)))
     throw new Error('잘못된 방 설정이에요.')
-  const { reviewMode, collab, cacheWarnOff } = value as RoomOptions
+  const o = value as NonNullable<CcRoomInput['roomOptions']>
+  const { reviewMode, collab, cacheWarnOff } = o
   if (reviewMode !== undefined && (engine === 'antigravity' || !CC_REVIEW_MODES.includes(reviewMode)))
     throw new Error('이 방에서 사용할 수 없는 자동 검토 설정이에요.')
   if (cacheWarnOff !== undefined && (engine !== 'claude' || typeof cacheWarnOff !== 'boolean'))
     throw new Error('이 방에서 사용할 수 없는 캐시 안내 설정이에요.')
+  let helpers: Helper[] | undefined
+  let delegate: CcDelegate | undefined
+  let quotaNote: boolean | undefined
   if (collab !== undefined) {
+    if (o.helpers !== undefined || o.delegate !== undefined || o.quotaNote !== undefined) throw new Error('잘못된 방 설정이에요.')
     const valid = engine === 'codex' ? CC_COLLAB_MODES.includes(collab as CcCollabMode)
       : engine === 'claude' && (collab === 'on' || collab === 'off')
-    if (!valid) throw new Error('이 방에서 사용할 수 없는 협업 또는 잔여량 안내 설정이에요.')
+    const moved = valid ? fromLegacyCollab(engine, collab) : null
+    if (!moved) throw new Error('이 방에서 사용할 수 없는 협업 또는 잔여량 안내 설정이에요.')
     if (collab === 'dev' && permission !== 'edit') throw new Error('개발 맡기기는 수정 허용 방에서만 쓸 수 있어요.')
+    ;({ helpers, delegate, quotaNote } = moved)
+  } else {
+    if (o.helpers !== undefined) {
+      helpers = checkHelpers(o.helpers, engine)
+    }
+    if (o.delegate !== undefined) {
+      if ((engine !== 'claude' && engine !== 'codex') || (o.delegate !== 'advice' && o.delegate !== 'edit'))
+        throw new Error('이 방에서 사용할 수 없는 맡기는 정도예요.')
+      if (o.delegate === 'edit' && permission !== 'edit')
+        throw new Error('수정 맡기기는 방 권한이 작업 폴더 수정 허용일 때만 고를 수 있어요.')
+      delegate = o.delegate
+    }
+    if (o.quotaNote !== undefined) {
+      if (engine !== 'claude' || typeof o.quotaNote !== 'boolean') throw new Error('이 방에서 사용할 수 없는 잔여량 안내 설정이에요.')
+      quotaNote = o.quotaNote
+    }
   }
-  return { reviewMode, collab, cacheWarnOff }
+  return {
+    reviewMode,
+    cacheWarnOff,
+    ...(helpers !== undefined ? { helpers } : {}),
+    ...(delegate !== undefined ? { delegate } : {}),
+    ...(quotaNote !== undefined ? { quotaNote } : {})
+  }
 }
 
 /** engine: the room's engine (create = from input, update = the existing room's). */
@@ -290,13 +336,19 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   // approval cards exist only in Claude rooms
   const rules = claude ? parseRules(r) : []
   if (model === 'custom' && !slug) model = 'default'
+  const permission: CcPermission = perms.includes(r.permission as CcPermission) ? (r.permission as CcPermission) : claude ? 'ask' : 'read'
+  // 도우미 (0024): only names this engine may call; 수정 맡기기 only while the room may edit
+  const helpers = r.team_id ? [] : cleanHelpers(engine, r.helpers ?? '')
+  const delegate = roomDelegate(permission, r.delegate, helpers)
+  const quotaNote = claude && r.quota_note === 1
+  const collab = legacyCollab(engine, helpers, delegate, quotaNote)
   return {
   id: r.id,
   engine,
   name: r.name,
   cwd: r.cwd,
   model,
-  permission: perms.includes(r.permission as CcPermission) ? (r.permission as CcPermission) : claude ? 'ask' : 'read',
+  permission,
   effort: CC_EFFORTS_OF[engine].includes(r.effort as CcEffort) ? (r.effort as CcEffort) : 'default',
   // Claude keeps a typed id only while 'custom' is chosen
   modelSlug: claude && model !== 'custom' ? '' : slug,
@@ -319,7 +371,10 @@ const toRoom = (r: RoomRow, running: boolean): CcRoom => {
   ...((engine === 'claude' || engine === 'codex') && (r.review_mode === 'on' || r.review_mode === 'off')
     ? { reviewMode: r.review_mode }
     : {}),
-  ...(roomCollab(engine, r.collab) ? { collab: roomCollab(engine, r.collab) } : {}),
+  ...(collab ? { collab } : {}),
+  ...(helpers.length ? { helpers } : {}),
+  ...(delegate ? { delegate } : {}),
+  ...(quotaNote ? { quotaNote: true } : {}),
   ...(claude && r.cache_warn === 0 ? { cacheWarnOff: true } : {})
   }
 }
@@ -355,8 +410,8 @@ export function createRoom(input: CcRoomInput, teamId: string | null = null): Cc
   getDb()
     .prepare(
       `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, section_id, team_id,
-       plan_first, concise, trim_output, review_mode, collab, cache_warn, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       plan_first, concise, trim_output, review_mode, helpers, delegate, quota_note, cache_warn, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       id,
@@ -374,7 +429,9 @@ export function createRoom(input: CcRoomInput, teamId: string | null = null): Cc
       input.concise ? 1 : 0,
       input.trimOutput ? 1 : 0,
       options?.reviewMode ?? 'auto',
-      options?.collab ?? 'off',
+      helpersText(options?.helpers ?? []),
+      options?.delegate === 'edit' && input.permission === 'edit' ? 'edit' : 'advice',
+      options?.quotaNote ? 1 : 0,
       options?.cacheWarnOff ? 0 : 1,
       now,
       now
@@ -387,26 +444,27 @@ export function isTeamRoom(id: string): boolean {
   return !!getRoom(id)?.teamId
 }
 
-/** Returns the updated room and whether the work folder changed (session must restart). Claude 협업 was allowed for
- *  the old folder only: another folder switches it off (collabReset = it was on). A Claude room's 잔여량 안내 allows
- *  nothing and stays. */
+/** Returns the updated room and whether the work folder changed (session must restart). 도우미 were allowed for the
+ *  old folder only: another folder switches them off (collabReset = there were some). 잔여량 안내 allows nothing and
+ *  stays. 수정 맡기기 is lowered to 의견만 whenever the room is not 'edit' (never revived later by itself). */
 export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean } {
   const prev = getRoom(id)
   if (!prev) throw new Error('방을 찾을 수 없어요.')
   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
   const options = input.roomOptions
-  const reset = cwdChanged && prev.engine === 'codex'
-  const collabReset = reset && !!prev.collab
-  // Never revive a legacy dev grant that was dormant while the room was read-only.
-  const inherited = prev.collab === 'dev' && (prev.permission !== 'edit' || input.permission !== 'edit')
-    ? 'review' : prev.collab
+  const reset = cwdChanged && (prev.engine === 'codex' || prev.engine === 'claude')
+  const collabReset = reset && !!prev.helpers?.length
+  const helpers = reset ? [] : options?.helpers ?? prev.helpers ?? []
+  // prev.delegate is only 'edit' while the room was 'edit': a dormant grant is never revived
+  const delegate = !reset && input.permission === 'edit' && (options?.delegate ?? prev.delegate) === 'edit' ? 'edit' : 'advice'
   getDb()
     .prepare(
       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
        last_model = CASE WHEN ? THEN '' ELSE last_model END,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END,
        context = CASE WHEN ? THEN NULL ELSE context END,
-       collab = ?, review_mode = COALESCE(?, review_mode), cache_warn = COALESCE(?, cache_warn),
+       helpers = ?, delegate = ?, quota_note = COALESCE(?, quota_note), helper_move = 0,
+       review_mode = COALESCE(?, review_mode), cache_warn = COALESCE(?, cache_warn),
        plan_first = CASE WHEN ? THEN ? ELSE plan_first END,
        concise = CASE WHEN ? THEN ? ELSE concise END,
        trim_output = CASE WHEN ? THEN ? ELSE trim_output END,
@@ -423,7 +481,9 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
       cwdChanged ? 1 : 0,
       cwdChanged ? 1 : 0,
-      reset ? 'off' : options?.collab ?? inherited ?? 'off',
+      helpersText(helpers),
+      delegate,
+      options?.quotaNote === undefined ? null : options.quotaNote ? 1 : 0,
       options?.reviewMode ?? null,
       options?.cacheWarnOff === undefined ? null : options.cacheWarnOff ? 0 : 1,
       input.planFirst !== undefined ? 1 : 0,
@@ -477,15 +537,36 @@ export function setReviewMode(id: string, mode: CcReviewMode): void {
   getDb().prepare('UPDATE cc_rooms SET review_mode = ? WHERE id = ?').run(mode, id)
 }
 
-/** Claude 협업 / 잔여량 안내 room setting (the caller checked the engine, the value and that 'dev' has an 'edit' room). */
-export function setCollab(id: string, mode: CcCollabMode | CcQuotaNoteMode): void {
-  getDb().prepare('UPDATE cc_rooms SET collab = ? WHERE id = ?').run(mode, id)
+/** 도우미 + 맡기는 정도 (cleaned here again: other names dropped, 'edit' only in an 'edit' room). */
+export function setHelpers(id: string, helpers: readonly string[], delegate: CcDelegate): void {
+  const room = getRoom(id)
+  if (!room) return
+  const list = cleanHelpers(room.engine, helpers)
+  getDb()
+    .prepare('UPDATE cc_rooms SET helpers = ?, delegate = ?, helper_move = 0 WHERE id = ?')
+    .run(helpersText(list), roomDelegate(room.permission, delegate, list) ?? 'advice', id)
+}
+
+/** 처음 켤 때 한 번 옮기기 already decided (0025 cc_helper_move has its row) */
+export function helperMoveDone(): boolean {
+  return !!getDb().prepare('SELECT 1 FROM cc_helper_move WHERE id = 1').get()
+}
+
+/** The one-time move (./helperMoveCore.ts) in ONE transaction with its done row. null = already done. */
+export function moveHelpersOnce(moved: MovedFor | null, note: { matched: boolean; templates: number }): number | null {
+  const db = getDb()
+  return db.transaction(() => moveHelpersIn(db, moved, note, Date.now()))()
+}
+
+/** AI 잔여량 안내 of a Claude room (the caller checked the engine). */
+export function setQuotaNote(id: string, on: boolean): void {
+  getDb().prepare('UPDATE cc_rooms SET quota_note = ? WHERE id = ?').run(on ? 1 : 0, id)
 }
 
 /** A new room made from another room of the same engine and work folder ("새 방으로 이어가기", "작은 모델로 새 방")
- *  takes over that room's own switches: 계획 먼저 · 토큰 절약 · Unity 안내 · 자동 검토 · Claude 협업 · 캐시 안내 ·
- *  승인 규칙 (with "계속 허용" tools). Another engine or folder: nothing (Claude 협업 is allowed per folder).
- *  dev 협업 needs an 'edit' room, else it is lowered to review. */
+ *  takes over that room's own switches: 계획 먼저 · 토큰 절약 · Unity 안내 · 자동 검토 · 도우미 · 잔여량 안내 · 캐시 안내 ·
+ *  승인 규칙 (with "계속 허용" tools). Another engine or folder: nothing (도우미 are allowed per folder).
+ *  수정 맡기기 needs an 'edit' room, else it is lowered to 의견만. */
 export function copyRoomSettings(fromId: string, toId: string): void {
   const a = getRoom(fromId)
   const b = getRoom(toId)
@@ -494,7 +575,8 @@ export function copyRoomSettings(fromId: string, toId: string): void {
   setSaver(toId, !!a.concise, !!a.trimOutput)
   setUnityHint(toId, !!a.unityHint)
   setReviewMode(toId, a.reviewMode ?? 'auto')
-  if (a.collab) setCollab(toId, a.collab === 'dev' && b.permission !== 'edit' ? 'review' : a.collab)
+  if (a.helpers?.length) setHelpers(toId, a.helpers, a.delegate ?? 'advice')
+  if (a.quotaNote) setQuotaNote(toId, true)
   setCacheWarn(toId, !a.cacheWarnOff)
   if (a.rules.length) setRules(toId, a.rules.map((r) => ({ ...r, id: randomUUID() })))
 }

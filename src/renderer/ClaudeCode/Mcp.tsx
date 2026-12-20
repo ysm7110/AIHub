@@ -15,19 +15,16 @@ import type {
   CcMcpScope,
   CcMcpServer,
   CcEngine,
-  CcHelperEffort,
   CcMcpStatus,
   CcRoom,
   CcSubagentState,
   CcSubagentStatus
 } from '../../shared/ipc'
-import { SUBAGENT_MODEL_RE, SUBAGENT_ROLE_MAX, SUBAGENT_ROLE_PRESETS } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
 import { Plus, X } from 'lucide-react'
 import { Ic } from './icons'
-import { ENGINE_NAME } from './labels'
-import { useHelperCatalogs } from './models'
-import { HelperModelField } from './HelperModelField'
+import { Fold } from './CommonSettings'
+import { helperWords } from './helperWords'
 import { HealthPanel } from './Health'
 import { McpSyncPanel } from './McpSync'
 import '../Settings/settings.css'
@@ -522,142 +519,9 @@ function agyRowState(st: CcSubagentStatus): { text: string; dot: CcMcpStatus; de
   return { text: `설정됨 · 로그인 미확인${ver}`, dot: 'pending', detail: `${where} [연결 시험]으로 로그인까지 확인할 수 있어요.` }
 }
 
-/** Model defaults belong to the helper being called and apply across rooms. */
-function HelperModels({
-  st,
-  disabled,
-  onPick
-}: {
-  st: CcSubagentStatus
-  disabled: boolean
-  onPick: (helper: CcEngine, model: string, effort: CcHelperEffort) => Promise<boolean>
-}): React.JSX.Element {
-  const catalogs = useHelperCatalogs()
-  const [agy, setAgy] = useState<string[]>([])
-  const [loading, setLoading] = useState(false)
-  const [note, setNote] = useState('')
-  const showAgy = st.antigravityOn && st.antigravityHelper
-  const loadAgy = async (): Promise<void> => {
-    setLoading(true)
-    setNote('')
-    try {
-      const result = await window.hub.invoke('cc:models', { engine: 'antigravity' })
-      const list = result.models.filter((id) => SUBAGENT_MODEL_RE.test(id))
-      setAgy(list)
-      setNote(result.error || (list.length ? '' : '선택할 수 있는 Antigravity 모델이 없어요.'))
-    } catch (e) {
-      setNote(errMsg(e))
-    } finally {
-      setLoading(false)
-    }
-  }
-  return (
-    <div className="cc-sub-roles">
-      <b>도우미 기본 모델과 추론 강도</b>
-      <div className="cc-sub-models">
-        {(['claude', 'codex'] as const).map((h) => (
-          <HelperModelField
-            key={h}
-            helper={h}
-            model={st.models[h]}
-            effort={st.efforts[h]}
-            catalog={catalogs[h]}
-            disabled={disabled}
-            onSave={(model, effort) => onPick(h, model, effort)}
-          />
-        ))}
-      </div>
-      {showAgy && (
-        <div className="cc-sub-role-head">
-          <label>
-            Antigravity
-            <select
-              className="cx-select"
-              aria-label="Antigravity 도우미 기본 모델"
-              value={st.models.antigravity}
-              disabled={disabled}
-              onChange={(e) => void onPick('antigravity', e.target.value, 'default')}
-            >
-              <option value="">기본값 (도우미 설정 따름)</option>
-              {st.models.antigravity && !agy.includes(st.models.antigravity) && (
-                <option value={st.models.antigravity}>{st.models.antigravity} (저장된 값)</option>
-              )}
-              {agy.map((id) => <option key={id} value={id}>{id}</option>)}
-            </select>
-          </label>
-          <button className="cx-btn" disabled={disabled || loading} onClick={() => void loadAgy()}>
-            {loading ? '불러오는 중…' : 'Antigravity 모델 목록 불러오기'}
-          </button>
-          {note && <span className="cx-warn">{note}</span>}
-        </div>
-      )}
-      <p className="cx-hint">
-        선택하면 바로 저장되고 모든 방에서 다음 호출부터 적용돼요. 모델 ID를 직접 입력할 때는 저장을 눌러 주세요.
-        자동 검토는 모델을 따로 정하지 않으면 도우미 모델을 쓰고, 추론 강도는 별도로 설정해요.
-      </p>
-    </div>
-  )
-}
-
-/** One helper's 용도: quick picks + free text, saved with the button (not on every key). */
-function RoleField({
-  label,
-  value,
-  disabled,
-  onSave
-}: {
-  label: string
-  value: string
-  disabled: boolean
-  onSave: (role: string) => Promise<void>
-}): React.JSX.Element {
-  const [draft, setDraft] = useState(value)
-  const [saving, setSaving] = useState(false)
-  useEffect(() => setDraft(value), [value])
-  const save = async (text: string): Promise<void> => {
-    setSaving(true)
-    try {
-      await onSave(text.trim())
-    } finally {
-      setSaving(false)
-    }
-  }
-  return (
-    <div className="cc-sub-role">
-      <div className="cc-sub-role-head">
-        <span>{label}</span>
-        <span style={{ flex: 1 }} />
-        {SUBAGENT_ROLE_PRESETS.map((p) => (
-          <button key={p.label} className="cx-btn" disabled={disabled || saving} title={p.text} onClick={() => setDraft(p.text)}>
-            {p.label}
-          </button>
-        ))}
-      </div>
-      <textarea
-        className="cx-input cc-sub-role-text"
-        rows={2}
-        value={draft}
-        maxLength={SUBAGENT_ROLE_MAX}
-        disabled={disabled || saving}
-        placeholder="예: 코드 리뷰어. 바뀐 코드의 버그와 보안 문제를 찾아 짧게 알려준다. (비우면 일반 도우미)"
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => e.stopPropagation()}
-      />
-      <div className="cc-sub-role-head">
-        <span style={{ flex: 1 }} />
-        {value && (
-          <button className="cx-btn" disabled={disabled || saving} onClick={() => void save('')}>
-            비우기
-          </button>
-        )}
-        <button className="cx-btn primary" disabled={disabled || saving || draft.trim() === value} onClick={() => void save(draft)}>
-          {saving ? '저장 중…' : '저장'}
-        </button>
-      </div>
-    </div>
-  )
-}
-
+/** 앱 밖(터미널)에서 쓸 때: the aihub-agents registration in Claude Code / Codex, the Antigravity helper switch and
+ *  [연결 시험], as one folded line. In-app rooms do not need any of it (방 설정 → AI 협업); models and 용도 are in
+ *  설정 → 일반 → 방 공통 설정 (HelperCommon.tsx). Nothing is asked of main until the line is opened. */
 function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: () => void }): React.JSX.Element {
   const [st, setSt] = useState<CcSubagentStatus | null>(null)
   const [loading, setLoading] = useState(false)
@@ -674,10 +538,6 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
       setLoading(false)
     }
   }, [])
-
-  useEffect(() => {
-    void load(false)
-  }, [load])
 
   const [agyBusy, setAgyBusy] = useState(false)
   const setAgy = async (on: boolean): Promise<void> => {
@@ -700,26 +560,8 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
   }
 
   const [agyTesting, setAgyTesting] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const blocked = disabled || loading || !!busy || agyBusy || agyTesting || saving
-  const saveModel = async (helper: CcEngine, model: string, effort: CcHelperEffort): Promise<boolean> => {
-    setSaving(true)
-    setMsg(null)
-    try {
-      const next = await window.hub.invoke('cc:subagentSetModel', { helper, model, effort })
-      setSt(next)
-      const reset = next.efforts[helper] !== effort ||
-        (st && st.models[helper] !== model && st.efforts[helper] !== 'default' && effort === 'default')
-      const info = reset ? ' 새 모델이 지원하지 않는 추론 강도는 기본값으로 바꿨어요.' : ''
-      setMsg({ ok: true, text: `${ENGINE_NAME[helper]} 도우미 설정을 저장했어요.${info}` })
-      return true
-    } catch (e) {
-      setMsg({ ok: false, text: errMsg(e) })
-      return false
-    } finally {
-      setSaving(false)
-    }
-  }
+  const blocked = disabled || loading || !!busy || agyBusy || agyTesting
+  const w = helperWords(st?.text)
   const testAgy = async (): Promise<void> => {
     if (agyTesting) return
     setAgyTesting(true)
@@ -759,17 +601,17 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
 
   return (
     <div className="cc-mcp-sub">
+      <p className="cx-hint">{w('outsideNote')}</p>
+      <Fold id="cc-fold-outside" label={w('outsideTitle')} tip="터미널에서 직접 연 Claude Code·Codex 가 서로 부를 수 있게 등록해요. 앱 안의 방은 방 설정 → AI 협업에서 골라요" lazy onOpen={() => void load(false)}>
       <div className="cc-mcp-name">
-        <b>서로 도우미로 쓰기</b>
+        <span className="cx-hint">
+          터미널에서 직접 연 Claude Code·Codex 가 다른 AI 에게 물어볼 수 있게 등록해요. 앱 안의 방은 등록하지 않아도 방 설정 → AI 협업에서 고르면 돼요.
+        </span>
         <span style={{ flex: 1 }} />
         <button className="cx-btn" disabled={blocked} onClick={() => void load(true)}>
           {loading ? '확인 중…' : '상태 확인'}
         </button>
       </div>
-      <p className="cx-hint">
-        한 AI가 일하다가 다른 AI에게 물어볼 수 있게 해요. 예) Claude 에게 &quot;Codex 한테 이 코드 검토 받아줘&quot;라고 말하면 Claude 가
-        Codex 를 불러 답을 받아 와요.
-      </p>
       {(['claude', 'codex'] as CcMcpEngine[]).map((e) => {
         const t = st?.targets.find((x) => x.engine === e)
         const state = t ? SUB_STATE[t.state] : null
@@ -849,35 +691,6 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
         </label>
       )}
       {msg && <p role="status" className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</p>}
-      {st && <HelperModels st={st} disabled={blocked} onPick={saveModel} />}
-      {st && (
-        <div className="cc-sub-roles">
-          <b>도우미 용도</b>
-          <p className="cx-hint">
-            각 도우미를 무엇에 쓸지 적어 두면, 부르는 AI 가 그런 일에 도우미를 쓰고 도우미도 그 역할로 답해요. 비워 두면 일반
-            도우미예요. 역할은 다음 질문부터, &quot;언제 부를지&quot; 판단은 새로 시작하는 대화부터 바뀌어요.
-          </p>
-          {(['codex', 'claude'] as CcMcpEngine[]).map((h) => (
-            <RoleField
-              key={h}
-              label={`${CLI[h]} 의 용도 (${CLI[h === 'codex' ? 'claude' : 'codex']} 가 부를 때)`}
-              value={st.roles[h]}
-              disabled={blocked}
-              onSave={async (role) => {
-                setSaving(true)
-                try {
-                  setSt(await window.hub.invoke('cc:subagentSetRole', { helper: h, role }))
-                  setMsg({ ok: true, text: `${CLI[h]} 의 용도를 ${role ? '저장' : '비우기'}했어요.` })
-                } catch (e) {
-                  setMsg({ ok: false, text: errMsg(e) })
-                } finally {
-                  setSaving(false)
-                }
-              }}
-            />
-          ))}
-        </div>
-      )}
       {st && (
         <p className="cx-hint">
           {st.allowEdits ? '도우미가 파일을 고칠 수 있어요.' : '도우미는 읽기만 해요(파일을 고치지 않아요).'} 한 번에 최대 {st.timeoutMin}분까지
@@ -886,6 +699,7 @@ function SubagentCard({ disabled, onChanged }: { disabled: boolean; onChanged: (
           <code>{'{"allowEdits": true, "timeoutMin": 15}'}</code> 처럼 적으세요.
         </p>
       )}
+      </Fold>
     </div>
   )
 }

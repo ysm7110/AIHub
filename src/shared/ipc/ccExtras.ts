@@ -1,7 +1,7 @@
 // [cc/extras] 방 만들기 템플릿 · 결과물 모아보기 · Unity 작업 후 자동 확인 (cc:* channels; main:
 // src/main/claudeCode/templates.ts, gallery.ts, unityCheck.ts). The renderer only sends ids / plain values:
 // paths are decided in main.
-import type { CcCacheWarn, CcCacheWarnAction, CcEffort, CcEngine, CcModel, CcPermission, CcReviewMode, CcRoom } from './cc'
+import type { CcCacheWarn, CcCacheWarnAction, CcDelegate, CcEffort, CcEngine, CcHelper, CcModel, CcPermission, CcReviewMode, CcRoom } from './cc'
 
 // ---------- 방 만들기 템플릿 (%APPDATA%\ai-hub\room-templates.json) ----------
 
@@ -24,6 +24,12 @@ export interface CcRoomTemplate {
   unityHint: boolean
   /** Claude + Codex rooms: 자동 교차 검토 room setting */
   reviewMode: CcReviewMode
+  /** Claude + Codex rooms: 도우미 (never the template's own engine; absent = none) */
+  helpers?: CcHelper[]
+  /** 'edit' only with permission 'edit' (absent = advice) */
+  delegate?: CcDelegate
+  /** Claude rooms: AI 잔여량 안내 */
+  quotaNote?: boolean
 }
 
 export type CcRoomTemplateInput = Omit<CcRoomTemplate, 'id'>

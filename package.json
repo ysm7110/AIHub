@@ -37,7 +37,8 @@
     "codemirror": "^6.0.2",
     "electron-store": "^12.0.0",
     "js-tiktoken": "^1.0.21",
-    "lucide-react": "^1.72.0"
+    "lucide-react": "^1.72.0",
+    "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "@streamdown/cjk": "^1.0.4",

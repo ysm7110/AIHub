@@ -37,6 +37,7 @@ asarUnpack:
   - node_modules/better-sqlite3/**
   - node_modules/@lydell/node-pty/**
   - node_modules/@lydell/node-pty-win32-x64/**
+  - node_modules/smol-toml/**      # TOML parser that resources/aihub-agents-mcp.cjs requires (it runs outside app.asar)
   - resources/**                   # also resources/aihub-agents-mcp.cjs: Claude/Codex start it as "AI Hub.exe <file>"
                                    # with ELECTRON_RUN_AS_NODE=1 (so never turn off the RunAsNode fuse)
 

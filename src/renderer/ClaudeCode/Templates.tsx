@@ -15,6 +15,7 @@ import {
 import { BookmarkPlus, Check, LayoutTemplate, Pencil, Trash2, X } from 'lucide-react'
 import { Ic } from './icons'
 import { upsertRoom } from './store'
+import { helperName, helperWords } from './helperWords'
 import './extras.css'
 
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
@@ -54,7 +55,9 @@ function summary(t: CcRoomTemplate): string {
     t.concise && '간결 답변',
     t.trimOutput && '긴 결과 줄이기',
     t.unityHint && 'Unity 안내',
-    (t.engine === 'claude' || t.engine === 'codex') && t.reviewMode !== 'auto' && REVIEW_LABEL[t.reviewMode]
+    (t.engine === 'claude' || t.engine === 'codex') && t.reviewMode !== 'auto' && REVIEW_LABEL[t.reviewMode],
+    !!t.helpers?.length && `도우미 ${t.helpers.map(helperName).join('·')}${t.delegate === 'edit' ? ` (${helperWords()('delegateEdit')})` : ''}`,
+    t.engine === 'claude' && t.quotaNote && !t.helpers?.length && '잔여량 안내'
   ]
     .filter(Boolean)
     .join(' · ')
@@ -206,8 +209,9 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
         </select>
       </div>}
       {action === 'set' && <small className="cx-hint">
-        이 PC에서 다음 방부터 모델·추론·권한과 답변 설정을 사용해요. 작업 폴더와 협업 허용은 복사하지 않아요.
+        이 PC에서 다음 방부터 모델·추론·권한과 답변 설정을 사용해요. 작업 폴더는 복사하지 않아요.
         {engine !== 'antigravity' && (current().reviewMode === 'off' ? ' 자동 교차 검토는 꺼져요.' : ' 자동 교차 검토는 앱 기본값을 따라요.')}
+        {!!current().helpers?.length && ` ${helperWords()('defaultHelpers')}`}
         {current().permission === 'edit' && ' 새 방도 파일 수정을 허용해요.'}
       </small>}
       {saving && (
@@ -232,7 +236,7 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
           <button className="cx-btn primary" disabled={busy || !name.trim()} onClick={() => void save()}>
             저장
           </button>
-          <small className="cx-hint">같은 이름이 있으면 지금 설정으로 바꿔요. 모델·권한·토큰 절약·Unity 안내·자동 검토 설정이 함께 저장돼요.</small>
+          <small className="cx-hint">같은 이름이 있으면 지금 설정으로 바꿔요. 모델·권한·토큰 절약·Unity 안내·자동 검토·도우미 설정이 함께 저장돼요.</small>
         </div>
       )}
       {manage && (

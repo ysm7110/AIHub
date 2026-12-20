@@ -15,6 +15,7 @@ const stubs = `
   export const supportedEffort = (_, effort) => ({effort})
   export const cleanReviewInfo = null, cleanUnityCheck = null
   export const rulesFromTools = () => [], toolsFromRules = () => [], cleanRules = () => []
+  export const moveHelpersIn = null
 `
 const hooks = registerHooks({
   resolve(id, ctx, next) {
@@ -54,9 +55,37 @@ const moved = save({ collab: 'dev' }, { cwd: import.meta.dirname })
 assert.equal(moved.collab, undefined)
 assert.equal(moved.reviewMode, 'on')
 assert.equal(createRoom(input('antigravity')).collab, undefined)
+// 도우미 (0024): new fields, validation, folder reset, 수정 맡기기 only in 'edit' rooms
+for (const [engine, opts, change] of [
+  ['claude', { helpers: ['claude'] }], ['claude', { helpers: ['codex', 'codex'] }], ['claude', { helpers: 'codex' }],
+  ['codex', { helpers: ['codex'] }], ['antigravity', { helpers: ['claude'] }], ['claude', { helpers: ['x'] }],
+  ['claude', { delegate: 'full' }], ['antigravity', { delegate: 'advice' }], ['codex', { quotaNote: true }],
+  ['claude', { quotaNote: 'yes' }], ['claude', { collab: 'on', helpers: [] }], ['codex', { delegate: 'edit' }, { permission: 'read' }]
+]) assert.throws(() => input(engine, opts, change), JSON.stringify(opts))
+const cl = createRoom(input('claude', { helpers: ['antigravity', 'codex'], delegate: 'edit', quotaNote: true }))
+assert.deepEqual([cl.helpers, cl.delegate, cl.quotaNote, cl.collab], [['codex', 'antigravity'], 'edit', true, 'on'])
+const clSave = (options, change) => updateRoom(cl.id, input('claude', options, change)).room
+const lowered = clSave(undefined, { permission: 'ask' })
+assert.deepEqual([lowered.helpers, lowered.delegate], [['codex', 'antigravity'], undefined]) // 권한을 낮추면 의견만
+assert.equal(clSave(undefined, { permission: 'edit' }).delegate, undefined) // 쉬던 수정 맡기기는 저절로 살아나지 않음
+assert.equal(clSave({ delegate: 'edit' }).delegate, 'edit')
+assert.equal(clSave({ helpers: ['antigravity'] }).delegate, undefined) // Antigravity 만이면 늘 읽기만
+assert.equal(clSave({ helpers: ['codex'], delegate: 'edit', quotaNote: false }).quotaNote, undefined)
+const clMoved = updateRoom(cl.id, input('claude', undefined, { cwd: import.meta.dirname }))
+assert.equal(clMoved.collabReset, true)
+assert.deepEqual([clMoved.room.helpers, clMoved.room.delegate], [undefined, undefined]) // 다른 폴더 = 도우미 꺼짐
+const legacy = createRoom(input('codex', { collab: 'dev' }))
+assert.deepEqual([legacy.helpers, legacy.delegate, legacy.collab], [['claude'], 'edit', 'dev'])
+const ag = createRoom(input('antigravity', { helpers: [] }))
+assert.equal(ag.helpers, undefined)
+// 0025: a person who saves a room's settings clears its one-time-move mark (a helper switched off is never revived)
+const marked = createRoom(input('claude', { helpers: [] }))
+db.prepare('UPDATE cc_rooms SET helper_move = 1 WHERE id = ?').run(marked.id)
+updateRoom(marked.id, input('claude', { helpers: [] }))
+assert.equal(db.prepare('SELECT helper_move FROM cc_rooms WHERE id = ?').get(marked.id).helper_move, 0)
 db.exec("CREATE TRIGGER deny_review BEFORE UPDATE ON cc_rooms WHEN NEW.review_mode='off' BEGIN SELECT RAISE(ABORT,'reject'); END")
 assert.throws(() => save({ reviewMode: 'off' }, { name: '변경 실패' }), /reject/)
 assert.deepEqual(getRoom(codex.id), moved)
 db.close()
 delete globalThis.testRoomDb
-console.log('OK: room option validation, defaults, partial updates, folder reset, downgrade and atomic saves')
+console.log('OK: room option validation, defaults, partial updates, folder reset, downgrade, helpers and atomic saves')

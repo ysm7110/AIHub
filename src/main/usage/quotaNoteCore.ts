@@ -1,6 +1,6 @@
 // [usage] AI Hub 잔여량 안내 — pure rules, no electron / fs (tested by scripts/quota-note.test.mjs).
 // A short note about what is LEFT of both subscriptions (Claude, Codex), put before the message a person sends in a
-// room that has it on, whichever of the two AIs runs the room. Only the AI sees it: it is never stored in the room.
+// room that has it on (or has helpers), whichever of the two AIs runs the room. Only the AI sees it: it is never stored in the room.
 // The app only reports numbers it already read; how work is split is decided by the AI that runs the room.
 import type { CcEngine, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
 
@@ -52,8 +52,9 @@ export function mergeQuotaNoteConfig(defaults: unknown, user: unknown): QuotaNot
 
 export interface QuotaNoteTarget {
   engine: CcEngine
-  /** CcRoom.collab: Codex rooms 'review' | 'dev' (Claude 협업 on), Claude rooms 'on' (잔여량 안내 on) */
-  collab: string | undefined
+  /** the room wants it: its 잔여량 안내 switch (Claude rooms, CcRoom.quotaNote) or any helper chosen (CcRoom.helpers:
+   *  the note is for deciding what to hand to whom) */
+  on: boolean
   /** a person sent it in the room's own chat */
   human: boolean
   /** a message the app made (정리하기, 캐시 유지, 반영해 줘, 단발 검토) */
@@ -66,7 +67,7 @@ export interface QuotaNoteTarget {
 
 export function wantsQuotaNote(t: QuotaNoteTarget): boolean {
   if (t.engine !== 'claude' && t.engine !== 'codex') return false
-  if (!t.collab || t.collab === 'off') return false
+  if (!t.on) return false
   if (!t.human || t.appMade || t.teamRoom || t.compareRoom) return false
   // Claude reads "/…" as a command only at the very start of the message
   return !(t.engine === 'claude' && t.prompt.trimStart().startsWith('/'))

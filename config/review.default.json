@@ -1,12 +1,14 @@
 {
   "_help": "자동 교차 검토 기본값. 바꾸려면 %APPDATA%\\ai-hub\\review.user.json 에 같은 이름으로 적으세요(이 파일은 앱 업데이트 때 덮어써짐). 켜고 끄기는 방 설정 화면에서 해요. 다음 검토부터 바로 적용돼요.",
   "includeScheduled": true,
+  "_timeoutMin": "자동 교차 검토 한 번을 기다리는 최대 시간(분). 앱 안의 방에서 도는 검토에 적용돼요. 방에서 도우미를 한 번 부를 때의 시간은 subagents 설정의 timeoutMin 으로 따로 정해요.",
   "timeoutMin": 10,
   "maxDiffChars": 30000,
   "maxFileDiffChars": 8000,
   "maxDiffFiles": 40,
   "maxRequestChars": 4000,
   "maxAnswerChars": 4000,
+  "_models": "검토할 때 쓰는 모델. 비워 두면(\"\") 방 공통 설정의 도우미 모델을 따라요. 여기에 적으면 검토만 그 모델을 써요.",
   "claudeModel": "",
   "codexModel": "",
   "codexEffort": "",
@@ -16,5 +18,11 @@
   "_planHelp": "계획 검토: Claude 방에 계획 카드가 뜨면 Codex 가 계획을 읽기만 하면서 검토해요. 답 형식(format)과 '특히 봐 줬으면 하는 것'(focus)은 위와 같이 써요.",
   "planInstructions": "너는 다른 AI 가 세운 코딩 계획을 실행 전에 검토하는 검토자야. 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해(파일을 읽는 명령은 괜찮아).\n확인할 것: 사용자의 요청을 빠짐없이 해내는 계획인지, 빠뜨린 단계·잘못 짚은 파일·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지우려는지, 더 간단하고 안전한 방법이 있는지.\n사소한 글자 모양·말투 지적은 하지 마.",
   "maxPlanChars": 12000,
-  "planApplyTemplate": "다른 AI({reviewer})가 이 계획을 검토하고 아래 의견을 줬어요. 맞는 의견은 계획에 반영하고, 맞지 않는 것은 왜 괜찮은지 짧게 적은 뒤 고친 계획을 다시 보여 주세요.\n\n{items}"
+  "planApplyTemplate": "다른 AI({reviewer})가 이 계획을 검토하고 아래 의견을 줬어요. 맞는 의견은 계획에 반영하고, 맞지 않는 것은 왜 괜찮은지 짧게 적은 뒤 고친 계획을 다시 보여 주세요.\n\n{items}",
+  "_text": "방 설정 검토 칸에 보이는 글. review.user.json 의 \"text\" 에 같은 키로 적으면 바뀌어요.",
+  "text": {
+    "separate": "자동 교차 검토는 도우미와 따로 켜고 꺼요. 다만 검토를 맡을 AI 에게 그 턴에 도우미로 이미 물어봤다면, 그 턴은 검토를 건너뛰어요.",
+    "ownModel": "자동 검토는 따로 정한 모델({model})을 써요",
+    "followHelper": "도우미 모델 따르기"
+  }
 }

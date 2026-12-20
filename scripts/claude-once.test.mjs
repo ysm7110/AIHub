@@ -40,6 +40,7 @@ const mock = `
   export const CC_REVIEW_FOCUS_MAX = 0, CC_REVIEW_MODES = [], CcChannels = {}, hubEvents = {on(){}}
   export const handle = () => {}, settings = null, codexExePath = null, codexPathDirs = null
   export const codexWinHint = null, winSandboxArgsFor = null, emitRoom = null, persist = null, send = null
+  export const mergeHelperText = () => ({})
   export default {}
 `
 const hooks = registerHooks({

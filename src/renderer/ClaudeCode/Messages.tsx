@@ -444,6 +444,8 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain
   // exists: a card without one is not thereby "safe".
   const notes = req.explain ?? []
   const caution = notes.some((n) => n.caution)
+  // 방 도우미 (another AI called by this room's AI): asked every time, so no "계속 허용" and no rule (main ignores both)
+  const helperCall = req.toolName.startsWith('mcp__aihub-room__')
   return (
     <div className={`cc-perm-card${caution ? ' caution' : ''}`} role="group" aria-label="도구 사용 허락 요청">
       <div className="cc-perm-title">
@@ -502,12 +504,12 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain
         <button className="cx-btn danger" onClick={() => onAnswer('deny')}>
           거절
         </button>
-        {!req.rule && (
+        {!req.rule && !helperCall && (
           <button className="cx-btn" onClick={() => onAnswer('allowAlways')} title="이 방에서는 이 도구를 다시 묻지 않아요">
             이 방에서 '{req.toolName}' 계속 허용
           </button>
         )}
-        {onSaveRule && (
+        {onSaveRule && !helperCall && (
           <button
             className={`cx-btn${ruleOpen ? ' on' : ''}`}
             title="도구 전체가 아니라 이런 모양의 요청만 허용 · 묻기 · 거절하도록 이 방의 규칙으로 저장해요"

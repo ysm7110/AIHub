@@ -17,14 +17,22 @@
 //    allowEdits does not apply) and its flags pass a whitelist (assertAgyHelperFlags, same mode rule as
 //    src/main/antigravity/flagsCore.ts). No bypass / dangerous flag is ever used.
 //  - recursion: AIHUB_SUBAGENT_DEPTH >= 1 -> no tools. Children get depth+1, claude runs with --strict-mcp-config
-//    (no MCP at all), codex with mcp_servers.aihub-agents.enabled=false when that entry exists.
+//    (no MCP at all), codex with mcp_servers.aihub-agents / aihub-room .enabled=false for each that a Codex config file
+//    defines (read with a real TOML parser, smol-toml; a file that cannot be read or parsed = the Codex call is refused).
 //  - Antigravity: only when AI Hub Settings antigravity.enabled === true (read live from <data>/settings.json)
-//  - Claude 협업 (collab mode = env AIHUB_COLLAB_MODE is set; AI Hub sets it only for a Codex room run whose person
-//    allowed it, src/main/codex/collabCore.ts): only ask_claude; the folder is pinned to AIHUB_COLLAB_CWD (a cwd
-//    argument must be that folder or inside it); review = read-only arguments whatever allowEdits says, dev =
-//    acceptEdits with Bash / PowerShell still disallowed; one call at a time and at most AIHUB_COLLAB_MAX calls per
-//    process (= one Codex turn); API key / other provider variables are removed from Claude's env (subscription
-//    login only). Bad collab values = every call refused. Without that env nothing here changes.
+//  - 방 도우미 (room mode = env AIHUB_COLLAB_MODE is set; AI Hub sets it only for a Claude / Codex room run whose
+//    person chose helpers, as the server "aihub-room", src/main/codex/collabCore.ts): only the tools of
+//    AIHUB_COLLAB_HELPERS (others are not listed and are refused); ask_antigravity only while Antigravity is on in
+//    Settings (the antigravityHelper switch is for outside the app). The folder is pinned to AIHUB_COLLAB_CWD (a cwd
+//    argument must be that folder or inside it). EVERY call reads <data>/rooms.live.json (written by AI Hub main):
+//    it must be fresh (version, at) and list THIS run (AIHUB_COLLAB_RUN) as running, and the room must still list
+//    that helper for the same folder, or the call is refused; 수정 맡기기 (mode dev) applies
+//    only while the room is still 'edit' with delegate 'edit' AND no other running room may change files in that
+//    folder, otherwise the call runs read-only with a note. review = read-only whatever allowEdits says; dev = Claude
+//    acceptEdits with Bash / PowerShell still disallowed, Codex workspace-write; Antigravity always read-only. One
+//    call at a time and at most AIHUB_COLLAB_MAX calls per process (= one turn); API key / other provider variables
+//    are removed from the child's env (subscription login only). Bad room values = every call refused. Without that
+//    env nothing here changes.
 //  - nothing is logged: stdout carries only JSON-RPC, stderr only short fixed messages (never prompts / answers)
 'use strict'
 const { spawn, execFile } = require('node:child_process')
@@ -32,6 +40,13 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
+/** TOML parser for the Codex config files; missing = every Codex call is refused (fail closed) */
+let parseToml = null
+try {
+  parseToml = require('smol-toml').parse
+} catch {
+  parseToml = null
+}
 
 const SERVER_NAME = 'aihub-agents'
 const VERSION = '1.0.0'
@@ -44,6 +59,8 @@ const EFFORTS = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
 }
+const CODEX_CONFIG_UNSURE =
+  'Codex 설정 파일(config.toml)을 읽거나 해석하지 못해 이번에는 Codex 를 부르지 않았어요. 사용자에게 Codex 설정 파일을 확인해 달라고 알리세요. (codex config not readable)'
 const AGY_OFF_TEXT =
   'Antigravity 도우미가 꺼져 있어요. AI Hub 설정에서 Antigravity 를 켜고, MCP 화면의 [서로 도우미로 쓰기]에서 Antigravity 도우미도 켜야 해요. (The Antigravity helper is off; ask the user to turn it on in AI Hub.)'
 
@@ -62,9 +79,14 @@ const DEFAULTS = {
   /** what the user wants each helper for (free text, '' = general helper). Shown to the caller in the tool
    *  description and given to the helper as its role. */
   claudeRole: '',
-  codexRole: ''
+  codexRole: '',
+  antigravityRole: ''
 }
 const MAX_ROLE = 1000
+/** room mode: which helper each side may call, and their tools */
+const SIDE_HELPERS = { claude: ['codex', 'antigravity'], codex: ['claude', 'antigravity'] }
+const HELPER_TOOL = { claude: 'ask_claude', codex: 'ask_codex', antigravity: 'ask_antigravity' }
+const ROOM_ID_RE = /^[A-Za-z0-9-]{1,64}$/
 
 /** A role text from a settings file: string, no control characters except newlines, at most MAX_ROLE. */
 function cleanRole(v) {
@@ -92,7 +114,11 @@ function depthOf(env) {
  *  Settings AND the Antigravity helper switched on (both read live by the caller). */
 function toolNames(side, depth, agyHelper, collab) {
   if (depth >= 1) return []
-  if (collab) return side === 'codex' ? ['ask_claude'] : [] // Claude 협업: nothing but ask_claude
+  // room mode: the room's tools only (collab = that list, already checked for this side)
+  if (collab) {
+    const mine = (SIDE_HELPERS[side] || []).map((h) => HELPER_TOOL[h])
+    return Array.isArray(collab) ? mine.filter((t) => collab.includes(t)) : []
+  }
   const agy = agyHelper === true ? ['ask_antigravity'] : []
   if (side === 'claude') return ['ask_codex', ...agy]
   if (side === 'codex') return ['ask_claude', ...agy]
@@ -123,7 +149,7 @@ function mergeOptions(...layers) {
         o[effortKey] = l[effortKey]
       }
     }
-    for (const k of ['claudeRole', 'codexRole']) {
+    for (const k of ['claudeRole', 'codexRole', 'antigravityRole']) {
       const r = cleanRole(l[k])
       if (r !== null) o[k] = r
     }
@@ -291,14 +317,16 @@ const withLead = (text, lead) => (lead ? `${lead}\n\n---\n\n${text}` : text)
 
 const codexSandboxMode = (opts) => (opts.allowEdits ? 'workspace-write' : 'read-only')
 
-/** winSandbox: only the fixed pair from winSandboxArgs is taken (else nothing) */
-function codexArgs(opts, cwd, lastFile, hasSelfEntry, winSandbox, cache) {
+/** winSandbox: only the fixed pair from winSandboxArgs is taken (else nothing). reserved = codexReserved() (ok): each
+ *  reserved name a config file defines is switched off for the helper run. */
+function codexArgs(opts, cwd, lastFile, reserved, winSandbox, cache) {
   const a = ['exec', '--sandbox', codexSandboxMode(opts)]
   a.push('-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never')
   if (Array.isArray(winSandbox) && winSandbox.length === 2 && winSandbox[0] === '-c' && winSandbox[1] === 'windows.sandbox="unelevated"') {
     a.push('-c', 'windows.sandbox="unelevated"')
   }
-  if (hasSelfEntry) a.push('-c', `mcp_servers.${SERVER_NAME}.enabled=false`)
+  if (reserved && reserved.agents) a.push('-c', 'mcp_servers.aihub-agents.enabled=false')
+  if (reserved && reserved.room) a.push('-c', 'mcp_servers.aihub-room.enabled=false')
   if (opts.codexModel) a.push('-m', opts.codexModel)
   const effort = helperEffort('codex', opts, cache)
   if (effort) a.push('-c', `model_reasoning_effort="${effort}"`)
@@ -392,9 +420,31 @@ function parseAgyStream(stdout) {
   return { ok: false, text: String(msg) }
 }
 
-/** ~/.codex/config.toml has an [mcp_servers.aihub-agents] table */
-function codexHasSelf(toml) {
-  return /^\s*\[\s*mcp_servers\s*\.\s*"?aihub-agents"?\s*\]/m.test(String(toml || ''))
+/** The two reserved server names in the Codex config texts (same as codexReserved in src/main/codex/collabCore.ts):
+ *  { ok, agents, room }; ok false = a file could not be read or parsed (then nothing is certain). */
+function codexReserved(tomls, unreadable, parse = parseToml) {
+  const out = { ok: !unreadable && typeof parse === 'function', agents: false, room: false }
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
+  const look = (servers) => {
+    if (!isObj(servers)) return
+    if (has(servers, 'aihub-agents')) out.agents = true
+    if (has(servers, 'aihub-room')) out.room = true
+  }
+  if (typeof parse !== 'function') return out
+  for (const t of tomls) {
+    let doc
+    try {
+      doc = parse(String(t).replace(/^\uFEFF/, ''))
+    } catch {
+      out.ok = false
+      continue
+    }
+    if (!isObj(doc)) continue
+    look(doc.mcp_servers)
+    if (isObj(doc.profiles)) for (const p of Object.values(doc.profiles)) if (isObj(p)) look(p.mcp_servers)
+  }
+  return out
 }
 
 function childEnv(env, depth, collab) {
@@ -414,40 +464,108 @@ function childEnv(env, depth, collab) {
 
 // ---------- Claude 협업 (collab mode) ----------
 
-/** removed from Claude's env in collab mode (must match COLLAB_ENV_STRIP_RE in src/main/claudeCode/review.ts) */
+/** removed from every helper's env in collab mode: API keys / other providers (subscription login only). The Claude
+ *  part must match COLLAB_ENV_STRIP_RE in src/main/claudeCode/review.ts; the rest is OpenAI (Codex) and Google
+ *  (Antigravity / Gemini). */
 const COLLAB_ENV_STRIP = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
-  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+  'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID', 'CODEX_API_KEY', 'AZURE_OPENAI_API_KEY',
+  'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_APPLICATION_CREDENTIALS'
 ]
-/** every collab-mode error answer starts with this (must equal COLLAB_FAIL_MARK in src/main/codex/collabCore.ts) */
-const COLLAB_FAIL_MARK = '[ask_claude 실패]'
+/** every room-mode error answer starts with this (must equal failMark in src/main/codex/collabCore.ts) */
+const failMark = (tool) => `[${tool} 실패]`
+const COLLAB_FAIL_MARK = failMark('ask_claude')
 /** The English marks in parentheses are what src/main/codex/collabCore.ts collabFailKind looks for. */
 const COLLAB_TEXT = {
-  notAllowed: '이 실행에서는 Claude 협업이 허용되지 않았어요. 다시 부르지 말고 사용자에게 알리세요. (collab not allowed)',
+  notAllowed: '이 실행에서는 이 도우미를 부르는 것이 허용되지 않았어요. 다시 부르지 말고 사용자에게 알리세요. (collab not allowed)',
   outside: 'cwd 는 이 방의 작업 폴더이거나 그 안의 폴더여야 해요. cwd 를 빼고 다시 요청하세요. (cwd outside the room folder)',
-  busy: 'Claude 가 이미 일하는 중이에요. 끝난 뒤 한 번에 하나씩 요청하세요. (one call at a time)',
-  limit: (max) => `이번 턴의 Claude 호출 한도(${max}번)에 닿았어요. 더 부르지 말고 지금까지의 결과와 남은 일을 사용자에게 보고하세요. (collab call limit reached)`,
+  busy: '도우미가 이미 일하는 중이에요. 끝난 뒤 한 번에 하나씩 요청하세요. (one call at a time)',
+  limit: (max) => `이번 턴의 도우미 호출 한도(${max}번)에 닿았어요. 더 부르지 말고 지금까지의 결과와 남은 일을 사용자에게 보고하세요. (collab call limit reached)`,
   login: 'Claude Code 로그인이 필요해요. 다시 부르지 말고 사용자에게 Claude Code 로그인을 부탁하세요. (login required)',
-  usage: 'Claude 사용량 한도에 닿았어요. 다시 부르지 말고 사용자에게 알리세요. (usage limit)'
+  usage: 'Claude 사용량 한도에 닿았어요. 다시 부르지 말고 사용자에게 알리세요. (usage limit)',
+  /** put before the answer when 수정 맡기기 was lowered for one call */
+  readOnly: {
+    permission: '[AI Hub 안내] 방 설정이 바뀌어(작업 폴더 수정 허용 + 수정 맡기기가 아님) 이번 요청은 읽기 전용으로 실행했어요. 도우미는 파일을 바꾸지 않았어요.',
+    busy: '[AI Hub 안내] 같은 폴더에서 다른 방이 일하는 중이라, 파일이 겹쳐 바뀌지 않게 이번 요청은 읽기 전용으로 실행했어요. 도우미는 파일을 바꾸지 않았어요.'
+  }
 }
 
 /**
- * Collab settings from the env AI Hub gave this process. null = not collab mode (AIHUB_COLLAB_MODE absent).
- * { error: true } = collab mode with a value that is not allowed (every call is refused): another side than codex,
- * a mode other than review / dev, a folder that is not an existing absolute folder.
+ * Room settings from the env AI Hub gave this process. null = not room mode (AIHUB_COLLAB_MODE absent).
+ * { error: true } = room mode with a value that is not allowed (every call is refused): another side, a mode other
+ * than review / dev, a folder that is not an existing absolute folder, a bad room id, a helper list with an unknown /
+ * repeated / own name, or dev without a helper that can edit.
  */
 function collabOf(env, side) {
   if (env.AIHUB_COLLAB_MODE === undefined) return null
   const mode = env.AIHUB_COLLAB_MODE
   const cwd = env.AIHUB_COLLAB_CWD
-  if (side !== 'codex' || (mode !== 'review' && mode !== 'dev')) return { error: true }
+  const room = env.AIHUB_COLLAB_ROOM
+  const mine = SIDE_HELPERS[side]
+  if (!mine || (mode !== 'review' && mode !== 'dev')) return { error: true }
   if (typeof cwd !== 'string' || !cwd || cwd.length > 1024 || !path.isAbsolute(cwd) || !isDir(cwd)) return { error: true }
+  if (typeof room !== 'string' || !ROOM_ID_RE.test(room)) return { error: true }
+  const run = env.AIHUB_COLLAB_RUN
+  if (typeof run !== 'string' || !ROOM_ID_RE.test(run)) return { error: true }
+  const list = String(env.AIHUB_COLLAB_HELPERS || '').split(',')
+  if (!list[0] || new Set(list).size !== list.length || list.some((h) => !mine.includes(h))) return { error: true }
+  if (mode === 'dev' && !list.some((h) => h !== 'antigravity')) return { error: true }
   const raw = String(env.AIHUB_COLLAB_MAX === undefined ? '' : env.AIHUB_COLLAB_MAX)
   const max = /^(?:[1-9]|10)$/.test(raw) ? Number(raw) : 3
-  return { mode, cwd, max }
+  return { mode, cwd, max, room, run, helpers: list, tools: list.map((h) => HELPER_TOOL[h]) }
 }
 
-/** `target` when it is the room folder or a folder inside it (links resolved), else null. */
+/** same folder (Windows: upper / lower case does not matter) */
+function sameFolder(a, b, platform = process.platform) {
+  const n = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '')
+  return platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b)
+}
+
+/** one folder is the other one or inside it (same rule as foldersOverlap in collabCore.ts) */
+function foldersOverlap(a, b) {
+  const inside = (from, to) => {
+    const r = path.relative(from, to)
+    return r === '' || !(r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r))
+  }
+  return inside(a, b) || inside(b, a)
+}
+
+/** rooms.live.json: must equal LIVE_VERSION / LIVE_MAX_AGE_MS in src/main/codex/collabCore.ts */
+const LIVE_VERSION = 2
+const LIVE_MAX_AGE_MS = 5 * 60 * 1000
+
+/**
+ * Checked on EVERY room-mode call, from <data>/rooms.live.json (AI Hub main writes it when a room is saved, when a
+ * run starts / ends, and every minute while a run with helpers goes on). folder = the room folder with links resolved.
+ *  { ok: false } = refuse: no / old (version, at older than LIVE_MAX_AGE_MS) file, THIS run (room id + run id) is not
+ *    running, the room no longer lists this helper, or another folder
+ *  { ok: true, edit, why } = run it; edit only for 수정 맡기기 still allowed now ('' / 'permission' / 'busy' = why not)
+ */
+function liveCheck(live, collab, helper, folder, now = Date.now()) {
+  if (!live || typeof live !== 'object' || live.version !== LIVE_VERSION) return { ok: false }
+  if (typeof live.at !== 'number' || !Number.isFinite(live.at) || now - live.at > LIVE_MAX_AGE_MS || live.at - now > 60 * 1000) {
+    return { ok: false }
+  }
+  const running = Array.isArray(live.running) ? live.running : null
+  const mine = running && running.find((r) => r && typeof r === 'object' && r.id === collab.room && r.run === collab.run)
+  if (!mine) return { ok: false }
+  const rooms = Array.isArray(live.rooms) ? live.rooms : null
+  const me = rooms && rooms.find((r) => r && typeof r === 'object' && r.id === collab.room)
+  if (!me || typeof me.cwd !== 'string' || !sameFolder(me.cwd, folder) || !Array.isArray(me.helpers) || !me.helpers.includes(helper)) {
+    return { ok: false }
+  }
+  if (collab.mode !== 'dev' || helper === 'antigravity') return { ok: true, edit: false, why: '' }
+  // the room AND this run may still edit (a run keeps the permission it started with)
+  if (me.permission !== 'edit' || me.delegate !== 'edit' || mine.permission !== 'edit') return { ok: true, edit: false, why: 'permission' }
+  const other = running.find(
+    (r) => r && typeof r === 'object' && r.id !== collab.room && r.permission !== 'read' && typeof r.cwd === 'string' && foldersOverlap(r.cwd, folder)
+  )
+  return other ? { ok: true, edit: false, why: 'busy' } : { ok: true, edit: true, why: '' }
+}
+
+/** The folder to run in, with links resolved (the very path that was checked, never the one as written), when
+ *  `target` is the room folder or a folder inside it; else null. */
 function collabCwd(base, target) {
   let b
   let t
@@ -458,9 +576,8 @@ function collabCwd(base, target) {
     return null
   }
   const rel = path.relative(b, t) // case-insensitive on Windows; another drive comes back absolute
-  if (rel === '') return base
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null
-  return target
+  return t
 }
 
 /** Why a collab Claude run failed, from what Claude Code printed: 'login' | 'usage' | '' (anything else). */
@@ -488,14 +605,15 @@ const PROMPT_SCHEMA = {
   additionalProperties: false
 }
 
-function toolDefs(names, opts) {
-  const mode = opts.allowEdits ? 'It may edit files in the folder.' : 'Read-only: it cannot change files or run commands that modify anything.'
+function toolDefs(names, opts, maxCalls) {
+  const limit = maxCalls ? ` In this room: one call at a time, at most ${maxCalls} calls in this turn.` : ''
+  const mode = (opts.allowEdits ? 'It may edit files in the folder.' : 'Read-only: it cannot change files or run commands that modify anything.') + limit
   const desc = {
     ask_codex: `Ask OpenAI Codex CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
     ask_claude: `Ask Anthropic Claude Code CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
-    ask_antigravity: `Antigravity(Google) 도우미, 읽기 전용. Hand one whole, self-contained task or question to Google Antigravity CLI (a separate Gemini coding agent) and get its final answer. Read-only: it can read files but cannot change files or run commands. Every call is a fresh run that does not remember earlier calls, so include everything it needs. Takes up to ${opts.timeoutMin} min.`
+    ask_antigravity: `Antigravity(Google) 도우미, 읽기 전용. Hand one whole, self-contained task or question to Google Antigravity CLI (a separate Gemini coding agent) and get its final answer. Read-only: it can read files but cannot change files or run commands. Every call is a fresh run that does not remember earlier calls, so include everything it needs. Takes up to ${opts.timeoutMin} min.${limit}`
   }
-  const role = { ask_codex: opts.codexRole, ask_claude: opts.claudeRole }
+  const role = { ask_codex: opts.codexRole, ask_claude: opts.claudeRole, ask_antigravity: opts.antigravityRole }
   return names.map((name) => ({
     name,
     description: role[name] ? `${desc[name]} The user set this helper's job: "${role[name]}". Use it for that kind of work.` : desc[name],
@@ -515,8 +633,8 @@ function main() {
   const depth = depthOf(process.env)
   const dataDir = cli.data && path.isAbsolute(cli.data) ? cli.data : ''
   const running = new Map() // request id -> cancel()
-  const collab = collabOf(process.env, cli.for) // Claude 협업: null = off (everything below is as before)
-  let collabCalls = 0 // this process = one Codex turn; finished and failed runs both count
+  const collab = collabOf(process.env, cli.for) // 방 도우미: null = off (everything below is as before)
+  let collabCalls = 0 // this process = one turn; finished and failed runs both count
 
   const readJson = (file) => {
     try {
@@ -539,9 +657,10 @@ function main() {
     const s = readJson('settings.json')
     return !!(s && s.antigravity && s.antigravity.enabled === true)
   }
-  /** both switches, read live */
-  const agyHelperOn = (opts) => agyOn() && opts.antigravityHelper === true
-  const names = (opts) => (collab ? toolNames(cli.for, depth, false, true) : toolNames(cli.for, depth, agyHelperOn(opts || options())))
+  /** both switches, read live. Room mode: the room chose it, so only Settings decides. */
+  const agyHelperOn = (opts) => agyOn() && (collab ? true : opts.antigravityHelper === true)
+  const roomTools = () => (collab && !collab.error ? collab.tools.filter((t) => t !== 'ask_antigravity' || agyOn()) : [])
+  const names = (opts) => (collab ? toolNames(cli.for, depth, false, roomTools()) : toolNames(cli.for, depth, agyHelperOn(opts || options())))
 
   const write = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`)
   const reply = (id, result) => write({ jsonrpc: '2.0', id, result })
@@ -623,7 +742,8 @@ function main() {
   async function askClaude(id, input, opts) {
     const exe = checkExe(runtime().claudeExe)
     if (!exe) return ['Claude Code(claude.exe)를 찾지 못했어요. AI Hub 에서 연결을 다시 해 주세요. (claude.exe not found)', true]
-    const args = claudeArgs(opts, opts.claudeEffort === 'default' ? null : readJson('models.cache.json'), collab ? collab.mode : undefined)
+    // room mode: this call's own mode (opts.allowEdits was set from the live check)
+    const args = claudeArgs(opts, opts.claudeEffort === 'default' ? null : readJson('models.cache.json'), collab ? (opts.allowEdits ? 'dev' : 'review') : undefined)
     assertSafe(args, -1)
     const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 })
     const j = parseClaudeJson(r.stdout)
@@ -640,17 +760,14 @@ function main() {
   async function askCodex(id, input, opts) {
     const exe = checkExe(runtime().codexExe)
     if (!exe) return ['Codex(codex.exe)를 찾지 못했어요. AI Hub 에서 연결을 다시 해 주세요. (codex.exe not found)', true]
-    const home = process.env.CODEX_HOME && path.isAbsolute(process.env.CODEX_HOME) ? process.env.CODEX_HOME : path.join(os.homedir(), '.codex')
-    let toml = ''
-    try {
-      toml = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
-    } catch {
-      /* no config */
-    }
+    // the person's ~/.codex/config.toml and every .codex/config.toml in / above the folder: a server named
+    // aihub-agents / aihub-room there is switched off for this run; not certain (unreadable / not parsed) = refused
+    const cfgTexts = codexConfigTexts(input.cwd, process.env)
+    const reserved = codexReserved(cfgTexts.tomls, cfgTexts.unreadable)
+    if (!reserved.ok) return [CODEX_CONFIG_UNSURE, true]
     const lastFile = path.join(os.tmpdir(), `aihub-codex-${crypto.randomBytes(8).toString('hex')}.txt`)
-    const cfgTexts = process.platform === 'win32' ? codexConfigTexts(input.cwd, process.env) : { tomls: [], unreadable: false }
     const args = codexArgs(
-      opts, input.cwd, lastFile, codexHasSelf(toml),
+      opts, input.cwd, lastFile, reserved,
       winSandboxArgs(process.platform, cfgTexts.tomls, cfgTexts.unreadable),
       opts.codexEffort === 'default' ? null : readJson('models.cache.json')
     )
@@ -678,7 +795,7 @@ function main() {
     if (!sp) {
       return ['Antigravity(agy)를 찾지 못했어요. AI Hub 의 MCP 화면을 한 번 열면 경로를 다시 찾아요. (agy not found)', true]
     }
-    const flags = agyArgs(opts, input.prompt)
+    const flags = agyArgs(opts, withRole(input.prompt, opts.antigravityRole))
     assertSafe(flags, 1)
     assertAgyHelperFlags(flags)
     if (!agyHelperOn(options())) return [AGY_OFF_TEXT, true] // checked again right before the spawn
@@ -694,24 +811,39 @@ function main() {
 
   async function callTool(id, params) {
     const name = params && params.name
-    const opts = options()
-    if (!names(opts).includes(name)) {
+    let opts = options()
+    const mark = collab ? `${failMark(typeof name === 'string' && /^ask_[a-z]{1,20}$/.test(name) ? name : 'ask')} ` : ''
+    if (collab) {
+      // 방 도우미: refused values / tools the room did not choose, one call at a time, at most collab.max calls in
+      // this process (= one turn)
+      if (collab.error || !collab.tools.includes(name) || depth >= 1) return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
+      if (name === 'ask_antigravity' && !agyOn()) return toolText(id, `${mark}${AGY_OFF_TEXT}`, true)
+      if (running.size >= 1) return toolText(id, `${mark}${COLLAB_TEXT.busy}`, true)
+      if (collabCalls >= collab.max) return toolText(id, `${mark}${COLLAB_TEXT.limit(collab.max)}`, true)
+    } else if (!names(opts).includes(name)) {
       if (name === 'ask_antigravity' && depth < 1) return toolText(id, AGY_OFF_TEXT, true)
       return toolText(id, depth >= 1 ? '도우미 안에서는 다른 도우미를 부를 수 없어요. (nested helper calls are not allowed)' : `unknown tool ${String(name).slice(0, 40)}`, true)
     }
-    if (collab) {
-      // Claude 협업: refused values, one call at a time, at most collab.max calls in this process (= one Codex turn)
-      if (collab.error || name !== 'ask_claude') return toolText(id, `${COLLAB_FAIL_MARK} ${COLLAB_TEXT.notAllowed}`, true)
-      if (running.size >= 1) return toolText(id, `${COLLAB_FAIL_MARK} ${COLLAB_TEXT.busy}`, true)
-      if (collabCalls >= collab.max) return toolText(id, `${COLLAB_FAIL_MARK} ${COLLAB_TEXT.limit(collab.max)}`, true)
-    }
     if (running.size >= MAX_RUNNING) return toolText(id, '도우미가 이미 실행 중이에요. 끝난 뒤 다시 해 주세요. (too many helper runs at once)', true)
     const input = checkInput(params.arguments, opts, collab ? collab.cwd : fallbackCwd(), name === 'ask_antigravity' ? AGY_MAX_PROMPT : 0)
-    if (input.error) return toolText(id, collab ? `${COLLAB_FAIL_MARK} ${input.error}` : input.error, true)
+    if (input.error) return toolText(id, `${mark}${input.error}`, true)
+    let note = ''
     if (collab) {
       const cwd = collabCwd(collab.cwd, input.cwd)
-      if (!cwd) return toolText(id, `${COLLAB_FAIL_MARK} ${COLLAB_TEXT.outside}`, true)
+      if (!cwd) return toolText(id, `${mark}${COLLAB_TEXT.outside}`, true)
       input.cwd = cwd
+      // the room as it is NOW (helpers, permission, other rooms in the same folder): read for every call
+      let folder = ''
+      try {
+        folder = fs.realpathSync.native(collab.cwd)
+      } catch {
+        return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
+      }
+      const helperName = Object.keys(HELPER_TOOL).find((h) => HELPER_TOOL[h] === name)
+      const live = liveCheck(readJson('rooms.live.json'), collab, helperName, folder)
+      if (!live.ok) return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
+      opts = { ...opts, allowEdits: live.edit }
+      note = live.why ? COLLAB_TEXT.readOnly[live.why] || '' : ''
       collabCalls++ // counted from here on, whether the run succeeds or fails
     }
     running.set(id, () => {}) // reserve before the first await
@@ -724,9 +856,9 @@ function main() {
             : name === 'ask_antigravity'
               ? await askAgy(id, input, opts)
               : ['이 도우미는 쓸 수 없어요. (not available)', true]
-      toolText(id, collab && isError ? `${COLLAB_FAIL_MARK} ${text}` : text, isError)
+      toolText(id, isError ? `${mark}${text}` : note ? `${note}\n\n${text}` : text, isError)
     } catch {
-      toolText(id, `${collab ? `${COLLAB_FAIL_MARK} ` : ''}도우미를 실행하지 못했어요. (internal error)`, true)
+      toolText(id, `${mark}도우미를 실행하지 못했어요. (internal error)`, true)
     } finally {
       running.delete(id)
     }
@@ -746,7 +878,7 @@ function main() {
       case 'ping':
         return isRequest && reply(id, {})
       case 'tools/list':
-        return reply(id, { tools: toolDefs(names(), options()) })
+        return reply(id, { tools: toolDefs(names(), options(), collab && !collab.error ? collab.max : 0) })
       case 'tools/call':
         return void callTool(id, params || {})
       case 'notifications/cancelled': {
@@ -807,10 +939,17 @@ module.exports = {
   assertSafe,
   parseClaudeJson,
   parseAgyStream,
-  codexHasSelf,
+  codexReserved,
   childEnv,
   collabOf,
   collabCwd,
+  liveCheck,
+  LIVE_VERSION,
+  LIVE_MAX_AGE_MS,
+  sameFolder,
+  foldersOverlap,
+  failMark,
+  HELPER_TOOL,
   claudeFailKind,
   COLLAB_ENV_STRIP,
   COLLAB_FAIL_MARK,

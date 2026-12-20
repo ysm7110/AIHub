@@ -2,7 +2,6 @@
 // Maps Codex thread events into the shared CcMessage / CcLogEntry shapes (see ../claudeCode/runCore.ts).
 // Codex exec mode has no interactive approvals: approvalPolicy is always 'never' and the sandbox decides
 // what is allowed (read-only, or workspace-write for 'edit' rooms). danger-full-access is never used.
-import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
   Codex,
@@ -15,8 +14,8 @@ import {
 import type { CcRoom } from '../../shared/ipc'
 import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
 import { codexAgentActivity, codexAgentCall, codexTodos } from '../claudeCode/board'
-import { claudeCollabAuthProblem, reviewClaudeOnce } from '../claudeCode/review'
-import { collabSetup } from '../claudeCode/subagents'
+import { reviewClaudeOnce } from '../claudeCode/review'
+import { codexReservedFor, prepareHelpers } from '../claudeCode/roomHelpers'
 import * as rooms from '../claudeCode/rooms'
 import {
   boardChanged,
@@ -28,27 +27,25 @@ import {
   logEnd,
   persist,
   pushDelta,
-  runs,
   send,
   sendLog,
   setRunContext,
   type Run
 } from '../claudeCode/runCore'
 import {
-  COLLAB_OFF_LINE,
-  COLLAB_SERVER,
-  COLLAB_TOOL,
-  collabBusyLine,
+  HELPER_NAME,
+  HELPER_TOOL,
+  ROOM_SERVER,
   codexConfigProblem,
-  collabConfig,
   collabCallFailed,
+  collabConfig,
   collabFailKind,
   collabFailLine,
   collabLead,
-  collabModeFor,
+  collabOffLine,
   collabResultText,
+  helperOfTool,
   mergeCodexConfig,
-  writerInFolder,
   type CollabConfig
 } from './collabCore'
 import { readCodexContext } from './context'
@@ -227,26 +224,28 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     case 'mcp_tool_call': {
       const e = entryFor(run, item, 'mcp', oneLine(`${item.server}.${item.tool}`, 100))
       if (!done && item.status === 'in_progress') return
-      if (item.server !== COLLAB_SERVER || item.tool !== COLLAB_TOOL) {
+      const helper = item.server === ROOM_SERVER ? helperOfTool(item.tool) : null
+      if (!helper || helper === 'codex') {
         const failed = item.status === 'failed' || !!item.error
         logEnd(run, e, failed ? 'error' : 'ok', { result: item.error?.message?.slice(0, 300) })
         return
       }
-      // ask_claude (Claude 협업, ./collabCore.ts). A tool-level error (isError) may arrive as status 'failed' with
-      // the script's text in result.content instead of error.message: both are read.
+      // ask_claude / ask_antigravity (방 도우미, ./collabCore.ts). A tool-level error (isError) may arrive as status
+      // 'failed' with the script's text in result.content instead of error.message: both are read.
       const answer = collabResultText(item.result)
-      if (collabCallFailed(item.status, item.error?.message, answer)) {
+      if (collabCallFailed(item.status, item.error?.message, answer, HELPER_TOOL[helper])) {
         const kind = collabFailKind(`${item.error?.message ?? ''}\n${answer}`)
-        // a room without Claude 협업: Codex refuses the call itself (approval policy never)
-        logEnd(run, e, 'error', { result: !run.collab && kind === 'off' ? COLLAB_OFF_LINE : collabFailLine(kind) })
+        // a helper the room did not choose: Codex refuses the call itself (approval policy never)
+        const off = kind === 'off' && !run.helpers?.includes(helper)
+        logEnd(run, e, 'error', { result: off ? collabOffLine(helper) : collabFailLine(kind, helper) })
         return
       }
       logEnd(run, e, 'ok')
-      // Claude's original answer stays visible in the room; it is never parsed as an action. Only in a run the
-      // app itself set up for Claude 협업 (somebody's own config.toml approval is left as an ordinary tool call).
-      if (run.collab && answer) {
-        run.collabUsed = true
-        persist(run.roomId, 'system', `Claude 답변\n${answer.slice(0, 200_000)}`)
+      // the helper's original answer stays visible in the room; it is never parsed as an action. Only in a run the
+      // app itself set up with helpers.
+      if (run.collab && run.helpers?.includes(helper) && answer) {
+        if (helper === 'claude') run.collabUsed = true // Claude (this room's reviewer) already answered
+        persist(run.roomId, 'system', `${HELPER_NAME[helper]} 답변\n${answer.slice(0, 200_000)}`)
       }
       return
     }
@@ -281,70 +280,15 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
   }
 }
 
-// ---------- Claude 협업 ----------
+// ---------- 방 도우미 ----------
 
-/**
- * The collab config for this run, or undefined (no collab). Refusals that the person should know about (Claude not
- * found, not signed in with a subscription) become one grey line in the room and the run goes on without collab.
- */
-const collabTold = new Set<string>()
-
-/** links resolved, so that two paths to one folder are seen as the same; unreadable = as written */
-const realFolder = (p: string): string => {
-  try {
-    return realpathSync.native(p)
-  } catch {
-    return p
-  }
-}
-
-/** 개발 맡기기: another room that is running now and may change files in this room's folder */
-function otherWriter(run: Run, cwd: string): string | null {
-  const running = [...runs.values()].flatMap((r) => {
-    const o = r.roomId === run.roomId ? null : rooms.getRoom(r.roomId)
-    return o ? [{ roomId: r.roomId, name: o.name, cwd: realFolder(r.cwd ?? o.cwd), permission: r.permission }] : []
-  })
-  return writerInFolder(run.roomId, realFolder(cwd), running)?.name ?? null
-}
-
+/** The room helper config for this run, or undefined (no helpers): ../claudeCode/roomHelpers.ts decides. */
 async function collabFor(run: Run, room: CcRoom): Promise<{ config: CollabConfig; lead: string } | undefined> {
-  let mode = collabModeFor({
-    engine: room.engine,
-    collab: room.collab,
-    permission: room.permission,
-    human: run.human,
-    scheduled: run.scheduled,
-    claudeReviewOnce: !!run.claudeReviewOnce,
-    compacting: !!run.compacting,
-    teamRoom: !!room.teamId,
-    compareRoom: !!room.compareGroupId
-  })
-  if (!mode) return undefined
-  const without = (why: string): undefined => {
-    // the same reason is told once per room in this app session (not before every message)
-    const key = `${run.roomId}\n${why}`
-    if (!collabTold.has(key)) {
-      collabTold.add(key)
-      persist(run.roomId, 'system', `${why} Claude 협업 없이 진행해요. (해결될 때까지 이 방의 다음 실행도 같아요)`)
-    }
-    return undefined
-  }
-  const setup = await collabSetup().catch(() => ({ ok: false as const, problem: 'Claude 협업을 준비하지 못했어요.' }))
-  if (!setup.ok) return without(setup.problem)
-  const authProblem = await claudeCollabAuthProblem(setup.claudeExe, room.cwd).catch(() => 'Claude Code 로그인을 확인하지 못했어요.')
-  if (authProblem) return without(authProblem)
-  if (run.stopping) return undefined
-  for (const k of [...collabTold]) if (k.startsWith(`${run.roomId}\n`)) collabTold.delete(k) // works again: tell anew next time
-  // checked last (after the waits above), right before Codex starts. Rooms that start later are not stopped.
-  const busy = mode === 'dev' ? otherWriter(run, room.cwd) : null
-  if (busy !== null) {
-    mode = 'review'
-    persist(run.roomId, 'system', collabBusyLine(busy))
-  }
-  run.collab = mode
+  const h = await prepareHelpers(run, room).catch(() => undefined)
+  if (!h) return undefined
   return {
-    config: collabConfig(setup.paths, mode, room.cwd, setup.maxCalls, setup.timeoutSec),
-    lead: collabLead(mode, setup.maxCalls)
+    config: collabConfig(h.paths, h.mode, room.cwd, h.maxCalls, h.timeoutSec, h.helpers, run.roomId, run.runId),
+    lead: collabLead(h.mode, h.maxCalls, h.helpers)
   }
 }
 
@@ -470,9 +414,12 @@ export async function driveCodex(
   const winSandbox = winSandboxConfigFor(room.cwd)
 
   try {
-    // Claude 협업: only this run gets ask_claude pre-approved (nothing is written to ~/.codex/config.toml)
-    const collab = await collabFor(run, room)
-    const config = mergeCodexConfig(winSandbox, collab?.config)
+    // 방 도우미: only this run gets the chosen tools pre-approved (nothing is written to ~/.codex/config.toml). A
+    // server named aihub-agents / aihub-room in the person's Codex config files (TOML parsed) is switched off for every
+    // room run, with or without helpers (never approved here); not certain = no helpers (prepareHelpers) and nothing
+    // switched off (an entry that may not exist cannot be)
+    const collab = run.claudeReviewOnce ? undefined : await collabFor(run, room)
+    const config = mergeCodexConfig(winSandbox, collab?.config, codexReservedFor(room.cwd))
     if (config) codexOpts.config = config as NonNullable<CodexOptions['config']>
     assertSafeCodexOptions(codexOpts, threadOpts)
     if (run.claudeReviewOnce) {

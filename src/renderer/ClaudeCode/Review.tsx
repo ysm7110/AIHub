@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   CC_REVIEW_FOCUS_MAX,
   type CcMessage,
-  type CcModelInfo,
   type CcReviewLive,
   type CcReviewSettings,
   type CcReviewSettingsPatch,
@@ -13,7 +12,6 @@ import {
 } from '../../shared/ipc'
 import { Check, ChevronDown, ChevronRight, ScanSearch, Send, Square, X } from 'lucide-react'
 import { Ic } from './icons'
-import { useModelCatalogs } from './models'
 
 const NAME = { claude: 'Claude', codex: 'Codex' } as const
 
@@ -285,23 +283,29 @@ export function ReviewCard({ m }: { m: CcMessage }): React.JSX.Element | null {
   )
 }
 
-/** Pickable reviewer models of one engine (the CLI's own default row = ''). */
-const modelRows = (list: CcModelInfo[] | undefined, engine: 'claude' | 'codex'): { value: string; name: string }[] =>
-  (list ?? [])
-    .filter((m) => !(engine === 'claude' && m.value === 'default'))
-    .map((m) => ({ value: m.value, name: m.name || m.value }))
-
 const EFFORT_LABEL: Record<string, string> = {
   minimal: '최소',
-  low: '낮음 (빠름·절약)',
+  low: '낮음',
   medium: '보통',
   high: '높음',
   xhigh: '아주 높음',
   max: '최대'
 }
 
-/** 검토자 모델·추론 강도·검토 기준 (shared by every room; saved to review.user.json at once). Shown in the app
- *  settings (CommonSettings.tsx). */
+/** What review.user.json names for the reviewers itself ('' = none: the review follows the 도우미 model). */
+export function reviewOwnModel(s: Pick<CcReviewSettings, 'claudeModel' | 'codexModel' | 'codexEffort'>): string {
+  return [
+    s.codexModel && `Codex ${s.codexModel}`,
+    s.codexEffort && `Codex 추론 ${EFFORT_LABEL[s.codexEffort] ?? s.codexEffort}`,
+    s.claudeModel && `Claude ${s.claudeModel}`
+  ]
+    .filter(Boolean)
+    .join(', ')
+}
+
+/** 검토 기준 (shared by every room; saved to review.user.json at once). Shown in the app settings
+ *  (CommonSettings.tsx). The reviewer model is the 도우미 model (HelperCommon.tsx); only when review.user.json names
+ *  its own does one line show it, with [도우미 모델 따르기]. */
 export function ReviewModels({
   s,
   save
@@ -310,7 +314,6 @@ export function ReviewModels({
   /** resolves to false when the save failed (the caller shows why) */
   save: (p: CcReviewSettingsPatch) => Promise<boolean>
 }): React.JSX.Element {
-  const cats = useModelCatalogs(['claude', 'codex'])
   // 검토 기준 글: what is being typed (draft) is kept apart from what main last said is saved (s.focus). An answer
   // from main replaces the draft only when the box is not being used and held nothing unsaved.
   const [draft, setDraft] = useState(s.focus)
@@ -342,67 +345,22 @@ export function ReviewModels({
       flush()
     }
   }, [flush])
-  const claudeRows = modelRows(cats.claude?.models, 'claude')
-  const codexRows = modelRows(cats.codex?.models, 'codex')
-  // a saved model the list does not show (yet): keep it pickable
-  if (s.claudeModel && !claudeRows.some((r) => r.value === s.claudeModel)) claudeRows.push({ value: s.claudeModel, name: s.claudeModel })
-  if (s.codexModel && !codexRows.some((r) => r.value === s.codexModel)) codexRows.push({ value: s.codexModel, name: s.codexModel })
-  // efforts the chosen model really accepts. Unknown model / list not loaded: offer none (only "모델 기본"), but
-  // keep showing a value that is already saved so the screen never hides what will be used.
-  const infoOf = (value: string): CcModelInfo | undefined =>
-    value ? cats.codex?.models.find((m) => m.value === value) : cats.codex?.models.find((m) => m.isDefault)
-  // The separate review runner has no persistent mode.
-  const effortsOf = (value: string): string[] => infoOf(value)?.efforts.filter((e) => e !== 'persistent') ?? []
-  const codexInfo = infoOf(s.codexModel)
-  const known = effortsOf(s.codexModel)
-  const efforts = s.codexEffort && !known.includes(s.codexEffort) ? [...known, s.codexEffort] : known
-  const effortBad = !!s.codexEffort && !known.includes(s.codexEffort)
-  // changing the model drops an effort the new model does not accept (it would make the review fail)
-  const pickCodexModel = (value: string): void =>
-    void save(s.codexEffort && !effortsOf(value).includes(s.codexEffort) ? { codexModel: value, codexEffort: '' } : { codexModel: value })
+  const own = reviewOwnModel(s)
+  const [following, setFollowing] = useState(false)
+  const follow = (): void => {
+    setFollowing(true)
+    void save({ claudeModel: '', codexModel: '', codexEffort: '' }).finally(() => setFollowing(false))
+  }
   return (
     <div className="cc-review-models">
-      <label className="cc-review-mode">
-        Codex 가 검토할 때 (Claude 방):
-        <select className="cx-select" value={s.codexModel} onChange={(e) => pickCodexModel(e.target.value)}>
-          <option value="">Codex 기본 모델</option>
-          {codexRows.map((r) => (
-            <option key={r.value} value={r.value}>
-              {r.name}
-            </option>
-          ))}
-        </select>
-        <select
-          className="cx-select"
-          value={s.codexEffort}
-          onChange={(e) => void save({ codexEffort: e.target.value })}
-          title="추론 강도: 높을수록 꼼꼼하지만 느리고 사용량을 더 써요"
-        >
-          <option value="">추론 강도: 모델 기본{codexInfo?.defaultEffort ? ` (${EFFORT_LABEL[codexInfo.defaultEffort] ?? codexInfo.defaultEffort})` : ''}</option>
-          {efforts.map((k) => (
-            <option key={k} value={k}>
-              추론 강도: {EFFORT_LABEL[k] ?? k}
-              {effortBad && k === s.codexEffort ? ' (이 모델에서 확인 안 됨)' : ''}
-            </option>
-          ))}
-        </select>
-        {effortBad && (
-          <small className="cx-warn">
-            이 추론 강도는 고른 모델이 지원하는지 확인되지 않았어요. 검토가 실패하면 "모델 기본"으로 바꿔 주세요.
-          </small>
-        )}
-      </label>
-      <label className="cc-review-mode">
-        Claude 가 검토할 때 (Codex 방):
-        <select className="cx-select" value={s.claudeModel} onChange={(e) => void save({ claudeModel: e.target.value })}>
-          <option value="">Claude 기본 모델</option>
-          {claudeRows.map((r) => (
-            <option key={r.value} value={r.value}>
-              {r.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {own && (
+        <div className="cc-review-mode">
+          <span>{(s.text?.ownModel || '{model}').replace('{model}', own)}</span>
+          <button type="button" className="cx-btn cx-small" disabled={following} onClick={follow}>
+            {s.text?.followHelper}
+          </button>
+        </div>
+      )}
       <label className="cc-review-focus">
         특히 봐 줬으면 하는 것 (선택):
         <textarea
