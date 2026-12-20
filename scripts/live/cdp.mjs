@@ -1,7 +1,7 @@
 // 작업실 점검용: 켜져 있는 시험용 앱 창(원격 조작 포트 9333)을 조종해요.
 // node cdp.mjs eval "<js>" | evalfile <file> | shot <png> | click <x> <y> | dbl <x> <y> | drag <x1> <y1> <x2> <y2> | key <Key> | type <text> | size <w> <h> | targets
 import { readFileSync, writeFileSync } from 'node:fs'
-const PORT = 9333
+const PORT = +(process.env.CDP_PORT ?? 9333)
 const [cmd, ...a] = process.argv.slice(2)
 const list = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
 if (cmd === 'targets') {

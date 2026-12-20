@@ -106,12 +106,16 @@ const ITEM_PLAIN: Record<string, string> = {
 const HELPER_ENGINES = ['codex', 'claude', 'antigravity'] as const
 type HelperEngine = (typeof HELPER_ENGINES)[number]
 
-/** A tool call that asks another AI through the app's helper connection: Claude sees the tool as
- *  "mcp__aihub-agents__ask_codex", Codex logs it as tool "mcp" + target "aihub-agents.ask_claude". */
+/** A tool call that asks another AI through the app's helper connection (방 도우미 = "aihub-room", the per-run
+ *  server; "aihub-agents" = the older / outside-the-app name): Claude sees the tool as "mcp__aihub-room__ask_codex",
+ *  Codex logs it as tool "mcp" + target "aihub-room.ask_claude", Antigravity as tool "call_mcp_tool" + target
+ *  "aihub-room.ask_codex" (../antigravity/runner.ts toolTarget). */
 export function helperOf(tool = '', target = ''): HelperEngine | null {
   const m =
-    /^mcp__aihub-agents__ask_(codex|claude|antigravity)$/.exec(tool) ??
-    (tool === 'mcp' ? /^aihub-agents\.ask_(codex|claude|antigravity)$/.exec(target.trim()) : null)
+    /^mcp__aihub-(?:agents|room)__ask_(codex|claude|antigravity)$/.exec(tool) ??
+    (tool === 'mcp' || tool === 'call_mcp_tool'
+      ? /^aihub-(?:agents|room)\.ask_(codex|claude|antigravity)$/.exec(target.trim())
+      : null)
   return m ? (m[1] as HelperEngine) : null
 }
 

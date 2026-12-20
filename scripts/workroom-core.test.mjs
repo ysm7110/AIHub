@@ -69,6 +69,12 @@ test('도우미 호출 알아보기', () => {
   assert.equal(helperOf('mcp', 'serena.find_symbol'), null)
   assert.equal(helperOf('mcp__serena__ask_codex'), null)
   assert.equal(helperOf('Read', 'aihub-agents.ask_claude'), null)
+  // 방 도우미 (per-run server "aihub-room"): Claude · Codex · Antigravity 기록 모양
+  assert.equal(helperOf('mcp__aihub-room__ask_antigravity'), 'antigravity')
+  assert.equal(helperOf('mcp', 'aihub-room.ask_claude'), 'claude')
+  assert.equal(helperOf('call_mcp_tool', 'aihub-room.ask_codex'), 'codex')
+  assert.equal(helperOf('call_mcp_tool', 'aihubtmpecho.echo_ping'), null)
+  assert.equal(helperOf('mcp__aihub-roomx__ask_codex'), null)
   assert.equal(helperTask('{ "prompt": "이 코드 \\"검토\\"해 줘\\n부탁", "x": 1 }'), '이 코드 "검토"해 줘 부탁')
   assert.equal(helperTask('그냥 글'), '')
 })

@@ -75,6 +75,8 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : v === undefined
 function toolTarget(params: unknown): string | undefined {
   if (!params || typeof params !== 'object') return typeof params === 'string' ? oneLine(params, 120) : undefined
   const o = params as Record<string, unknown>
+  // call_mcp_tool: "server.tool" (the 작업실 knows a 방 도우미 call by it, ../claudeCode/workroomCore.ts helperOf)
+  if (typeof o.ServerName === 'string' && typeof o.ToolName === 'string') return oneLine(`${o.ServerName}.${o.ToolName}`, 120)
   for (const k of ['command', 'CommandLine', 'path', 'file_path', 'AbsolutePath', 'TargetFile', 'query', 'Query', 'url', 'pattern']) {
     if (typeof o[k] === 'string' && o[k]) return oneLine(o[k] as string, 120)
   }
