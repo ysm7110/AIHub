@@ -5,8 +5,8 @@
 // screens get it from cc:cliSetupInfo / cc:cliSetup and the cc:cliSetupEvent.
 //
 // Never: reading sign-in files (~/.claude/.credentials*, ~/.codex/auth.json, ~/.gemini), showing or logging account
-// names / mails (the status commands' output is read for one value and dropped), checking Antigravity's sign-in
-// (terms), a hidden install, -ExecutionPolicy Bypass, any "run without asking" option. The window is the person's:
+// names / mails (the status commands' output is read for one value and dropped; Antigravity too, only through
+// `agy login --status`), a hidden install, -ExecutionPolicy Bypass, any "run without asking" option. The window is the person's:
 // closing it is how they say "done" (then the program and its sign-in are looked at again; closing alone is never a
 // success); quitting the app leaves it alone.
 //
@@ -52,6 +52,7 @@ import {
   agyGate,
   checkedStatus,
   cleanEnv,
+  agyLogin,
   codexLogin,
   encodePs,
   fill,
@@ -297,12 +298,13 @@ function runCode(file: string, args: string[], ms: number): Promise<CodeResult> 
   })
 }
 
-/** official sign-in status (Claude / Codex only; Antigravity = null, never asked). The output is not kept. */
+/** official sign-in status through the program's own status command. The output is not kept. */
 async function loginOf(tool: CliTool, l: Look): Promise<CliLogin | null> {
   const args = CLI_SPECS[tool].statusArgs
-  if (tool === 'antigravity' || !args || !l.command) return null
+  if (!args || !l.command) return null
   const r = await runCode(l.command, [...(l.prefix ?? []), ...args], STATUS_TIMEOUT_MS)
   if (tool === 'claude') return r.startError ? 'unknown' : parseClaudeAuth(r.stdout, r.timedOut)
+  if (tool === 'antigravity') return agyLogin(r)
   return codexLogin(r)
 }
 

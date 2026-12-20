@@ -21,6 +21,7 @@ import {
   agyGate,
   checkedStatus,
   cleanEnv,
+  agyLogin,
   codexLogin,
   downloadScript,
   downloadVerdict,
@@ -87,7 +88,7 @@ test('주소·명령은 코드에 고정(세 프로그램)', () => {
   assert.deepEqual([...CLI_SPECS.antigravity.loginArgs], ['login'])
   assert.deepEqual([...CLI_SPECS.claude.statusArgs], ['auth', 'status'])
   assert.deepEqual([...CLI_SPECS.codex.statusArgs], ['login', 'status'])
-  assert.equal(CLI_SPECS.antigravity.statusArgs, null) // 약관: 로그인 상태 안 읽음
+  assert.deepEqual([...CLI_SPECS.antigravity.statusArgs], ['login', '--status']) // 공식 확인 명령만
   for (const t of CLI_TOOLS) {
     const s = CLI_SPECS[t]
     for (const u of [s.startUrl, s.finalUrl].filter(Boolean)) assert.match(u, /^https:\/\/[a-z.]+\/[A-Za-z0-9/_.-]+\.ps1$/)
@@ -420,8 +421,14 @@ test('창이 닫힌 뒤: 닫힘만으로 성공 아님, 다시 찾아서 판단'
   assert.equal(foundStatus('claude', 'in'), 'ready')
   assert.equal(foundStatus('claude', 'unknown'), 'loginUnknown')
   assert.equal(foundStatus('claude', null), 'loginUnknown')
-  assert.equal(foundStatus('antigravity', null), 'ready') // 약관: 안 읽음
-  assert.equal(foundStatus('antigravity', 'out'), 'ready')
+  assert.equal(foundStatus('antigravity', 'in'), 'ready')
+  assert.equal(foundStatus('antigravity', 'out'), 'loginNeeded')
+  assert.equal(foundStatus('antigravity', null), 'loginUnknown')
+  // agy login --status: 0 = 로그인됨, 1 + "not signed in" = 필요, 그 밖 = 확인 못 함
+  assert.equal(agyLogin({ exitCode: 0, timedOut: false, startError: false }), 'in')
+  assert.equal(agyLogin({ exitCode: 1, timedOut: false, startError: false, stderr: "Error: not signed in; run 'agy.exe login' to sign in" }), 'out')
+  assert.equal(agyLogin({ exitCode: 1, timedOut: false, startError: false, stderr: 'network error' }), 'unknown')
+  assert.equal(agyLogin({ exitCode: null, timedOut: true, startError: false }), 'unknown')
 })
 
 test('그냥 확인(설정 화면 열 때): 상태 낱말', () => {

@@ -116,9 +116,10 @@ export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
     finalUrl: null,
     installBase: 'LOCALAPPDATA',
     installRel: String.raw`agy\bin\agy.exe`,
-    // NOT VERIFIED (2026-12-20): agy was not installed on the PC this was written on (plain `agy` also signs in)
+    // agy 1.6.1 (checked 2026-12-21): `agy login` signs in; `agy login --status` exits 0 signed in / 1 otherwise
+    // ("not signed in"). Only the exit code and that phrase are read, through the official program (no login file).
     loginArgs: freeze(['login']),
-    statusArgs: null,
+    statusArgs: freeze(['login', '--status']),
     npmPackage: null,
     wingetPrefix: 'Google.Antigravity',
     loginHint: 'AI Hub: sign in with Google in the browser. When it is done, close this window.'
@@ -438,9 +439,9 @@ export function afterExit(e: {
   return { kind: 'fail', reason: e.mode === 'login' ? 'needInstall' : 'notFound' }
 }
 
-/** status once the program was found: Antigravity is never asked (terms) = ready; the others from the command */
+/** status once the program was found, from the official status command (none = ready) */
 export function foundStatus(tool: CliTool, login: CliLogin | null): CliStatus {
-  if (tool === 'antigravity' || CLI_SPECS[tool].statusArgs === null) return 'ready'
+  if (CLI_SPECS[tool].statusArgs === null) return 'ready'
   if (login === 'in') return 'ready'
   if (login === 'out') return 'loginNeeded'
   return 'loginUnknown'
@@ -487,6 +488,14 @@ export function codexLogin(r: { exitCode: number | null; timedOut: boolean; star
   if (r.timedOut || r.startError || r.exitCode === null) return 'unknown'
   if (r.exitCode === 0) return 'in'
   if (r.exitCode === 1 && /Not logged in/.test(`${r.stdout ?? ''}\n${r.stderr ?? ''}`)) return 'out'
+  return 'unknown'
+}
+
+/** `agy login --status`: exit 0 = signed in; exit 1 with "not signed in" = out; anything else = unknown */
+export function agyLogin(r: { exitCode: number | null; timedOut: boolean; startError: boolean; stdout?: string; stderr?: string }): CliLogin {
+  if (r.timedOut || r.startError || r.exitCode === null) return 'unknown'
+  if (r.exitCode === 0) return 'in'
+  if (r.exitCode === 1 && /not signed in/i.test(`${r.stdout ?? ''}\n${r.stderr ?? ''}`)) return 'out'
   return 'unknown'
 }
 

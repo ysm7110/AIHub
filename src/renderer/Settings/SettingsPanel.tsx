@@ -533,7 +533,6 @@ function CliCell({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.E
       button = btn(t['button.login'], () => void cli.run(tool, 'login'))
       break
     case 'ready':
-      if (tool === 'antigravity') button = btn(t['button.login'], () => void cli.run(tool, 'login'))
       break
     case 'off':
       button = btn(t['button.installOn'], () => void cli.askTerms(), true)

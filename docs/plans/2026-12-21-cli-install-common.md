@@ -109,3 +109,6 @@
 ## 코드 검토 반영 (Codex 높음, 고치면 통과)
 - 받음: P1-1 꺼진 Antigravity 줄을 설정 목록에 보이게(off, 탭 줄은 그대로 숨김) / P1-2 Claude·Codex 는 302+정확한 Location+200 만 / P1-3 찾기 결과 found·none·error, error 면 설치 막음 / P1-4 경로가 바뀌면 판단 폐기, 창 직전 재확인 / P1-5 cc:setExePath·setAgyEnabled·agyAcceptTerms 도 본창 최상위 프레임만 / Codex 로그인 "Not logged in" 구분 / 창 잠금은 main 의 busy 필드 / 오류 한 번만 / 한 프로그램만 다시 읽기 / TLS 1.2·1.3 만 / CODEX_INSTALL_* 등 환경 변수 지움 / 코드 문구 JSON 으로.
 - 안 받음: [경로 고치기]가 경로를 비우는 것(badPath = 파일 없음이라 잃는 것 없음, 비운 뒤 그 프로그램만 다시 찾음) / PATH 의 .exe 정품 확인(기존과 같은 수준) / 숨긴 PowerShell 강제 종료 시 잠금 유지(드묾).
+
+## 바뀐 결정 (2026-12-21, 사용자 요청)
+- Antigravity 도 공식 확인 명령 `agy login --status`(0=로그인됨, 1+"not signed in"=필요, 그 밖=확인 못 함)로 로그인 상태를 읽는다. 앱이 로그인 파일을 읽지 않고 공식 프로그램을 그대로 부르는 것이라 `agy -p` 실행과 같은 범위(약관 문제 없음). 준비됨이면 버튼 없음, 세 줄 같은 규칙.
