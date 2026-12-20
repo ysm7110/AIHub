@@ -30,6 +30,9 @@ description: |
   - **앱에 쓸 만한 것** → 4번 추천 후보. 터미널 화면·회사용 관리 설정·macOS/Linux 전용·베타/실험 기능은 뺀다.
 - **새 Codex 모델이 나왔는지**(사용자가 정함 2026-12-13, 기본 모델이 안 바뀌었어도 매번 본다): Codex 변경 내역에 나온 새 모델 이름과
   3번 점검 때 Codex 방의 모델 목록을, codex-consult Skill 표에 적힌 검토용 모델과 견준다. 더 새로운 정식 모델이 있으면 4번 목록에 넣는다.
+- **Codex 보조 Agent 의 맡긴 일**(사용자가 정함 2026-12-21, 기다리기로 함): `codex exec --json` 의 collab_tool_call(spawn_agent) `prompt` 가
+  0.179 까지는 늘 null 이라 작업실 카드가 "하위 작업 1·2"로 나온다. 새 Codex 에서 이 칸이 채워져 오는지 짧게 확인하고, 채워지면
+  앱은 고칠 것 없이 보여 준다(board.ts codexAgentCall) — 사용자에게 "이제 맡긴 일이 카드에 나와요"라고 알린다.
 
 ## 3. 실제 창 점검 (qa-checker, app-live-check Skill)
 Claude 는 haiku·짧은 요청, 방 권한 '묻기'. 최소로 볼 것:
