@@ -17,8 +17,6 @@ import {
   COMMON_LINK_TIP,
   ENGINE_NAME,
   ENGINE_SPEAKER,
-  NOW_FOLD_TIP,
-  nowFoldLabel,
   permHelp,
   permOption,
   RULES_FOLD_TIP,
@@ -29,17 +27,17 @@ import {
 } from './labels'
 import { modelInput, ModelFields, modelProblem, type ModelValue } from './ModelFields'
 import { RulesEditor } from './Rules'
-import { CollabRoomOption, QuotaNoteOption, ReviewRoomOption } from './Review'
+import { RoomOptions, type OptionDraft } from './RoomOptions'
 import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
 import { UnityRoomCheckOption, useUnityRoomCheck } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
 import { InstructionWeightView, SaverOptions, useInstructionWeight } from './TokenSaver'
-import { CacheWarnOption } from './CacheWarn'
 import { commonSettingsIdle, Fold } from './CommonSettings'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
 import { useCc } from './store'
 import '../Settings/settings.css'
+import './room-dialog.css'
 
 interface Props {
   /** engine for a new room (an existing room keeps its own) */
@@ -83,7 +81,23 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [exported, setExported] = useState('')
-  // 템플릿: what a picked template sets after the room is made (Unity AI 안내, 자동 검토)
+  // Only explicit edits override values the room may receive while the dialog is open.
+  const [changes, setChanges] = useState<OptionDraft>({})
+  const patch = (v: OptionDraft): void => setChanges((prev) => ({ ...prev, ...v }))
+  const folderChanged = !!room && room.cwd.toLowerCase() !== cwd.toLowerCase()
+  const options: OptionDraft = {
+    reviewMode: liveRoom?.reviewMode ?? 'auto',
+    collab: liveRoom?.collab === 'dev' && liveRoom.permission !== 'edit' ? 'review' : liveRoom?.collab ?? 'off',
+    cacheWarnOff: !!liveRoom?.cacheWarnOff,
+    ...changes
+  }
+  if (codex && folderChanged) options.collab = 'off'
+  if (options.collab === 'dev' && permission !== 'edit') options.collab = 'review'
+  const changePermission = (next: CcPermission): void => {
+    if (codex && next !== 'edit' && options.collab === 'dev') patch({ collab: 'review' })
+    setPermission(next)
+  }
+  // Only Unity detection still needs a saved room.
   const [extras, setExtras] = useState<TemplateExtras | null>(null)
   const pickTemplate = (t: CcRoomTemplate): void => {
     if (t.cwd) setCwd(t.cwd)
@@ -93,7 +107,8 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     setPlanFirst(t.planFirst)
     setConcise(t.concise)
     setTrimOutput(t.trimOutput)
-    setExtras({ unityHint: t.unityHint, reviewMode: t.reviewMode })
+    if (!agy) patch({ reviewMode: t.reviewMode, collab: 'off' })
+    setExtras({ unityHint: t.unityHint })
   }
   const templateNow = (): CcRoomTemplateInput => ({
     name: '',
@@ -107,7 +122,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     concise: engine === 'claude' && concise,
     trimOutput: engine === 'claude' && trimOutput,
     unityHint: room ? !!room.unityHint : !!extras?.unityHint,
-    reviewMode: room ? (room.reviewMode ?? 'auto') : (extras?.reviewMode ?? 'auto')
+    reviewMode: options.reviewMode ?? 'auto'
   })
   const modelOk = !modelProblem(engine, mv)
 
@@ -118,6 +133,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   const [away, setAway] = useState(false)
   const [reread, setReread] = useState(0)
   const commonBtn = useRef<HTMLButtonElement>(null)
+  const defaultAction = useRef<(() => void) | null>(null)
   // left through [열기]: the focus goes back to that button
   const viaLink = useRef(false)
   const openCommon = (): void => {
@@ -137,15 +153,14 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     viaLink.current = false
     commonBtn.current?.focus()
   }, [away])
-  // the switches that save at once (one folded line): shown for saved Claude Code / Codex rooms
-  const nowGroup = !!room && !room.teamId && engine !== 'antigravity'
-  const unity = useUnityRoomCheck(nowGroup ? room : undefined, reread)
-  // "이 방만 다르게 정한 것": what this room set apart from the defaults, counted only for the switches shown
-  const ownCount =
-    (engine === 'claude' && liveRoom?.cacheWarnOff ? 1 : 0) +
-    ((liveRoom?.reviewMode ?? 'auto') !== 'auto' ? 1 : 0) +
-    (liveRoom?.collab ? 1 : 0) +
-    (unity.s?.autoCheck && unity.s.roomOff ? 1 : 0)
+  const supportsOptions = !agy && !room?.teamId
+  const unity = useUnityRoomCheck(supportsOptions ? room : undefined, reread)
+  const body = useRef<HTMLDivElement>(null)
+  const jump = (id: string): void => {
+    const heading = body.current?.querySelector<HTMLElement>('#cc-room-' + id)
+    heading?.focus({ preventScroll: true })
+    heading?.scrollIntoView({ block: 'start' })
+  }
 
   useEffect(() => {
     const esc = (e: KeyboardEvent): void => {
@@ -172,6 +187,9 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
         cwd,
         permission,
         engine,
+        ...(supportsOptions && Object.keys(changes).length ? {
+          roomOptions: { ...changes, ...(codex && folderChanged ? { collab: 'off' as const } : {}) }
+        } : {}),
         ...modelInput(engine, mv),
         ...(engine === 'claude' ? { planFirst: planFirst && permission !== 'read', concise, trimOutput } : {})
       }
@@ -179,6 +197,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
       const saved = room
         ? await window.hub.invoke('cc:updateRoom', { id: room.id, ...withSection })
         : await window.hub.invoke('cc:createRoom', withSection)
+      defaultAction.current?.()
       onSaved(room ? saved : await applyTemplateExtras(saved, extras))
     } catch (e) {
       // ipc errors arrive as "Error invoking remote method 'cc:x': Error: <message>"
@@ -210,7 +229,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
 
   return (
     <div className={`cx-backdrop${away ? ' cc-away' : ''}`} aria-hidden={away || undefined} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="cx-modal cc-dialog" role="dialog" aria-label={room ? '방 설정' : '새 방 만들기'}>
+      <div className="cx-modal cc-dialog cc-room-dialog" role="dialog" aria-label={room ? '방 설정' : '새 방 만들기'}>
         <div className="cx-head">
           <h2>
             {room ? '방 설정' : '새 방 만들기'} · {ENGINE_NAME[engine]}
@@ -219,8 +238,15 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             <Ic icon={X} size="md" />
           </button>
         </div>
-        <div className="cc-dialog-body">
-          {!room?.teamId && <RoomTemplates engine={engine} isNew={!room} current={templateNow} onPick={pickTemplate} />}
+        <nav className="cc-room-jumps" aria-label="방 설정 바로가기">
+          <button type="button" onClick={() => jump('basic')}>기본 정보</button>
+          <button type="button" onClick={() => jump('model')}>모델·권한</button>
+          {!room?.teamId && <button type="button" onClick={() => jump('collab')}>AI 협업</button>}
+          <button type="button" onClick={() => jump('more')}>추가 설정</button>
+        </nav>
+        <div className="cc-dialog-body" ref={body}>
+          <h3 id="cc-room-basic" tabIndex={-1}>기본 정보</h3>
+          {!room?.teamId && <RoomTemplates engine={engine} isNew={!room} current={templateNow} onPick={pickTemplate} defaultAction={defaultAction} />}
           <label className="cc-field">
             <span>방 이름</span>
             <input
@@ -243,11 +269,6 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             {room && cwd !== room.cwd && <p className="cx-hint">폴더를 바꾸면 이 방의 대화는 새로 시작돼요.</p>}
           </div>
 
-          <ModelFields engine={engine} value={mv} onChange={setMv} />
-          {codex && mv.effort === 'minimal' && (
-            <p className="cx-hint">'최소'는 일부 모델에서만 돼요. 실패하면 '낮음'으로 바꿔 주세요.</p>
-          )}
-
           {sections.length > 0 && (
             <label className="cc-field">
               <span>섹션 (방 목록에서 묶어 보일 곳)</span>
@@ -266,11 +287,16 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             </label>
           )}
 
+          <h3 id="cc-room-model" tabIndex={-1}>모델·권한</h3>
+          <ModelFields engine={engine} value={mv} onChange={setMv} />
+          {codex && mv.effort === 'minimal' && (
+            <p className="cx-hint">'최소'는 일부 모델에서만 돼요. 실패하면 '낮음'으로 바꿔 주세요.</p>
+          )}
           <div className="cc-field">
             <span>권한 단계</span>
             {perms.map((p) => (
               <label key={p} className={`cc-perm-opt${permission === p ? ' on' : ''}`}>
-                <input type="radio" name="cc-perm" checked={permission === p} onChange={() => setPermission(p)} />
+                <input type="radio" name="cc-perm" checked={permission === p} onChange={() => changePermission(p)} />
                 <span>
                   <b>{permOption(engine, p)}</b>
                   <small>{permHelp(engine, p)}</small>
@@ -311,26 +337,34 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             )}
           </div>
 
-          <SaverOptions engine={engine} concise={concise} trimOutput={trimOutput} onConcise={setConcise} onTrimOutput={setTrimOutput} />
-          {/* everything above is saved with the 저장 button; from here on a change applies at once */}
-          {room && nowGroup && (
+          {!room?.teamId && (
             <>
-              <Fold id="cc-fold-now" label={nowFoldLabel(ownCount)} tip={NOW_FOLD_TIP}>
-                <div className="cc-fold-stack">
-                  <CacheWarnOption room={room} />
-                  <ReviewRoomOption room={room} reread={reread} />
-                  {codex && <CollabRoomOption room={liveRoom ?? room} />}
-                  {engine === 'claude' && <QuotaNoteOption room={liveRoom ?? room} />}
-                  <UnityRoomCheckOption check={unity} />
-                </div>
-              </Fold>
-              <p className="cx-hint cc-common-link">
-                {COMMON_LINK_TEXT}{' '}
-                <button type="button" ref={commonBtn} className="cx-btn cx-small" title={COMMON_LINK_TIP} onClick={openCommon}>
-                  {COMMON_LINK_OPEN}
-                </button>
-              </p>
+              <h3 id="cc-room-collab" tabIndex={-1}>AI 협업</h3>
+              <RoomOptions engine={engine} permission={permission} value={options} patch={patch}
+                folderChanged={folderChanged} reread={reread} />
             </>
+          )}
+          <h3 id="cc-room-more" tabIndex={-1}>추가 설정</h3>
+          {engine === 'claude' ? (
+            <>
+              <SaverOptions engine={engine} concise={concise} trimOutput={trimOutput} onConcise={setConcise} onTrimOutput={setTrimOutput} />
+              {supportsOptions && (
+                <label className={`cc-perm-opt${options.cacheWarnOff ? '' : ' on'}`}>
+                  <input type="checkbox" checked={!options.cacheWarnOff} onChange={(e) => patch({ cacheWarnOff: !e.target.checked })} />
+                  <span><b>캐시 만료 전 안내</b><small>긴 대화를 쉬는 동안 캐시가 만료되기 전에 알려 줘요.</small></span>
+                </label>
+              )}
+            </>
+          ) : (
+            <p className="cx-hint">간결 답변, 긴 명령 결과 줄이기, 캐시 만료 전 안내와 승인 규칙은 Claude Code 전용이에요.</p>
+          )}
+          {supportsOptions && (
+            <p className="cx-hint cc-common-link">
+              {COMMON_LINK_TEXT}{' '}
+              <button type="button" ref={commonBtn} className="cx-btn cx-small" title={COMMON_LINK_TIP} onClick={openCommon}>
+                {COMMON_LINK_OPEN}
+              </button>
+            </p>
           )}
           {/* 지침 파일 무게 · 승인 규칙: one line each, opened in place (the permission chip opens the rules too) */}
           {room && weight && (
@@ -345,16 +379,21 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
             </Fold>
           )}
 
-          {/* 승인 규칙: saved at once (not with the 저장 button); only Claude rooms have approval cards */}
+          {room && supportsOptions && (unity.s?.autoCheck || engine === 'claude') && (
+            <div className="cc-room-instant">
+              <b>별도 관리</b> 아래 항목은 즉시 적용되며 취소해도 유지돼요.
+            </div>
+          )}
+          {room && supportsOptions && <UnityRoomCheckOption check={unity} />}
           {room && engine === 'claude' && (
             <Fold id="cc-fold-rules" label={rulesFoldLabel(ruleCount)} tip={RULES_FOLD_TIP}>
               <RulesEditor room={room} />
             </Fold>
           )}
 
-          {error && <p className="cx-warn">{error}</p>}
           {exported && <p className="cx-hint">Markdown 파일로 저장했어요: {exported}</p>}
         </div>
+        {error && <p role="alert" className="cx-warn cc-room-error">{error}</p>}
         <div className="cc-dialog-foot">
           {room && (
             <button className="cx-btn danger" onClick={() => void remove()}>

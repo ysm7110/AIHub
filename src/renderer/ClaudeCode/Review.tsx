@@ -1,42 +1,19 @@
 // [cc/review] 자동 교차 검토 on screen: the "검토 중" line with [중지], the review card in the chat ([반영해 줘] /
-// [무시]), the room's own switch in the room dialog and the reviewer models (app settings). Main decides everything (src/main/claudeCode/review.ts); this side
+// [무시]), the reviewer models (app settings). Main decides everything (src/main/claudeCode/review.ts); this side
 // only ever sends ids.
 import { useEffect, useRef, useState } from 'react'
 import {
-  CC_COLLAB_MODES,
   CC_REVIEW_FOCUS_MAX,
-  type CcCollabMode,
-  type CcQuotaNoteMode,
   type CcMessage,
   type CcModelInfo,
   type CcReviewLive,
-  type CcReviewMode,
   type CcReviewSettings,
   type CcReviewSettingsPatch,
   type CcRoom
 } from '../../shared/ipc'
 import { Check, ChevronDown, ChevronRight, ScanSearch, Send, Square, X } from 'lucide-react'
 import { Ic } from './icons'
-import {
-  COLLAB_DEV_LOWERED,
-  COLLAB_DEV_NEEDS_EDIT,
-  COLLAB_MODE_LABEL,
-  COLLAB_ROOM_HELP,
-  COLLAB_ROOM_PICK,
-  COLLAB_ROOM_TITLE,
-  collabRoomState,
-  COLLAB_QUOTA_NOTE,
-  QUOTA_MODE_LABEL,
-  QUOTA_ROOM_HELP,
-  QUOTA_ROOM_TITLE,
-  REVIEW_ROOM_PICK,
-  REVIEW_ROOM_TITLE,
-  reviewModeLabel,
-  reviewRoomHelp,
-  reviewRoomState
-} from './labels'
 import { useModelCatalogs } from './models'
-import { upsertRoom } from './store'
 
 const NAME = { claude: 'Claude', codex: 'Codex' } as const
 
@@ -304,128 +281,6 @@ export function ReviewCard({ m }: { m: CcMessage }): React.JSX.Element | null {
         </div>
       )}
       {note && <div className="cc-review-note">{note}</div>}
-    </div>
-  )
-}
-
-const MODES: CcReviewMode[] = ['auto', 'on', 'off']
-
-/** Room dialog: this room's override of the app-wide default (앱 설정 > 일반 > 방 공통 설정). Saved at once.
- *  reread changes when the app settings were closed: the default may have changed there. */
-export function ReviewRoomOption({ room, reread }: { room: CcRoom; reread: number }): React.JSX.Element | null {
-  const [s, setS] = useState<CcReviewSettings | null>(null)
-  const [mode, setMode] = useState<CcReviewMode>(room.reviewMode ?? 'auto')
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let alive = true
-    void window.hub.invoke('cc:reviewSettings').then((v) => alive && setS(v), () => undefined)
-    return () => {
-      alive = false
-    }
-  }, [reread])
-  useEffect(() => setMode(room.reviewMode ?? 'auto'), [room.reviewMode])
-  if (room.engine !== 'claude' && room.engine !== 'codex') return null
-  const saveMode = (v: CcReviewMode): void => {
-    setError('')
-    setMode(v)
-    window.hub.invoke('cc:setReviewMode', { roomId: room.id, mode: v }).then(upsertRoom, (e) => {
-      setError(errText(e))
-      setMode(room.reviewMode ?? 'auto')
-    })
-  }
-  const effective = mode === 'on' || (mode === 'auto' && !!s?.enabled)
-  // 계획 검토 exists in Claude rooms only (the plan card); same rule as main's planSkipReason
-  const plan = room.engine === 'claude' ? mode === 'on' || (mode === 'auto' && !!s?.enabled && !!s?.planReview) : undefined
-  return (
-    <div className="cc-field cc-review-opts">
-      <span>{REVIEW_ROOM_TITLE}</span>
-      <small className="cx-hint">{reviewRoomHelp(room.engine === 'claude' ? 'Codex' : 'Claude')}</small>
-      <label className="cc-review-mode">
-        {REVIEW_ROOM_PICK}
-        <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcReviewMode)}>
-          {MODES.map((k) => (
-            <option key={k} value={k}>
-              {reviewModeLabel(k, s?.enabled)}
-            </option>
-          ))}
-        </select>
-        {s && <small>{reviewRoomState(effective, plan, s.timeoutMin)}</small>}
-      </label>
-      {error && <p className="cx-warn">{error}</p>}
-    </div>
-  )
-}
-
-/** Room dialog, Codex rooms only: may Codex call Claude by itself in this room (끔 / 검토만 / 개발 맡기기).
- *  Saved at once. room = the room as the store has it (its saved permission decides whether 개발 맡기기 can be
- *  picked; main checks the same and lowers dev to review while the room is read-only). */
-export function CollabRoomOption({ room }: { room: CcRoom }): React.JSX.Element | null {
-  const saved: CcCollabMode = room.collab === 'review' || room.collab === 'dev' ? room.collab : 'off'
-  const [mode, setMode] = useState<CcCollabMode>(saved)
-  const [error, setError] = useState('')
-  useEffect(() => setMode(saved), [saved])
-  if (room.engine !== 'codex') return null
-  const canDev = room.permission === 'edit'
-  const saveMode = (v: CcCollabMode): void => {
-    setError('')
-    setMode(v)
-    window.hub.invoke('cc:setCollab', { roomId: room.id, mode: v }).then(upsertRoom, (e) => {
-      setError(errText(e))
-      setMode(saved)
-    })
-  }
-  // 개발 맡기기 was picked, then the room went back to read-only: it runs as 검토만
-  const lowered = mode === 'dev' && !canDev
-  return (
-    <div className="cc-field cc-review-opts">
-      <span>{COLLAB_ROOM_TITLE}</span>
-      <small className="cx-hint">
-        {COLLAB_ROOM_HELP} {COLLAB_QUOTA_NOTE}
-      </small>
-      <label className="cc-review-mode">
-        {COLLAB_ROOM_PICK}
-        <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcCollabMode)}>
-          {CC_COLLAB_MODES.map((k) => (
-            <option key={k} value={k} disabled={k === 'dev' && !canDev}>
-              {COLLAB_MODE_LABEL[k]}
-            </option>
-          ))}
-        </select>
-        <small>{lowered ? COLLAB_DEV_LOWERED : collabRoomState(mode)}</small>
-      </label>
-      {!canDev && !lowered && <small className="cx-hint">{COLLAB_DEV_NEEDS_EDIT}</small>}
-      {error && <p className="cx-warn">{error}</p>}
-    </div>
-  )
-}
-
-/** Room dialog, Claude Code rooms only: tell Claude what is left of both subscriptions with every message. Saved at once. */
-export function QuotaNoteOption({ room }: { room: CcRoom }): React.JSX.Element | null {
-  const saved: CcQuotaNoteMode = room.collab === 'on' ? 'on' : 'off'
-  const [mode, setMode] = useState<CcQuotaNoteMode>(saved)
-  const [error, setError] = useState('')
-  useEffect(() => setMode(saved), [saved])
-  if (room.engine !== 'claude') return null
-  const saveMode = (v: CcQuotaNoteMode): void => {
-    setError('')
-    setMode(v)
-    window.hub.invoke('cc:setCollab', { roomId: room.id, mode: v }).then(upsertRoom, (e) => {
-      setError(errText(e))
-      setMode(saved)
-    })
-  }
-  return (
-    <div className="cc-field cc-review-opts">
-      <span>{QUOTA_ROOM_TITLE}</span>
-      <small className="cx-hint">{QUOTA_ROOM_HELP}</small>
-      <label className="cc-review-mode">
-        {COLLAB_ROOM_PICK}
-        <select className="cx-select" value={mode} onChange={(e) => saveMode(e.target.value as CcQuotaNoteMode)}>
-          <option value="off">{QUOTA_MODE_LABEL.off}</option>
-          <option value="on">{QUOTA_MODE_LABEL.on}</option>
-        </select>
-      </label>
-      {error && <p className="cx-warn">{error}</p>}
     </div>
   )
 }

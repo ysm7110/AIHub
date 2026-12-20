@@ -5,6 +5,8 @@ import { statSync } from 'node:fs'
 import { isAbsolute, normalize } from 'node:path'
 import {
   AGY_PERMISSIONS,
+  CC_COLLAB_MODES,
+  CC_REVIEW_MODES,
   CC_EFFORTS_OF,
   CC_ENGINES,
   CC_MODEL_ALIASES,
@@ -119,6 +121,26 @@ export function checkEngine(v: unknown): CcEngine {
   return v as CcEngine
 }
 
+type RoomOptions = NonNullable<CcRoomInput['roomOptions']>
+
+function checkRoomOptions(value: unknown, engine: CcEngine, permission: CcPermission): RoomOptions {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(k => !['reviewMode', 'collab', 'cacheWarnOff'].includes(k)))
+    throw new Error('잘못된 방 설정이에요.')
+  const { reviewMode, collab, cacheWarnOff } = value as RoomOptions
+  if (reviewMode !== undefined && (engine === 'antigravity' || !CC_REVIEW_MODES.includes(reviewMode)))
+    throw new Error('이 방에서 사용할 수 없는 자동 검토 설정이에요.')
+  if (cacheWarnOff !== undefined && (engine !== 'claude' || typeof cacheWarnOff !== 'boolean'))
+    throw new Error('이 방에서 사용할 수 없는 캐시 안내 설정이에요.')
+  if (collab !== undefined) {
+    const valid = engine === 'codex' ? CC_COLLAB_MODES.includes(collab as CcCollabMode)
+      : engine === 'claude' && (collab === 'on' || collab === 'off')
+    if (!valid) throw new Error('이 방에서 사용할 수 없는 협업 또는 잔여량 안내 설정이에요.')
+    if (collab === 'dev' && permission !== 'edit') throw new Error('개발 맡기기는 수정 허용 방에서만 쓸 수 있어요.')
+  }
+  return { reviewMode, collab, cacheWarnOff }
+}
+
 /** engine: the room's engine (create = from input, update = the existing room's). */
 export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
   const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
@@ -155,6 +177,7 @@ export function checkRoomInput(v: unknown, engine: CcEngine): CcRoomInput {
     engine,
     effort: m.effort,
     modelSlug: m.modelSlug,
+    ...(o.roomOptions === undefined ? {} : { roomOptions: checkRoomOptions(o.roomOptions, engine, permission) }),
     ...(planFirst !== undefined ? { planFirst } : {}),
     ...(concise !== undefined ? { concise } : {}),
     ...(trimOutput !== undefined ? { trimOutput } : {})
@@ -328,10 +351,12 @@ export function getRoom(id: string): CcRoom | null {
 export function createRoom(input: CcRoomInput, teamId: string | null = null): CcRoom {
   const id = randomUUID()
   const now = Date.now()
+  const options = teamId ? undefined : input.roomOptions
   getDb()
     .prepare(
-      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, section_id, team_id, plan_first, concise, trim_output, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, session_id, section_id, team_id,
+       plan_first, concise, trim_output, review_mode, collab, cache_warn, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       id,
@@ -348,6 +373,9 @@ export function createRoom(input: CcRoomInput, teamId: string | null = null): Cc
       input.planFirst && !teamId ? 1 : 0,
       input.concise ? 1 : 0,
       input.trimOutput ? 1 : 0,
+      options?.reviewMode ?? 'auto',
+      options?.collab ?? 'off',
+      options?.cacheWarnOff ? 0 : 1,
       now,
       now
     )
@@ -366,14 +394,19 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
   const prev = getRoom(id)
   if (!prev) throw new Error('방을 찾을 수 없어요.')
   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
-  const collabReset = cwdChanged && prev.engine === 'codex' && !!prev.collab
+  const options = input.roomOptions
+  const reset = cwdChanged && prev.engine === 'codex'
+  const collabReset = reset && !!prev.collab
+  // Never revive a legacy dev grant that was dormant while the room was read-only.
+  const inherited = prev.collab === 'dev' && (prev.permission !== 'edit' || input.permission !== 'edit')
+    ? 'review' : prev.collab
   getDb()
     .prepare(
       `UPDATE cc_rooms SET name = ?, cwd = ?, model = ?, permission = ?, effort = ?, model_slug = ?, updated_at = ?,
        last_model = CASE WHEN ? THEN '' ELSE last_model END,
        session_id = CASE WHEN ? THEN NULL ELSE session_id END,
        context = CASE WHEN ? THEN NULL ELSE context END,
-       collab = CASE WHEN ? THEN 'off' ELSE collab END,
+       collab = ?, review_mode = COALESCE(?, review_mode), cache_warn = COALESCE(?, cache_warn),
        plan_first = CASE WHEN ? THEN ? ELSE plan_first END,
        concise = CASE WHEN ? THEN ? ELSE concise END,
        trim_output = CASE WHEN ? THEN ? ELSE trim_output END,
@@ -390,7 +423,9 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       prev.model !== input.model || prev.modelSlug !== (input.modelSlug ?? '') ? 1 : 0,
       cwdChanged ? 1 : 0,
       cwdChanged ? 1 : 0,
-      collabReset ? 1 : 0,
+      reset ? 'off' : options?.collab ?? inherited ?? 'off',
+      options?.reviewMode ?? null,
+      options?.cacheWarnOff === undefined ? null : options.cacheWarnOff ? 0 : 1,
       input.planFirst !== undefined ? 1 : 0,
       input.planFirst ? 1 : 0,
       input.concise !== undefined ? 1 : 0,

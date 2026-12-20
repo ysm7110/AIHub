@@ -1,0 +1,6 @@
+[
+  { "id": "work", "name": "회사 개발", "permission": "read", "claudeAsk": true, "effort": "default" },
+  { "id": "personal", "name": "개인 개발", "permission": "edit", "effort": "default" },
+  { "id": "research", "name": "기획·조사", "permission": "read", "effort": "medium" },
+  { "id": "review", "name": "코드 검토", "permission": "read", "effort": "high" }
+]

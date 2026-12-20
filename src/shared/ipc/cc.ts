@@ -985,6 +985,13 @@ export interface CcAgyInfo {
 }
 
 export interface CcRoomInput {
+  /** Saved with the room. Omitted fields keep their values on edit. */
+  roomOptions?: {
+    reviewMode?: CcReviewMode
+    /** Codex collaboration or Claude quota note, depending on the room engine. */
+    collab?: CcCollabMode | CcQuotaNoteMode
+    cacheWarnOff?: boolean
+  }
   name: string
   cwd: string
   model: CcModel

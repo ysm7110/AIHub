@@ -1,0 +1,87 @@
+/* Shared by the three engines. The section shortcuts stay visible above the scrolling form. */
+.cx-modal.cc-dialog.cc-room-dialog {
+  width: min(660px, calc(100vw - 48px));
+}
+.cc-room-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.cc-room-jumps button {
+  flex: 1 0 auto;
+  padding: 6px 10px;
+  border-radius: var(--radius-md, 6px);
+  border: 1px solid transparent;
+  background: var(--bg-elev);
+  color: inherit;
+  font: inherit;
+  font-size: var(--font-sm, 12px);
+  cursor: pointer;
+}
+.cc-room-jumps button:hover,
+.cc-room-jumps button:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.cc-room-dialog .cc-dialog-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.cc-room-dialog .cc-dialog-body > h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  scroll-margin-top: 16px;
+}
+.cc-room-dialog .cc-dialog-body > h3:first-child {
+  margin-top: 0;
+}
+.cc-room-dialog .cc-dialog-body > h3::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.cc-room-option {
+  display: grid;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 10px);
+  padding: 12px;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.cc-room-option label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+}
+.cc-room-option .cx-select {
+  max-width: 100%;
+  width: min(235px, 100%);
+}
+.cc-room-option small,
+.cc-room-instant {
+  font-size: var(--font-sm, 12px);
+  color: var(--text-dim);
+}
+.cc-room-instant {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.cc-room-instant b {
+  margin-right: 6px;
+}
+.cc-room-dialog .cc-room-error {
+  padding: 8px 16px;
+  max-height: 15vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

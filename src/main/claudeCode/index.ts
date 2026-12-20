@@ -173,6 +173,7 @@ export function registerClaudeCodeIpc(): void {
     let room = null
     if (req?.copyFrom === undefined) room = rooms.createRoom(full)
     else {
+      if (input.roomOptions) throw new Error('방 설정을 이어받을 때는 별도 옵션을 지정할 수 없어요.')
       // take over another room's own switches: that room must exist, same engine and same work folder
       const from = rooms.getRoom(notTeamRoom(rooms.checkId(req.copyFrom)))
       if (!from) throw new Error('방을 찾을 수 없어요.')
@@ -190,6 +191,7 @@ export function registerClaudeCodeIpc(): void {
     const input = rooms.checkRoomInput(req, prev.engine)
     const sectionId = rooms.checkSectionRef(req?.sectionId, prev.engine)
     const { room, cwdChanged, collabReset } = rooms.updateRoom(id, { ...input, sectionId })
+    if (input.roomOptions?.cacheWarnOff) forgetCacheWarn(id)
     if (cwdChanged) {
       const off = collabReset ? '\nClaude 협업은 이전 폴더에서만 허용한 것이라 껐어요. 새 폴더에서도 쓰려면 방 설정에서 다시 켜 주세요.' : ''
       const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}${off}`)

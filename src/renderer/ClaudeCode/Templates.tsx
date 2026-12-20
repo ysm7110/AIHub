@@ -1,7 +1,8 @@
 // [cc/templates] 방 만들기 템플릿 in the room dialog: pick a template (fills the fields; the person can still change
 // them before [만들기]), save the dialog's current settings as a template, rename / delete templates. Main reads and
 // checks the JSON file (src/main/claudeCode/templates.ts); this side never touches files.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { newRoomDefault, roomPresets } from './roomPresets'
 import {
   CC_TEMPLATE_NAME_MAX,
   type CcEngine,
@@ -21,20 +22,16 @@ const errText = (e: unknown): string => String((e as Error)?.message ?? e).repla
 /** What a template sets that is not part of the create request (applied right after the room is made). */
 export interface TemplateExtras {
   unityHint: boolean
-  reviewMode: CcReviewMode
 }
 
 /**
- * After cc:createRoom: turn on Unity AI 안내 / set the review mode the template asked for. Best effort: a folder that
+ * After cc:createRoom: turn on Unity AI 안내. Best effort: a folder that
  * is not a Unity project just leaves AI 안내 off. Returns the room as it is now.
  */
 export async function applyTemplateExtras(room: CcRoom, extras: TemplateExtras | null): Promise<CcRoom> {
   if (!extras) return room
   let cur = room
   const both = room.engine === 'claude' || room.engine === 'codex'
-  if (both && extras.reviewMode !== 'auto') {
-    cur = await window.hub.invoke('cc:setReviewMode', { roomId: room.id, mode: extras.reviewMode }).catch(() => cur)
-  }
   if (both && extras.unityHint) {
     const det = await window.hub.invoke('cc:unityDetect', { roomId: room.id }).catch(() => null)
     if (det?.isUnity) cur = await window.hub.invoke('cc:unitySetHint', { roomId: room.id, on: true }).catch(() => cur)
@@ -70,11 +67,22 @@ interface Props {
   /** the dialog's current settings (for [템플릿으로 저장]) */
   current: () => CcRoomTemplateInput
   onPick: (t: CcRoomTemplate) => void
+  defaultAction?: MutableRefObject<(() => void) | null>
 }
 
-export function RoomTemplates({ engine, isNew, current, onPick }: Props): React.JSX.Element {
+export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }: Props): React.JSX.Element {
   const [list, setList] = useState<CcTemplateList | null>(null)
-  const [picked, setPicked] = useState('')
+  const key = 'aihub.room-default.v1.' + engine
+  const [savedDefault] = useState(() => {
+    try {
+      return newRoomDefault(engine, JSON.parse(localStorage.getItem(key) ?? 'null'))
+    } catch {
+      return null
+    }
+  })
+  const [action, setAction] = useState('keep')
+  const initialized = useRef(false)
+  const presets = roomPresets(current())
   const [manage, setManage] = useState(false)
   const [saving, setSaving] = useState(false)
   const [name, setName] = useState('')
@@ -83,6 +91,30 @@ export function RoomTemplates({ engine, isNew, current, onPick }: Props): React.
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (initialized.current || !isNew || !savedDefault) return
+    initialized.current = true
+    onPick(savedDefault)
+    setNote('이 AI의 새 방 기본값을 적용했어요.')
+  }, [isNew, savedDefault, onPick])
+
+  useEffect(() => {
+    if (!defaultAction) return
+    defaultAction.current = action === 'keep' ? null : () => {
+      try {
+        if (action === 'reset') localStorage.removeItem(key)
+        else {
+          const value = newRoomDefault(engine, current())
+          if (!value) throw new Error()
+          localStorage.setItem(key, JSON.stringify(value))
+        }
+      } catch {
+        window.alert('방은 저장했지만 이 PC의 새 방 기본값을 변경하지 못했어요.')
+      }
+    }
+    return () => { defaultAction.current = null }
+  }, [action, current, defaultAction, engine, key])
 
   useEffect(() => {
     void window.hub.invoke('cc:templates').then(setList, (e) => setError(errText(e)))
@@ -105,10 +137,10 @@ export function RoomTemplates({ engine, isNew, current, onPick }: Props): React.
     }
   }
   const pick = (id: string): void => {
-    setPicked(id)
-    setNote('')
-    const t = mine.find((x) => x.id === id)
-    if (t) onPick(t)
+    const t = [...presets, ...mine].find(x => x.id === id)
+    if (!t) return
+    onPick(t)
+    setNote(`${t.name} 적용 · ${summary(t).replace(/^폴더는 만들 때 고르기 · /, '')}`)
   }
   const save = async (): Promise<void> => {
     const n = name.trim()
@@ -131,31 +163,30 @@ export function RoomTemplates({ engine, isNew, current, onPick }: Props): React.
   }
   const remove = (t: CcRoomTemplate): void => {
     if (!window.confirm(`'${t.name}' 템플릿을 지울까요? (이미 만든 방은 그대로예요)`)) return
-    void run(() => window.hub.invoke('cc:templateDelete', { id: t.id }), '지웠어요.').then((ok) => ok && picked === t.id && setPicked(''))
+    void run(() => window.hub.invoke('cc:templateDelete', { id: t.id }), '지웠어요.')
   }
 
   return (
     <div className="cc-field cx-tpl">
       <span>
-        <Ic icon={LayoutTemplate} size="xs" className="lead" /> 템플릿
+        <Ic icon={LayoutTemplate} size="xs" className="lead" /> 프리셋과 템플릿
       </span>
       <div className="cx-tpl-row">
-        {isNew && (
           <select
             className="cx-select"
-            value={picked}
-            disabled={!list || !mine.length}
+            aria-label="작업 프리셋과 템플릿"
+            value=""
             onChange={(e) => pick(e.target.value)}
-            title="고르면 아래 칸이 채워져요. 바꾼 뒤 [만들기]를 누르면 돼요"
+            title="고르면 아래 설정이 채워져요. 저장 전에 수정할 수 있어요."
           >
-            <option value="">{mine.length ? '템플릿 고르기 (선택)' : '저장된 템플릿 없음'}</option>
-            {mine.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
+            <option value="" disabled>작업에 맞게 채우기</option>
+            <optgroup label="공통 프리셋 · 협업 끔">
+              {presets.map(t => <option key={t.id} value={t.id}>{t.name} · {t.permission === 'edit' ? '수정 허용' : t.permission === 'ask' ? '승인 후 수정' : '읽기만'}</option>)}
+            </optgroup>
+            {isNew && mine.length > 0 && <optgroup label="이 AI의 템플릿">
+              {mine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </optgroup>}
           </select>
-        )}
         <button className="cx-btn" disabled={busy} onClick={() => setSaving((v) => !v)} title="지금 이 창의 설정을 이름 붙여 저장해요">
           <Ic icon={BookmarkPlus} size="xs" />
           이 설정을 템플릿으로 저장
@@ -166,7 +197,19 @@ export function RoomTemplates({ engine, isNew, current, onPick }: Props): React.
           </button>
         )}
       </div>
-      {isNew && picked && <small className="cx-hint">{summary(mine.find((t) => t.id === picked) ?? mine[0])}</small>}
+      {defaultAction && <div className="cx-tpl-row">
+        <span>이 AI의 새 방 기본값</span>
+        <select className="cx-select" aria-label="이 AI의 새 방 기본값" value={action} onChange={e => setAction(e.target.value)}>
+          <option value="keep">{savedDefault ? '내 기본값 유지' : '앱 기본값 유지'}</option>
+          <option value="set">저장할 때 현재 설정을 기본값으로 지정</option>
+          {savedDefault && <option value="reset">저장할 때 앱 기본값으로 초기화</option>}
+        </select>
+      </div>}
+      {action === 'set' && <small className="cx-hint">
+        이 PC에서 다음 방부터 모델·추론·권한과 답변 설정을 사용해요. 작업 폴더와 협업 허용은 복사하지 않아요.
+        {engine !== 'antigravity' && (current().reviewMode === 'off' ? ' 자동 교차 검토는 꺼져요.' : ' 자동 교차 검토는 앱 기본값을 따라요.')}
+        {current().permission === 'edit' && ' 새 방도 파일 수정을 허용해요.'}
+      </small>}
       {saving && (
         <div className="cx-tpl-save">
           <input

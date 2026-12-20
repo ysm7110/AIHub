@@ -7,7 +7,6 @@ import { Minimize2, Timer } from 'lucide-react'
 import type { CcCacheWarn, CcCacheWarnAction, CcRoom } from '../../shared/ipc'
 import { Ic } from './icons'
 import { useLimitTight } from './LimitAdvisor'
-import { upsertRoom } from './store'
 
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
 
@@ -191,40 +190,5 @@ export function CacheWarnBanner({ room }: { room: CcRoom }): React.JSX.Element |
         </button>
       </span>
     </div>
-  )
-}
-
-// ---------- room settings switch ----------
-
-export function CacheWarnOption({ room }: { room: CcRoom }): React.JSX.Element | null {
-  const [on, setOn] = useState(!room.cacheWarnOff)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => setOn(!room.cacheWarnOff), [room.id, room.cacheWarnOff])
-  if (room.engine !== 'claude' || room.teamId) return null
-  const toggle = (v: boolean): void => {
-    setBusy(true)
-    setError('')
-    window.hub
-      .invoke('cc:setCacheWarn', { roomId: room.id, on: v })
-      .then((r) => {
-        setOn(!r.cacheWarnOff)
-        upsertRoom(r) // the room dialog counts "이 방만 다르게 정한 것" from the store
-      })
-      .catch((e: unknown) => setError(errText(e)))
-      .finally(() => setBusy(false))
-  }
-  return (
-    <label className={`cc-perm-opt cc-saver-opt${on ? ' on' : ''}`}>
-      <input type="checkbox" checked={on} disabled={busy} onChange={(e) => toggle(e.target.checked)} />
-      <span>
-        <b>캐시 만료 전 안내</b>
-        <small>
-          대화가 큰 방을 한동안 쉬면, 캐시(약 1시간)가 사라지기 전에 알려 줘요. 사라진 뒤 첫 메시지는 대화 전체를 비싸게 다시
-          읽어요. 그 전에 정리해 두거나 잠깐 유지할 수 있어요.
-        </small>
-        {error && <small className="cc-ctxpanel-err">{error}</small>}
-      </span>
-    </label>
   )
 }
