@@ -553,7 +553,7 @@ export function ChatView({
           {chat.running && lastSpeaker !== 'claude' && <SpeakerLabel who="claude" room={room} />}
           {chat.live && (
             <div className="cc-msg cc-assistant streaming">
-              <MarkdownText text={chat.live} />
+              <MarkdownText text={chat.live} streaming={chat.running} />
             </div>
           )}
           {chat.pending.map((p) =>

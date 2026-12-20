@@ -30,7 +30,7 @@
       "id": "diagram",
       "label": "그림으로",
       "icon": "📊",
-      "prompt": "방금 내용을 다이어그램이나 그래프로 그려서 보여줘. (mermaid 사용)"
+      "prompt": "방금 내용을 다이어그램이나 그래프로 그려서 보여줘. (흐름·구조는 mermaid, 여러 항목·기간의 숫자 비교는 aihub-chart 차트)"
     },
     {
       "id": "continue",

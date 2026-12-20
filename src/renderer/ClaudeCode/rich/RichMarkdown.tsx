@@ -19,6 +19,8 @@ import {
   type StreamdownTranslations
 } from 'streamdown'
 import { cjk } from '@streamdown/cjk'
+import { ChartBlocks, CHART_PALETTE, chartRenderer } from './Charts'
+import { findChartBlocks } from './chartsCore'
 import { escapeLooseDollars, lazyCode, lazyMermaid, useMathPlugin } from './plugins'
 import { richPortal } from './portal'
 import { fixWindowsLinks } from './winLinks'
@@ -224,7 +226,8 @@ function subscribeTheme(l: () => void): () => void {
 }
 
 // Chart colors (pie slices, xychart bars / lines): mermaid's built-in dark palette is nearly black on a dark app.
-const PALETTE = ['#7c6cf2', '#4fb3a5', '#e6a23c', '#ef6b73', '#5aa9e6', '#b98ce0', '#8bc34a', '#f08a5d']
+// One list for mermaid and ```aihub-chart: config/rich.default.json "palette".
+const PALETTE = CHART_PALETTE
 
 function mermaidOptions(dark: boolean): MermaidOptions {
   const pie: Record<string, string> = {}
@@ -295,8 +298,13 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
   if (live) everLive.current = true
 
   const math = useMathPlugin(text)
-  const plugins = useMemo(() => ({ cjk, code: lazyCode, mermaid: lazyMermaid, ...(math ? { math } : {}) }), [math])
+  const plugins = useMemo(() => ({ cjk, code: lazyCode, mermaid: lazyMermaid, renderers: [chartRenderer], ...(math ? { math } : {}) }), [math])
   const source = useMemo(() => fixWindowsLinks(math ? escapeLooseDollars(text) : text), [math, text])
+  // ```aihub-chart blocks: their order (auto-draw limit) and whether each one's closing ``` was written yet
+  const chartBlocks = useMemo(
+    () => ({ blocks: source.includes('aihub-chart') ? findChartBlocks(source) : [], live }),
+    [source, live]
+  )
 
   // what happened after a click, right under the link (the end of a long answer may be far out of view)
   const [fileNote, setFileNote] = useState<{ text: string; bad: boolean; top: number } | null>(null)
@@ -335,27 +343,29 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
         if ((e.key === 'Enter' || e.key === ' ') && openFile(e.target, e.currentTarget)) e.preventDefault()
       }}
     >
-      <Streamdown
-        key={dark ? 'dark' : 'light'} // diagrams are redrawn in the new theme
-        mode={everLive.current ? 'streaming' : 'static'}
-        isAnimating={live}
-        parseIncompleteMarkdown
-        prefix={PREFIX}
-        plugins={plugins}
-        rehypePlugins={REHYPE}
-        urlTransform={defaultUrlTransform}
-        components={COMPONENTS}
-        linkSafety={LINK_SAFETY}
-        controls={CONTROLS}
-        mermaid={dark ? MERMAID_DARK : MERMAID_LIGHT}
-        portal={richPortal}
-        translations={TRANSLATIONS}
-        lineNumbers={false}
-        codeBlockMaxHeight={0}
-        tableMaxHeight={0}
-      >
-        {source}
-      </Streamdown>
+      <ChartBlocks.Provider value={chartBlocks}>
+        <Streamdown
+          key={dark ? 'dark' : 'light'} // diagrams are redrawn in the new theme
+          mode={everLive.current ? 'streaming' : 'static'}
+          isAnimating={live}
+          parseIncompleteMarkdown
+          prefix={PREFIX}
+          plugins={plugins}
+          rehypePlugins={REHYPE}
+          urlTransform={defaultUrlTransform}
+          components={COMPONENTS}
+          linkSafety={LINK_SAFETY}
+          controls={CONTROLS}
+          mermaid={dark ? MERMAID_DARK : MERMAID_LIGHT}
+          portal={richPortal}
+          translations={TRANSLATIONS}
+          lineNumbers={false}
+          codeBlockMaxHeight={0}
+          tableMaxHeight={0}
+        >
+          {source}
+        </Streamdown>
+      </ChartBlocks.Provider>
       {fileNote && (
         <div className={`cc-file-note${fileNote.bad ? ' bad' : ''}`} role="status" style={{ top: fileNote.top }}>
           {fileNote.text}

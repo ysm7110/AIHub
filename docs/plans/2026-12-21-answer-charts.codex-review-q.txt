@@ -1,0 +1,1210 @@
+너는 AI Hub(Windows Electron+React) 코드 검토자다. 한국어로 답하라. 아래는 기획서의 "검토 반영" 절과 구현 diff 전문이다(파일을 열 필요 없음).
+물을 것: 틀린 동작, 빠진 경우, 보안 구멍(AI 가 보낸 JSON 이 HTML/URL/함수/프로토타입 오염으로 이어지는지), 메모리 누수(dispose·observer·늦은 import), 스트리밍 중 재생성, 테마 전환, 크게 보기 Esc·포커스. 취향 지적은 빼라.
+각 지적은 파일:줄 + 실패 시나리오. 답은 "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작.
+
+=== 기획서 검토 반영 절 ===
+## 검토 반영 (Codex + Antigravity, 둘 다 "고치면 통과") — 위 내용보다 이 절이 우선
+원문: 2026-12-21-answer-charts.codex.txt (Antigravity 답은 대화 기록). 총괄이 코드로 확인한 뒤 정한 것:
+1. **ECharts 옵션 전체를 AI 에게 받지 않는다.** 코드 블록 이름 ```aihub-chart, 앱 전용 작은 JSON 만 받는다:
+   `{"type":"bar|line|pie","title":"…","unit":"…","labels":["…"],"series":[{"name":"…","data":[숫자…]}]}`.
+   앱이 이 데이터만 읽어 ECharts 옵션을 새로 만든다(축·색·범례·툴팁·글꼴·테마 모두 앱이 정함). 모르는 키는 버림.
+   문자열은 일반 글자·길이 상한, 숫자는 유한한 수만, `__proto__`/`constructor`/`prototype` 거부. formatter·HTML·URL·이미지 입력 없음.
+   툴팁은 `renderMode:'richText'`(앱이 만든 옵션 어디에도 HTML 없음). 산점도·히트맵은 보류.
+2. **Markmap 은 이번에 넣지 않는다.** 마인드맵은 이미 있는 mermaid `mindmap` 으로 먼저 쓴다(안내 문구에 한 줄). 새 부품은 echarts 하나.
+3. 스트리밍 중(블록 미완성 또는 답변 진행 중이라 아직 안 닫힘)은 원문을 펼치지 않고 한 줄 "차트 준비 중…". 완성 후 한 번만 그리고, 이후 글자가 더 와도 다시 만들지 않는다.
+   JSON 오류·상한 초과는 짧은 안내 + 접힌 [원본 보기](details). 중단된 미완성 블록도 같은 처리.
+4. 한 답변에 자동으로 그리는 차트는 3개까지(JSON `maxAutoPerAnswer`), 나머지는 [차트 펼치기] 한 번 눌러 그림. 화면 근처에 올 때만 생성(IntersectionObserver), 너비 0(숨은 방)일 때는 만들지 않음.
+5. 해제: 언마운트·테마 변경(Streamdown key 재생성)·크게 보기 닫기 때 `chart.dispose()`, ResizeObserver/IntersectionObserver `disconnect()`. 늦게 끝난 동적 import 가 이미 사라진 칸에 그리지 않게 막는다.
+6. 크게 보기: `richPortal()` 은 Esc 를 처리하지 않으므로 직접 keydown Escape 로 닫고, 닫은 뒤 포커스를 버튼으로 돌린다. 복사는 `CodeBlockCopyButton` 에 `code={code}` 를 명시.
+7. 높이: 기본 280px, 상한 `min(480px, 60vh)`. 범례는 숨기지 않고 좁으면 아래로·스크롤형(`type:'scroll'`).
+8. 버튼은 마우스를 올리거나 키보드 포커스(:focus-within) 때 보인다. [PNG 로 저장]은 현재 테마 배경색으로.
+9. 안내 문구: "숫자 2~3개 비교는 문장이나 표로, 여러 항목·기간 비교만 차트로" 기준을 넣는다.
+10. 시험 추가: 위 1번 정리 함수(위험 키·이상한 값·상한·모르는 키), 오프라인(외부 요청 0건), 차트 10개 답변 스크롤, 테마 전환·크게 보기 20회 뒤 인스턴스 누수 없음, "최근 6개월 비용을 그래프로" 같은 평범한 요청으로 차트가 나오는지.
+
+=== diff (기존 파일) ===
+diff --git a/config/quick-actions.default.json b/config/quick-actions.default.json
+index c924440..ef75bef 100644
+--- a/config/quick-actions.default.json
++++ b/config/quick-actions.default.json
+@@ -30,7 +30,7 @@
+       "id": "diagram",
+       "label": "그림으로",
+       "icon": "📊",
+-      "prompt": "방금 내용을 다이어그램이나 그래프로 그려서 보여줘. (mermaid 사용)"
++      "prompt": "방금 내용을 다이어그램이나 그래프로 그려서 보여줘. (흐름·구조는 mermaid, 여러 항목·기간의 숫자 비교는 aihub-chart 차트)"
+     },
+     {
+       "id": "continue",
+diff --git a/src/main/claudeCode/handoff.ts b/src/main/claudeCode/handoff.ts
+index 0df66f7..b70043d 100644
+--- a/src/main/claudeCode/handoff.ts
++++ b/src/main/claudeCode/handoff.ts
+@@ -66,8 +66,14 @@ function recentSummary(source: CcRoom, msgs: CcMessage[]): string {
+ 
+ function claudeLimitOk(): boolean {
+   const src = getLimits().claude
+-  if (!src || !src.windows.length) return true // unknown: try, the fallback covers a failure
+-  return Math.max(...src.windows.map((w) => w.usedPct)) < 95
++  // a one-model limit ("주간 Fable/Opus") does not block the small model; only the limits every model shares count
++  // (same rule as ../usage/quotaNoteCore.ts oneModel). A window whose reset time has passed no longer counts.
++  const now = Date.now()
++  const shared = (src?.windows ?? []).filter(
++    (w) => !w.key.startsWith('model:') && !w.key.startsWith('seven_day_') && (w.resetsAt === null || w.resetsAt > now)
++  )
++  if (!shared.length) return true // unknown: try, the fallback covers a failure
++  return Math.max(...shared.map((w) => w.usedPct)) < 95
+ }
+ 
+ /**
+diff --git a/src/main/claudeCode/richHint.ts b/src/main/claudeCode/richHint.ts
+index 7fa71dd..c87e44a 100644
+--- a/src/main/claudeCode/richHint.ts
++++ b/src/main/claudeCode/richHint.ts
+@@ -1,16 +1,39 @@
+ // [cc] Tells the model that this chat screen can draw (src/renderer/ClaudeCode/rich): without it models answer in
+ // plain text only. Appended to every Claude run; switch off with settings.json  chat.richHint = false.
++// The text lives in config/rich.default.json "hint"; %APPDATA%\ai-hub\rich.user.json {"hint": …} replaces it
++// (read at every run start, so an edit applies from the next run; same idea as tokenSaver.ts).
++import { existsSync, readFileSync } from 'node:fs'
++import { join } from 'node:path'
++import { app } from 'electron'
++import defaults from '../../../config/rich.default.json'
+ import { settings } from '../storage/settings'
+ 
+-export const RICH_HINT =
+-  '이 채팅 화면은 ```mermaid 다이어그램(flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram, gantt, timeline, mindmap, pie, xychart-beta 등), ' +
+-  '표, LaTeX 수식($…$, $$…$$)을 그림으로 보여준다. 흐름·구조·순서·수치 비교처럼 그림이 글보다 이해하기 쉬울 때 사용하고, ' +
+-  '작게 유지하며, 한 줄 요약을 함께 적는다. 간단한 답에는 쓰지 않는다. mermaid 라벨에 한글·공백·특수문자가 있으면 큰따옴표로 감싼다(예: x-axis ["1월", "2월"]).'
++const MAX_HINT = 4000
++
++/** "…" or ["…", "…"] (pieces joined as written) -> the hint; '' when not usable. */
++function hintOf(v: unknown): string {
++  const s = typeof v === 'string' ? v : Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join('') : ''
++  return s.trim().slice(0, MAX_HINT)
++}
++
++export const RICH_HINT = hintOf(defaults.hint)
++
++/** rich.user.json "hint", or '' (no file, broken JSON, no usable hint: the default applies). */
++function userHint(): string {
++  try {
++    const p = join(app.getPath('userData'), 'rich.user.json')
++    if (!existsSync(p)) return ''
++    const j = JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as unknown
++    return j && typeof j === 'object' && !Array.isArray(j) ? hintOf((j as Record<string, unknown>).hint) : ''
++  } catch {
++    return ''
++  }
++}
+ 
+ /** The hint, or '' when the user turned it off (an older settings.json without the key counts as on). */
+ export function richHint(): string {
+   try {
+-    return settings().get('chat')?.richHint === false ? '' : RICH_HINT
++    return settings().get('chat')?.richHint === false ? '' : userHint() || RICH_HINT
+   } catch {
+     return RICH_HINT
+   }
+diff --git a/src/renderer/ClaudeCode/Daily.tsx b/src/renderer/ClaudeCode/Daily.tsx
+index 9b7badf..b0120af 100644
+--- a/src/renderer/ClaudeCode/Daily.tsx
++++ b/src/renderer/ClaudeCode/Daily.tsx
+@@ -67,7 +67,7 @@ export function chartsMarkdown(s: CcDailySummary): string {
+       'xychart-beta',
+       '    title "시간대별 실행 수"',
+       `    x-axis [${xs.join(', ')}]`,
+-      `    y-axis "실행" 0 --> ${max + 1}`,
++      `    y-axis 0 --> ${max + 1}`,
+       `    bar [${ys.join(', ')}]`,
+       '```',
+       ''
+diff --git a/src/renderer/ClaudeCode/rich/RichMarkdown.tsx b/src/renderer/ClaudeCode/rich/RichMarkdown.tsx
+index 12eaafa..013aed3 100644
+--- a/src/renderer/ClaudeCode/rich/RichMarkdown.tsx
++++ b/src/renderer/ClaudeCode/rich/RichMarkdown.tsx
+@@ -19,6 +19,7 @@ import {
+   type StreamdownTranslations
+ } from 'streamdown'
+ import { cjk } from '@streamdown/cjk'
++import { ChartBudget, CHART_PALETTE, chartRenderer } from './Charts'
+ import { escapeLooseDollars, lazyCode, lazyMermaid, useMathPlugin } from './plugins'
+ import { richPortal } from './portal'
+ import { fixWindowsLinks } from './winLinks'
+@@ -224,7 +225,8 @@ function subscribeTheme(l: () => void): () => void {
+ }
+ 
+ // Chart colors (pie slices, xychart bars / lines): mermaid's built-in dark palette is nearly black on a dark app.
+-const PALETTE = ['#7c6cf2', '#4fb3a5', '#e6a23c', '#ef6b73', '#5aa9e6', '#b98ce0', '#8bc34a', '#f08a5d']
++// One list for mermaid and ```aihub-chart: config/rich.default.json "palette".
++const PALETTE = CHART_PALETTE
+ 
+ function mermaidOptions(dark: boolean): MermaidOptions {
+   const pie: Record<string, string> = {}
+@@ -295,7 +297,9 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
+   if (live) everLive.current = true
+ 
+   const math = useMathPlugin(text)
+-  const plugins = useMemo(() => ({ cjk, code: lazyCode, mermaid: lazyMermaid, ...(math ? { math } : {}) }), [math])
++  const plugins = useMemo(() => ({ cjk, code: lazyCode, mermaid: lazyMermaid, renderers: [chartRenderer], ...(math ? { math } : {}) }), [math])
++  // ```aihub-chart: only the first few charts of one answer draw by themselves (new count after a theme switch)
++  const chartBudget = useMemo(() => ({ n: 0 }), [dark]) // eslint-disable-line react-hooks/exhaustive-deps
+   const source = useMemo(() => fixWindowsLinks(math ? escapeLooseDollars(text) : text), [math, text])
+ 
+   // what happened after a click, right under the link (the end of a long answer may be far out of view)
+@@ -335,27 +339,29 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
+         if ((e.key === 'Enter' || e.key === ' ') && openFile(e.target, e.currentTarget)) e.preventDefault()
+       }}
+     >
+-      <Streamdown
+-        key={dark ? 'dark' : 'light'} // diagrams are redrawn in the new theme
+-        mode={everLive.current ? 'streaming' : 'static'}
+-        isAnimating={live}
+-        parseIncompleteMarkdown
+-        prefix={PREFIX}
+-        plugins={plugins}
+-        rehypePlugins={REHYPE}
+-        urlTransform={defaultUrlTransform}
+-        components={COMPONENTS}
+-        linkSafety={LINK_SAFETY}
+-        controls={CONTROLS}
+-        mermaid={dark ? MERMAID_DARK : MERMAID_LIGHT}
+-        portal={richPortal}
+-        translations={TRANSLATIONS}
+-        lineNumbers={false}
+-        codeBlockMaxHeight={0}
+-        tableMaxHeight={0}
+-      >
+-        {source}
+-      </Streamdown>
++      <ChartBudget.Provider value={chartBudget}>
++        <Streamdown
++          key={dark ? 'dark' : 'light'} // diagrams are redrawn in the new theme
++          mode={everLive.current ? 'streaming' : 'static'}
++          isAnimating={live}
++          parseIncompleteMarkdown
++          prefix={PREFIX}
++          plugins={plugins}
++          rehypePlugins={REHYPE}
++          urlTransform={defaultUrlTransform}
++          components={COMPONENTS}
++          linkSafety={LINK_SAFETY}
++          controls={CONTROLS}
++          mermaid={dark ? MERMAID_DARK : MERMAID_LIGHT}
++          portal={richPortal}
++          translations={TRANSLATIONS}
++          lineNumbers={false}
++          codeBlockMaxHeight={0}
++          tableMaxHeight={0}
++        >
++          {source}
++        </Streamdown>
++      </ChartBudget.Provider>
+       {fileNote && (
+         <div className={`cc-file-note${fileNote.bad ? ' bad' : ''}`} role="status" style={{ top: fileNote.top }}>
+           {fileNote.text}
+diff --git a/src/renderer/ClaudeCode/rich/rich.css b/src/renderer/ClaudeCode/rich/rich.css
+index ef26e11..be0c494 100644
+--- a/src/renderer/ClaudeCode/rich/rich.css
++++ b/src/renderer/ClaudeCode/rich/rich.css
+@@ -218,3 +218,128 @@
+ .cc-file-note.bad {
+   border-color: var(--warn);
+ }
++
++/* ---------- ```aihub-chart (Charts.tsx): bar / line / pie drawn by ECharts on a canvas ---------- */
++.cc-rich .cc-chart {
++  position: relative;
++  max-width: 100%;
++  min-width: 0;
++  margin: 8px 0;
++  padding: 6px 10px 10px;
++  border: 1px solid var(--border);
++  border-radius: var(--radius);
++  background: var(--bg-elev);
++}
++.cc-chart-head {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 8px;
++  min-height: 24px;
++}
++.cc-chart-label {
++  color: var(--text-dim);
++  font-size: var(--font-xs, 11px);
++}
++/* buttons show while the pointer is over the chart or a key focus is inside (same idea as the mermaid zoom buttons) */
++.cc-chart-tools {
++  display: flex;
++  gap: 2px;
++  opacity: 0;
++  transition: opacity var(--ease, 120ms ease);
++}
++.cc-chart:hover .cc-chart-tools,
++.cc-chart:focus-within .cc-chart-tools {
++  opacity: 1;
++}
++.cc-rich .cc-chart-btn {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  width: 26px;
++  height: 24px;
++  border-radius: var(--radius);
++  color: var(--text-dim);
++  cursor: pointer;
++}
++.cc-rich .cc-chart-btn:hover:not(:disabled) {
++  background: var(--bg-hover);
++  color: var(--text);
++}
++.cc-rich .cc-chart-btn:disabled {
++  opacity: 0.4;
++  cursor: default;
++}
++.cc-rich .cc-chart-btn:focus-visible {
++  outline: 2px solid var(--accent);
++  outline-offset: 1px;
++}
++.cc-rich .cc-chart-btn svg {
++  width: 14px;
++  height: 14px;
++}
++.cc-chart-box {
++  width: 100%;
++  min-width: 0;
++  overflow: hidden; /* the canvas follows the box (ResizeObserver); never a sideways scroll */
++}
++.cc-chart-note {
++  color: var(--text-dim);
++  font-size: var(--font-sm, 12px);
++  padding: 4px 0;
++}
++.cc-chart-note .cx-btn {
++  font-size: var(--font-sm, 12px);
++  padding: 2px 10px;
++}
++.cc-chart-err details {
++  margin-top: 4px;
++  color: var(--text-dim);
++  font-size: var(--font-sm, 12px);
++}
++.cc-chart-err summary {
++  cursor: pointer;
++}
++.cc-chart-err pre {
++  margin-top: 4px;
++  max-height: 240px;
++  overflow: auto;
++  white-space: pre-wrap;
++  overflow-wrap: anywhere;
++  user-select: text;
++}
++
++/* "크게 보기" (portal on <body>; web views are hidden while it is open) */
++.cc-chart-zoom {
++  position: fixed;
++  inset: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 8px;
++  padding: 16px 20px 20px;
++  background: var(--bg);
++}
++.cc-chart-zoom-head {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++}
++.cc-chart-zoom-title {
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  font-weight: 600;
++}
++.cc-chart-zoom-head .cx-btn {
++  display: inline-flex;
++  align-items: center;
++  gap: 4px;
++  flex-shrink: 0;
++}
++.cc-chart-zoom-box {
++  flex: 1;
++  min-height: 0;
++  min-width: 0;
++}
+
+=== 새 파일: config/rich.default.json ===
+{
+  "version": 1,
+  "_help": [
+    "답변 안 그림(다이어그램·차트) 설정이에요.",
+    "hint: Claude 에게 '이 화면은 그림을 그릴 수 있다'고 알려 주는 안내 글이에요(줄마다 이어 붙여요). 바꾸려면 이 파일 말고 설정 폴더(%APPDATA%\\ai-hub)의 rich.user.json 에 {\"hint\": [\"…\"]} 로 적으세요. 다음 실행부터 적용돼요.",
+    "palette: 차트 색 8개(mermaid 원·막대 차트와 ```aihub-chart 차트가 같이 써요).",
+    "chart: ```aihub-chart 차트의 크기·상한. 상한은 안전 장치라 rich.user.json 으로는 바꾸지 않아요.",
+    "text: 차트 칸에 보이는 글. {n}, {max} 자리에는 숫자가 들어가요."
+  ],
+  "hint": [
+    "이 채팅 화면은 ```mermaid 다이어그램(flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram, gantt, timeline, mindmap, pie, xychart-beta 등), ",
+    "표, LaTeX 수식($…$, $$…$$)을 그림으로 보여준다. 흐름·구조·순서·수치 비교처럼 그림이 글보다 이해하기 쉬울 때 사용하고, ",
+    "작게 유지하며, 한 줄 요약을 함께 적는다. 간단한 답에는 쓰지 않는다. mermaid 라벨에 한글·공백·특수문자가 있으면 큰따옴표로 감싼다(예: x-axis [\"1월\", \"2월\"]).",
+    "여러 항목·기간의 숫자 비교(예: 최근 6개월 비용)는 mermaid 대신 ```aihub-chart 코드 블록에 이 JSON 하나만 쓴다: ",
+    "{\"type\":\"bar\",\"title\":\"월별 비용\",\"unit\":\"원\",\"labels\":[\"1월\",\"2월\"],\"series\":[{\"name\":\"비용\",\"data\":[1200,1500]}]} ",
+    "(type 은 bar·line·pie 중 하나, data 는 숫자만, pie 는 series 하나). 숫자 2~3개 비교는 차트 없이 문장이나 표로 쓴다. ",
+    "가지치기 정리는 mermaid mindmap 을 쓴다. 세로축 제목은 쓰지 말고 단위는 title 이나 unit 에 적는다."
+  ],
+  "palette": ["#7c6cf2", "#4fb3a5", "#e6a23c", "#ef6b73", "#5aa9e6", "#b98ce0", "#8bc34a", "#f08a5d"],
+  "chart": {
+    "height": 280,
+    "maxHeight": 480,
+    "maxJsonChars": 20000,
+    "maxSeries": 8,
+    "maxPoints": 2000,
+    "maxTextChars": 60,
+    "maxTitleChars": 100,
+    "maxAutoPerAnswer": 3,
+    "legendBottomBelowPx": 520,
+    "nearPx": 400
+  },
+  "text": {
+    "label": "차트",
+    "preparing": "차트 준비 중…",
+    "badJson": "차트 내용을 읽지 못했어요.",
+    "badShape": "차트 내용의 모양이 맞지 않아요.",
+    "badKey": "차트 내용에 쓸 수 없는 이름이 있어 그리지 않았어요.",
+    "badType": "이 앱이 그리지 않는 차트 종류예요(막대·선·원만 그려요).",
+    "tooBig": "차트가 너무 커서 그리지 않았어요(점 {n}개, 최대 {max}개).",
+    "tooManySeries": "묶음이 너무 많아서 그리지 않았어요({n}개, 최대 {max}개).",
+    "tooLong": "차트 내용이 너무 길어서 그리지 않았어요({n}자, 최대 {max}자).",
+    "empty": "차트 내용이 비어 있어요.",
+    "unfinished": "차트 내용이 끝나지 않았어요(답변이 중간에 멈췄어요).",
+    "loadFail": "차트 부품을 불러오지 못했어요.",
+    "showRaw": "원본 보기",
+    "expand": "차트 펼치기",
+    "savePng": "PNG 로 저장",
+    "copy": "코드 복사",
+    "zoom": "크게 보기",
+    "close": "닫기",
+    "unitPrefix": "단위: ",
+    "fileName": "차트"
+  }
+}
+
+=== 새 파일: scripts/rich-charts.test.mjs ===
+// 답변 안 차트(```aihub-chart) 순수 시험 (앱 없이): node scripts/rich-charts.test.mjs
+// Node 22.18+ / 23.6+ 는 .ts 파일을 바로 읽어요(타입만 지움). chartsCore.ts 는 실행 시 import 가 없어요.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+  buildChartOption,
+  cleanChartConfig,
+  cleanPalette,
+  cleanText,
+  fillText,
+  parseChart
+} from '../src/renderer/ClaudeCode/rich/chartsCore.ts'
+
+const root = new URL('../', import.meta.url)
+const read = (p) => readFileSync(new URL(p, root), 'utf8')
+const rich = JSON.parse(read('config/rich.default.json'))
+const CFG = cleanChartConfig(rich.chart)
+const LOOK = { text: '#eee', dim: '#999', border: '#333', bg: '#111', font: 'Segoe UI', palette: ['#7c6cf2', '#4fb3a5'] }
+const LAYOUT = { width: 800, legendBottomBelowPx: CFG.legendBottomBelowPx, unitPrefix: '단위: ' }
+
+let n = 0
+const test = (name, fn) => {
+  fn()
+  n++
+  console.log('ok -', name)
+}
+
+const ok = (code) => {
+  const r = parseChart(code, CFG)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  return r.spec
+}
+const fail = (code, reason) => {
+  const r = parseChart(code, CFG)
+  assert.equal(r.ok, false, `should fail: ${code.slice(0, 80)}`)
+  assert.equal(r.reason, reason)
+  return r
+}
+
+// ---------- config ----------
+test('설정: 기본 JSON 값이 기획대로', () => {
+  assert.equal(CFG.height, 280)
+  assert.equal(CFG.maxHeight, 480)
+  assert.equal(CFG.maxAutoPerAnswer, 3)
+  assert.equal(rich.palette.length, 8)
+  assert.deepEqual(cleanPalette(rich.palette, []), rich.palette)
+  for (const k of ['label', 'preparing', 'badJson', 'badShape', 'badKey', 'badType', 'tooBig', 'tooManySeries', 'tooLong', 'empty', 'unfinished', 'loadFail', 'showRaw', 'expand', 'savePng', 'copy', 'zoom', 'close'])
+    assert.ok(typeof rich.text[k] === 'string' && rich.text[k], `text.${k}`)
+})
+test('설정: 깨진 값은 기본값/범위 안으로', () => {
+  const c = cleanChartConfig({ height: 'x', maxPoints: 1e9, maxSeries: -3 })
+  assert.equal(c.height, 280)
+  assert.equal(c.maxPoints, 20000)
+  assert.equal(c.maxSeries, 1)
+  assert.deepEqual(cleanPalette(['red', 'url(x)', '#abc'], ['#000']), ['#abc'])
+  assert.deepEqual(cleanPalette('x', ['#000']), ['#000'])
+})
+test('안내 문구: aihub-chart 형식·기준·mindmap 이 들어 있음', () => {
+  const hint = rich.hint.join('')
+  assert.match(hint, /```aihub-chart/)
+  assert.match(hint, /"type":"bar"/)
+  assert.match(hint, /2~3개/)
+  assert.match(hint, /mindmap/)
+  assert.match(hint, /세로축 제목/)
+  assert.match(hint, /```mermaid 다이어그램/) // 예전 문구 유지
+  assert.ok(hint.length < 4000)
+})
+
+// ---------- parse ----------
+test('정상: 막대', () => {
+  const s = ok('{"type":"bar","title":"월별 비용","unit":"원","labels":["1월","2월"],"series":[{"name":"비용","data":[1200,1500]}]}')
+  assert.deepEqual(s, { type: 'bar', title: '월별 비용', unit: '원', labels: ['1월', '2월'], series: [{ name: '비용', data: [1200, 1500] }] })
+})
+test('type 생략은 막대, 대소문자 무시', () => {
+  assert.equal(ok('{"series":[{"data":[1]}]}').type, 'bar')
+  assert.equal(ok('{"type":" LINE ","series":[{"data":[1]}]}').type, 'line')
+})
+test('틀린 JSON / 빈 값 / 모양', () => {
+  fail('{"type":"bar" "series":[]}', 'badJson')
+  fail('   ', 'empty')
+  fail('[1,2]', 'badShape')
+  fail('"x"', 'badShape')
+  fail('{"type":"bar"}', 'badShape')
+  fail('{"series":[]}', 'badShape')
+  fail('{"series":[{"data":"1,2"}]}', 'badShape')
+  fail('{"labels":"a","series":[{"data":[1]}]}', 'badShape')
+  fail('{"series":[{"data":[]}]}', 'badShape')
+})
+test('허용 안 된 종류', () => {
+  fail('{"type":"scatter","series":[{"data":[1]}]}', 'badType')
+  fail('{"type":"heatmap","series":[{"data":[1]}]}', 'badType')
+  fail('{"type":1,"series":[{"data":[1]}]}', 'badType')
+})
+test('위험한 이름(__proto__/constructor/prototype)은 어느 깊이든 거부', () => {
+  fail('{"__proto__":{"x":1},"series":[{"data":[1]}]}', 'badKey')
+  fail('{"series":[{"data":[1],"constructor":{}}]}', 'badKey')
+  fail('{"series":[{"data":[1]}],"extra":[{"a":{"prototype":1}}]}', 'badKey')
+  assert.equal({}.x, undefined) // 오염 없음
+})
+test('숫자: 유한한 수와 null 만', () => {
+  fail('{"series":[{"data":[1e400]}]}', 'badShape') // JSON 에서 Infinity 가 됨
+  fail('{"series":[{"data":["12"]}]}', 'badShape')
+  fail('{"series":[{"data":[true]}]}', 'badShape')
+  fail('{"series":[{"data":[[1,2]]}]}', 'badShape')
+  assert.deepEqual(ok('{"series":[{"data":[1,null,-2.5]}]}').series[0].data, [1, null, -2.5])
+})
+test('모르는 키는 버림 (formatter·toolbox·graphic·HTML·URL 이 결과로 가지 않음)', () => {
+  const s = ok(
+    JSON.stringify({
+      type: 'bar',
+      title: 'T',
+      formatter: '<img src=x onerror=alert(1)>',
+      toolbox: { feature: { saveAsImage: {} } },
+      graphic: [{ type: 'image', style: { image: 'http://evil/x.png' } }],
+      tooltip: { renderMode: 'html' },
+      series: [{ name: 'a', data: [1], itemStyle: { color: 'url(http://x)' }, label: { formatter: '{b}' } }]
+    })
+  )
+  assert.deepEqual(Object.keys(s).sort(), ['labels', 'series', 'title', 'type', 'unit'])
+  assert.deepEqual(Object.keys(s.series[0]).sort(), ['data', 'name'])
+})
+test('글자: 제어 문자 제거·한 줄·길이 상한', () => {
+  assert.equal(cleanText('a\u0000b\nc\u202Ed', 100), 'a b c d')
+  assert.equal(cleanText({ x: 1 }, 10), '')
+  assert.equal(cleanText(2024, 10), '2024')
+  const long = 'x'.repeat(500)
+  const s = ok(JSON.stringify({ title: long, labels: [long], series: [{ name: long, data: [1] }] }))
+  assert.equal(s.title.length, CFG.maxTitleChars)
+  assert.equal(s.labels[0].length, CFG.maxTextChars)
+  assert.equal(s.series[0].name.length, CFG.maxTextChars)
+})
+test('상한: 글자 수·묶음 수·점 수', () => {
+  const r1 = fail(' '.repeat(5) + '{"series":[{"data":[' + '1,'.repeat(CFG.maxJsonChars) + '1]}]}', 'tooLong')
+  assert.equal(r1.max, CFG.maxJsonChars)
+  const many = { series: Array.from({ length: CFG.maxSeries + 1 }, () => ({ data: [1] })) }
+  const r2 = fail(JSON.stringify(many), 'tooManySeries')
+  assert.deepEqual([r2.n, r2.max], [CFG.maxSeries + 1, CFG.maxSeries])
+  const big = { series: [{ data: Array.from({ length: CFG.maxPoints + 1 }, () => 1) }] }
+  const r3 = fail(JSON.stringify(big), 'tooBig')
+  assert.equal(fillText(rich.text.tooBig, r3), `차트가 너무 커서 그리지 않았어요(점 ${CFG.maxPoints + 1}개, 최대 ${CFG.maxPoints}개).`)
+})
+test('이름표: 모자라면 번호, 넘치면 버림, 짧은 묶음은 빈칸(null)으로 채움', () => {
+  const s = ok('{"labels":["a"],"series":[{"name":"x","data":[1,2,3]},{"name":"y","data":[4]}]}')
+  assert.deepEqual(s.labels, ['a', '2', '3'])
+  assert.deepEqual(s.series[1].data, [4, null, null])
+  assert.deepEqual(ok('{"labels":["a","b","c"],"series":[{"data":[1]}]}').labels, ['a'])
+  assert.deepEqual(ok('{"series":[{"data":[1]},{"data":[2]}]}').series.map((x) => x.name), ['묶음 1', '묶음 2'])
+})
+test('원: 첫 묶음만, 음수는 거부', () => {
+  const s = ok('{"type":"pie","labels":["A","B"],"series":[{"name":"p","data":[3,7]},{"data":[1,1]}]}')
+  assert.equal(s.series.length, 1)
+  fail('{"type":"pie","series":[{"data":[3,-1]}]}', 'badShape')
+})
+test('fillText: {n}{max} 만 채움', () => {
+  assert.equal(fillText('{n}/{max} {x}', { n: 1, max: 2 }), '1/2 {x}')
+  assert.equal(fillText('{n}', {}), '{n}')
+})
+
+// ---------- option ----------
+const walk = (v, fn, path = '') => {
+  fn(v, path)
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, fn, `${path}.${k}`)
+}
+const assertSafeOption = (o) => {
+  walk(o, (v, path) => {
+    assert.notEqual(typeof v, 'function', `function at ${path}`)
+    const key = path.split('.').pop()
+    assert.ok(!['formatter', 'toolbox', 'graphic', 'link', 'sublink', 'image', 'rich', 'extraCssText', 'dataZoom'].includes(key), `key ${path}`)
+    if (typeof v === 'string' && !path.includes('.data') && !/title\.(text|subtext)$|\.name$/.test(path))
+      assert.ok(!/^(https?:|image:|data:|url\()/i.test(v), `url-ish string at ${path}: ${v}`)
+  })
+}
+test('옵션: 툴팁 richText, 함수·HTML·URL·도구 상자 없음 (막대·선·원)', () => {
+  for (const type of ['bar', 'line', 'pie']) {
+    const s = ok(JSON.stringify({ type, title: 'http://x', unit: '원', labels: ['a', 'b'], series: [{ name: 'image://x', data: [1, 2] }, { name: 'y', data: [3, 4] }] }))
+    const o = buildChartOption(s, LOOK, LAYOUT)
+    assert.equal(o.tooltip.renderMode, 'richText')
+    assert.equal(o.legend.type, 'scroll')
+    assert.equal(o.toolbox, undefined)
+    assert.equal(o.graphic, undefined)
+    assert.deepEqual(o.color, LOOK.palette)
+    assert.equal(o.textStyle.fontFamily, 'Segoe UI')
+    assert.equal(o.title.subtext, '단위: 원')
+    assertSafeOption(o)
+    assert.doesNotThrow(() => JSON.stringify(o))
+  }
+})
+test('옵션: 좁으면 범례가 아래로(숨기지 않음), 묶음 하나면 범례 없음', () => {
+  const s = ok('{"labels":["a"],"series":[{"name":"x","data":[1]},{"name":"y","data":[2]}]}')
+  const wide = buildChartOption(s, LOOK, LAYOUT)
+  const narrow = buildChartOption(s, LOOK, { ...LAYOUT, width: CFG.legendBottomBelowPx - 1 })
+  assert.equal(wide.legend.show, true)
+  assert.equal(wide.legend.bottom, undefined)
+  assert.equal(narrow.legend.show, true)
+  assert.equal(narrow.legend.bottom, 0)
+  const one = buildChartOption(ok('{"series":[{"data":[1]}]}'), LOOK, LAYOUT)
+  assert.equal(one.legend.show, false)
+  assert.equal(one.yAxis.name, undefined) // 세로축 제목 없음
+})
+
+// ---------- 정적 검사: 외부 요청·eval·innerHTML 없음, 연결 ----------
+test('정적: 차트 파일에 외부 주소·eval·innerHTML 없음', () => {
+  for (const f of ['src/renderer/ClaudeCode/rich/Charts.tsx', 'src/renderer/ClaudeCode/rich/chartsCore.ts', 'src/renderer/ClaudeCode/rich/echartsSetup.ts']) {
+    const src = read(f)
+      .split('\n')
+      .filter((l) => !/^\s*(\/\/|\*)/.test(l))
+      .join('\n')
+    assert.doesNotMatch(src, /https?:\/\//, f)
+    assert.doesNotMatch(src, /\beval\s*\(|new Function|innerHTML|dangerouslySetInnerHTML|fetch\(|XMLHttpRequest/, f)
+  }
+  assert.match(read('src/renderer/ClaudeCode/rich/Charts.tsx'), /import\('\.\/echartsSetup'\)/) // 동적 import
+  assert.doesNotMatch(read('src/renderer/ClaudeCode/rich/RichMarkdown.tsx'), /from 'echarts/) // 첫 화면에 안 실림
+  assert.match(read('src/renderer/ClaudeCode/rich/RichMarkdown.tsx'), /renderers: \[chartRenderer\]/)
+  assert.doesNotMatch(read('src/renderer/ClaudeCode/Daily.tsx'), /y-axis "실행"/)
+  assert.match(read('src/renderer/index.html'), /script-src 'self';/) // CSP 그대로
+})
+
+console.log(`\n${n}개 통과`)
+
+=== 새 파일: src/renderer/ClaudeCode/rich/Charts.tsx ===
+// [cc] ```aihub-chart blocks inside answers -> a bar / line / pie chart (ECharts, canvas).
+// Wired in RichMarkdown.tsx through Streamdown's plugins.renderers. Safety:
+//  - the AI sends only a small JSON (chartsCore.parseChart); the ECharts option is built by the app
+//    (chartsCore.buildChartOption): no formatter functions, no HTML (tooltip richText), no URL / image, no toolbox
+//  - JSON.parse only (no eval / new Function); ECharts is a local chunk loaded on demand (no CDN, no network)
+//  - the raw block is only ever shown as React text (never innerHTML)
+// Life cycle: drawn once after the answer is finished, only when near the screen and wider than 0 px;
+// resized with the chat column; disposed on unmount (also on a theme switch: RichMarkdown remounts Streamdown).
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { CodeBlockCopyButton, StreamdownContext, type CustomRenderer, type CustomRendererProps } from 'streamdown'
+import type { EChartsType } from 'echarts/core'
+import { Download, Maximize2, X } from 'lucide-react'
+import richCfg from '../../../../config/rich.default.json'
+import { buildChartOption, cleanChartConfig, cleanPalette, fillText, parseChart, type ChartLook, type ChartParse, type ChartSpec } from './chartsCore'
+import { richPortal } from './portal'
+
+const CFG = cleanChartConfig(richCfg.chart)
+const TEXT: Record<string, string> = richCfg.text
+const t = (k: string): string => TEXT[k] ?? ''
+export const CHART_PALETTE = cleanPalette(richCfg.palette, ['#7c6cf2', '#4fb3a5', '#e6a23c', '#ef6b73'])
+
+/** One counter per rendered answer: the first maxAutoPerAnswer charts are drawn by themselves. */
+export const ChartBudget = createContext<{ n: number } | null>(null)
+
+type Echarts = typeof import('./echartsSetup')
+let ecLoad: Promise<Echarts> | null = null
+function loadEcharts(): Promise<Echarts> {
+  ecLoad ??= import('./echartsSetup').catch((e: unknown) => {
+    ecLoad = null // try again next time
+    throw e
+  })
+  return ecLoad
+}
+
+/** Theme colors from the app's CSS variables (canvas cannot read var(...) by itself). */
+function readLook(): ChartLook {
+  const cs = getComputedStyle(document.documentElement)
+  const v = (name: string, def: string): string => cs.getPropertyValue(name).trim() || def
+  return {
+    text: v('--text', '#e6e6ec'),
+    dim: v('--text-dim', '#9a9bab'),
+    border: v('--border', '#2f303b'),
+    bg: v('--bg', '#16171d'),
+    font: v('--font', "'Segoe UI', 'Malgun Gothic', sans-serif"),
+    palette: CHART_PALETTE
+  }
+}
+
+const optionFor = (spec: ChartSpec, width: number): Record<string, unknown> =>
+  buildChartOption(spec, readLook(), { width, legendBottomBelowPx: CFG.legendBottomBelowPx, unitPrefix: t('unitPrefix') })
+
+/**
+ * Creates the chart in `el` once it is near the screen and has a width; keeps it sized to the box; disposes it
+ * on cleanup. A late import never draws into a box that is already gone.
+ */
+function useChart(
+  el: HTMLDivElement | null,
+  spec: ChartSpec | null,
+  onReady: (c: EChartsType | null) => void,
+  onFail: () => void,
+  nearPx: number
+): void {
+  useEffect(() => {
+    if (!el || !spec) return
+    let alive = true
+    let near = nearPx < 0
+    let starting = false
+    let chart: EChartsType | null = null
+    let narrow: boolean | null = null
+    const apply = (): void => {
+      if (!chart) return
+      const w = el.clientWidth
+      const n = w < CFG.legendBottomBelowPx
+      if (n !== narrow) {
+        narrow = n
+        chart.setOption(optionFor(spec, w), { notMerge: true })
+      }
+      chart.resize()
+    }
+    const start = (): void => {
+      if (!alive || chart || starting || !near || el.clientWidth === 0) return
+      starting = true
+      loadEcharts().then(
+        (ec) => {
+          starting = false
+          if (!alive || !el.isConnected || el.clientWidth === 0) return
+          chart = ec.init(el, null, { renderer: 'canvas' })
+          apply()
+          onReady(chart)
+        },
+        () => {
+          starting = false
+          if (alive) onFail()
+        }
+      )
+    }
+    const io =
+      nearPx < 0
+        ? null
+        : new IntersectionObserver(
+            (es) => {
+              near = es.some((e) => e.isIntersecting)
+              start()
+            },
+            { rootMargin: `${nearPx}px 0px` }
+          )
+    io?.observe(el)
+    const ro = new ResizeObserver(() => (chart ? apply() : start()))
+    ro.observe(el)
+    start()
+    return () => {
+      alive = false
+      io?.disconnect()
+      ro.disconnect()
+      chart?.dispose()
+      chart = null
+      onReady(null)
+    }
+    // onReady / onFail are stable (useCallback / setState)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [el, spec, nearPx])
+}
+
+function fileNameOf(spec: ChartSpec): string {
+  const n = spec.title.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 60)
+  return n || t('fileName') || 'chart'
+}
+
+/** PNG of the chart on the current theme background, through a local blob (nothing leaves the PC). */
+function savePng(chart: EChartsType, spec: ChartSpec): void {
+  const url = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: readLook().bg })
+  const bin = atob(url.slice(url.indexOf(',') + 1))
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  const href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+  const a = document.createElement('a')
+  a.href = href
+  a.download = `${fileNameOf(spec)}.png`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(href), 2000)
+}
+
+function ChartZoom({ spec, onClose }: { spec: ChartSpec; onClose: () => void }): React.JSX.Element {
+  const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const [failed, setFailed] = useState(false)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const noop = useCallback(() => {}, [])
+  useChart(box, spec, noop, () => setFailed(true), -1)
+  useEffect(() => {
+    closeRef.current?.focus()
+    // richPortal() does not handle Esc: close here, before the app's own Esc handlers see the key
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onClose])
+  return createPortal(
+    <div className="cc-chart-zoom" role="dialog" aria-modal="true" aria-label={spec.title || t('label')}>
+      <div className="cc-chart-zoom-head">
+        <span className="cc-chart-zoom-title">{spec.title || t('label')}</span>
+        <button ref={closeRef} className="cx-btn" onClick={onClose}>
+          <X size={14} aria-hidden /> {t('close')}
+        </button>
+      </div>
+      {failed ? <div className="cc-chart-note">{t('loadFail')}</div> : <div ref={setBox} className="cc-chart-zoom-box" />}
+    </div>,
+    richPortal()
+  )
+}
+
+function ChartError({ text, code }: { text: string; code: string }): React.JSX.Element {
+  return (
+    <div className="cc-chart-err">
+      <div className="cc-chart-note">{text}</div>
+      <details>
+        <summary>{t('showRaw')}</summary>
+        <pre>{code}</pre>
+      </details>
+    </div>
+  )
+}
+
+const failText = (r: Extract<ChartParse, { ok: false }>): string => fillText(t(r.reason) || t('badShape'), { n: r.n, max: r.max })
+
+function AihubChart({ code, isIncomplete }: CustomRendererProps): React.JSX.Element {
+  const { isAnimating } = useContext(StreamdownContext)
+  const budget = useContext(ChartBudget)
+
+  // drawn once, from the text as it was when the answer finished; later text changes do not rebuild it
+  const frozen = useRef<string | null>(null)
+  if (frozen.current === null && !isIncomplete && !isAnimating) frozen.current = code
+  const done = frozen.current
+  const unfinished = done === null && isIncomplete && !isAnimating
+  const parsed = useMemo(() => (done === null ? null : parseChart(done, CFG)), [done])
+  const spec = parsed?.ok ? parsed.spec : null
+
+  const order = useRef<number | null>(null)
+  if (spec && order.current === null) order.current = budget ? budget.n++ : 0
+  const [expanded, setExpanded] = useState(false)
+  const auto = order.current !== null && order.current < CFG.maxAutoPerAnswer
+  const show = !!spec && (auto || expanded)
+
+  const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const [chart, setChart] = useState<EChartsType | null>(null)
+  const [loadFail, setLoadFail] = useState(false)
+  const onFail = useCallback(() => setLoadFail(true), [])
+  useChart(show ? box : null, spec, setChart, onFail, CFG.nearPx)
+
+  const [zoom, setZoom] = useState(false)
+  const zoomBtn = useRef<HTMLButtonElement>(null)
+  const closeZoom = useCallback(() => {
+    setZoom(false)
+    zoomBtn.current?.focus()
+  }, [])
+
+  let body: React.JSX.Element
+  if (unfinished) body = <ChartError text={t('unfinished')} code={code} />
+  else if (!parsed) body = <div className="cc-chart-note">{t('preparing')}</div>
+  else if (!parsed.ok) body = <ChartError text={failText(parsed)} code={done ?? code} />
+  else if (loadFail) body = <ChartError text={t('loadFail')} code={done ?? code} />
+  else if (!show)
+    body = (
+      <div className="cc-chart-note">
+        <button className="cx-btn" onClick={() => setExpanded(true)}>
+          {t('expand')}
+        </button>
+      </div>
+    )
+  else
+    body = (
+      <div
+        ref={setBox}
+        className="cc-chart-box"
+        role="img"
+        aria-label={spec?.title || t('label')}
+        style={{ height: CFG.height, maxHeight: `min(${CFG.maxHeight}px, 60vh)` }}
+      />
+    )
+
+  return (
+    <div className="cc-chart" data-streamdown="aihub-chart">
+      <div className="cc-chart-head">
+        <span className="cc-chart-label">{t('label')}</span>
+        <div className="cc-chart-tools">
+          {spec && (
+            <button
+              className="cc-chart-btn"
+              title={t('savePng')}
+              aria-label={t('savePng')}
+              disabled={!chart}
+              onClick={() => chart && savePng(chart, spec)}
+            >
+              <Download size={14} aria-hidden />
+            </button>
+          )}
+          <CodeBlockCopyButton code={done ?? code} className="cc-chart-btn" title={t('copy')} aria-label={t('copy')} />
+          {spec && (
+            <button ref={zoomBtn} className="cc-chart-btn" title={t('zoom')} aria-label={t('zoom')} onClick={() => setZoom(true)}>
+              <Maximize2 size={14} aria-hidden />
+            </button>
+          )}
+        </div>
+      </div>
+      {body}
+      {zoom && spec && <ChartZoom spec={spec} onClose={closeZoom} />}
+    </div>
+  )
+}
+
+export const chartRenderer: CustomRenderer = { language: 'aihub-chart', component: AihubChart }
+
+=== 새 파일: src/renderer/ClaudeCode/rich/chartsCore.ts ===
+// [cc] ```aihub-chart blocks: pure functions only (no runtime imports, so scripts/rich-charts.test.mjs can load
+// this file directly). The AI never sends an ECharts option: it sends a small app-only JSON
+//   {"type":"bar|line|pie","title":"…","unit":"…","labels":["…"],"series":[{"name":"…","data":[1,2]}]}
+// parseChart() reads only those keys into a NEW object (unknown keys dropped, strings cleaned and capped, numbers
+// finite only, __proto__ / constructor / prototype rejected, size limits), and buildChartOption() builds the whole
+// ECharts option from it. Nothing from the AI ever reaches formatter / rich / link / image / html options.
+
+export type ChartType = 'bar' | 'line' | 'pie'
+export const CHART_TYPES: readonly ChartType[] = ['bar', 'line', 'pie']
+
+export interface ChartSeries {
+  name: string
+  /** null = no value at that label (a gap) */
+  data: (number | null)[]
+}
+
+export interface ChartSpec {
+  type: ChartType
+  title: string
+  unit: string
+  labels: string[]
+  series: ChartSeries[]
+}
+
+export interface ChartLimits {
+  maxJsonChars: number
+  maxSeries: number
+  /** all series together (pie: the slices) */
+  maxPoints: number
+  maxTextChars: number
+  maxTitleChars: number
+}
+
+export interface ChartConfig extends ChartLimits {
+  height: number
+  maxHeight: number
+  maxAutoPerAnswer: number
+  legendBottomBelowPx: number
+  nearPx: number
+}
+
+export type ChartFail = 'empty' | 'tooLong' | 'badJson' | 'badShape' | 'badKey' | 'badType' | 'tooBig' | 'tooManySeries'
+
+export type ChartParse =
+  | { ok: true; spec: ChartSpec }
+  | { ok: false; reason: ChartFail; n?: number; max?: number }
+
+const DEFAULT_CONFIG: ChartConfig = {
+  height: 280,
+  maxHeight: 480,
+  maxJsonChars: 20000,
+  maxSeries: 8,
+  maxPoints: 2000,
+  maxTextChars: 60,
+  maxTitleChars: 100,
+  maxAutoPerAnswer: 3,
+  legendBottomBelowPx: 520,
+  nearPx: 400
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+const int = (v: unknown, def: number, min: number, max: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : def
+
+/** config/rich.default.json "chart" -> numbers inside sane bounds (a broken edit falls back to the defaults). */
+export function cleanChartConfig(raw: unknown): ChartConfig {
+  const r = isObj(raw) ? raw : {}
+  const d = DEFAULT_CONFIG
+  const height = int(r.height, d.height, 120, 800)
+  return {
+    height,
+    maxHeight: Math.max(height, int(r.maxHeight, d.maxHeight, 120, 1200)),
+    maxJsonChars: int(r.maxJsonChars, d.maxJsonChars, 100, 200000),
+    maxSeries: int(r.maxSeries, d.maxSeries, 1, 30),
+    maxPoints: int(r.maxPoints, d.maxPoints, 1, 20000),
+    maxTextChars: int(r.maxTextChars, d.maxTextChars, 4, 400),
+    maxTitleChars: int(r.maxTitleChars, d.maxTitleChars, 4, 400),
+    maxAutoPerAnswer: int(r.maxAutoPerAnswer, d.maxAutoPerAnswer, 0, 50),
+    legendBottomBelowPx: int(r.legendBottomBelowPx, d.legendBottomBelowPx, 0, 4000),
+    nearPx: int(r.nearPx, d.nearPx, 0, 4000)
+  }
+}
+
+/** palette -> only #rgb / #rrggbb colors; fewer than one good color = the fallback list. */
+export function cleanPalette(raw: unknown, fallback: string[]): string[] {
+  const list = Array.isArray(raw) ? raw.filter((c): c is string => typeof c === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c)) : []
+  return list.length ? list.slice(0, 16) : fallback
+}
+
+/** "{n}개, 최대 {max}개" -> numbers filled in (only these two names; anything else stays as written). */
+export function fillText(tpl: string, vars: { n?: number; max?: number }): string {
+  return tpl.replace(/\{(n|max)\}/g, (all, k: 'n' | 'max') => (vars[k] === undefined ? all : String(vars[k])))
+}
+
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/** true when any object at any depth has a forbidden key (walked without recursion: no stack overflow). */
+function hasBadKey(root: unknown): boolean {
+  const stack: unknown[] = [root]
+  while (stack.length) {
+    const v = stack.pop()
+    if (Array.isArray(v)) {
+      for (const x of v) if (x && typeof x === 'object') stack.push(x)
+    } else if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) {
+        if (BAD_KEYS.has(k)) return true
+        const x = (v as Record<string, unknown>)[k]
+        if (x && typeof x === 'object') stack.push(x)
+      }
+    }
+  }
+  return false
+}
+
+/** Plain one-line text: control / bidi-override characters removed, spaces collapsed, length capped. */
+export function cleanText(v: unknown, max: number): string {
+  const s = typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : ''
+  // eslint-disable-next-line no-control-regex
+  const t = s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim()
+  return t.length > max ? t.slice(0, Math.max(1, max - 1)) + '…' : t
+}
+
+/** The block text -> a clean spec, or why it cannot be drawn. */
+export function parseChart(code: string, limits: ChartLimits): ChartParse {
+  const src = (code ?? '').trim()
+  if (!src) return { ok: false, reason: 'empty' }
+  if (src.length > limits.maxJsonChars) return { ok: false, reason: 'tooLong', n: src.length, max: limits.maxJsonChars }
+  let raw: unknown
+  try {
+    raw = JSON.parse(src)
+  } catch {
+    return { ok: false, reason: 'badJson' }
+  }
+  if (!isObj(raw)) return { ok: false, reason: 'badShape' }
+  if (hasBadKey(raw)) return { ok: false, reason: 'badKey' }
+
+  const typeRaw = raw.type === undefined ? 'bar' : typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : ''
+  const type = CHART_TYPES.find((t) => t === typeRaw)
+  if (!type) return { ok: false, reason: 'badType' }
+
+  if (!Array.isArray(raw.series) || raw.series.length === 0) return { ok: false, reason: 'badShape' }
+  if (raw.series.length > limits.maxSeries) return { ok: false, reason: 'tooManySeries', n: raw.series.length, max: limits.maxSeries }
+  if (raw.labels !== undefined && !Array.isArray(raw.labels)) return { ok: false, reason: 'badShape' }
+  const labelsRaw = (raw.labels as unknown[] | undefined) ?? []
+
+  const series: ChartSeries[] = []
+  for (const s of raw.series as unknown[]) {
+    if (!isObj(s) || !Array.isArray(s.data)) return { ok: false, reason: 'badShape' }
+    const data: (number | null)[] = []
+    for (const x of s.data as unknown[]) {
+      if (x === null) data.push(null)
+      else if (typeof x === 'number' && Number.isFinite(x)) data.push(x)
+      else return { ok: false, reason: 'badShape' }
+    }
+    series.push({ name: cleanText(s.name, limits.maxTextChars), data })
+  }
+  const total = series.reduce((n, s) => n + s.data.length, 0)
+  const points = Math.max(labelsRaw.length, total)
+  if (points > limits.maxPoints) return { ok: false, reason: 'tooBig', n: points, max: limits.maxPoints }
+
+  // labels: as many as the longest series (missing ones are numbered, extra ones dropped)
+  const longest = Math.max(...series.map((s) => s.data.length))
+  const count = type === 'pie' ? series[0].data.length : longest
+  if (count === 0) return { ok: false, reason: 'badShape' }
+  const labels: string[] = []
+  for (let i = 0; i < count; i++) labels.push(cleanText(labelsRaw[i], limits.maxTextChars) || String(i + 1))
+
+  if (type === 'pie') {
+    // one ring: the first series; a slice cannot be negative
+    const first = series[0]
+    if (first.data.some((v) => v !== null && v < 0)) return { ok: false, reason: 'badShape' }
+    series.length = 1
+  } else {
+    for (const s of series) while (s.data.length < count) s.data.push(null)
+  }
+  series.forEach((s, i) => {
+    if (!s.name) s.name = series.length === 1 ? cleanText(raw.unit, limits.maxTextChars) || '값' : `묶음 ${i + 1}`
+  })
+
+  return {
+    ok: true,
+    spec: {
+      type,
+      title: cleanText(raw.title, limits.maxTitleChars),
+      unit: cleanText(raw.unit, limits.maxTextChars),
+      labels,
+      series
+    }
+  }
+}
+
+/** Colors and font of the current app theme (read from the CSS variables by the caller). */
+export interface ChartLook {
+  text: string
+  dim: string
+  border: string
+  bg: string
+  font: string
+  palette: string[]
+}
+
+export interface ChartLayout {
+  /** chart width in px (decides where the legend goes) */
+  width: number
+  legendBottomBelowPx: number
+  unitPrefix: string
+}
+
+/**
+ * A complete ECharts option made only from the clean spec. No functions (formatter etc.), no HTML (tooltip in
+ * richText mode), no link / image / toolbox / graphic.
+ */
+export function buildChartOption(spec: ChartSpec, look: ChartLook, layout: ChartLayout): Record<string, unknown> {
+  const isPie = spec.type === 'pie'
+  const legendItems = isPie ? spec.labels.length : spec.series.length
+  const showLegend = legendItems > 1
+  const narrow = layout.width < layout.legendBottomBelowPx
+  const hasTitle = !!spec.title
+  const sub = spec.unit ? layout.unitPrefix + spec.unit : ''
+  const titleH = (hasTitle ? 24 : 0) + (sub ? 18 : 0)
+  const legendTop = showLegend && !narrow
+  const legendBottom = showLegend && narrow
+  // wide: title, then the legend in its own row under it; narrow: legend at the bottom
+  const legendRowTop = titleH ? titleH + 6 : 0
+  const top = legendRowTop + (legendTop ? 26 : 0) + 10
+  const textStyle = { color: look.text, fontFamily: look.font, fontSize: 12 }
+
+  const option: Record<string, unknown> = {
+    backgroundColor: 'transparent',
+    color: look.palette,
+    textStyle,
+    animationDuration: 300,
+    title: {
+      show: hasTitle || !!sub,
+      text: spec.title,
+      subtext: sub,
+      left: 0,
+      top: 0,
+      padding: [0, 0, 0, 0],
+      itemGap: 4,
+      textStyle: { color: look.text, fontFamily: look.font, fontSize: 14, fontWeight: 600 },
+      subtextStyle: { color: look.dim, fontFamily: look.font, fontSize: 11 }
+    },
+    tooltip: {
+      renderMode: 'richText',
+      trigger: isPie ? 'item' : 'axis',
+      confine: true,
+      backgroundColor: look.bg,
+      borderColor: look.border,
+      textStyle: { color: look.text, fontFamily: look.font, fontSize: 12 }
+    },
+    legend: {
+      show: showLegend,
+      type: 'scroll',
+      ...(legendBottom ? { bottom: 0, left: 'center' } : { top: legendRowTop, left: 0, right: 0 }),
+      textStyle,
+      pageTextStyle: { color: look.dim },
+      pageIconColor: look.text,
+      pageIconInactiveColor: look.border,
+      itemWidth: 14,
+      itemHeight: 10
+    }
+  }
+
+  if (isPie) {
+    const s = spec.series[0]
+    option.series = [
+      {
+        type: 'pie',
+        name: s.name,
+        radius: ['0%', '62%'],
+        center: ['50%', `${legendBottom ? 48 : 58}%`],
+        avoidLabelOverlap: true,
+        label: { color: look.text, fontFamily: look.font, fontSize: 12, show: spec.labels.length <= 12 },
+        labelLine: { lineStyle: { color: look.dim } },
+        itemStyle: { borderColor: look.bg, borderWidth: 1 },
+        data: spec.labels.map((name, i) => ({ name, value: s.data[i] }))
+      }
+    ]
+    return option
+  }
+
+  option.grid = { left: 4, right: 12, top, bottom: legendBottom ? 32 : 4, containLabel: true }
+  option.xAxis = {
+    type: 'category',
+    data: spec.labels,
+    boundaryGap: spec.type === 'bar',
+    axisLabel: { color: look.text, fontFamily: look.font, hideOverlap: true },
+    axisLine: { lineStyle: { color: look.dim } },
+    axisTick: { lineStyle: { color: look.dim } }
+  }
+  option.yAxis = {
+    type: 'value',
+    axisLabel: { color: look.dim, fontFamily: look.font },
+    splitLine: { lineStyle: { color: look.border } }
+  }
+  option.series = spec.series.map((s) => ({
+    type: spec.type,
+    name: s.name,
+    data: s.data,
+    ...(spec.type === 'line' ? { symbolSize: 6, connectNulls: false } : { barMaxWidth: 36 })
+  }))
+  return option
+}
+
+=== 새 파일: src/renderer/ClaudeCode/rich/echartsSetup.ts ===
+// [cc] The only ECharts parts the app uses (bar / line / pie, grid, tooltip, legend, title, canvas). This file is
+// only reached through `import('./echartsSetup')` in Charts.tsx, so ECharts is a separate chunk that is downloaded
+// the first time an answer really holds an ```aihub-chart block. Nothing here loads from the network.
+import { init, use } from 'echarts/core'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+use([BarChart, LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent, TitleComponent, CanvasRenderer])
+
+export { init }

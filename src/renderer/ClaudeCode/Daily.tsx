@@ -67,7 +67,7 @@ export function chartsMarkdown(s: CcDailySummary): string {
       'xychart-beta',
       '    title "시간대별 실행 수"',
       `    x-axis [${xs.join(', ')}]`,
-      `    y-axis "실행" 0 --> ${max + 1}`,
+      `    y-axis 0 --> ${max + 1}`,
       `    bar [${ys.join(', ')}]`,
       '```',
       ''

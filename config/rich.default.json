@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "_help": [
+    "답변 안 그림(다이어그램·차트) 설정이에요.",
+    "hint: Claude 에게 '이 화면은 그림을 그릴 수 있다'고 알려 주는 안내 글이에요(줄마다 이어 붙여요). 바꾸려면 이 파일 말고 설정 폴더(%APPDATA%\\ai-hub)의 rich.user.json 에 {\"hint\": [\"…\"]} 로 적으세요. 다음 실행부터 적용돼요.",
+    "palette: 차트 색 8개(mermaid 원·막대 차트와 ```aihub-chart 차트가 같이 써요).",
+    "chart: ```aihub-chart 차트의 크기·상한. 상한은 안전 장치라 rich.user.json 으로는 바꾸지 않아요.",
+    "text: 차트 칸에 보이는 글. {n}, {max} 자리에는 숫자가 들어가요."
+  ],
+  "hint": [
+    "이 채팅 화면은 ```mermaid 다이어그램(flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram, gantt, timeline, mindmap, pie, xychart-beta 등), ",
+    "표, LaTeX 수식($…$, $$…$$)을 그림으로 보여준다. 흐름·구조·순서·수치 비교처럼 그림이 글보다 이해하기 쉬울 때 사용하고, ",
+    "작게 유지하며, 한 줄 요약을 함께 적는다. 간단한 답에는 쓰지 않는다. mermaid 라벨에 한글·공백·특수문자가 있으면 큰따옴표로 감싼다(예: x-axis [\"1월\", \"2월\"]).",
+    "여러 항목·기간의 숫자 비교(예: 최근 6개월 비용)는 mermaid 대신 ```aihub-chart 코드 블록에 이 JSON 하나만 쓴다: ",
+    "{\"type\":\"bar\",\"title\":\"월별 비용\",\"unit\":\"원\",\"labels\":[\"1월\",\"2월\"],\"series\":[{\"name\":\"비용\",\"data\":[1200,1500]}]} ",
+    "(type 은 bar·line·pie 중 하나, data 는 숫자만, pie 는 series 하나). 숫자 2~3개 비교는 차트 없이 문장이나 표로 쓴다. ",
+    "가지치기 정리는 mermaid mindmap 을 쓴다. 세로축 제목은 쓰지 말고 단위는 title 이나 unit 에 적는다."
+  ],
+  "palette": ["#7c6cf2", "#4fb3a5", "#e6a23c", "#ef6b73", "#5aa9e6", "#b98ce0", "#8bc34a", "#f08a5d"],
+  "chart": {
+    "height": 280,
+    "maxHeight": 480,
+    "maxJsonChars": 20000,
+    "maxSeries": 8,
+    "maxPoints": 2000,
+    "maxTextChars": 60,
+    "maxTitleChars": 100,
+    "maxAutoPerAnswer": 3,
+    "legendBottomBelowPx": 520,
+    "nearPx": 400
+  },
+  "text": {
+    "label": "차트",
+    "preparing": "차트 준비 중…",
+    "badJson": "차트 내용을 읽지 못했어요.",
+    "badShape": "차트 내용의 모양이 맞지 않아요.",
+    "badKey": "차트 내용에 쓸 수 없는 이름이 있어 그리지 않았어요.",
+    "badType": "이 앱이 그리지 않는 차트 종류예요(막대·선·원만 그려요).",
+    "tooBig": "차트가 너무 커서 그리지 않았어요(점 {n}개, 최대 {max}개).",
+    "tooManySeries": "묶음이 너무 많아서 그리지 않았어요({n}개, 최대 {max}개).",
+    "tooLong": "차트 내용이 너무 길어서 그리지 않았어요({n}자, 최대 {max}자).",
+    "empty": "차트 내용이 비어 있어요.",
+    "unfinished": "차트 내용이 끝나지 않았어요(답변이 중간에 멈췄어요).",
+    "noData": "차트에 그릴 숫자가 없어요.",
+    "pieMany": "원 차트는 묶음 하나만 그려요. 묶음이 여럿이면 막대(bar)로 보여 달라고 해 주세요.",
+    "zeroSum": "원 차트의 합계가 0 이라 그리지 않았어요.",
+    "loadFail": "차트 부품을 불러오지 못했어요.",
+    "drawFail": "차트를 그리지 못했어요.",
+    "showRaw": "원본 보기",
+    "expand": "차트 펼치기",
+    "savePng": "PNG 로 저장",
+    "copy": "코드 복사",
+    "zoom": "크게 보기",
+    "close": "닫기",
+    "unitPrefix": "단위: ",
+    "fileName": "차트"
+  }
+}

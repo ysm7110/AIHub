@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-21 | 이 PC·답변 차트 | 답변 안 ECharts 차트 그리기 | src/renderer/ClaudeCode/rich/*, Daily.tsx(세로축 제목), src/main/claudeCode/richHint.ts, config/rich.default.json(새)·quick-actions.default.json, package.json(echarts 추가) |

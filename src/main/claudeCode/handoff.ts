@@ -66,8 +66,14 @@ function recentSummary(source: CcRoom, msgs: CcMessage[]): string {
 
 function claudeLimitOk(): boolean {
   const src = getLimits().claude
-  if (!src || !src.windows.length) return true // unknown: try, the fallback covers a failure
-  return Math.max(...src.windows.map((w) => w.usedPct)) < 95
+  // a one-model limit ("주간 Fable/Opus") does not block the small model; only the limits every model shares count
+  // (same rule as ../usage/quotaNoteCore.ts oneModel). A window whose reset time has passed no longer counts.
+  const now = Date.now()
+  const shared = (src?.windows ?? []).filter(
+    (w) => !w.key.startsWith('model:') && !w.key.startsWith('seven_day_') && (w.resetsAt === null || w.resetsAt > now)
+  )
+  if (!shared.length) return true // unknown: try, the fallback covers a failure
+  return Math.max(...shared.map((w) => w.usedPct)) < 95
 }
 
 /**

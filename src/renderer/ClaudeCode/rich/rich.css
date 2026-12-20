@@ -218,3 +218,128 @@
 .cc-file-note.bad {
   border-color: var(--warn);
 }
+
+/* ---------- ```aihub-chart (Charts.tsx): bar / line / pie drawn by ECharts on a canvas ---------- */
+.cc-rich .cc-chart {
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
+  margin: 8px 0;
+  padding: 6px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+.cc-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+.cc-chart-label {
+  color: var(--text-dim);
+  font-size: var(--font-xs, 11px);
+}
+/* buttons show while the pointer is over the chart or a key focus is inside (same idea as the mermaid zoom buttons) */
+.cc-chart-tools {
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--ease, 120ms ease);
+}
+.cc-chart:hover .cc-chart-tools,
+.cc-chart:focus-within .cc-chart-tools {
+  opacity: 1;
+}
+.cc-rich .cc-chart-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.cc-rich .cc-chart-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cc-rich .cc-chart-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.cc-rich .cc-chart-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cc-rich .cc-chart-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.cc-chart-box {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden; /* the canvas follows the box (ResizeObserver); never a sideways scroll */
+}
+.cc-chart-note {
+  color: var(--text-dim);
+  font-size: var(--font-sm, 12px);
+  padding: 4px 0;
+}
+.cc-chart-note .cx-btn {
+  font-size: var(--font-sm, 12px);
+  padding: 2px 10px;
+}
+.cc-chart-err details {
+  margin-top: 4px;
+  color: var(--text-dim);
+  font-size: var(--font-sm, 12px);
+}
+.cc-chart-err summary {
+  cursor: pointer;
+}
+.cc-chart-err pre {
+  margin-top: 4px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* "크게 보기" (portal on <body>; web views are hidden while it is open) */
+.cc-chart-zoom {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 20px 20px;
+  background: var(--bg);
+}
+.cc-chart-zoom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.cc-chart-zoom-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.cc-chart-zoom-head .cx-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cc-chart-zoom-box {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}

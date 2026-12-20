@@ -336,7 +336,7 @@ export function CompareView(): React.JSX.Element | null {
           ))}
           {v.live && (
             <div className="cc-msg cc-assistant streaming">
-              <MarkdownText text={v.live} />
+              <MarkdownText text={v.live} streaming={v.running} />
             </div>
           )}
           {v.errors.map((m) => (
