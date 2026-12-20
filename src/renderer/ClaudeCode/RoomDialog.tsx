@@ -119,6 +119,13 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
       out.delegate = 'advice'
     } else if (out.helpers !== undefined || out.delegate !== undefined) out.delegate = options.delegate
     if (engine !== 'claude') delete out.quotaNote
+    if (agy) {
+      // Antigravity rooms keep only 도우미 options (main refuses the others there)
+      const only: OptionDraft = {}
+      if (out.helpers !== undefined) only.helpers = out.helpers
+      if (out.delegate !== undefined) only.delegate = out.delegate
+      return only
+    }
     return out
   }
   // Only Unity detection still needs a saved room.
@@ -132,10 +139,11 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     setPlanFirst(t.planFirst)
     setConcise(t.concise)
     setTrimOutput(t.trimOutput)
-    if (!agy) {
+    {
       const helpers = cleanRoomHelpers(engine, t.helpers)
       patch({
-        reviewMode: t.reviewMode,
+        // Antigravity rooms: 도우미 only (no 자동 교차 검토 / 잔여량 안내 there)
+        ...(agy ? {} : { reviewMode: t.reviewMode }),
         helpers,
         delegate: cleanRoomDelegate(t.permission, helpers, t.delegate),
         ...(engine === 'claude' ? { quotaNote: !!t.quotaNote } : {})
@@ -156,8 +164,8 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     trimOutput: engine === 'claude' && trimOutput,
     unityHint: room ? !!room.unityHint : !!extras?.unityHint,
     reviewMode: options.reviewMode ?? 'auto',
-    helpers: agy ? [] : options.helpers ?? [],
-    delegate: agy ? 'advice' : options.delegate ?? 'advice',
+    helpers: options.helpers ?? [],
+    delegate: options.delegate ?? 'advice',
     quotaNote: engine === 'claude' && !!options.quotaNote
   })
   const modelOk = !modelProblem(engine, mv)
@@ -223,7 +231,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
         cwd,
         permission,
         engine,
-        ...(supportsOptions && Object.keys(sentOptions()).length ? { roomOptions: sentOptions() } : {}),
+        ...((supportsOptions || (agy && !room?.teamId)) && Object.keys(sentOptions()).length ? { roomOptions: sentOptions() } : {}),
         ...modelInput(engine, mv),
         ...(engine === 'claude' ? { planFirst: planFirst && permission !== 'read', concise, trimOutput } : {})
       }

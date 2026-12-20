@@ -9,6 +9,11 @@
 //    (tools.<tool>.approval_mode = "approve"; approval policy stays "never", the sandbox stays read-only /
 //    workspace-write, never default_tools_approval_mode). The person's own aihub-agents entry is switched off for
 //    the run when ~/.codex/config.toml has one (never approved). Nothing is written to any config file.
+//  - Antigravity rooms (Claude / Codex as helpers): agy takes no MCP server per run, so the app keeps ONE entry
+//    "aihub-room" (--for antigravity) in Antigravity's own config, registered by `agy mcp add` only
+//    (../antigravity/roomServer.ts) and allowed per run by exact --settings allow rules (../antigravity/flagsCore.ts).
+//    The run gets only its room id, run id and data folder through env; mode, folder, helpers and the call limit
+//    come from rooms.live.json on every call. Without that env the server has no tools.
 // The server gets the mode, the room folder, the room id, the helper list and the call limit through env, and checks
 // them again on every call (resources/aihub-agents-mcp.cjs: room helpers / permission / other rooms editing the same
 // folder, read live from <data>/rooms.live.json).
@@ -40,8 +45,8 @@ export const HELPER_TOOL: Record<Helper, string> = { claude: 'ask_claude', codex
 export const HELPER_NAME: Record<Helper, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
 /** fixed order of the list (also the order in the database) */
 const ORDER: Helper[] = ['claude', 'codex', 'antigravity']
-/** helpers a room of this engine may choose (never itself; Antigravity rooms: none yet) */
-export const ENGINE_HELPERS: Record<CcEngine, Helper[]> = { claude: ['codex', 'antigravity'], codex: ['claude', 'antigravity'], antigravity: [] }
+/** helpers a room of this engine may choose (never itself; an Antigravity room never calls Antigravity) */
+export const ENGINE_HELPERS: Record<CcEngine, Helper[]> = { claude: ['codex', 'antigravity'], codex: ['claude', 'antigravity'], antigravity: ['claude', 'codex'] }
 
 export const helperOfTool = (tool: unknown): Helper | null =>
   (ORDER.find((h) => HELPER_TOOL[h] === tool) as Helper | undefined) ?? null
@@ -116,7 +121,7 @@ export interface CollabPlan {
 
 /** What this run gets, or null (no helpers). dev only while the run may edit and a Claude / Codex helper is in it. */
 export function collabPlanFor(t: CollabTarget): CollabPlan | null {
-  if (t.engine !== 'codex' && t.engine !== 'claude') return null
+  if (t.engine !== 'codex' && t.engine !== 'claude' && t.engine !== 'antigravity') return null
   if (!t.human || t.appMade || t.scheduled || t.claudeReviewOnce || t.compacting || t.teamRoom || t.compareRoom || t.keepAlive) return null
   const helpers = cleanHelpers(t.engine, t.helpers ?? []).filter((h) => h !== 'antigravity' || t.agyOn)
   if (!helpers.length) return null
@@ -175,6 +180,10 @@ export interface LiveRun {
   run: string
   cwd: string
   permission: CcPermission
+  /** a run with helpers: its mode, call limit and helpers (the Antigravity side reads them here, not from env) */
+  mode?: CollabMode
+  max?: number
+  helpers?: readonly Helper[]
 }
 
 /**

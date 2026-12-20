@@ -37,7 +37,7 @@ export function RoomOptions({ engine, permission, value, patch, folderChanged, r
     return () => { alive = false }
   }, [engine, reread])
   const w = helperWords()
-  if (engine === 'antigravity') return <p className="cx-hint">{w('agyRoom')}</p>
+  const agyRoom = engine === 'antigravity'
 
   const mode = value.reviewMode ?? 'auto'
   const enabled = mode === 'on' || (mode === 'auto' && !!common?.enabled)
@@ -115,8 +115,9 @@ export function RoomOptions({ engine, permission, value, patch, folderChanged, r
             <span>{w('quotaNote')}</span>
           </label>
         )}
-        <small>{w('sendNote')}</small>
+        <small>{w('sendNote')}{agyRoom && w('agyRoomNote') ? ` ${w('agyRoomNote')}` : ''}</small>
       </div>
+      {!agyRoom && (
       <div className="cc-room-option">
         <label>
           <b>{REVIEW_ROOM_TITLE}</b>
@@ -134,6 +135,7 @@ export function RoomOptions({ engine, permission, value, patch, folderChanged, r
           <small>저장 후 {enabled ? `변경 파일 검토${plan ? ' · 계획 검토' : ''} (최대 ${common.timeoutMin}분)` : '자동 검토 안 함'}</small>
         )}
       </div>
+      )}
     </>
   )
 }

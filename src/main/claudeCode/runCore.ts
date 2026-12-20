@@ -62,6 +62,8 @@ export interface Run {
   collab?: 'review' | 'dev'
   /** the helpers of this run (absent = none) */
   helpers?: ('claude' | 'codex' | 'antigravity')[]
+  /** calls this run may make (collabMaxCalls when it started): in rooms.live.json for the Antigravity side */
+  collabMax?: number
   /** Claude: full tool names of this run's helpers (mcp__aihub-room__ask_codex …); null / absent = none */
   helperTools?: string[] | null
   /** Codex: AI Hub 잔여량 안내 for this message (../usage/quotaNoteCore.ts), '' / absent = none. Never stored. */

@@ -11,6 +11,8 @@ import { dirname, isAbsolute, relative } from 'node:path'
 import { createInterface } from 'node:readline'
 import { AGY_OFF_MSG, type CcRoom } from '../../shared/ipc'
 import { pathPrompt, type PreparedAttachments } from '../claudeCode/attachments'
+import { prepareHelpers } from '../claudeCode/roomHelpers'
+import type { Helper } from '../codex/collabCore'
 import * as rooms from '../claudeCode/rooms'
 import {
   closeThink,
@@ -40,17 +42,14 @@ const LOGIN_HELP =
 
 // ---------- safety guard ----------
 
-import { assertSafeAgyFlags, AGY_READ_ONLY_SETTINGS } from './flagsCore'
+import { agyRoomSettings, assertSafeAgyFlags, AGY_READ_ONLY_SETTINGS } from './flagsCore'
+import { agyChildEnv } from './roomServerCore'
 export { assertSafeAgyFlags, AGY_READ_ONLY_SETTINGS }
 
-function childEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
-  // When AI Hub itself was started from inside Claude Code, these must not leak into another CLI
-  delete env.CLAUDECODE
-  delete env.CLAUDE_CODE_ENTRYPOINT
-  delete env.CLAUDE_CODE_SSE_PORT
-  env.NO_COLOR = '1'
-  return env
+/** AI Hub's CLAUDECODE leftovers and every AIHUB_COLLAB_* removed; a run with helpers gets only its room id, run id
+ *  and data folder (the helper server checks each call against rooms.live.json). */
+function childEnv(collab: { room: string; run: string; data: string } | null): NodeJS.ProcessEnv {
+  return agyChildEnv(process.env, collab) as NodeJS.ProcessEnv
 }
 
 /** Stop: kill the whole process tree on Windows (agy may start helpers / tool processes). */
@@ -292,8 +291,14 @@ function addDirs(cwd: string, att: PreparedAttachments | null): string[] {
   return out
 }
 
-/** Prompt + flags for one turn (exported for the length check before the user message is saved). */
-export function agyArgs(room: CcRoom, text: string, att: PreparedAttachments | null): { prompt: string; flags: string[] } {
+/** Prompt + flags for one turn (exported for the length check before the user message is saved). helpers = the
+ *  room helpers this run really gets (../claudeCode/roomHelpers.ts prepareHelpers): their exact allow rules only. */
+export function agyArgs(
+  room: CcRoom,
+  text: string,
+  att: PreparedAttachments | null,
+  helpers: readonly Helper[] = []
+): { prompt: string; flags: string[] } {
   let prompt = pathPrompt(text, att)
   // `-p -foo` could be parsed as a flag: a leading space keeps it a value
   if (prompt.startsWith('-')) prompt = ` ${prompt}`
@@ -303,9 +308,11 @@ export function agyArgs(room: CcRoom, text: string, att: PreparedAttachments | n
   // agy --effort low|medium|high|xhigh|max ('minimal' is Codex-only and never stored for agy rooms)
   if (room.effort !== 'default' && room.effort !== 'minimal' && room.effort !== 'ultra') flags.push('--effort', room.effort)
   // always pin the mode (never agy's auto default): accept-edits for "edit" rooms, otherwise read-only
-  // (agentMode "" alone still let headless agy write files — see flagsCore.ts)
-  if (room.permission === 'edit') flags.push('--mode', 'accept-edits')
-  else flags.push('--settings', AGY_READ_ONLY_SETTINGS)
+  // (agentMode "" alone still let headless agy write files — see flagsCore.ts). Helpers: allow rules in --settings.
+  const edit = room.permission === 'edit'
+  if (edit) flags.push('--mode', 'accept-edits')
+  const settings = agyRoomSettings(edit ? 'edit' : 'read', helpers)
+  if (settings) flags.push('--settings', settings)
   for (const d of addDirs(room.cwd, att)) flags.push('--add-dir', d)
   return { prompt, flags }
 }
@@ -320,14 +327,16 @@ export async function driveAgy(
   const st: AgyState = { texts: new Map(), persisted: false, notices: 0, convId: null }
   let cp: ChildProcess | null = null
   try {
-    const { prompt, flags } = agyArgs(room, text, att)
+    // 방 도우미: only a run a person sent in the room's own chat, only when everything is certain (else none)
+    const h = await prepareHelpers(run, room).catch(() => undefined)
+    const { prompt, flags } = agyArgs(room, text, att, h?.helpers ?? [])
     assertSafeAgyFlags(flags)
     // last line of defence: never start agy while Antigravity is off (or the run was stopped meanwhile)
     if (run.stopping) throw new Error('중지했어요.')
     if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
     cp = spawn(exe.command, [...exe.prefix, '-p', prompt, ...flags], {
       cwd: room.cwd,
-      env: childEnv(),
+      env: childEnv(h ? { room: run.roomId, run: run.runId, data: h.paths.data } : null),
       shell: false,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']

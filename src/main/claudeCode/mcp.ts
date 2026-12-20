@@ -344,7 +344,9 @@ async function job(
   cwd: string,
   timeoutMs: number,
   /** secrets typed for this command: hidden wherever the CLI prints them back */
-  secrets: string[] = []
+  secrets: string[] = [],
+  /** no progress lines to the MCP screen (the app's own registration for Antigravity room helpers) */
+  quiet = false
 ): Promise<CcMcpResult> {
   if (jobs.has(engine)) throw new Error('다른 작업이 끝난 뒤에 다시 해 주세요.')
   // reserve before the first await so two quick clicks never run two commands
@@ -364,7 +366,9 @@ async function job(
     const r = await runCli(sp.command, [...sp.prefix, ...args], {
       cwd,
       timeoutMs,
-      onLine: (line) => emit({ engine, op, name, text: clean(line).slice(0, 2000) }),
+      onLine: (line) => {
+        if (!quiet) emit({ engine, op, name, text: clean(line).slice(0, 2000) })
+      },
       onChild: (c) => {
         cancelRun = c
       }
@@ -532,6 +536,18 @@ export function agyMcpPreview(spec: AgyAddSpec): CcMcpPreview {
 export async function agyMcpAdd(spec: AgyAddSpec): Promise<CcMcpResult> {
   const c = buildAgyAdd(spec)
   const r = await job('antigravity', 'add', spec.name, c.args, homedir(), AGY_TIMEOUT.change, c.secrets)
+  if (r.ok) agyKnown.add(spec.name)
+  return r
+}
+
+/**
+ * 방 도우미 (../antigravity/roomServer.ts): `agy mcp add` of the app's own aihub-room entry, decided by main only
+ * (never from the renderer). Same checks (buildAgyAdd), same one-at-a-time lock as the MCP screen (busy = refused, the
+ * run goes on without helpers), no progress lines to that screen.
+ */
+export async function agyRoomServerAdd(spec: AgyAddSpec): Promise<CcMcpResult> {
+  const c = buildAgyAdd(spec)
+  const r = await job('antigravity', 'add', spec.name, c.args, homedir(), AGY_TIMEOUT.change, c.secrets, true)
   if (r.ok) agyKnown.add(spec.name)
   return r
 }

@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-21 | 이 PC·agy 방 | Antigravity 방에서 도우미 부르기 | src/main/antigravity/(runner·flagsCore), src/main/claudeCode/{roomHelpers,mcp}.ts, src/main/codex/collabCore.ts, resources/aihub-agents-mcp.cjs, RoomOptions.tsx(Antigravity 방 부분) |

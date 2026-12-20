@@ -193,9 +193,9 @@ export const CC_HELPERS: CcHelper[] = ['claude', 'codex', 'antigravity']
 /** advice = helpers read only; edit = Claude / Codex helpers may change files in the room folder ('edit' rooms only) */
 export type CcDelegate = 'advice' | 'edit'
 export const CC_DELEGATES: CcDelegate[] = ['advice', 'edit']
-/** helpers a room of this engine may choose (Antigravity rooms: none yet) */
+/** helpers a room of this engine may choose (never itself; must equal ENGINE_HELPERS in src/main/codex/collabCore.ts) */
 export const helpersOfEngine = (engine: CcEngine): CcHelper[] =>
-  engine === 'claude' ? ['codex', 'antigravity'] : engine === 'codex' ? ['claude', 'antigravity'] : []
+  engine === 'claude' ? ['codex', 'antigravity'] : engine === 'codex' ? ['claude', 'antigravity'] : ['claude', 'codex']
 /** who reviews: a Claude room is reviewed by Codex, a Codex room by Claude */
 export type CcReviewer = 'claude' | 'codex'
 

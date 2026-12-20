@@ -1,4 +1,5 @@
-// [cc] 방 도우미 (방에서 다른 AI 부르기): what a Claude / Codex room run needs before its CLI starts, the live room
+// [cc] 방 도우미 (방에서 다른 AI 부르기): what a Claude / Codex / Antigravity room run needs before its CLI starts
+// (Antigravity: the app's aihub-room entry in its MCP config, ../antigravity/roomServer.ts), the live room
 // file the helper server reads on every call, and the one-time move of the person's own registration.
 // Pure rules: ../codex/collabCore.ts. Server: resources/aihub-agents-mcp.cjs.
 //  - prepareHelpers(): which helpers this run really gets (room setting, Antigravity on, programs found, Claude
@@ -21,9 +22,11 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type { CcDelegate, CcPermission, CcRoom } from '../../shared/ipc'
 import { agyAllowed } from '../antigravity/exe'
+import { ensureAgyRoomServer } from '../antigravity/roomServer'
 import {
   HELPER_NAME,
   LIVE_BEAT_MS,
+  clampCollabMax,
   claudeHasRoomServer,
   codexReserved,
   collabBusyLine,
@@ -42,7 +45,7 @@ import { hubEvents } from '../events'
 import { claudeCollabAuthProblem } from './review'
 import * as rooms from './rooms'
 import { persist, runs, type Run } from './runCore'
-import { collabSetup, paths as subagentPaths, subagentOptions } from './subagents'
+import { collabSetup, helperText, paths as subagentPaths, subagentOptions } from './subagents'
 import { moveTemplateHelpers } from './templates'
 
 const LIVE_FILE = 'rooms.live.json'
@@ -98,11 +101,13 @@ export function writeLive(): void {
     p = join(app.getPath('userData'), LIVE_FILE)
     const running = [...runs.values()].flatMap((r) => {
       const o = rooms.getRoom(r.roomId)
-      return o ? [{ id: r.roomId, run: r.runId, cwd: realFolder(r.cwd ?? o.cwd), permission: r.permission }] : []
+      if (!o || r.stopping) return [] // stopping = no more helper calls (the room servers refuse a run not listed)
+      const withHelpers = r.helpers?.length && r.collab ? { mode: r.collab, max: clampCollabMax(r.collabMax), helpers: r.helpers } : {}
+      return [{ id: r.roomId, run: r.runId, cwd: realFolder(r.cwd ?? o.cwd), permission: r.permission, ...withHelpers }]
     })
     const live = running.flatMap((r) => {
       const o = rooms.getRoom(r.id)
-      return o?.helpers?.length && (o.engine === 'claude' || o.engine === 'codex')
+      return o?.helpers?.length && (o.engine === 'claude' || o.engine === 'codex' || o.engine === 'antigravity')
         ? [{ id: o.id, cwd: realFolder(o.cwd), permission: o.permission, helpers: o.helpers, delegate: o.delegate ?? ('advice' as const) }]
         : []
     })
@@ -212,6 +217,21 @@ export async function prepareHelpers(run: Run, room: CcRoom): Promise<HelperRun 
     }
   }
   if (run.stopping) return undefined
+  // Antigravity room: the app's aihub-room entry in Antigravity's own MCP config (registered on the first send with
+  // helpers; anything unsure = no helpers, no allow rule, no helper env for this run)
+  if (room.engine === 'antigravity' && helpers.length) {
+    const ready = await ensureAgyRoomServer(setup.paths, room.cwd)
+    if (!ready.ok) {
+      problems.push(helperText()[ready.why] || '도우미 연결을 준비하지 못해 이번에는 도우미 없이 진행해요.')
+      tell()
+      return undefined
+    }
+    if (ready.added) {
+      const line = helperText().agyRegistered
+      if (line) persist(run.roomId, 'system', line)
+    }
+    if (run.stopping) return undefined
+  }
   if (problems.length) tell()
   else for (const k of [...told]) if (k.startsWith(`${run.roomId}\n`)) told.delete(k) // works again: tell anew next time
   if (!helpers.length) return undefined
@@ -225,6 +245,7 @@ export async function prepareHelpers(run: Run, room: CcRoom): Promise<HelperRun 
   }
   run.collab = mode
   run.helpers = helpers
+  run.collabMax = setup.maxCalls
   writeLive()
   return { mode, helpers, paths: setup.paths, maxCalls: setup.maxCalls, timeoutSec: setup.timeoutSec }
 }

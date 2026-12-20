@@ -33,6 +33,12 @@
 //    call at a time and at most AIHUB_COLLAB_MAX calls per process (= one turn); API key / other provider variables
 //    are removed from the child's env (subscription login only). Bad room values = every call refused. Without that
 //    env nothing here changes.
+//  - Antigravity rooms (--for antigravity, registered ONCE by AI Hub in Antigravity's own MCP config through
+//    `agy mcp add`, src/main/antigravity/roomServer.ts; no --data in it): tools ask_claude / ask_codex only, never
+//    ask_antigravity. NO tools at all unless AI Hub gave this agy run AIHUB_COLLAB_ROOM + AIHUB_COLLAB_RUN +
+//    AIHUB_COLLAB_DATA (a terminal agy, an agy that a helper started: nothing). Mode, folder, helpers and the call
+//    limit are not taken from env: they are read from <AIHUB_COLLAB_DATA>/rooms.live.json (this very run must be
+//    listed as running with them) for tools/list and again on every call, like the other sides (liveCheck).
 //  - nothing is logged: stdout carries only JSON-RPC, stderr only short fixed messages (never prompts / answers)
 'use strict'
 const { spawn, execFile } = require('node:child_process')
@@ -84,7 +90,7 @@ const DEFAULTS = {
 }
 const MAX_ROLE = 1000
 /** room mode: which helper each side may call, and their tools */
-const SIDE_HELPERS = { claude: ['codex', 'antigravity'], codex: ['claude', 'antigravity'] }
+const SIDE_HELPERS = { claude: ['codex', 'antigravity'], codex: ['claude', 'antigravity'], antigravity: ['claude', 'codex'] }
 const HELPER_TOOL = { claude: 'ask_claude', codex: 'ask_codex', antigravity: 'ask_antigravity' }
 const ROOM_ID_RE = /^[A-Za-z0-9-]{1,64}$/
 
@@ -516,6 +522,44 @@ function collabOf(env, side) {
   return { mode, cwd, max, room, run, helpers: list, tools: list.map((h) => HELPER_TOOL[h]) }
 }
 
+/**
+ * Antigravity side: the run AI Hub named in env. null = none of the three values (not an app run: no tools);
+ * { error: true } = some but not all, or a bad value (no tools, every call refused).
+ */
+function agyCollabBase(env) {
+  const room = env.AIHUB_COLLAB_ROOM
+  const run = env.AIHUB_COLLAB_RUN
+  const data = env.AIHUB_COLLAB_DATA
+  if (room === undefined && run === undefined && data === undefined) return null
+  if (typeof room !== 'string' || !ROOM_ID_RE.test(room) || typeof run !== 'string' || !ROOM_ID_RE.test(run)) return { error: true }
+  if (typeof data !== 'string' || !data || data.length > 1024 || !path.isAbsolute(data) || !isDir(data)) return { error: true }
+  return { room, run, data }
+}
+
+/**
+ * Antigravity side: the room settings of this run NOW, from rooms.live.json (same freshness rules as liveCheck), in
+ * the shape collabOf gives the other sides; null = refuse (no / old file, this run not running or without helpers,
+ * no room entry, a bad folder). Tools = the helpers this run started with AND the room still lists.
+ */
+function agyCollabFrom(base, live, now = Date.now()) {
+  if (!base || base.error) return null
+  if (!live || typeof live !== 'object' || live.version !== LIVE_VERSION) return null
+  if (typeof live.at !== 'number' || !Number.isFinite(live.at) || now - live.at > LIVE_MAX_AGE_MS || live.at - now > 60 * 1000) return null
+  const running = Array.isArray(live.running) ? live.running : []
+  const mine = running.find((r) => r && typeof r === 'object' && r.id === base.room && r.run === base.run)
+  if (!mine || (mine.mode !== 'review' && mine.mode !== 'dev') || !Array.isArray(mine.helpers)) return null
+  if (!Number.isInteger(mine.max) || mine.max < 1 || mine.max > 10) return null
+  const rooms = Array.isArray(live.rooms) ? live.rooms : []
+  const me = rooms.find((r) => r && typeof r === 'object' && r.id === base.room)
+  if (!me || !Array.isArray(me.helpers)) return null
+  if (typeof me.cwd !== 'string' || !me.cwd || me.cwd.length > 1024 || !path.isAbsolute(me.cwd) || !isDir(me.cwd)) return null
+  // the folder this run started in must still be the room folder (a run never follows the room to another folder)
+  if (typeof mine.cwd !== 'string' || !mine.cwd || !sameFolder(mine.cwd, me.cwd)) return null
+  const helpers = SIDE_HELPERS.antigravity.filter((h) => mine.helpers.includes(h) && me.helpers.includes(h))
+  if (!helpers.length) return null
+  return { mode: mine.mode, cwd: me.cwd, max: mine.max, room: base.room, run: base.run, helpers, tools: helpers.map((h) => HELPER_TOOL[h]) }
+}
+
 /** same folder (Windows: upper / lower case does not matter) */
 function sameFolder(a, b, platform = process.platform) {
   const n = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '')
@@ -631,9 +675,19 @@ function withRole(prompt, role) {
 function main() {
   const cli = parseArgs(process.argv.slice(2))
   const depth = depthOf(process.env)
-  const dataDir = cli.data && path.isAbsolute(cli.data) ? cli.data : ''
+  // Antigravity side: the data folder and the room come from the app's env only (never --data)
+  const agySide = cli.for === 'antigravity'
+  const agyBase = agySide ? agyCollabBase(process.env) : null
+  const dataDir = agySide
+    ? agyBase && !agyBase.error ? agyBase.data : ''
+    : cli.data && path.isAbsolute(cli.data) ? cli.data : ''
   const running = new Map() // request id -> cancel()
-  const collab = collabOf(process.env, cli.for) // 방 도우미: null = off (everything below is as before)
+  // 방 도우미: null = off (everything below is as before). Claude / Codex side: fixed from env. Antigravity side:
+  // read from rooms.live.json again for tools/list and every call (refresh); its truthiness never changes.
+  let collab = agySide ? (agyBase ? { error: true } : null) : collabOf(process.env, cli.for)
+  const refresh = () => {
+    if (agySide && agyBase) collab = (!agyBase.error && agyCollabFrom(agyBase, readJson('rooms.live.json'))) || { error: true }
+  }
   let collabCalls = 0 // this process = one turn; finished and failed runs both count
 
   const readJson = (file) => {
@@ -811,6 +865,7 @@ function main() {
 
   async function callTool(id, params) {
     const name = params && params.name
+    refresh()
     let opts = options()
     const mark = collab ? `${failMark(typeof name === 'string' && /^ask_[a-z]{1,20}$/.test(name) ? name : 'ask')} ` : ''
     if (collab) {
@@ -878,6 +933,7 @@ function main() {
       case 'ping':
         return isRequest && reply(id, {})
       case 'tools/list':
+        refresh()
         return reply(id, { tools: toolDefs(names(), options(), collab && !collab.error ? collab.max : 0) })
       case 'tools/call':
         return void callTool(id, params || {})
@@ -921,7 +977,8 @@ function main() {
   }
   process.stdin.on('end', shutdown)
   process.stdin.on('close', shutdown)
-  if (!dataDir) process.stderr.write('aihub-agents: --data folder missing\n')
+  // Antigravity side outside an app run: no tools, nothing to say (a terminal agy starts this too)
+  if (!dataDir && !agySide) process.stderr.write('aihub-agents: --data folder missing\n')
 }
 
 module.exports = {
@@ -942,6 +999,8 @@ module.exports = {
   codexReserved,
   childEnv,
   collabOf,
+  agyCollabBase,
+  agyCollabFrom,
   collabCwd,
   liveCheck,
   LIVE_VERSION,

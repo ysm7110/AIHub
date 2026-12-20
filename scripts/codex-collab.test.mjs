@@ -24,6 +24,9 @@ const core = await import('../src/main/codex/collabCore.ts')
 const rulesMod = await import('../src/main/claudeCode/rules.ts')
 const tplCore = await import('../src/main/claudeCode/templatesCore.ts')
 const moveCore = await import('../src/main/claudeCode/helperMoveCore.ts')
+const agyFlags = await import('../src/main/antigravity/flagsCore.ts')
+const agyReg = await import('../src/main/antigravity/roomServerCore.ts')
+const mcpCore = await import('../src/main/claudeCode/mcpCore.ts')
 hooks.deregister()
 const helper = createRequire(import.meta.url)('../resources/aihub-agents-mcp.cjs')
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -81,7 +84,7 @@ try {
     assert.deepEqual(core.cleanHelpers('claude', 'antigravity,codex'), ['codex', 'antigravity'])
     assert.deepEqual(core.cleanHelpers('claude', ['codex', 'claude', 'x', 'codex']), ['codex']) // 자기 자신·모르는 이름 뺌
     assert.deepEqual(core.cleanHelpers('codex', 'claude'), ['claude'])
-    assert.deepEqual(core.cleanHelpers('antigravity', 'claude,codex'), []) // Antigravity 방은 아직 없음
+    assert.deepEqual(core.cleanHelpers('antigravity', 'codex,claude,antigravity'), ['claude', 'codex']) // 자기 자신은 없음
     for (const v of [null, undefined, '', 42, {}]) assert.deepEqual(core.cleanHelpers('claude', v), [])
     assert.equal(core.helpersText(['antigravity', 'codex']), 'codex,antigravity')
     assert.equal(core.roomDelegate('edit', 'edit', ['codex']), 'edit')
@@ -136,7 +139,13 @@ try {
     assert.equal(of({ appMade: true }), null) // [반영해 줘] 처럼 앱이 쓴 요청
     assert.deepEqual(of({ engine: 'claude', helpers: ['codex', 'antigravity'] }), { mode: 'review', helpers: ['codex', 'antigravity'] })
     assert.equal(of({ engine: 'claude', helpers: ['claude'] }), null)
-    assert.equal(of({ engine: 'antigravity', helpers: ['claude'] }), null)
+    // Antigravity 방: Claude·Codex (자기 자신 없음), 같은 규칙
+    assert.deepEqual(of({ engine: 'antigravity', helpers: ['claude'] }), { mode: 'review', helpers: ['claude'] })
+    assert.deepEqual(of({ engine: 'antigravity', helpers: ['codex', 'claude', 'antigravity'], delegate: 'edit', permission: 'edit' }), { mode: 'dev', helpers: ['claude', 'codex'] })
+    assert.equal(of({ engine: 'antigravity', helpers: ['antigravity'] }), null)
+    assert.equal(of({ engine: 'antigravity', helpers: ['codex'], delegate: 'edit', permission: 'read' }).mode, 'review')
+    for (const p of [{ scheduled: true }, { human: false }, { teamRoom: true }, { compareRoom: true }, { appMade: true }])
+      assert.equal(of({ engine: 'antigravity', helpers: ['codex'], ...p }), null, JSON.stringify(p))
   })
 
   // ---------- Codex 설정 객체 ----------
@@ -677,12 +686,12 @@ try {
     }))
   writeLive()
 
-  function startServer(extraEnv, side = 'codex') {
+  function startServer(extraEnv, side = 'codex', args = null) {
     const env = { ...process.env, ...extraEnv }
     for (const k of Object.keys(env)) {
       if (/^AIHUB_(COLLAB_|SUBAGENT_)/.test(k) && !(k in extraEnv)) delete env[k]
     }
-    const child = spawn(process.execPath, [SCRIPT, '--for', side, '--data', dataDir], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = spawn(process.execPath, args ?? [SCRIPT, '--for', side, '--data', dataDir], { env, stdio: ['pipe', 'pipe', 'ignore'] })
     const waiting = new Map()
     let buf = ''
     child.stdout.setEncoding('utf8')
@@ -994,6 +1003,265 @@ try {
     assert.deepEqual(r.list.slice(1), list.slice(1))
     assert.equal(tplCore.withMovedHelpers(r.list, moved).n, 0) // 다시 해도 바뀌지 않음
   })
+
+  // ---------- Antigravity 방 도우미 ----------
+
+  await test('Antigravity 방: --settings 문자열은 정해진 것과 글자 그대로 같을 때만', () => {
+    const { agyRoomSettings, assertSafeAgyFlags, AGY_READ_ONLY_SETTINGS, AGY_READ_SETTINGS, AGY_EDIT_SETTINGS } = agyFlags
+    // 도구 이름은 collabCore 와 같음
+    for (const h of ['claude', 'codex']) assert.ok(agyRoomSettings('edit', [h]).includes(`mcp(${core.ROOM_SERVER}/${core.HELPER_TOOL[h]})`))
+    assert.equal(agyRoomSettings('read', []), AGY_READ_ONLY_SETTINGS)
+    assert.equal(agyRoomSettings('read', ['codex', 'claude', 'antigravity', 'x']),
+      '{"agentMode":"","permissions":{"allow":["mcp(aihub-room/ask_claude)","mcp(aihub-room/ask_codex)"],"deny":["write_file(*)","command(*)"]}}')
+    assert.equal(agyRoomSettings('edit', ['codex']), '{"permissions":{"allow":["mcp(aihub-room/ask_codex)"]}}')
+    assert.equal(agyRoomSettings('edit', []), null)
+    assert.equal(agyRoomSettings('edit', ['antigravity']), null) // 자기 자신은 없음
+    assert.equal(AGY_READ_SETTINGS.length, 4)
+    assert.equal(AGY_EDIT_SETTINGS.length, 3)
+    for (const v of [...AGY_READ_SETTINGS, ...AGY_EDIT_SETTINGS]) assert.ok(!/\*\)"\]|aihub-room\/\*/.test(v.replace('write_file(*)', '').replace('command(*)', '')), v)
+    // 통과
+    for (const v of AGY_READ_SETTINGS) assertSafeAgyFlags(['--output-format', 'stream-json', '--settings', v])
+    assertSafeAgyFlags(['--output-format', 'stream-json', '--mode', 'accept-edits'])
+    for (const v of AGY_EDIT_SETTINGS) assertSafeAgyFlags(['--mode', 'accept-edits', '--settings', v, '--add-dir', roomDir])
+    // 거절
+    const both = AGY_READ_SETTINGS[3]
+    for (const flags of [
+      ['--mode', 'accept-edits', '--settings', both], // 읽기용 설정을 수정 허용과 섞음
+      ['--settings', AGY_EDIT_SETTINGS[0]], // 수정 허용 설정만 (모드 없음 = agy 기본 auto)
+      ['--settings', both.replace(',"deny"', ', "deny"')], // 공백 하나
+      ['--settings', '{"agentMode":"","permissions":{"allow":["mcp(aihub-room/*)"],"deny":["write_file(*)","command(*)"]}}'],
+      ['--mode', 'accept-edits', '--settings', '{"permissions":{"allow":["mcp(aihub-room/*)"]}}'],
+      ['--mode', 'accept-edits', '--settings', '{"permissions":{"allow":["command(*)"]}}'],
+      ['--mode', 'accept-edits', '--settings', '{"permissions":{"allow":["mcp(aihub-room/ask_codex)","mcp(aihub-room/ask_claude)"]}}'], // 순서 다름
+      ['--settings', AGY_READ_ONLY_SETTINGS, '--settings', AGY_READ_ONLY_SETTINGS],
+      ['--mode', 'accept-edits', '--mode', 'accept-edits'],
+      ['--mode', 'auto'],
+      ['--mode=accept-edits'],
+      [`--settings=${AGY_READ_ONLY_SETTINGS}`],
+      ['--output-format', 'json'],
+      ['--settings', AGY_READ_ONLY_SETTINGS, '--dangerously-skip-permissions']
+    ]) assert.throws(() => assertSafeAgyFlags(flags), JSON.stringify(flags))
+  })
+
+  const agyWant = agyReg.agyRoomEntry({ exe: 'C:\\Program Files\\AI Hub\\AI Hub.exe', script: 'C:\\Program Files\\AI Hub\\resources\\app.asar.unpacked\\resources\\aihub-agents-mcp.cjs' })
+  // agy mcp add 가 실제로 쓰는 모양 (agy 1.6.1: args, command, disabled false, env)
+  const agyFile = (entry, name = 'aihub-room', more = {}) => JSON.stringify({ mcpServers: { ...more, [name]: entry } }, null, 2)
+  const agyAsWritten = (e = agyWant) => ({ args: [...e.args], command: e.command, disabled: false, env: { ...e.env } })
+
+  await test('Antigravity 방: 등록 내용이 앱 것과 정확히 같을 때만 씀 (다르거나 못 읽으면 도우미 없음)', () => {
+    const st = (text, record = null, win = true) => agyReg.agyRoomState(text, agyWant, record, win)
+    assert.deepEqual(agyWant, { command: 'C:\\Program Files\\AI Hub\\AI Hub.exe', args: [agyWant.args[0], '--for', 'antigravity'], env: { ELECTRON_RUN_AS_NODE: '1' } })
+    assert.equal(st(''), 'missing') // 파일 없음
+    assert.equal(st('{\n  "mcpServers": {}\n}'), 'missing')
+    assert.equal(st('{}'), 'missing')
+    assert.equal(st(agyFile(agyAsWritten(), 'other')), 'missing')
+    assert.equal(st(agyFile(agyAsWritten())), 'ours')
+    const { disabled, ...noDisabled } = agyAsWritten()
+    assert.equal(disabled, false)
+    assert.equal(st(agyFile(noDisabled)), 'ours')
+    assert.equal(st(agyFile({ ...agyAsWritten(), type: 'stdio' })), 'ours')
+    // Windows: 대소문자·빗금은 같은 경로, 다른 OS 에서는 다름
+    const lower = { ...agyAsWritten(), command: agyWant.command.toLowerCase().replace(/\\/g, '/') }
+    assert.equal(st(agyFile(lower)), 'ours')
+    assert.equal(st(agyFile(lower), null, false), 'foreign')
+    assert.equal(st(agyFile({ ...agyAsWritten(), disabled: true })), 'disabled')
+    // 읽기 실패·손상
+    for (const bad of [null, '{', '[]', '"x"', '{"mcpServers":[]}', '{"mcpServers":"x"}']) assert.equal(st(bad), 'unsure', String(bad))
+    // 다른 내용 = 손대지 않음
+    for (const e of [
+      { ...agyAsWritten(), cwd: 'C:\\x' },
+      { ...agyAsWritten(), env: { ELECTRON_RUN_AS_NODE: '1', AIHUB_COLLAB_RUN: 'r' } },
+      { ...agyAsWritten(), env: {} },
+      { ...agyAsWritten(), args: [...agyWant.args, '--data', 'C:\\d'] },
+      { ...agyAsWritten(), args: [agyWant.args[0], '--for', 'claude'] },
+      { ...agyAsWritten(), command: 'C:\\other\\node.exe' },
+      { ...agyAsWritten(), type: 'http' },
+      { ...agyAsWritten(), disabled: 'no' },
+      { serverUrl: 'https://example.com/mcp' },
+      'x'
+    ]) assert.equal(st(agyFile(e)), 'foreign', JSON.stringify(e))
+    assert.equal(st(agyFile(agyAsWritten(), 'AIHUB-ROOM')), 'foreign') // 대소문자만 다른 이름
+    assert.equal(st(agyFile(agyAsWritten(), 'aihub-room', { 'Aihub-Room': agyAsWritten() })), 'foreign') // 둘
+    // 앱이 예전에 등록한 것(기록과 같음)이지만 앱 위치가 바뀜 = 안내만, 바꾸지 않음
+    const old = agyReg.agyRoomEntry({ exe: 'D:\\Old\\AI Hub.exe', script: 'D:\\Old\\aihub-agents-mcp.cjs' })
+    assert.equal(st(agyFile(agyAsWritten(old)), old), 'stale')
+    assert.equal(st(agyFile({ ...agyAsWritten(old), disabled: true }), old), 'stale')
+    assert.equal(st(agyFile(agyAsWritten(old))), 'foreign') // 기록 없으면 남의 것
+    // 기록 파일
+    const rec = agyReg.parseAgyRoomRecord(agyReg.agyRoomRecordText(agyWant))
+    assert.deepEqual(rec, agyWant)
+    for (const t of [null, '', '{', '{"version":2,"name":"aihub-room","entry":{}}', '{"version":1,"name":"x","entry":{"command":"a","args":[],"env":{}}}',
+      '{"version":1,"name":"aihub-room","entry":{"command":"a","args":[1],"env":{}}}']) assert.equal(agyReg.parseAgyRoomRecord(t), null, String(t))
+    // 작업 폴더의 .agents/mcp_config.json
+    assert.equal(agyReg.agyWorkspaceTaken(''), false)
+    assert.equal(agyReg.agyWorkspaceTaken('{"mcpServers":{"other":{}}}'), false)
+    assert.equal(agyReg.agyWorkspaceTaken('{"mcpServers":{"AIHub-Room":{}}}'), true)
+    for (const bad of [null, '{', '[]', '{"mcpServers":1}']) assert.equal(agyReg.agyWorkspaceTaken(bad), true, String(bad))
+  })
+
+  await test('Antigravity 방: agy mcp add 인자, 도우미 없는 실행의 환경 변수', () => {
+    const c = mcpCore.buildAgyAdd(agyReg.agyRoomAddSpec(agyWant))
+    assert.deepEqual(c.args, ['mcp', 'add', '-e', 'ELECTRON_RUN_AS_NODE=1', 'aihub-room', '--', agyWant.command, agyWant.args[0], '--for', 'antigravity'])
+    // 도우미 없음 = 협업 값이 하나도 없음 (밖에서 들어온 값도 지움, 대소문자 무관)
+    const base = { PATH: 'p', aihub_collab_run: 'x', AIHUB_COLLAB_ROOM: 'y', AIHUB_COLLAB_DATA: 'z', CLAUDECODE: '1', claude_code_entrypoint: 'e', ELSE: 'k' }
+    assert.deepEqual(agyReg.agyChildEnv(base, null), { PATH: 'p', ELSE: 'k', NO_COLOR: '1' })
+    assert.deepEqual(agyReg.agyChildEnv(base, { room: 'r1', run: 'u1', data: dataDir }),
+      { PATH: 'p', ELSE: 'k', NO_COLOR: '1', AIHUB_COLLAB_ROOM: 'r1', AIHUB_COLLAB_RUN: 'u1', AIHUB_COLLAB_DATA: dataDir })
+    assert.deepEqual(Object.values(agyReg.AGY_COLLAB_ENV), ['AIHUB_COLLAB_ROOM', 'AIHUB_COLLAB_RUN', 'AIHUB_COLLAB_DATA'])
+    // 기본 설정 파일의 안내 문구
+    const d = JSON.parse(readFileSync(join(root, 'config', 'subagents.default.json'), 'utf8'))
+    for (const k of ['agyRoomNote', 'agyRegistered', 'agyRegFailed', 'agyRegForeign', 'agyRegStale', 'agyRegDisabled', 'agyRegUnsure', 'agyRegWorkspace']) {
+      assert.equal(typeof d.text[k], 'string', k)
+    }
+    assert.match(d.text.agyRegistered, /도구 → 양쪽 비교/)
+  })
+
+  await test('Antigravity 쪽 스크립트: 방 설정은 rooms.live.json 에서 (순수)', () => {
+    const base = helper.agyCollabBase({ AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_DATA: dataDir })
+    assert.deepEqual(base, { room: ROOM, run: RUN, data: dataDir })
+    assert.equal(helper.agyCollabBase({}), null)
+    for (const bad of [
+      { AIHUB_COLLAB_ROOM: ROOM }, { AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_DATA: dataDir }, { AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN },
+      { AIHUB_COLLAB_ROOM: 'a b', AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_DATA: dataDir },
+      { AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_DATA: 'relative' },
+      { AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_DATA: join(tmp, 'missing') }
+    ]) assert.deepEqual(helper.agyCollabBase(bad), { error: true }, JSON.stringify(bad))
+    const now = Date.now()
+    const live = (run = {}, room = {}, top = {}) => ({
+      version: core.LIVE_VERSION, at: now,
+      rooms: [{ id: ROOM, cwd: roomDir, permission: 'read', helpers: ['claude', 'codex'], delegate: 'advice', ...room }],
+      running: [{ id: ROOM, run: RUN, cwd: roomDir, permission: 'read', mode: 'review', max: 2, helpers: ['claude', 'codex'], ...run }],
+      ...top
+    })
+    assert.deepEqual(helper.agyCollabFrom(base, live(), now),
+      { mode: 'review', cwd: roomDir, max: 2, room: ROOM, run: RUN, helpers: ['claude', 'codex'], tools: ['ask_claude', 'ask_codex'] })
+    // 실행이 받은 도우미 ∩ 방이 지금 고른 도우미 (Antigravity 는 늘 빠짐)
+    assert.deepEqual(helper.agyCollabFrom(base, live({ helpers: ['codex', 'antigravity'] }), now).tools, ['ask_codex'])
+    assert.deepEqual(helper.agyCollabFrom(base, live({}, { helpers: ['claude', 'antigravity'] }), now).tools, ['ask_claude'])
+    for (const [why, l] of [
+      ['파일 없음', null],
+      ['옛 버전', live({}, {}, { version: 1 })],
+      ['오래됨', live({}, {}, { at: now - core.LIVE_MAX_AGE_MS - 1000 })],
+      ['실행 끝남', live({}, {}, { running: [] })],
+      ['다른 실행', live({ run: 'run-0' })],
+      ['도우미 없이 시작한 실행', live({ mode: undefined, max: undefined, helpers: undefined })],
+      ['한도 이상', live({ max: 11 })],
+      ['모드 이상', live({ mode: 'full' })],
+      ['방이 도우미를 끔', live({}, { helpers: [] })],
+      ['방 없음', live({}, {}, { rooms: [] })],
+      ['폴더 없음', live({}, { cwd: join(tmp, 'missing') })],
+      ['실행이 다른 폴더에서 시작', live({ cwd: tmp })],
+      ['실행 폴더 없음', live({ cwd: undefined })]
+    ]) assert.equal(helper.agyCollabFrom(base, l, now), null, why)
+    assert.equal(helper.agyCollabFrom({ error: true }, live(), now), null)
+    assert.equal(helper.agyCollabFrom(null, live(), now), null)
+    assert.deepEqual(helper.toolNames('antigravity', 0, true, null), []) // 앱 밖: 도구 없음
+    assert.deepEqual(helper.toolNames('antigravity', 1, false, ['ask_claude']), []) // 도우미 안
+  })
+
+  {
+    const agyArgs = [SCRIPT, '--for', 'antigravity']
+    const agyEnv = (more = {}) => ({ AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_RUN: RUN, AIHUB_COLLAB_DATA: dataDir, ...more })
+    const writeAgyLive = (run = {}, room = {}, top = {}) =>
+      writeFileSync(liveFile, JSON.stringify({
+        version: core.LIVE_VERSION, at: Date.now(),
+        rooms: [{ id: ROOM, cwd: roomDir, permission: 'edit', helpers: ['claude', 'codex'], delegate: 'advice', ...room }],
+        running: [{ id: ROOM, run: RUN, cwd: roomDir, permission: 'edit', mode: 'review', max: 2, helpers: ['claude', 'codex'], ...run }],
+        ...top
+      }))
+    const refused = (t) => `[${t} 실패] ${helper.COLLAB_TEXT.notAllowed}`
+
+    await test('실행: Antigravity 쪽은 앱이 준 실행 값이 없으면 도구 0개 (터미널 agy)', async () => {
+      writeAgyLive()
+      for (const env of [{}, { AIHUB_COLLAB_ROOM: ROOM }, agyEnv({ AIHUB_COLLAB_RUN: undefined }), agyEnv({ AIHUB_COLLAB_DATA: 'x' }), agyEnv({ AIHUB_SUBAGENT_DEPTH: '1' })]) {
+        for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k]
+        const s = startServer(env, 'antigravity', agyArgs)
+        try {
+          assert.deepEqual((await s.request('tools/list')).tools, [], JSON.stringify(env))
+          const r = await s.ask({ prompt: 'x' }, 'ask_claude')
+          assert.equal(r.isError, true)
+        } finally {
+          await s.close()
+        }
+      }
+      // --data 를 붙여도 Antigravity 쪽은 환경 값만 씀
+      const s = startServer({}, 'antigravity', [...agyArgs, '--data', dataDir])
+      try {
+        assert.deepEqual((await s.request('tools/list')).tools, [])
+      } finally {
+        await s.close()
+      }
+    })
+
+    await test('실행: Antigravity 쪽 도구는 rooms.live.json 의 이 실행 기준, 실행이 끝나면 거절', async () => {
+      writeAgyLive()
+      const s = startServer(agyEnv(), 'antigravity', agyArgs)
+      try {
+        const list = await s.request('tools/list')
+        assert.deepEqual(list.tools.map((t) => t.name), ['ask_claude', 'ask_codex'])
+        assert.match(list.tools[0].description, /Read-only/)
+        assert.match(list.tools[0].description, /at most 2 calls/)
+        assert.equal((await s.ask({ prompt: 'x' }, 'ask_antigravity')).text, refused('ask_antigravity')) // 자기 자신 없음
+        assert.equal((await s.ask({ prompt: 'x', cwd: otherDir })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.outside}`)
+        const first = await s.ask({ prompt: 'x' }) // 가짜 claude: 실패한 실행 (한 번 셈)
+        assert.ok(first.text.startsWith(`${helper.COLLAB_FAIL_MARK} ${failHead}`), first.text.slice(0, 80))
+        writeAgyLive({}, {}, { running: [] }) // 실행이 끝남
+        assert.equal((await s.ask({ prompt: 'x' })).text, refused('ask_claude'))
+        writeAgyLive({ run: 'run-0' }) // 다른 실행 (취소 뒤 새 실행)
+        assert.equal((await s.ask({ prompt: 'x' })).text, refused('ask_claude'))
+        writeAgyLive({}, { helpers: ['codex'] }) // 방에서 Claude 를 끔
+        assert.equal((await s.ask({ prompt: 'x' })).text, refused('ask_claude'))
+        rmSync(liveFile)
+        assert.equal((await s.ask({ prompt: 'x' })).text, refused('ask_claude'))
+        assert.deepEqual((await s.request('tools/list')).tools, [])
+        writeAgyLive()
+        const second = await s.ask({ prompt: 'x', cwd: subDir })
+        assert.ok(second.text.startsWith(`${helper.COLLAB_FAIL_MARK} ${failHead}`), second.text.slice(0, 80))
+        assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.limit(2)}`)
+      } finally {
+        writeAgyLive()
+        await s.close()
+      }
+    })
+
+    await test('실행: Antigravity 쪽 수정 맡기기는 방·실행이 수정 허용일 때만, 두 방·두 프로필은 각자', async () => {
+      writeAgyLive({ mode: 'dev' }, { delegate: 'edit' })
+      const dev = startServer(agyEnv(), 'antigravity', agyArgs)
+      try {
+        assert.match((await dev.request('tools/list')).tools[0].description, /may edit files/)
+      } finally {
+        await dev.close()
+      }
+      // 두 방이 동시에: 각 서버는 자기 실행만 봄
+      writeFileSync(liveFile, JSON.stringify({
+        version: core.LIVE_VERSION, at: Date.now(),
+        rooms: [
+          { id: ROOM, cwd: roomDir, permission: 'read', helpers: ['claude'], delegate: 'advice' },
+          { id: 'room-2', cwd: otherDir, permission: 'read', helpers: ['codex'], delegate: 'advice' }
+        ],
+        running: [
+          { id: ROOM, run: RUN, cwd: roomDir, permission: 'read', mode: 'review', max: 3, helpers: ['claude'] },
+          { id: 'room-2', run: 'run-2', cwd: otherDir, permission: 'read', mode: 'review', max: 3, helpers: ['codex'] }
+        ]
+      }))
+      const a = startServer(agyEnv(), 'antigravity', agyArgs)
+      const b = startServer(agyEnv({ AIHUB_COLLAB_ROOM: 'room-2', AIHUB_COLLAB_RUN: 'run-2' }), 'antigravity', agyArgs)
+      const mixed = startServer(agyEnv({ AIHUB_COLLAB_RUN: 'run-2' }), 'antigravity', agyArgs) // 다른 방의 실행 id
+      // 다른 프로필(다른 데이터 폴더): 그쪽 rooms.live.json 에는 이 실행이 없음
+      const otherData = join(tmp, 'data-test-profile')
+      mkdirSync(otherData, { recursive: true })
+      const other = startServer(agyEnv({ AIHUB_COLLAB_DATA: otherData }), 'antigravity', agyArgs)
+      try {
+        assert.deepEqual((await a.request('tools/list')).tools.map((t) => t.name), ['ask_claude'])
+        assert.deepEqual((await b.request('tools/list')).tools.map((t) => t.name), ['ask_codex'])
+        assert.deepEqual((await mixed.request('tools/list')).tools, [])
+        assert.deepEqual((await other.request('tools/list')).tools, [])
+      } finally {
+        await Promise.all([a.close(), b.close(), mixed.close(), other.close()])
+        writeLive()
+      }
+    })
+  }
 
   await test('기본 설정 파일의 한도와 화면 문구', () => {
     const d = JSON.parse(readFileSync(join(root, 'config', 'subagents.default.json'), 'utf8'))

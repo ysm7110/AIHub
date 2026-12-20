@@ -58,8 +58,9 @@ assert.equal(createRoom(input('antigravity')).collab, undefined)
 // 도우미 (0024): new fields, validation, folder reset, 수정 맡기기 only in 'edit' rooms
 for (const [engine, opts, change] of [
   ['claude', { helpers: ['claude'] }], ['claude', { helpers: ['codex', 'codex'] }], ['claude', { helpers: 'codex' }],
-  ['codex', { helpers: ['codex'] }], ['antigravity', { helpers: ['claude'] }], ['claude', { helpers: ['x'] }],
-  ['claude', { delegate: 'full' }], ['antigravity', { delegate: 'advice' }], ['codex', { quotaNote: true }],
+  ['codex', { helpers: ['codex'] }], ['antigravity', { helpers: ['antigravity'] }], ['claude', { helpers: ['x'] }],
+  ['claude', { delegate: 'full' }], ['antigravity', { delegate: 'edit' }, { permission: 'read' }], ['codex', { quotaNote: true }],
+  ['antigravity', { quotaNote: true }], ['antigravity', { reviewMode: 'on' }], ['antigravity', { helpers: ['claude', 'claude'] }],
   ['claude', { quotaNote: 'yes' }], ['claude', { collab: 'on', helpers: [] }], ['codex', { delegate: 'edit' }, { permission: 'read' }]
 ]) assert.throws(() => input(engine, opts, change), JSON.stringify(opts))
 const cl = createRoom(input('claude', { helpers: ['antigravity', 'codex'], delegate: 'edit', quotaNote: true }))
@@ -78,6 +79,18 @@ const legacy = createRoom(input('codex', { collab: 'dev' }))
 assert.deepEqual([legacy.helpers, legacy.delegate, legacy.collab], [['claude'], 'edit', 'dev'])
 const ag = createRoom(input('antigravity', { helpers: [] }))
 assert.equal(ag.helpers, undefined)
+// Antigravity 방도 Claude·Codex 를 고를 수 있음 (자기 자신은 없음), 수정 맡기기는 수정 허용 방만
+const agRead = createRoom(input('antigravity', { helpers: ['codex', 'claude'], delegate: 'advice' }, { permission: 'read' }))
+assert.deepEqual([agRead.helpers, agRead.delegate], [['claude', 'codex'], undefined])
+const agEdit = createRoom(input('antigravity', { helpers: ['codex'], delegate: 'edit' }, { permission: 'edit' }))
+assert.deepEqual([agEdit.helpers, agEdit.delegate], [['codex'], 'edit'])
+const agLowered = updateRoom(agEdit.id, input('antigravity', undefined, { permission: 'read' })).room
+assert.deepEqual([agLowered.helpers, agLowered.delegate], [['codex'], undefined])
+// Antigravity 방도 다른 폴더로 옮기면 도우미·수정 맡기기가 꺼짐
+const agEdit2 = createRoom(input('antigravity', { helpers: ['codex'], delegate: 'edit' }, { permission: 'edit' }))
+const agMoved = updateRoom(agEdit2.id, input('antigravity', undefined, { permission: 'edit', cwd: import.meta.dirname }))
+assert.equal(agMoved.collabReset, true)
+assert.deepEqual([agMoved.room.helpers, agMoved.room.delegate], [undefined, undefined])
 // 0025: a person who saves a room's settings clears its one-time-move mark (a helper switched off is never revived)
 const marked = createRoom(input('claude', { helpers: [] }))
 db.prepare('UPDATE cc_rooms SET helper_move = 1 WHERE id = ?').run(marked.id)

@@ -37,7 +37,7 @@ import {
   roomMcpServers,
   roomToolNames
 } from '../codex/collabCore'
-import { prepareHelpers } from './roomHelpers'
+import { prepareHelpers, writeLive } from './roomHelpers'
 import { helperText } from './subagents'
 import { withLead } from '../codex/winSandboxCore'
 import { quotaNoteFor } from '../usage/quotaNote'
@@ -1244,6 +1244,7 @@ export async function stopRun(roomId: string): Promise<void> {
   const run = runs.get(roomId)
   if (!run || run.stopping) return
   run.stopping = true
+  writeLive() // a stopping run may call no helper any more (the room servers re-read this file)
   closeInput(run) // nothing more goes in
   denyAllPending(run)
   const killLater = setTimeout(() => run.abort.abort(), STOP_GRACE_MS)
@@ -1265,6 +1266,7 @@ export function killRun(roomId: string): void {
   const run = runs.get(roomId)
   if (!run) return
   run.stopping = true
+  writeLive()
   denyAllPending(run)
   run.abort.abort()
 }

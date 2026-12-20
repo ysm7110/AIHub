@@ -135,7 +135,7 @@ function checkHelpers(v: unknown, engine: CcEngine): Helper[] {
   const allowed = ENGINE_HELPERS[engine] ?? []
   if (!Array.isArray(v) || v.length > allowed.length || new Set(v).size !== v.length ||
       v.some((h) => typeof h !== 'string' || !allowed.includes(h as Helper)))
-    throw new Error(engine === 'antigravity' ? 'Antigravity 방에서는 아직 다른 AI 를 부를 수 없어요.' : '이 방에서 고를 수 없는 도우미예요.')
+    throw new Error('이 방에서 고를 수 없는 도우미예요.')
   return cleanHelpers(engine, v)
 }
 
@@ -167,7 +167,7 @@ function checkRoomOptions(value: unknown, engine: CcEngine, permission: CcPermis
       helpers = checkHelpers(o.helpers, engine)
     }
     if (o.delegate !== undefined) {
-      if ((engine !== 'claude' && engine !== 'codex') || (o.delegate !== 'advice' && o.delegate !== 'edit'))
+      if (o.delegate !== 'advice' && o.delegate !== 'edit')
         throw new Error('이 방에서 사용할 수 없는 맡기는 정도예요.')
       if (o.delegate === 'edit' && permission !== 'edit')
         throw new Error('수정 맡기기는 방 권한이 작업 폴더 수정 허용일 때만 고를 수 있어요.')
@@ -452,7 +452,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
   if (!prev) throw new Error('방을 찾을 수 없어요.')
   const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
   const options = input.roomOptions
-  const reset = cwdChanged && (prev.engine === 'codex' || prev.engine === 'claude')
+  const reset = cwdChanged
   const collabReset = reset && !!prev.helpers?.length
   const helpers = reset ? [] : options?.helpers ?? prev.helpers ?? []
   // prev.delegate is only 'edit' while the room was 'edit': a dormant grant is never revived
