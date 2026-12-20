@@ -1,0 +1,68 @@
+{
+  "_help": "Claude Code·Codex·Antigravity 설치·로그인 문구(설정 > 서비스의 세 줄, 탭의 '찾지 못했어요' 화면). %APPDATA%\\ai-hub\\cli-setup.user.json 에 { \"text\": { \"키\": \"글\" } } 로 적으면 그 키만 바뀌어요(500자 이내). 설치 주소·명령은 코드에 고정돼 있어 바꿀 수 없어요. 이 파일은 앱 업데이트 때 덮어써져요.",
+  "_text": "{name} 은 프로그램 이름(name.* 키), {error} 는 실제 오류 글(err.* 키 등)로, {max}·{code} 는 숫자로 바뀌어요. status.* 는 줄에 보이는 상태 낱말(6글자 이내)이에요.",
+  "text": {
+    "name.claude": "Claude Code",
+    "name.codex": "Codex",
+    "name.antigravity": "Antigravity",
+
+    "status.checking": "확인 중",
+    "status.missing": "설치 안 됨",
+    "status.loginNeeded": "로그인 필요",
+    "status.loginUnknown": "확인 못 함",
+    "status.open": "창 열림",
+    "status.ready": "준비됨",
+    "status.failed": "실패",
+    "status.off": "꺼짐",
+
+    "button.install": "설치하기",
+    "button.installOn": "설치하고 켜기",
+    "button.openInstall": "설치 창 열기",
+    "button.login": "로그인 창 열기",
+    "button.reopen": "창 다시 열기",
+    "button.recheck": "다시 찾기",
+    "button.fixPath": "경로 고치기",
+    "button.off": "끄기",
+    "button.savePath": "경로 저장",
+
+    "notFound.pathPlaceholder": "비워 두면 자동으로 찾아요",
+    "notFound.stillMissing": "아직 찾지 못했어요.",
+    "notFound.checkFailed": "확인하지 못했어요:",
+
+    "agy.onHint": "누르면 약관을 보여 드려요. 확인하면 켜고, 이 PC 에 agy 가 없으면 PowerShell 창에서 설치와 Google 로그인을 해요.",
+    "agy.onLine": "끄면 탭이 숨고 앱이 agy 를 실행하지 않아요. 방·설정은 남아요.",
+    "agy.opened": "설치 창을 열었어요. Antigravity 탭에서 이어져요.",
+
+    "state.checking": "{name} 을(를) 찾는 중이에요.",
+    "state.missing": "이 PC 에서 {name} 을(를) 찾지 못했어요. [설치 창 열기]를 누르면 PowerShell 창에서 공식 설치와 로그인을 해요.",
+    "state.open": "PowerShell 창에서 설치와 로그인을 마친 뒤 그 창을 닫아 주세요.",
+    "state.openLogin": "PowerShell 창에서 로그인을 마친 뒤 그 창을 닫아 주세요.",
+    "state.ready": "{name} 을(를) 찾았어요.",
+    "state.skipped": "이미 설치되어 있어 설치 창을 열지 않았어요.",
+    "state.skippedLogin": "이미 설치되어 있어 설치 창을 열지 않았어요. 로그인이 필요하면 [로그인 창 열기]를 눌러 주세요.",
+    "state.loginNeeded": "로그인이 필요해요. [로그인 창 열기]를 눌러 주세요.",
+    "state.loginUnknown": "로그인 상태를 확인하지 못했어요. 방에서 로그인 오류가 나면 [로그인 창 열기]를 눌러 주세요.",
+    "state.off": "Antigravity 가 꺼져 있어요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
+    "state.offTerms": "약관을 먼저 확인해 주세요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
+
+    "fail.notFound": "설치가 끝나지 않았어요. 창에 나온 오류를 확인해 주세요.",
+    "fail.badPath": "설정에 적힌 {name} 경로에 파일이 없어요. [경로 고치기]를 눌러 경로 칸을 비우고 [경로 저장]을 눌러 주세요.",
+    "fail.otherInstall": "다른 방식(npm 등)으로 설치된 {name} 흔적이 있어 설치 창을 열지 않았어요. 두 개가 깔리지 않게 하려는 거예요. 그 설치를 쓰려면 경로 칸에 실행 파일(.exe) 경로를 넣어 주세요.",
+    "fail.otherUnknown": "다른 방식으로 설치된 것이 있는지 확인하지 못해 설치 창을 열지 않았어요. [다시 찾기]를 눌러 주세요. {error}",
+    "fail.spawn": "PowerShell 창을 열지 못했어요. {error}",
+    "fail.needInstall": "이 PC 에서 {name} 을(를) 찾지 못해 로그인 창을 열지 않았어요. 먼저 [설치 창 열기]를 눌러 설치해 주세요.",
+    "fail.lookup": "{name} 을(를) 찾다가 오류가 나서 창을 열지 않았어요. [다시 찾기]를 눌러 주세요. {error}",
+
+    "refuse.off": "Antigravity 가 꺼져 있어요. 설정에서 [설치하고 켜기]를 눌러 주세요.",
+    "refuse.terms": "약관을 먼저 확인해 주세요. 설정 > 서비스 > Antigravity 에서 [설치하고 켜기]를 눌러 주세요.",
+    "refuse.busy": "설치·로그인 창이 이미 열려 있어요. 그 창을 닫은 뒤 다시 눌러 주세요.",
+    "refuse.pathChanged": "(확인하는 동안 실행 파일 경로 설정이 바뀌었어요. 바뀐 경로로 다시 확인할게요.)",
+
+    "err.noPowershell": "powershell.exe 를 찾지 못했어요.",
+    "err.timeout": "시간이 초과됐어요.",
+    "err.pathRead": "PATH 를 읽지 못했어요.",
+    "err.pathTooMany": "PATH 에 폴더가 너무 많아({max}개 넘음) 모두 확인하지 못했어요.",
+    "err.lookup": "실행 파일을 찾는 과정(where.exe 또는 파일 확인)이 끝나지 않았어요.",
+    "err.exitCode": "(종료 코드 {code})"
+  }
+}

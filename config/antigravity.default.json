@@ -1,31 +1,9 @@
 {
-  "_help": "Antigravity [설치하고 켜기] 문구. 버튼·상태 문구(text)만 %APPDATA%\\ai-hub\\antigravity.user.json 에 { \"text\": { \"키\": \"글\" } } 로 적어 바꿀 수 있어요. 약관 글(terms), 확인 창 문구(confirm.title·confirm.yes·confirm.no), 설치 주소는 바꿀 수 없어요(이 파일은 앱 업데이트 때 덮어써짐).",
+  "_help": "Antigravity 약관 확인 창 문구. 버튼·상태 문구는 config/cli-setup.default.json(세 프로그램 공통)으로 옮겼어요. 이 파일의 약관 글(terms)과 확인 창 문구(confirm.title·confirm.yes·confirm.no)는 사용자 파일로 바꿀 수 없어요(이 파일은 앱 업데이트 때 덮어써짐).",
   "terms": "Google Antigravity 약관(추가 약관 6항, 2026-12 확인)은 고치지 않은 agy 를 화면 없이 실행하거나(agy -p) 다른 프로그램이 도구·도우미로 부르는 것을 허용해요. AI Hub 는 공식 agy 를 그대로 실행하고, Antigravity 로그인 정보는 읽지 않아요. 다만 로그인 정보를 다른 도구에서 쓰기, agy 를 모델 중계기로 쓰기, 계정 공유는 금지예요. 어기면 Antigravity 사용만 정지돼요(Google 계정 전체는 아님). 약관은 바뀔 수 있으니 켜기 전에 antigravity.google/terms 를 확인해 주세요.",
-  "_text": "{error} 는 실제 오류 글로 바뀌어요.",
   "text": {
-    "button.install": "설치하고 켜기",
-    "button.openInstall": "설치 창 열기",
-    "button.reopen": "설치 창 다시 열기",
-    "button.login": "로그인 창 열기",
-    "button.recheck": "다시 찾기",
     "confirm.title": "Antigravity 를 설치하고 켤까요?",
     "confirm.yes": "설치하고 켜기",
-    "confirm.no": "취소",
-    "settings.hint": "누르면 약관을 보여 드려요. 확인하면 켜고, 이 PC 에 agy 가 없으면 PowerShell 창에서 설치와 Google 로그인을 해요.",
-    "settings.opened": "설치 창을 열었어요. Antigravity 탭에서 이어져요.",
-    "state.notFound": "이 PC 에 agy 가 없어요. [설치 창 열기]를 누르면 PowerShell 창에서 설치와 Google 로그인을 해요.",
-    "state.checking": "agy 를 찾는 중이에요.",
-    "state.open": "PowerShell 창에서 설치와 Google 로그인을 마친 뒤 그 창을 닫아 주세요.",
-    "state.openLogin": "PowerShell 창에서 Google 로그인을 마친 뒤 그 창을 닫아 주세요.",
-    "state.done": "agy 를 찾았어요.",
-    "state.skipped": "이미 설치되어 있어 설치 창을 열지 않았어요.",
-    "fail.notFound": "설치가 끝나지 않았어요. 창에 나온 오류를 확인해 주세요.",
-    "fail.badPath": "설정에 적힌 agy 경로에 파일이 없어요. 경로 칸을 비우고 [경로 저장]을 눌러 주세요.",
-    "fail.spawn": "PowerShell 창을 열지 못했어요. {error}",
-    "fail.needInstall": "이 PC 에서 agy 를 찾지 못해 로그인 창을 열지 않았어요. 먼저 [설치 창 열기]를 눌러 설치해 주세요.",
-    "fail.lookup": "agy 를 찾다가 오류가 나서 창을 열지 않았어요. [다시 찾기]를 눌러 주세요. {error}",
-    "refuse.off": "Antigravity 가 꺼져 있어요. 설정에서 [설치하고 켜기]를 눌러 주세요.",
-    "refuse.terms": "약관을 먼저 확인해 주세요. 설정 > 서비스 > Antigravity 에서 [설치하고 켜기]를 눌러 주세요.",
-    "refuse.busy": "설치 창이 이미 열려 있어요."
+    "confirm.no": "취소"
   }
 }

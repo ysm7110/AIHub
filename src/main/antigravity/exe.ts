@@ -12,7 +12,7 @@
 // no `agy models`, no turn (antigravity/runner.ts checks agyAllowed() right before its spawn too).
 //
 // INSTALL: this file never installs or signs in. Since 2026-12-20 the app may open ONE visible PowerShell window
-// with Google's official installer + the agy sign-in (./install.ts, fixed command in ./installCore.ts), only when
+// with Google's official installer + the agy sign-in (../cliSetup/setup.ts, fixed command in ../cliSetup/setupCore.ts), only when
 // the person pressed [설치하고 켜기] / [설치 창 열기] AND confirmed the terms (antigravity.termsAcceptedAt). The
 // sign-in itself happens in that window and the browser; the app never reads or checks it.
 import { readFileSync, statSync } from 'node:fs'
@@ -20,7 +20,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { AGY_MODEL_RE, AGY_OFF_MSG, type CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
-import { cachedLookup, runQuick, whereAll } from '../claudeCode/proc'
+import { cachedLookup, fileKind, runQuick, whereAll, whereLookup } from '../claudeCode/proc'
 
 /** What to spawn: command (always an .exe) + leading args (e.g. the .js script for node.exe). */
 export interface AgySpawn {
@@ -60,11 +60,12 @@ function defaultDirCandidates(): string[] {
   return [join(dir, 'agy.exe'), join(dir, 'agy.cmd')]
 }
 
-async function fromPath(): Promise<string[]> {
-  if (!agyAllowed()) return [] // not even `where agy` while off
-  const lines = (await whereAll('agy')).filter((l) => isAbsolute(l) && usable(l))
+async function fromPath(): Promise<{ lines: string[]; failed: boolean }> {
+  if (!agyAllowed()) return { lines: [], failed: false } // not even `where agy` while off
+  const w = await whereLookup('agy')
+  const lines = w.lines.filter((l) => isAbsolute(l) && usable(l))
   // a real exe first
-  return [...lines.filter((l) => /\.exe$/i.test(l)), ...lines.filter((l) => /\.cmd$/i.test(l))]
+  return { lines: [...lines.filter((l) => /\.exe$/i.test(l)), ...lines.filter((l) => /\.cmd$/i.test(l))], failed: w.kind === 'error' }
 }
 
 async function findNode(near: string): Promise<string | null> {
@@ -122,6 +123,9 @@ interface Found {
   spawn: AgySpawn | null
   version: string | null
   error?: string
+  /** a miss that could not really be checked: where.exe failed, a fixed place could not be read, or an agy.cmd was
+   *  found whose program could not be worked out (agy IS there, just not usable): never "missing" */
+  lookupFailed?: boolean
 }
 
 async function resolve(): Promise<Omit<Found, 'version'>> {
@@ -134,17 +138,20 @@ async function resolve(): Promise<Omit<Found, 'version'>> {
       return {
         path: null,
         spawn: null,
-        error: `${basename(configured)} 안에서 실행할 프로그램을 찾지 못했어요. agy.exe 경로를 직접 넣어 주세요.`
+        error: `${basename(configured)} 안에서 실행할 프로그램을 찾지 못했어요. agy.exe 경로를 직접 넣어 주세요.`,
+        lookupFailed: true
       }
     return { path: configured, spawn }
   }
   let shimError: string | undefined
-  for (const p of [...defaultDirCandidates().filter(usable), ...(await fromPath())]) {
+  const w = await fromPath()
+  for (const p of [...defaultDirCandidates().filter(usable), ...w.lines]) {
     const spawn = await toSpawn(p)
     if (spawn) return { path: p, spawn }
     shimError = `${p} 안에서 실행할 프로그램을 찾지 못했어요. agy.exe 경로를 직접 넣어 주세요.`
   }
-  return { path: null, spawn: null, error: shimError }
+  const fixedFailed = defaultDirCandidates().some((p) => fileKind(p) === 'error')
+  return { path: null, spawn: null, error: shimError, lookupFailed: !!shimError || w.failed || fixedFailed }
 }
 
 async function run(spawn: AgySpawn, args: string[], timeout: number): Promise<{ ok: boolean; out: string; err: string }> {
@@ -188,15 +195,23 @@ export async function getAgyStatus(): Promise<CcStatus> {
       disabled: true
     }
   }
+  return statusOf(await lookup.get())
+}
+
+const statusOf = (f: Found): CcStatus => ({
+  engine: 'antigravity',
+  found: !!f.spawn,
+  path: f.path,
+  version: f.version,
+  configuredPath: configuredAgyPath(),
+  error: f.error
+})
+
+/** getAgyStatus + whether a miss could really be checked (../cliSetup/setup.ts: an unchecked miss never installs) */
+export async function probeAgyStatus(): Promise<{ status: CcStatus; lookupFailed: boolean }> {
+  if (!agyAllowed()) return { status: await getAgyStatus(), lookupFailed: false }
   const f = await lookup.get()
-  return {
-    engine: 'antigravity',
-    found: !!f.spawn,
-    path: f.path,
-    version: f.version,
-    configuredPath: configuredAgyPath(),
-    error: f.error
-  }
+  return { status: statusOf(f), lookupFailed: !f.spawn && !!f.lookupFailed }
 }
 
 /** What to spawn, or null. */

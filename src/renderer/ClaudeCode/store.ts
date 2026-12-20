@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react'
 import type {
   CcBoard,
+  CcCliSetupState,
   CcCompareColumn,
   CcCompareTarget,
   CcEngine,
@@ -292,18 +293,33 @@ function loadAgyEnabled(): void {
 let started = false
 let offEvent: (() => void) | null = null
 let offAgy: (() => void) | null = null
-let offAgyInstall: (() => void) | null = null
+let offCliSetup: (() => void) | null = null
+/** tools whose install / sign-in window was seen open (cc:cliSetupEvent) and has not settled yet */
+const cliWindowOpen = new Set<CcEngine>()
+/** cc:cliSetupEvent (main src/main/cliSetup/setup.ts): after the window closes (open -> checking -> a settled state),
+ *  or when main found the program while this store still says "not found" (e.g. install skipped), ask that engine's
+ *  status again, even while its pane is unmounted, so coming back shows the usual screen instead of the old one. */
+function onCliSetupEvent(s: CcCliSetupState): void {
+  const tool: CcEngine = s.tool
+  if (!(tool in state.status)) return
+  if (s.status === 'open') {
+    cliWindowOpen.add(tool)
+    return
+  }
+  if (s.status === 'checking') return // the window just closed: wait for the result line
+  const closed = cliWindowOpen.delete(tool)
+  const found = s.status === 'ready' || s.status === 'loginNeeded' || s.status === 'loginUnknown'
+  const stale = found && state.status[tool] && !state.status[tool]!.found
+  if (closed || stale) void refreshStatus(tool).catch(() => undefined)
+}
 function start(): void {
   if (started) return
   started = true
   offEvent = window.hub.on('cc:event', onEvent)
   // the switch emits services:changed (tabs refresh); the engine choices follow it here
   offAgy = window.hub.on('shell:servicesChanged', loadAgyEnabled)
-  // install / sign-in window ended with agy found: ask the status again even while the Antigravity pane is unmounted
-  // (another tab shown), so coming back shows the usual screen instead of the old "not found"
-  offAgyInstall = window.hub.on('cc:agyInstallEvent', (s) => {
-    if (s.phase === 'done') void refreshStatus('antigravity').catch(() => undefined)
-  })
+  // install / sign-in window of any of the three programs: see onCliSetupEvent
+  offCliSetup = window.hub.on('cc:cliSetupEvent', onCliSetupEvent)
   loadAgyEnabled()
   void window.hub.invoke('cc:listRooms').then((rooms) => set({ rooms: sortRooms(rooms), roomsLoaded: true }))
   void window.hub.invoke('cc:listSections').then((sections) => set({ sections: sortSections(sections) }))
@@ -464,8 +480,9 @@ if (import.meta.hot) {
       offEvent = null
       offAgy?.()
       offAgy = null
-      offAgyInstall?.()
-      offAgyInstall = null
+      offCliSetup?.()
+      offCliSetup = null
+      cliWindowOpen.clear()
       for (const e of [...retryTimer.keys()]) clearRetry(e)
       document.removeEventListener('visibilitychange', recheckMissing)
       window.removeEventListener('focus', recheckMissing)

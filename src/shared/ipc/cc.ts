@@ -975,34 +975,61 @@ export interface CcStatus {
   disabled?: boolean
 }
 
-// ---------- Antigravity [설치하고 켜기] (src/main/antigravity/install.ts, one state in main) ----------
-/** 'install' = official installer then sign-in; 'login' = sign-in only (agy already found) */
-export type CcAgyInstallMode = 'install' | 'login'
-/** idle = no window this session (or switched off) / checking = looking for agy / open = the PowerShell window is
- *  open (waits for the person) / done = agy found / failed = the window closed (or could not open) and no agy */
-export type CcAgyInstallPhase = 'idle' | 'checking' | 'open' | 'done' | 'failed'
-/** skipped = already installed, no window (done) / notFound | badPath | spawn = why it failed /
- *  needInstall = login asked but no agy (no window; press install) / lookup = the lookup itself errored (no window) */
-export type CcAgyInstallReason = 'skipped' | 'notFound' | 'badPath' | 'spawn' | 'needInstall' | 'lookup'
-export interface CcAgyInstallState {
-  phase: CcAgyInstallPhase
-  /** what the open (or last) window does; null while idle / when no window was opened */
-  mode: CcAgyInstallMode | null
-  reason?: CcAgyInstallReason
-  /** the line to show (Korean, from config/antigravity.default.json text; '' = nothing) */
-  message: string
-  /** ms epoch of the last change (0 = never) */
-  at: number
-}
 /** cc:agyEnabled / cc:agyAcceptTerms answer: the switch, the terms record and the texts the screens show */
 export interface CcAgyInfo {
   enabled: boolean
-  /** main has a valid settings antigravity.termsAcceptedAt (cc:agyInstall needs this AND enabled) */
+  /** main has a valid settings antigravity.termsAcceptedAt (cc:cliSetup for antigravity needs this AND enabled) */
   termsAccepted: boolean
-  install: CcAgyInstallState
   /** terms note (config/antigravity.default.json only, the user file cannot change it) */
   terms: string
-  /** button / state lines by key (config text, user file may change them) */
+  /** terms dialog words only: confirm.title / confirm.yes / confirm.no (locked, config/antigravity.default.json) */
+  text: Record<string, string>
+}
+
+// ---------- 설치·로그인 공통 (Claude Code · Codex · Antigravity, src/main/cliSetup/setup.ts, one state in main) ----------
+export type CcCliTool = 'claude' | 'codex' | 'antigravity'
+export type CcCliMode = 'install' | 'login'
+/** the row's status word = text[`status.${status}`]:
+ *  checking 확인 중 / missing 설치 안 됨 / loginNeeded 로그인 필요 / loginUnknown 로그인 확인 못 함 /
+ *  open PowerShell 창 열림 / ready 준비됨 / failed 실패(reason) / off Antigravity 꺼짐·약관 미동의 */
+export type CcCliStatus = 'checking' | 'missing' | 'loginNeeded' | 'loginUnknown' | 'open' | 'ready' | 'failed' | 'off'
+/** skipped = install asked but already there (no window) / notFound = the install window closed without the program /
+ *  badPath = the settings path has no file ([경로 고치기]) / otherInstall = another install method found (no window) /
+ *  otherUnknown = could not check for another install (no window) / spawn = window could not open /
+ *  needInstall = login asked but no program / lookup = the lookup itself failed / off | terms = Antigravity status off */
+export type CcCliReason =
+  | 'skipped'
+  | 'notFound'
+  | 'badPath'
+  | 'otherInstall'
+  | 'otherUnknown'
+  | 'spawn'
+  | 'needInstall'
+  | 'lookup'
+  | 'off'
+  | 'terms'
+export interface CcCliSetupState {
+  tool: CcCliTool
+  status: CcCliStatus
+  reason?: CcCliReason
+  /** what the open (or last) window does; null when no window is involved */
+  mode: CcCliMode | null
+  /** the one line to show (Korean, config/cli-setup.default.json, already filled; '' = nothing) */
+  message: string
+  /** ms epoch of the last change (0 = never checked yet) */
+  at: number
+  /** who holds the ONE install / sign-in window lock when this was sent (window starting / open / checked after
+   *  closing), else null. Same value in every tool's state; the latest event wins. 'checking' alone (a background
+   *  look) is NOT a lock. When the lock is released an event of the released tool comes with busy null. */
+  busy: CcCliTool | null
+}
+export interface CcCliSetupInfo {
+  tools: Record<CcCliTool, CcCliSetupState>
+  /** the tool whose window is open / starting (one window for all three), else null */
+  busy: CcCliTool | null
+  /** Antigravity switch + terms record (status 'off' until both) */
+  agy: { enabled: boolean; termsAccepted: boolean }
+  /** status words, buttons, lines by key (config/cli-setup.default.json + user file); name.<tool> = display name */
   text: Record<string, string>
 }
 
@@ -1546,7 +1573,8 @@ export const CcChannels = {
   agyEnabled: 'cc:agyEnabled',
   setAgyEnabled: 'cc:setAgyEnabled',
   agyAcceptTerms: 'cc:agyAcceptTerms',
-  agyInstall: 'cc:agyInstall',
+  cliSetup: 'cc:cliSetup',
+  cliSetupInfo: 'cc:cliSetupInfo',
   mcpList: 'cc:mcpList',
   mcpGet: 'cc:mcpGet',
   mcpPreview: 'cc:mcpPreview',
@@ -1665,18 +1693,24 @@ export interface CcInvoke {
   /** slash commands for an engine (default + user file merged). With roomId of a claude room: also the skills /
    *  commands found in that room's folders (source set), name clashes already resolved, app commands first. */
   'cc:commands': { req: { engine: CcEngine; roomId?: string }; res: CcCommand[] }
-  /** settings antigravity.enabled (default false) + terms record, [설치하고 켜기] state and texts */
+  /** settings antigravity.enabled (default false) + terms record + the terms dialog texts (install state: cc:cliSetupInfo) */
   'cc:agyEnabled': { req: void; res: CcAgyInfo }
   /** The person confirmed the terms dialog: main records antigravity.termsAcceptedAt and turns Antigravity on
    *  (same path as cc:setAgyEnabled true). Nothing is installed or run by this call. */
   'cc:agyAcceptTerms': { req: void; res: CcAgyInfo }
-  /** [설치하고 켜기] / [설치 창 열기] / [로그인 창 열기]: only a mode, never a command, address or path. Needs enabled
-   *  AND termsAccepted. Looks for agy first: found + install = done without a window. One window at a time.
-   *  ok false + error = refused (off / no terms / already open); the state also comes as cc:agyInstallEvent. */
-  'cc:agyInstall': {
-    req: { mode?: CcAgyInstallMode } | void
-    res: { ok: boolean; error?: string; state: CcAgyInstallState }
+  /** [설치하기] / [설치 창 열기] / [로그인 창 열기] for one of the three programs. Only { tool, mode }; main window
+   *  only. Looks first: found + install = no window (status from the official login check, reason 'skipped');
+   *  missing + settings path broken / another install method / check failed = no window. One window for all three.
+   *  ok false + error = refused or stopped; every change also comes as cc:cliSetupEvent. */
+  'cc:cliSetup': {
+    req: { tool: CcCliTool; mode: CcCliMode }
+    res: { ok: boolean; error?: string; state: CcCliSetupState }
   }
+  /** States + texts at once (no waiting). refresh true (or never checked yet) = main looks up the three programs
+   *  and runs the official login status commands (5 s each, Antigravity never) in the background; results come as
+   *  cc:cliSetupEvent. Call on opening the services screen; main never repeats it by itself. */
+  /** tool set = only that program is looked up and only its login is asked (the others come back as they are). */
+  'cc:cliSetupInfo': { req: { refresh?: boolean; tool?: CcCliTool } | void; res: CcCliSetupInfo }
   /** Turn Antigravity on / off (the renderer shows the terms warning before turning it on). Off = running agy
    *  runs are killed and their waiting messages dropped. Emits services:changed (tabs refresh). */
   'cc:setAgyEnabled': { req: { enabled: boolean }; res: { enabled: boolean } }
@@ -1907,6 +1941,6 @@ export interface CcEvents {
   'cc:mcpEvent': CcMcpEvent
   /** 캐시 만료 전 안내 of one room changed (info null = hide) */
   'cc:cacheWarnEvent': { roomId: string; info: CcCacheWarn | null }
-  /** Antigravity [설치하고 켜기] state changed (src/main/antigravity/install.ts) */
-  'cc:agyInstallEvent': CcAgyInstallState
+  /** one program's install / sign-in state changed (src/main/cliSetup/setup.ts) */
+  'cc:cliSetupEvent': CcCliSetupState
 }

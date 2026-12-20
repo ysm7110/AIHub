@@ -69,17 +69,10 @@ function applySetting(key: SettingsKey, value: Record<string, unknown>): string[
       const cur = s.get('services')
       const hidden = strList(value.hidden)
       const order = strList(value.order)
-      // [cc] the Antigravity row is not listed while it is off: keep its saved hidden / order entries
-      const keep = agyAllowed() ? [] : listServiceDefs().filter((d) => d.kind === 'antigravity').map((d) => d.id)
-      if (hidden) cur.hidden = [...hidden.filter((id) => !keep.includes(id)), ...cur.hidden.filter((id) => keep.includes(id))]
-      if (order) {
-        const next = order.filter((id) => !keep.includes(id))
-        for (const id of keep) {
-          const at = cur.order.indexOf(id)
-          if (at !== -1) next.splice(Math.min(at, next.length), 0, id)
-        }
-        cur.order = next
-      }
+      // [cc] the Antigravity row is listed even while it is off (the settings screen needs its install button),
+      // so the screen sends every row and nothing has to be kept aside
+      if (hidden) cur.hidden = hidden
+      if (order) cur.order = order
       s.set('services', cur)
       hubEvents.emit('services:changed')
       break
@@ -152,9 +145,10 @@ const builtInIds = new Set((defaultServices.services as { id: string }[]).map((x
 
 function serviceRows(): ServiceRow[] {
   const { hidden, order } = settings().get('services')
-  // [cc] the Antigravity tab is listed only while it is switched on (the switch itself is its own block)
+  // [cc] the settings list always has the Antigravity row (off = true while it is switched off, so [설치하고 켜기] is reachable).
+  // The real tab bar hides it: see visibleServices() in ipc/shell.ts.
   const agyOn = agyAllowed()
-  const defs = listServiceDefs().filter((d) => agyOn || d.kind !== 'antigravity')
+  const defs = listServiceDefs()
   const rank = (id: string): number => {
     const i = order.indexOf(id)
     return i === -1 ? order.length + defs.findIndex((d) => d.id === id) : i
@@ -170,6 +164,7 @@ function serviceRows(): ServiceRow[] {
       usageMode: d.usage?.mode ?? 'none',
       kind: d.kind ?? 'web',
       openMode: d.openMode === 'external' ? 'external' : 'embedded',
+      ...(d.kind === 'antigravity' && !agyOn ? { off: true as const } : {}),
       loginHint: typeof d.loginHint === 'string' && d.loginHint.trim() ? d.loginHint.trim().slice(0, 200) : undefined
     }))
 }

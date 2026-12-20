@@ -1,12 +1,13 @@
 // [cc/codex] Locate the user's OpenAI Codex CLI (codex.exe) and read its version.
 // Order: settings codex.exePath -> %APPDATA%\npm global install (vendor exe) -> `where codex` (resolve the
-// vendor exe next to the npm shim). The SDK spawns the path directly (no shell), so .cmd/.ps1 shims are
-// never used: we always resolve the native vendor codex.exe.
-import { statSync } from 'node:fs'
+// vendor exe next to the npm shim) -> the official standalone place %LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe.
+// The SDK spawns the path directly (no shell), so .cmd/.ps1 shims are never used: we always resolve the native
+// vendor codex.exe.
+import { realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
-import { cachedLookup, runQuick, whereAll } from '../claudeCode/proc'
+import { cachedLookup, fileKind, runQuick, whereLookup } from '../claudeCode/proc'
 
 const isFile = (p: string): boolean => {
   try {
@@ -48,40 +49,71 @@ function fromAppData(): string | null {
   return vendorCandidates(join(appData, 'npm', 'node_modules')).find(usable) ?? null
 }
 
-async function fromPath(): Promise<string | null> {
-  for (const line of await whereAll('codex')) {
+async function fromPath(): Promise<{ path: string | null; failed: boolean }> {
+  const w = await whereLookup('codex')
+  for (const line of w.lines) {
     if (!isAbsolute(line)) continue
     // a real codex.exe on PATH (e.g. a standalone install)
-    if (/\.exe$/i.test(line) && basename(line).toLowerCase() === 'codex.exe' && usable(line)) return line
+    if (/\.exe$/i.test(line) && basename(line).toLowerCase() === 'codex.exe' && usable(line)) return { path: line, failed: false }
     // npm shim (codex.cmd / codex.ps1 / codex): the package lives in <shim dir>\node_modules
     const hit = vendorCandidates(join(dirname(line), 'node_modules')).find(usable)
-    if (hit) return hit
+    if (hit) return { path: hit, failed: false }
   }
-  return null
+  return { path: null, failed: w.kind === 'error' }
+}
+
+/**
+ * The official standalone install (checked in its install.ps1, 2026-12-21): %LOCALAPPDATA%\Programs\OpenAI\Codex\bin
+ * is a junction to %CODEX_HOME%\packages\standalone\current\bin and is added to the user PATH, which an app that
+ * is already running does not see. So this exact place is looked at too (last, the order above is unchanged).
+ */
+export function standaloneCodexExe(): string | null {
+  const local = process.env.LOCALAPPDATA
+  if (!local) return null
+  const p = join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')
+  return usable(p) ? p : null
 }
 
 /** Folders the npm launcher would put on PATH for this exe (bundled rg.exe etc.). */
 export function codexPathDirs(exe: string): string[] {
-  const parent = dirname(dirname(exe))
-  if (basename(dirname(exe)).toLowerCase() === 'bin') return [join(parent, 'codex-path')].filter(isDir)
-  if (basename(dirname(exe)).toLowerCase() === 'codex') return [join(parent, 'path')].filter(isDir)
-  return []
+  // standalone: bin is a junction, the side folders (codex-path\rg.exe) sit next to its real target
+  let real = exe
+  try {
+    real = realpathSync.native(exe)
+  } catch {
+    real = exe
+  }
+  const out: string[] = []
+  for (const p of real === exe ? [exe] : [real, exe]) {
+    const parent = dirname(dirname(p))
+    if (basename(dirname(p)).toLowerCase() === 'bin') out.push(join(parent, 'codex-path'))
+    else if (basename(dirname(p)).toLowerCase() === 'codex') out.push(join(parent, 'path'))
+  }
+  return [...new Set(out)].filter(isDir)
 }
 
 interface Found {
   path: string | null
   version: string | null
   error?: string
+  /** a step of a miss could not be checked (where.exe failed, the fixed place could not be read): not "missing" */
+  lookupFailed?: boolean
 }
 
-async function resolve(): Promise<{ path: string | null; error?: string }> {
+async function resolve(): Promise<{ path: string | null; error?: string; lookupFailed?: boolean }> {
   const configured = configuredExePath()
   if (configured) {
     if (usable(configured)) return { path: configured }
     return { path: null, error: `설정된 경로에 codex.exe 가 없어요: ${configured}` }
   }
-  const p = fromAppData() ?? (await fromPath())
-  return { path: p }
+  const a = fromAppData()
+  if (a) return { path: a }
+  const w = await fromPath()
+  const p = w.path ?? standaloneCodexExe()
+  if (p) return { path: p }
+  const local = process.env.LOCALAPPDATA
+  const fixedFailed = !!local && fileKind(join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')) === 'error'
+  return { path: null, lookupFailed: w.failed || fixedFailed }
 }
 
 async function readVersion(exe: string): Promise<string | null> {
@@ -95,7 +127,7 @@ async function readVersion(exe: string): Promise<string | null> {
 const lookup = cachedLookup<Found>(
   async () => {
     const r = await resolve()
-    return { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error }
+    return { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error, lookupFailed: r.lookupFailed }
   },
   (f) => !!f.path
 )
@@ -104,16 +136,23 @@ export function resetCodexExeCache(): void {
   lookup.reset()
 }
 
+const statusOf = (f: Found): CcStatus => ({
+  engine: 'codex',
+  found: !!f.path,
+  path: f.path,
+  version: f.version,
+  configuredPath: configuredExePath(),
+  error: f.error
+})
+
 export async function getCodexStatus(): Promise<CcStatus> {
+  return statusOf(await lookup.get())
+}
+
+/** getCodexStatus + whether a miss could really be checked (../cliSetup/setup.ts: an unchecked miss never installs) */
+export async function probeCodexStatus(): Promise<{ status: CcStatus; lookupFailed: boolean }> {
   const f = await lookup.get()
-  return {
-    engine: 'codex',
-    found: !!f.path,
-    path: f.path,
-    version: f.version,
-    configuredPath: configuredExePath(),
-    error: f.error
-  }
+  return { status: statusOf(f), lookupFailed: !f.path && !!f.lookupFailed }
 }
 
 /** Path to spawn, or null. */

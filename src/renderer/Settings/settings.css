@@ -523,3 +523,30 @@ input[type='range'] {
   border-radius: var(--radius-pill);
   background: currentColor;
 }
+
+/* 설정 > 서비스: CLI 세 줄의 상태 낱말(대기=흐림, 내 답을 기다림=경고색, 완료=초록, 문제=빨강) */
+.cx-cli-status {
+  font-size: var(--font-sm);
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+.cx-cli-status[data-tone='ask'] {
+  color: var(--warn);
+}
+.cx-cli-status[data-tone='ok'] {
+  color: var(--ok);
+}
+.cx-cli-status[data-tone='problem'] {
+  color: var(--danger);
+}
+.cx-check.cx-dim {
+  opacity: 0.55;
+}
+.cx-cli-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cx-cli-line .cx-hint {
+  margin: var(--space-2) 0 var(--space-3);
+}

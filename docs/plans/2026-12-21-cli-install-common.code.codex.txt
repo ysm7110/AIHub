@@ -1,0 +1,169 @@
+# 고치면 통과
+
+**배포 전 반드시 고칠 문제 5개, 동작 오류 6개가 있습니다.** 특히 현재 상태에서는 새 PC에서 Antigravity를 켤 수 없고, 실행 파일 찾기가 실패해도 인터넷 설치가 시작될 수 있습니다.
+
+제공한 diff와 실제 작업 폴더의 관련 코드를 대조했습니다. 순수 시험 19개는 통과했지만, 별도로 진행한 모의 시험에서 아래 문제가 재현됐습니다.
+
+## 1. 배포 전 반드시 고칠 문제
+
+### P1-1. 꺼진 Antigravity의 설치 버튼이 사라짐
+
+- `src/main/ipc/custom.ts:153–157`
+- `src/renderer/Settings/SettingsPanel.tsx:302,319,543–544`
+
+`custom:listServices`가 Antigravity가 꺼져 있으면 해당 줄을 목록에서 제외합니다. 그런데 이번 변경은 기존 독립 스위치를 삭제하고 목록 안에만 설치 버튼을 넣었습니다.
+
+따라서 기본 꺼짐인 새 PC에서는 약관 창과 설치 버튼에 접근할 수 없습니다. 사용 중에 [끄기]를 눌러도 다시 켤 수 없습니다.
+
+**수정:** 설정 화면용 목록에는 꺼진 Antigravity도 포함하고 실제 탭의 숨김 처리는 유지하세요. `custom.ts:72–81`의 표시·순서 저장 처리도 함께 확인해야 합니다.
+
+### P1-2. 주소 넘겨주기 허용 범위가 요구사항보다 넓음
+
+- `src/main/cliSetup/setupCore.ts:142,177–191`
+- `scripts/cli-setup.test.mjs:163–169`
+
+Windows PowerShell 5.1에서 네트워크 부분을 가짜 응답으로 대체하고 실제 판정 조건을 시험했습니다.
+
+| 첫 응답 | Claude·Codex 현재 동작 | 요구사항 |
+|---|---|---|
+| 200 | 실행 허용 | 거부 |
+| 301 | 실행 허용 | 거부 |
+| 302 + 정확한 최종 주소 | 실행 허용 | 허용 |
+| 303·307·308 | 실행 허용 | 거부 |
+| 302 + 다른 주소 | 거부 | 거부 |
+| 두 번째 넘겨주기 | 거부 | 거부 |
+
+첫 주소에서 200이 오면 최종 주소를 확인하지 않고 그 본문을 `Invoke-Expression`으로 실행합니다.
+
+**수정:** Claude·Codex는 첫 응답 302, 정확한 Location, 두 번째 응답 200을 모두 요구하세요. 현재 시험은 오히려 여러 넘겨주기 코드를 허용하도록 고정하고 있습니다.
+
+Antigravity의 200만 허용하는 처리는 정상입니다.
+
+### P1-3. 찾기 실패를 미설치로 처리함
+
+- `src/main/claudeCode/proc.ts:66–75`
+- `src/main/cliSetup/setup.ts:186–208,267–293`
+- `src/main/cliSetup/setupCore.ts:487,509`
+
+`where.exe`가 없거나 실행에 실패하거나 시간이 초과되면 모두 빈 배열을 반환합니다. 상위 코드에서는 정상적으로 찾았지만 파일이 없는 경우와 구별할 수 없습니다.
+
+모의 시험 결과는 다음과 같습니다.
+
+| 상황 | 실제 결과 |
+|---|---|
+| `where.exe` 시간 초과, 다른 흔적 없음 | 설치 창 열기 진입 |
+| 해석할 수 없는 설정 경로의 `agy.cmd` | 설치 창 열기 진입 |
+| PATH 폴더 301개 | 301번째 폴더 검사 누락 |
+| PATH 폴더 300개 이상 | 별도로 추가하는 Scoop 폴더 검사 누락 가능 |
+
+`EINVAL`, `ENAMETOOLONG`까지 파일 없음으로 취급하는 문제도 있습니다.
+
+**수정:** 찾기 결과를 발견·없음·오류로 구분하고, 검사 범위 초과나 경로 해석 실패 역시 설치를 차단하세요. `safeStatus`만으로는 하위 함수에서 이미 사라진 오류를 복구할 수 없습니다.
+
+### P1-4. 검사 도중 경로를 변경해도 이전 판단으로 설치함
+
+- `src/main/cliSetup/setup.ts:185–189,391–411`
+- `src/main/claudeCode/index.ts:135–149`
+- `src/renderer/ClaudeCode/NotFound.tsx:182–189`
+
+처음 실행 파일을 찾은 뒤 `otherInstall()`에서 최대 10초가량 기다립니다. 그 사이 경로 설정이 변경돼도 처음의 `l.look`, `l.badPath`를 그대로 사용합니다.
+
+모의 시험에서 검사 도중 유효한 Claude 실행 경로를 저장했는데도 설치 창 열기로 진입했습니다.
+
+**수정:** 설정 경로 변경 횟수를 기록하고 실제 창 실행 직전에 확인하세요. 변경됐으면 이전 판정을 폐기해야 합니다. 설치 검사 중 경로 저장 버튼도 잠그는 것이 좋습니다.
+
+### P1-5. 본창 전용 제한이 관련 IPC 전체에 적용되지 않음
+
+- `src/main/cliSetup/setup.ts:460–470`
+- `src/main/claudeCode/index.ts:135–165`
+- `src/main/ipc/handle.ts:16–21`
+- `src/main/activity/miniWindow.ts:54`
+- `src/main/quickAsk/window.ts:74`
+
+새 설치 IPC 두 개는 본창의 `webContents`를 검사합니다. 하지만 실행 경로 저장, Antigravity 켜기, 약관 동의는 기존 공통 `handle()`을 사용합니다.
+
+미니창과 빠른 질문 창도 이 공통 처리기의 신뢰 목록에 포함됩니다. 특히 `cc:setExePath`는 저장 후 실행 파일의 버전 확인까지 수행합니다.
+
+또한 본창 검사에는 `senderFrame` 확인이 없습니다. [Electron 보안 지침](https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages)도 IPC 발신 프레임 검증을 권장합니다.
+
+**수정:** 설치에 영향을 주는 설정 변경과 약관 동의도 본창의 신뢰하는 최상위 화면에서만 받도록 통일하세요.
+
+## 2. 동작 오류
+
+| 중요도 | 파일:줄 | 문제 및 수정 방향 |
+|---|---|---|
+| P2 | `setupCore.ts:425–427`, `setup.ts:241–264` | Codex의 모든 0 이외 종료 코드를 미로그인으로 처리합니다. [공식 Codex 소스](https://github.com/openai/codex/blob/main/codex-rs/cli/src/login.rs#L591-L598)에서는 미로그인과 상태 확인 오류가 모두 종료 코드 1입니다. 명확한 미로그인만 구분하고 나머지는 확인 못 함으로 처리하세요. |
+| P2 | `SettingsPanel.tsx:461–466,547` | [경로 고치기]를 누르면 기존 경로를 즉시 삭제합니다. 기획대로 기존 경로 입력 위치로 안내해야 합니다. |
+| P2 | `NotFound.tsx:103–109` | 경로를 비워 저장해도 공통 설치 상태를 갱신하지 않습니다. 자동 탐색에도 실패하면 이전 [경로 고치기]가 계속 남고 [설치 창 열기]가 나오지 않을 수 있습니다. |
+| P2 | `SettingsPanel.tsx:420–447,523` | 일반 백그라운드 확인인 `checking`도 창 잠금으로 간주합니다. 다른 도구의 조회 이벤트가 실제 창 소유자를 덮어쓸 수 있습니다. 창 잠금 상태를 main에서 별도로 전달하세요. |
+| P2 | `SettingsPanel.tsx:447,572–588` | 실패 시 `s.message`와 `errors[tool]`에 같은 글을 저장해 오류가 두 번 표시됩니다. 이후 상태가 바뀌어도 이전 오류가 남을 수 있습니다. |
+| P2 | `NotFound.tsx:28,45,119`, `setup.ts:433–435,447–454` | 미설치 탭을 처음 열거나 [다시 찾기]를 눌러도 다른 프로그램의 로그인 상태까지 조회합니다. 실행 파일 탐색과 로그인 상태 조회 시점을 분리하세요. |
+
+## 3. 추가 보안 확인
+
+### TLS 설정
+
+`src/main/cliSetup/setupCore.ts:158`
+
+`-bor Tls12`는 기존 설정에 TLS 1.2를 추가합니다. 기존에 허용된 구형 프로토콜이 남을 수 있고, 설정 실패도 무시합니다.
+
+[Microsoft TLS 권장사항](https://learn.microsoft.com/en-us/dotnet/framework/network-programming/tls)에 맞춰 운영체제의 안전한 기본 설정을 사용하거나, 지원할 프로토콜을 명확히 제한하세요.
+
+### 실행 파일 바꿔치기
+
+`src/main/claudeCode/proc.ts:56–75`
+
+`where.exe` 전체 경로 지정과 현재 폴더 결과 제외는 잘했습니다. 다만 PATH에서 발견된 임의의 `.exe`를 신뢰하는 위험은 남습니다. 현재 폴더 비교도 실제 경로를 확인하지 않아 폴더 연결이나 별칭까지 구분하지 못합니다.
+
+또한 `setupCore.ts:136,268–273`의 환경 변수 정리에서 Codex 설치 동작을 바꾸는 `CODEX_INSTALL_DAEMON_ONLY`, `CODEX_INSTALL_DEFER_SELECTION`, `CODEX_NON_INTERACTIVE` 등이 그대로 전달됩니다. [공식 설치 스크립트](https://releases.openai.com/codex/install.ps1)에서 실제로 사용하는 값입니다.
+
+### 창 잠금의 예외 상황
+
+`src/main/cliSetup/setup.ts:332,358–367`
+
+동시 요청은 정상적으로 차단됩니다. 모의 동시 요청에서도 첫 번째만 통과했습니다.
+
+다만 숨긴 PowerShell이 강제 종료되거나 `WaitForExit()`에 실패하면 보이는 창이 살아 있어도 잠금이 풀립니다. 앱 재시작 시에도 기존 창을 추적하지 못합니다. 창 하나라는 규칙을 엄격히 지키려면 보이는 창의 실제 종료 여부를 확인해야 합니다.
+
+### 문구 JSON 규칙
+
+`src/main/cliSetup/setup.ts:272,275,303,339,366`
+
+PowerShell 없음, 시간 초과, PATH 읽기 실패 등의 사용자 표시 문구가 코드에 남아 있습니다. `NotFound.tsx:189`의 기본 문구도 포함해 JSON으로 옮기세요.
+
+## 4. 통과한 부분
+
+- 설치 요청의 `tool`, `mode` 허용값 검사와 추가 필드 거부.
+- 설치 주소와 로그인 명령의 코드 상수 고정.
+- `EncodedCommand`에 렌더러 문자열이나 사용자 설정 경로를 직접 붙이지 않는 처리.
+- 로그인 실행 경로를 환경 변수의 값으로 전달하는 처리.
+- `shell:false`, PowerShell 전체 경로, `-NoProfile` 사용.
+- 승인 생략 옵션과 `-ExecutionPolicy Bypass` 없음.
+- 로그인 정보 파일 직접 읽기 없음.
+- Antigravity 로그인 상태 조회 없음. `agy login` 명령도 [Google 공식 문서](https://antigravity.google/docs/cli/reference/)에서 확인됩니다.
+- `SettingsPanel.tsx:431`, `NotFound.tsx:53–55`, `store.ts:478–489`의 이벤트 구독 해제.
+- 직접 작성한 설치 스크립트의 PowerShell 5.1 문법 검사 통과.
+
+공식 서버에서 내려오는 스크립트 자체가 변경될 위험은 여전히 남습니다. 고정 주소 검사는 내려받은 내용의 무결성까지 보증하지 않습니다.
+
+## 5. 빠진 시험
+
+`script​s/cli-setup.test.mjs:148–178,265–323`의 현재 시험은 대부분 문자열 검사와 순수 함수 검사입니다. 실제 호출 경로에서 발생하는 오류는 잡지 못합니다.
+
+수정 후 다음 항목을 추가해야 합니다.
+
+- [ ] 꺼진 Antigravity의 첫 설치와 끈 뒤 다시 켜기
+- [ ] 첫 응답 200·301·303·307·308 거부 및 잘못된 Location 거부
+- [ ] `where.exe` 시간 초과·실행 실패 시 설치 차단
+- [ ] 검사 도중 실행 경로 변경 및 해석 불가능한 `agy.cmd`
+- [ ] 창 실행 실패·설치 도중 창 닫기·숨긴 PowerShell 강제 종료
+- [ ] Codex 상태 확인 오류와 실제 미로그인 구분
+- [ ] 설정 화면 반복 개폐 후 이벤트 중복 수신 여부
+- [ ] Windows 샌드박스에서 재시작 없는 첫 설치
+- [ ] 1280×672에서 세 줄 모두 오류인 상태
+
+---
+
+**검증 결과** — 순수 시험 19개 통과, PowerShell 5.1 가짜 응답 시험과 main 모의 시험에서 결함 재현.  
+**재실행 방법** — `node scripts/cli-setup.test.mjs`  
+**다음 단계** — P1 다섯 항목부터 수정한 뒤 통합 시험을 진행하세요. 실제 설치·로그인·화면 시험은 미실시이며, 이번 검토에서 코드는 변경하지 않았습니다.

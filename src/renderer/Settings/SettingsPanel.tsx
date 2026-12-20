@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
 import { isCliKind, type BackupInfo, type LayoutState, type ZoomInfo, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
-import type { CcAgyInfo, CcAgyInstallState } from '../../shared/ipc' // [cc] Antigravity switch
+import type { CcAgyInfo, CcCliMode, CcCliSetupInfo, CcCliSetupState, CcCliTool } from '../../shared/ipc' // [cc] CLI 설치·로그인 줄
 import { Fold, RoomCommonSettings } from '../ClaudeCode/CommonSettings'
 import { useOverlay } from '../layout/overlay'
 import { UpdatePanel } from '../Update/UpdatePanel'
@@ -252,6 +252,7 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
 
   const reload = useCallback(() => void window.hub.invoke('custom:listServices').then(setRows), [])
   useEffect(reload, [reload])
+  const cli = useCliSetup(reload)
 
   const persist = async (next: ServiceRow[]): Promise<void> => {
     setRows(next)
@@ -301,17 +302,21 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
       {rows.map((r, i) => (
         <Fragment key={r.id}>
         <div className="cx-row">
-          <label className="cx-check grow" title={r.url}>
-            <input type="checkbox" checked={!r.hidden} onChange={() => toggle(i)} aria-label={`${r.name} 표시`} />
+          <label
+            className={`cx-check grow${r.off ? ' cx-dim' : ''}`}
+            title={r.url}
+          >
+            <input type="checkbox" checked={!r.hidden} disabled={r.off} onChange={() => toggle(i)} aria-label={`${r.name} 표시`} />
             {r.name}
             {r.userAdded && <span className="cx-tag">직접 추가</span>}
           </label>
-          <button className="cx-btn cx-small" disabled={i === 0} onClick={() => move(i, -1)} aria-label="위로" title="위로">
+          <button className="cx-btn cx-small" disabled={i === 0 || r.off} onClick={() => move(i, -1)} aria-label="위로" title="위로">
             <ArrowUp size={14} strokeWidth={1.75} aria-hidden />
           </button>
-          <button className="cx-btn cx-small" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로" title="아래로">
+          <button className="cx-btn cx-small" disabled={i === rows.length - 1 || r.off} onClick={() => move(i, 1)} aria-label="아래로" title="아래로">
             <ArrowDown size={14} strokeWidth={1.75} aria-hidden />
           </button>
+          {CLI_TOOL_OF[r.kind ?? ''] && <CliCell tool={CLI_TOOL_OF[r.kind ?? '']!} cli={cli} />}
           {!isCliKind(r.kind) && (
             <select
               className="cx-select"
@@ -333,10 +338,20 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
         {!isCliKind(r.kind) && (r.loginHint || isGoogle(r.url)) && (
           <p className="cx-hint">{r.loginHint ?? 'Google 계정 로그인은 앱 안에서 막힐 수 있어요.'}</p>
         )}
+        {CLI_TOOL_OF[r.kind ?? ''] && <CliLines tool={CLI_TOOL_OF[r.kind ?? '']!} cli={cli} />}
         </Fragment>
       ))}
       <p className="cx-hint">체크를 끄면 탭에서 숨겨져요. 기본 서비스는 삭제 대신 숨길 수 있어요.</p>
-      <AntigravitySwitch onChanged={reload} />
+      {cli.asking && (
+        <AgyConfirm
+          terms={cli.asking.terms}
+          title={cli.asking.text['confirm.title'] ?? ''}
+          yes={cli.asking.text['confirm.yes'] ?? ''}
+          no={cli.asking.text['confirm.no'] ?? ''}
+          onYes={() => void cli.agree()}
+          onNo={() => cli.setAsking(null)}
+        />
+      )}
       {!adding ? (
         <button className="cx-btn" style={{ marginTop: 10 }} onClick={() => setAdding(true)}>
           <Plus size={14} strokeWidth={1.75} aria-hidden />
@@ -372,176 +387,200 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
   )
 }
 
-// ---------- [cc] Antigravity switch (default off) ----------
+// ---------- [cc] CLI 세 줄: 설치·로그인 (main 의 cc:cliSetup* 상태를 보여 주기만 함) ----------
 
-/** While off the app never runs agy and the Antigravity tab / choices are hidden. Off = one [설치하고 켜기] button:
- *  terms dialog -> cc:agyAcceptTerms (records the terms, turns on) -> cc:agyInstall (main looks for agy first and
- *  opens the PowerShell window only when it is missing). Progress / failures show on the Antigravity tab, not here.
- *  On + terms: a small [로그인 창 열기] in the switch row (installed PC); its state shows in the note / warn lines.
- *  Texts and terms come from config/antigravity.default.json (cc:agyEnabled). */
-function AntigravitySwitch({ onChanged }: { onChanged: () => void }): React.JSX.Element {
-  const [info, setInfo] = useState<CcAgyInfo | null>(null)
-  const [loaded, setLoaded] = useState(false)
-  const [asking, setAsking] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  /** the short line after the button (settings.opened / already installed); cleared when the window's state moves on */
-  const [note, setNote] = useState('')
-  const noteAt = useRef(0)
-  /** set while a [로그인 창 열기] from here is being followed: later window states show in the note / warn lines */
-  const loginAt = useRef(0)
-  const textRef = useRef<Record<string, string>>({})
-  textRef.current = info?.text ?? {}
+const CLI_TOOL_OF: Record<string, CcCliTool | undefined> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity'
+}
+type Tone = 'wait' | 'ask' | 'ok' | 'problem'
+const toneOf = (s: CcCliSetupState['status']): Tone =>
+  s === 'ready' ? 'ok' : s === 'failed' ? 'problem' : s === 'loginNeeded' || s === 'open' ? 'ask' : 'wait'
 
-  /** one login-window state -> the note line (open / done) or the warn line (failed; unknown reasons show message) */
-  const showLogin = (s: CcAgyInstallState): void => {
-    const tx = textRef.current
-    noteAt.current = s.at
-    if (s.phase === 'failed') {
-      setNote('')
-      setError(s.message || tx['fail.notFound'] || '')
-    } else {
-      setError('')
-      setNote(s.phase === 'open' ? (tx['state.openLogin'] ?? '') : s.message || (tx['state.done'] ?? ''))
+/** the state of the three CLI rows. Reads once when the services screen opens, again after Antigravity on/off,
+ *  and follows cc:cliSetupEvent only while this screen is open. The renderer sends only tool + mode. */
+function useCliSetup(reloadRows: () => void) {
+  const [info, setInfo] = useState<CcCliSetupInfo | null>(null)
+  const [errors, setErrors] = useState<Partial<Record<CcCliTool, string>>>({})
+  const [pending, setPending] = useState(false)
+  const [asking, setAsking] = useState<CcAgyInfo | null>(null)
+  const [fixing, setFixing] = useState<CcCliTool | null>(null)
+
+  const load = useCallback(async (refresh: boolean, tool?: CcCliTool): Promise<void> => {
+    try {
+      setInfo(await window.hub.invoke('cc:cliSetupInfo', tool ? { refresh, tool } : { refresh }))
+    } catch {
+      /* 못 읽으면 줄에 아무것도 안 보여요 */
     }
-  }
-
-  useEffect(() => {
-    void window.hub
-      .invoke('cc:agyEnabled')
-      .then((r) => setInfo(r))
-      .catch(() => setInfo(null))
-      .finally(() => setLoaded(true))
-    const off = window.hub.on('cc:agyInstallEvent', (s: CcAgyInstallState) => {
-      if (loginAt.current && s.mode === 'login' && s.at >= loginAt.current) {
-        if (s.at > noteAt.current) showLogin(s)
-        if (s.phase === 'done' || s.phase === 'failed') loginAt.current = 0
-        return
-      }
-      if (s.at > noteAt.current) setNote('')
-    })
-    return off
-    // showLogin reads refs / state setters only
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const enabled = !!info?.enabled
-  const t = info?.text ?? {}
+  useEffect(() => {
+    void load(true)
+    const off = window.hub.on('cc:cliSetupEvent', (s: CcCliSetupState) => {
+      // the old error of this program goes away when its state changes; the window lock owner comes from main (s.busy)
+      setErrors((cur) => (cur[s.tool] ? { ...cur, [s.tool]: '' } : cur))
+      setInfo((cur) => (cur ? { ...cur, tools: { ...cur.tools, [s.tool]: s }, busy: s.busy } : cur))
+    })
+    return off
+  }, [load])
+
   const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
+  const setError = (tool: CcCliTool, msg: string): void => setErrors((cur) => ({ ...cur, [tool]: msg }))
 
+  const run = async (tool: CcCliTool, mode: CcCliMode): Promise<void> => {
+    setPending(true)
+    setError(tool, '')
+    try {
+      const r = await window.hub.invoke('cc:cliSetup', { tool, mode })
+      setInfo((cur) =>
+        cur
+          ? { ...cur, tools: { ...cur.tools, [tool]: r.state }, busy: r.state.busy }
+          : cur
+      )
+      // a failed state already shows its message under the row: show the error only when it says something else
+      if (!r.ok && r.error && r.error !== r.state.message) setError(tool, r.error)
+    } catch (e) {
+      setError(tool, errText(e))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const recheck = async (tool: CcCliTool): Promise<void> => {
+    setError(tool, '')
+    await load(true, tool)
+  }
+
+  /** [경로 고치기]: the settings path has no file -> empty it (= find again by itself), then read again */
+  const fixPath = async (tool: CcCliTool): Promise<void> => {
+    setFixing(tool)
+    setError(tool, '')
+    try {
+      await window.hub.invoke('cc:setExePath', { path: '', engine: tool })
+      await load(true, tool)
+    } catch (e) {
+      setError(tool, errText(e))
+    } finally {
+      setFixing(null)
+    }
+  }
+
+  /** [설치하고 켜기]: terms dialog first (texts from cc:agyEnabled) */
+  const askTerms = async (): Promise<void> => {
+    setError('antigravity', '')
+    try {
+      setAsking(await window.hub.invoke('cc:agyEnabled'))
+    } catch (e) {
+      setError('antigravity', errText(e))
+    }
+  }
+  const agree = async (): Promise<void> => {
+    setAsking(null)
+    setPending(true)
+    try {
+      await window.hub.invoke('cc:agyAcceptTerms')
+      reloadRows()
+      await load(true)
+    } catch (e) {
+      setError('antigravity', errText(e))
+      setPending(false)
+      return
+    }
+    setPending(false)
+    await run('antigravity', 'install')
+  }
   const turnOff = async (): Promise<void> => {
-    setBusy(true)
-    setError('')
-    setNote('')
-    loginAt.current = 0
+    setPending(true)
+    setError('antigravity', '')
     try {
-      const r = await window.hub.invoke('cc:setAgyEnabled', { enabled: false })
-      setInfo((cur) => (cur ? { ...cur, enabled: r.enabled } : cur))
-      onChanged()
+      await window.hub.invoke('cc:setAgyEnabled', { enabled: false })
+      reloadRows()
+      await load(true)
     } catch (e) {
-      setError(errText(e))
+      setError('antigravity', errText(e))
     } finally {
-      setBusy(false)
+      setPending(false)
     }
   }
 
-  const installAndOn = async (): Promise<void> => {
-    setBusy(true)
-    setError('')
-    setNote('')
-    loginAt.current = 0
-    try {
-      const accepted = await window.hub.invoke('cc:agyAcceptTerms')
-      setInfo(accepted)
-      onChanged()
-      const r = await window.hub.invoke('cc:agyInstall', { mode: 'install' })
-      if (!r.ok) {
-        if (r.error) setError(r.error)
-        return
-      }
-      noteAt.current = r.state.at
-      setNote(r.state.phase === 'open' ? (accepted.text['settings.opened'] ?? '') : r.state.message)
-    } catch (e) {
-      setError(errText(e))
-    } finally {
-      setBusy(false)
-    }
+  return { info, errors, pending, asking, setAsking, fixing, run, recheck, fixPath, askTerms, agree, turnOff }
+}
+
+type CliSetup = ReturnType<typeof useCliSetup>
+
+/** the status word + one button that take the place of "열기 방식" */
+function CliCell({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.Element | null {
+  const { info } = cli
+  if (!info) return null
+  const t = info.text
+  const s = info.tools[tool]
+  const lock = cli.pending || (!!info.busy && info.busy !== tool) || cli.fixing !== null
+  const btn = (label: string | undefined, onClick: () => void, primary = false): React.JSX.Element | null =>
+    label ? (
+      <button className={`cx-btn cx-small${primary ? ' primary' : ''}`} disabled={lock} onClick={onClick}>
+        {label}
+      </button>
+    ) : null
+
+  let button: React.JSX.Element | null = null
+  switch (s.status) {
+    case 'missing':
+      button = btn(t['button.install'], () => void cli.run(tool, 'install'))
+      break
+    case 'loginNeeded':
+    case 'loginUnknown':
+      button = btn(t['button.login'], () => void cli.run(tool, 'login'))
+      break
+    case 'ready':
+      if (tool === 'antigravity') button = btn(t['button.login'], () => void cli.run(tool, 'login'))
+      break
+    case 'off':
+      button = btn(t['button.installOn'], () => void cli.askTerms(), true)
+      break
+    case 'failed':
+      if (s.reason === 'badPath') button = btn(t['button.fixPath'], () => void cli.fixPath(tool))
+      else if (s.reason === 'lookup' || s.reason === 'otherUnknown') button = btn(t['button.recheck'], () => void cli.recheck(tool))
+      else if (s.reason === 'notFound' || s.reason === 'spawn') button = btn(t['button.reopen'], () => void cli.run(tool, s.mode ?? 'install'))
+      else if (s.reason === 'needInstall') button = btn(t['button.install'], () => void cli.run(tool, 'install'))
+      break
+    default:
+      break
   }
-
-  /** [로그인 창 열기] (already installed PC): only a mode goes to main; refusals / failures show in the warn line */
-  const openLogin = async (): Promise<void> => {
-    setBusy(true)
-    setError('')
-    setNote('')
-    loginAt.current = Date.now()
-    try {
-      const r = await window.hub.invoke('cc:agyInstall', { mode: 'login' })
-      if (!r.ok) {
-        loginAt.current = 0
-        setError(r.error || r.state.message || t['fail.notFound'] || '')
-        return
-      }
-      if (r.state.at > noteAt.current) showLogin(r.state)
-      if (r.state.phase === 'done' || r.state.phase === 'failed') loginAt.current = 0
-    } catch (e) {
-      loginAt.current = 0
-      setError(errText(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  // switched on earlier without the terms record (before [설치하고 켜기]): the install starts from the terms again
-  const showInstall = !enabled || !info?.termsAccepted
-
   return (
     <>
-      <h3 style={{ marginTop: 18 }}>Antigravity</h3>
-      {enabled && (
-        <div className="cx-row">
-          <label className="cx-check grow">
-            <input type="checkbox" checked disabled={busy} onChange={() => void turnOff()} />
-            Antigravity 사용 (기본 꺼짐)
-          </label>
-          {!showInstall && t['button.login'] && (
-            <button className="cx-btn" disabled={busy} onClick={() => void openLogin()}>
-              {t['button.login']}
+      <span className="cx-cli-status" data-tone={toneOf(s.status)}>
+        {t[`status.${s.status}`] ?? ''}
+      </span>
+      {button}
+    </>
+  )
+}
+
+/** the one line(s) under a CLI row: window open / failure message, Antigravity on-line + [끄기], refusal text */
+function CliLines({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.Element | null {
+  const { info } = cli
+  if (!info) return null
+  const t = info.text
+  const s = info.tools[tool]
+  const agyOn = tool === 'antigravity' && info.agy.enabled && info.agy.termsAccepted
+  const showMsg = (s.status === 'open' || s.status === 'failed') && !!s.message
+  const err = cli.errors[tool] && !(showMsg && cli.errors[tool] === s.message) ? cli.errors[tool] : ''
+  if (!showMsg && !agyOn && !err) return null
+  return (
+    <>
+      {showMsg && <p className={s.status === 'failed' ? 'cx-warn' : 'cx-hint'}>{s.message}</p>}
+      {agyOn && (
+        <div className="cx-cli-line">
+          <span className="cx-hint">{t['agy.onLine']}</span>
+          {t['button.off'] && (
+            <button className="cx-btn cx-small" disabled={cli.pending} onClick={() => void cli.turnOff()}>
+              {t['button.off']}
             </button>
           )}
         </div>
       )}
-      {showInstall && info && (
-        <>
-          <div className="cx-row">
-            <button className="cx-btn primary" disabled={busy || !loaded} onClick={() => setAsking(true)}>
-              {t['button.install']}
-            </button>
-          </div>
-          {t['settings.hint'] && <p className="cx-hint">{t['settings.hint']}</p>}
-        </>
-      )}
-      {loaded && !info && <p className="cx-warn">Antigravity 설정을 읽지 못했어요.</p>}
-      {enabled && (
-        <p className="cx-hint">
-          꺼져 있으면 Antigravity 탭이 숨겨지고, AI Hub 는 agy 프로그램을 어떤 경우에도 실행하지 않아요. 끄면 실행 중인
-          Antigravity 작업도 바로 멈춰요. 만들어 둔 방·예약·회의 참가 설정은 그대로 남아요.
-        </p>
-      )}
-      {note && <p className="cx-hint">{note}</p>}
-      {error && <p className="cx-warn">{error}</p>}
-      {asking && info && (
-        <AgyConfirm
-          terms={info.terms}
-          title={t['confirm.title'] ?? ''}
-          yes={t['confirm.yes'] ?? ''}
-          no={t['confirm.no'] ?? ''}
-          onYes={() => {
-            setAsking(false)
-            void installAndOn()
-          }}
-          onNo={() => setAsking(false)}
-        />
-      )}
+      {err && <p className="cx-warn">{err}</p>}
     </>
   )
 }

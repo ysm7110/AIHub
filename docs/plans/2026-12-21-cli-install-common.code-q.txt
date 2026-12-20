@@ -1,0 +1,3655 @@
+너는 AI Hub(Electron, Windows) 팀의 코드 검토자다. 아래 변경을 보안·틀린 동작 중심으로 검토해 줘. 기획서는 뒤에(맨 아래 "검토 반영" 절이 우선).
+기능: 설정 화면에서 Claude Code·Codex·Antigravity CLI 를 버튼 하나로 설치·로그인. 숨긴 PowerShell 이 보이는 PowerShell 창을 띄워, 고정된 공식 주소에서 설치 스크립트를 받아(Claude·Codex 는 정확히 고정된 최종 주소로의 302 한 번만 허용, Antigravity 는 200 만) 안쪽 PowerShell 에서 Invoke-Expression → --version → 로그인 명령. 로그인 상태는 claude auth status / codex login status 로만(5초). 이미 설치·다른 방식 설치·경로 문제·찾기 실패면 창을 열지 않음. 창은 한 번에 하나. IPC 는 앱 본창에서만, 값은 tool·mode 만.
+확인된 사실: claude.ai/install.ps1 → 302 → downloads.claude.ai/claude-code-releases/bootstrap.ps1, chatgpt.com/codex/install.ps1 → 302 → releases.openai.com/codex/install.ps1, Codex 단독 설치 위치 %LOCALAPPDATA%\Programs\OpenAI\Codex\bin. PowerShell 5.1 의 -MaximumRedirection 0 은 302 에서 Location 을 못 읽어 HttpWebRequest AllowAutoRedirect=false 를 씀.
+규칙: 승인 없이 실행하는 옵션 금지, -ExecutionPolicy Bypass 금지, 로그인 정보 파일 읽기 금지, 문구는 JSON.
+물을 것: 원격 스크립트 실행 경로의 위험(주소·넘겨주기·TLS·명령 주입·EncodedCommand 에 들어가는 값), 실행 파일 바꿔치기(where.exe, PATH, 현재 폴더), 동시 요청·창 잠금·상태 꼬임, 렌더러 화면의 틀린 동작(버튼·구독 해제), 시험 빈 곳. 취향 지적은 빼고.
+답 형식: "통과 / 고치면 통과(목록, 파일:줄) / 다시 생각(이유)", 한국어.
+
+===== git diff =====
+diff --git a/config/antigravity.default.json b/config/antigravity.default.json
+index 6cb59a5..5203bcd 100644
+--- a/config/antigravity.default.json
++++ b/config/antigravity.default.json
+@@ -1,31 +1,9 @@
+ {
+-  "_help": "Antigravity [설치하고 켜기] 문구. 버튼·상태 문구(text)만 %APPDATA%\\ai-hub\\antigravity.user.json 에 { \"text\": { \"키\": \"글\" } } 로 적어 바꿀 수 있어요. 약관 글(terms), 확인 창 문구(confirm.title·confirm.yes·confirm.no), 설치 주소는 바꿀 수 없어요(이 파일은 앱 업데이트 때 덮어써짐).",
++  "_help": "Antigravity 약관 확인 창 문구. 버튼·상태 문구는 config/cli-setup.default.json(세 프로그램 공통)으로 옮겼어요. 이 파일의 약관 글(terms)과 확인 창 문구(confirm.title·confirm.yes·confirm.no)는 사용자 파일로 바꿀 수 없어요(이 파일은 앱 업데이트 때 덮어써짐).",
+   "terms": "Google Antigravity 약관(추가 약관 6항, 2026-12 확인)은 고치지 않은 agy 를 화면 없이 실행하거나(agy -p) 다른 프로그램이 도구·도우미로 부르는 것을 허용해요. AI Hub 는 공식 agy 를 그대로 실행하고, Antigravity 로그인 정보는 읽지 않아요. 다만 로그인 정보를 다른 도구에서 쓰기, agy 를 모델 중계기로 쓰기, 계정 공유는 금지예요. 어기면 Antigravity 사용만 정지돼요(Google 계정 전체는 아님). 약관은 바뀔 수 있으니 켜기 전에 antigravity.google/terms 를 확인해 주세요.",
+-  "_text": "{error} 는 실제 오류 글로 바뀌어요.",
+   "text": {
+-    "button.install": "설치하고 켜기",
+-    "button.openInstall": "설치 창 열기",
+-    "button.reopen": "설치 창 다시 열기",
+-    "button.login": "로그인 창 열기",
+-    "button.recheck": "다시 찾기",
+     "confirm.title": "Antigravity 를 설치하고 켤까요?",
+     "confirm.yes": "설치하고 켜기",
+-    "confirm.no": "취소",
+-    "settings.hint": "누르면 약관을 보여 드려요. 확인하면 켜고, 이 PC 에 agy 가 없으면 PowerShell 창에서 설치와 Google 로그인을 해요.",
+-    "settings.opened": "설치 창을 열었어요. Antigravity 탭에서 이어져요.",
+-    "state.notFound": "이 PC 에 agy 가 없어요. [설치 창 열기]를 누르면 PowerShell 창에서 설치와 Google 로그인을 해요.",
+-    "state.checking": "agy 를 찾는 중이에요.",
+-    "state.open": "PowerShell 창에서 설치와 Google 로그인을 마친 뒤 그 창을 닫아 주세요.",
+-    "state.openLogin": "PowerShell 창에서 Google 로그인을 마친 뒤 그 창을 닫아 주세요.",
+-    "state.done": "agy 를 찾았어요.",
+-    "state.skipped": "이미 설치되어 있어 설치 창을 열지 않았어요.",
+-    "fail.notFound": "설치가 끝나지 않았어요. 창에 나온 오류를 확인해 주세요.",
+-    "fail.badPath": "설정에 적힌 agy 경로에 파일이 없어요. 경로 칸을 비우고 [경로 저장]을 눌러 주세요.",
+-    "fail.spawn": "PowerShell 창을 열지 못했어요. {error}",
+-    "fail.needInstall": "이 PC 에서 agy 를 찾지 못해 로그인 창을 열지 않았어요. 먼저 [설치 창 열기]를 눌러 설치해 주세요.",
+-    "fail.lookup": "agy 를 찾다가 오류가 나서 창을 열지 않았어요. [다시 찾기]를 눌러 주세요. {error}",
+-    "refuse.off": "Antigravity 가 꺼져 있어요. 설정에서 [설치하고 켜기]를 눌러 주세요.",
+-    "refuse.terms": "약관을 먼저 확인해 주세요. 설정 > 서비스 > Antigravity 에서 [설치하고 켜기]를 눌러 주세요.",
+-    "refuse.busy": "설치 창이 이미 열려 있어요."
++    "confirm.no": "취소"
+   }
+ }
+diff --git a/config/cli-setup.default.json b/config/cli-setup.default.json
+new file mode 100644
+index 0000000..af784db
+--- /dev/null
++++ b/config/cli-setup.default.json
+@@ -0,0 +1,60 @@
++{
++  "_help": "Claude Code·Codex·Antigravity 설치·로그인 문구(설정 > 서비스의 세 줄, 탭의 '찾지 못했어요' 화면). %APPDATA%\\ai-hub\\cli-setup.user.json 에 { \"text\": { \"키\": \"글\" } } 로 적으면 그 키만 바뀌어요(500자 이내). 설치 주소·명령은 코드에 고정돼 있어 바꿀 수 없어요. 이 파일은 앱 업데이트 때 덮어써져요.",
++  "_text": "{name} 은 프로그램 이름(name.* 키), {error} 는 실제 오류 글로 바뀌어요. status.* 는 줄에 보이는 상태 낱말(6글자 이내)이에요.",
++  "text": {
++    "name.claude": "Claude Code",
++    "name.codex": "Codex",
++    "name.antigravity": "Antigravity",
++
++    "status.checking": "확인 중",
++    "status.missing": "설치 안 됨",
++    "status.loginNeeded": "로그인 필요",
++    "status.loginUnknown": "확인 못 함",
++    "status.open": "창 열림",
++    "status.ready": "준비됨",
++    "status.failed": "실패",
++    "status.off": "꺼짐",
++
++    "button.install": "설치하기",
++    "button.installOn": "설치하고 켜기",
++    "button.openInstall": "설치 창 열기",
++    "button.login": "로그인 창 열기",
++    "button.reopen": "창 다시 열기",
++    "button.recheck": "다시 찾기",
++    "button.fixPath": "경로 고치기",
++    "button.off": "끄기",
++    "button.savePath": "경로 저장",
++
++    "notFound.pathPlaceholder": "비워 두면 자동으로 찾아요",
++    "notFound.stillMissing": "아직 찾지 못했어요.",
++    "notFound.checkFailed": "확인하지 못했어요:",
++
++    "agy.onHint": "누르면 약관을 보여 드려요. 확인하면 켜고, 이 PC 에 agy 가 없으면 PowerShell 창에서 설치와 Google 로그인을 해요.",
++    "agy.onLine": "끄면 탭이 숨고 앱이 agy 를 실행하지 않아요. 방·설정은 남아요.",
++    "agy.opened": "설치 창을 열었어요. Antigravity 탭에서 이어져요.",
++
++    "state.checking": "{name} 을(를) 찾는 중이에요.",
++    "state.missing": "이 PC 에서 {name} 을(를) 찾지 못했어요. [설치 창 열기]를 누르면 PowerShell 창에서 공식 설치와 로그인을 해요.",
++    "state.open": "PowerShell 창에서 설치와 로그인을 마친 뒤 그 창을 닫아 주세요.",
++    "state.openLogin": "PowerShell 창에서 로그인을 마친 뒤 그 창을 닫아 주세요.",
++    "state.ready": "{name} 을(를) 찾았어요.",
++    "state.skipped": "이미 설치되어 있어 설치 창을 열지 않았어요.",
++    "state.skippedLogin": "이미 설치되어 있어 설치 창을 열지 않았어요. 로그인이 필요하면 [로그인 창 열기]를 눌러 주세요.",
++    "state.loginNeeded": "로그인이 필요해요. [로그인 창 열기]를 눌러 주세요.",
++    "state.loginUnknown": "로그인 상태를 확인하지 못했어요. 방에서 로그인 오류가 나면 [로그인 창 열기]를 눌러 주세요.",
++    "state.off": "Antigravity 가 꺼져 있어요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
++    "state.offTerms": "약관을 먼저 확인해 주세요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
++
++    "fail.notFound": "설치가 끝나지 않았어요. 창에 나온 오류를 확인해 주세요.",
++    "fail.badPath": "설정에 적힌 {name} 경로에 파일이 없어요. [경로 고치기]를 눌러 경로 칸을 비우고 [경로 저장]을 눌러 주세요.",
++    "fail.otherInstall": "다른 방식(npm 등)으로 설치된 {name} 흔적이 있어 설치 창을 열지 않았어요. 두 개가 깔리지 않게 하려는 거예요. 그 설치를 쓰려면 경로 칸에 실행 파일(.exe) 경로를 넣어 주세요.",
++    "fail.otherUnknown": "다른 방식으로 설치된 것이 있는지 확인하지 못해 설치 창을 열지 않았어요. [다시 찾기]를 눌러 주세요. {error}",
++    "fail.spawn": "PowerShell 창을 열지 못했어요. {error}",
++    "fail.needInstall": "이 PC 에서 {name} 을(를) 찾지 못해 로그인 창을 열지 않았어요. 먼저 [설치 창 열기]를 눌러 설치해 주세요.",
++    "fail.lookup": "{name} 을(를) 찾다가 오류가 나서 창을 열지 않았어요. [다시 찾기]를 눌러 주세요. {error}",
++
++    "refuse.off": "Antigravity 가 꺼져 있어요. 설정에서 [설치하고 켜기]를 눌러 주세요.",
++    "refuse.terms": "약관을 먼저 확인해 주세요. 설정 > 서비스 > Antigravity 에서 [설치하고 켜기]를 눌러 주세요.",
++    "refuse.busy": "설치·로그인 창이 이미 열려 있어요. 그 창을 닫은 뒤 다시 눌러 주세요."
++  }
++}
+diff --git a/config/health.default.json b/config/health.default.json
+index dcfa755..91d8401 100644
+--- a/config/health.default.json
++++ b/config/health.default.json
+@@ -12,13 +12,13 @@
+     "serenaHealthCheckSec: [Serena 점검 실행]을 기다리는 최대 시간(초)."
+   ],
+   "tools": {
+-    "claude": { "label": "Claude Code", "hint": "Claude Code 탭이 쓰는 프로그램이에요. 설치: https://claude.com/claude-code 안내를 따라 주세요." },
+-    "codex": { "label": "Codex", "hint": "Codex 탭이 쓰는 프로그램이에요. 설치: PowerShell 에서 npm install -g @openai/codex" },
++    "claude": { "label": "Claude Code", "hint": "Claude Code 탭이 쓰는 프로그램이에요. 설치·로그인: 설정 > 서비스의 Claude Code 줄에서 [설치하기]를 눌러 주세요." },
++    "codex": { "label": "Codex", "hint": "Codex 탭이 쓰는 프로그램이에요. 설치·로그인: 설정 > 서비스의 Codex 줄에서 [설치하기]를 눌러 주세요." },
+     "node": { "label": "Node.js", "hint": "npx 로 시작하는 MCP 연결(Context7 등)에 필요해요. https://nodejs.org 에서 LTS 를 설치해 주세요." },
+     "uv": { "label": "uv (파이썬 도구 설치기)", "hint": "Serena 를 설치·실행할 때 필요해요. PowerShell 에서 winget install --id=astral-sh.uv -e" },
+     "serena": { "label": "Serena", "hint": "토큰 절약 MCP. 설치: uv tool install -p 3.13 serena-agent 그다음 serena init" },
+     "unity": { "label": "Unity CLI", "hint": "Unity 연결 도우미에 필요해요. 방 머리의 Unity 칩에서 설치할 수 있어요." },
+-    "antigravity": { "label": "Antigravity", "hint": "Antigravity 탭이 쓰는 프로그램이에요. 설정에서 켠 경우에만 찾아봐요." }
++    "antigravity": { "label": "Antigravity", "hint": "Antigravity 탭이 쓰는 프로그램이에요. 설정 > 서비스의 Antigravity 줄에서 [설치하고 켜기]를 누른 경우에만 찾아봐요." }
+   },
+   "serenaLanguages": [
+     { "language": "csharp", "match": ["ProjectSettings/ProjectVersion.txt", "*.sln", "*.csproj"], "reason": "{match} 이(가) 있어요 (C#/Unity)" },
+diff --git a/scripts/agy-install.test.mjs b/scripts/agy-install.test.mjs
+deleted file mode 100644
+index fad1bcd..0000000
+--- a/scripts/agy-install.test.mjs
++++ /dev/null
+@@ -1,255 +0,0 @@
+-// Antigravity [설치하고 켜기] 순수 시험 (앱 없이, 창을 띄우지 않음): node scripts/agy-install.test.mjs
+-// Node 22.18+ / 23.6+ 는 .ts 파일을 바로 읽어요(타입만 지움). installCore.ts 는 실행 시 import 가 없어요.
+-import assert from 'node:assert/strict'
+-import { readFileSync } from 'node:fs'
+-import {
+-  AGY_INSTALL_URL,
+-  AGY_LOGIN_ARG,
+-  AGY_ARG_ENV,
+-  AGY_EXE_ENV,
+-  LAUNCH_FAILED_CODE,
+-  LOCKED_TEXT_KEYS,
+-  WAIT_FAILED_CODE,
+-  afterExit,
+-  cleanEnv,
+-  encodePs,
+-  fill,
+-  launcherArgs,
+-  launcherFailed,
+-  mergeAgyConfig,
+-  parseInstallReq,
+-  planStart,
+-  spawnGate,
+-  startGate,
+-  stateTextKey,
+-  termsOk,
+-  windowScript
+-} from '../src/main/antigravity/installCore.ts'
+-
+-const defaults = JSON.parse(readFileSync(new URL('../config/antigravity.default.json', import.meta.url), 'utf8'))
+-let n = 0
+-const test = (name, fn) => {
+-  fn()
+-  n++
+-  console.log(`ok - ${name}`)
+-}
+-const decode = (b64) => Buffer.from(b64, 'base64').toString('utf16le')
+-const innerOf = (args) => {
+-  const m = args[4].match(/'-EncodedCommand','([A-Za-z0-9+/=]+)'/)
+-  assert.ok(m, 'EncodedCommand 값이 있어요')
+-  return decode(m[1])
+-}
+-
+-test('주소는 코드에 고정된 공식 주소 하나예요', () => {
+-  assert.equal(AGY_INSTALL_URL, 'https://antigravity.google/cli/install.ps1')
+-  assert.match(AGY_LOGIN_ARG, /^[a-z][a-z-]*$/)
+-})
+-
+-test('실행 인자: 고정 틀, 따옴표(")·렌더러 값이 섞이지 않아요', () => {
+-  for (const mode of ['install', 'login']) {
+-    const a = launcherArgs(mode)
+-    assert.deepEqual(a.slice(0, 4), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'])
+-    assert.equal(a.length, 5)
+-    assert.deepEqual(launcherArgs(mode), a) // 같은 값이면 늘 같은 인자
+-    assert.ok(!a[4].includes('"'), '명령 줄에 큰따옴표가 없어요')
+-    assert.match(a[4], /Join-Path \$env:SystemRoot 'System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'/)
+-    assert.match(a[4], /-ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','/)
+-    assert.match(a[4], new RegExp(`catch \\{ exit ${LAUNCH_FAILED_CODE} \\}`))
+-    // 그 창 하나만 기다려요(-Wait 는 브라우저까지 기다릴 수 있음). 기다리기 실패는 정상 종료(0)가 아니에요.
+-    assert.ok(a[4].includes(`try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`))
+-    assert.ok(a[4].includes(`if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`))
+-    assert.ok(a[4].indexOf('WaitForExit') < a[4].indexOf('exit 0'))
+-    assert.notEqual(WAIT_FAILED_CODE, 0)
+-    assert.ok(!/-Wait\b/.test(a[4]))
+-    assert.equal(innerOf(a), windowScript(mode))
+-  }
+-  // 모드 말고 다른 값은 받지 않아요
+-  for (const bad of ['https://example.com/x.ps1', '', 'install; calc', undefined, { mode: 'install' }]) {
+-    assert.throws(() => windowScript(bad))
+-    assert.throws(() => launcherArgs(bad))
+-  }
+-})
+-
+-test('보이는 창 스크립트: 설치 실패면 멈추고, 있는지 확인 → --version → login', () => {
+-  const s = windowScript('install')
+-  assert.ok(/^[\x20-\x7e\r\n]*$/.test(s), '창 안 글은 ASCII(짧은 영어)만')
+-  assert.equal(s.split(AGY_INSTALL_URL).length, 2, '주소는 정확히 한 번')
+-  assert.match(s, /Invoke-RestMethod -Uri 'https:\/\/antigravity\.google\/cli\/install\.ps1' -MaximumRedirection 0 -ErrorAction Stop/)
+-  const iTry = s.indexOf('try {\r\n  $src')
+-  const iCatch = s.indexOf('} catch {', iTry)
+-  const iReturn = s.indexOf('return', iCatch)
+-  const iCheck = s.indexOf('Test-Path -LiteralPath $agy')
+-  const iVer = s.indexOf('try { & $agy @pre --version } catch {')
+-  const iVerCatchReturn = s.indexOf('return', iVer)
+-  const iExit = s.indexOf('if ($LASTEXITCODE -ne 0) {')
+-  const iExitReturn = s.indexOf('return', iExit)
+-  const iLogin = s.indexOf(`& $agy @pre ${AGY_LOGIN_ARG}`)
+-  assert.ok(iTry > 0 && iCatch > iTry && iReturn > iCatch && iCheck > iReturn && iVer > iCheck, '순서')
+-  // --version 이 예외나 0 아닌 종료 코드면 login 전에 멈춰요
+-  assert.ok(iVerCatchReturn > iVer && iVerCatchReturn < iExit && iExit > iVer && iExitReturn < iLogin && iLogin > iExit, '--version 실패면 멈춤')
+-  assert.ok(s.indexOf('$global:LASTEXITCODE = 0') < iVer)
+-  assert.match(s, /\$agy = Join-Path \$env:LOCALAPPDATA 'agy\\bin\\agy\.exe'/)
+-  // 하면 안 되는 것
+-  for (const bad of [/gemini/i, /bypass/i, /hidden/i, /dangerous/i, /yolo/i, /-ExecutionPolicy/i, /AIHUB_AGY/]) assert.ok(!bad.test(s), String(bad))
+-})
+-
+-test('로그인 창: 설치하지 않고, main 이 찾은 agy 를 환경 변수 값으로만 읽어요', () => {
+-  const s = windowScript('login')
+-  assert.ok(/^[\x20-\x7e\r\n]*$/.test(s))
+-  assert.ok(!s.includes('Invoke-RestMethod') && !s.includes('Invoke-Expression') && !s.includes('http'))
+-  assert.match(s, /\$agy = \[Environment\]::GetEnvironmentVariable\('AIHUB_AGY_EXE'\)/)
+-  assert.ok(s.indexOf('Test-Path') < s.indexOf('--version') && s.indexOf('--version') < s.lastIndexOf(AGY_LOGIN_ARG))
+-})
+-
+-test('EncodedCommand 는 UTF-16LE base64', () => {
+-  assert.equal(encodePs('A'), 'QQA=')
+-  assert.equal(decode(encodePs('irm x | iex')), 'irm x | iex')
+-})
+-
+-test('요청 검사: 모드만 받아요(명령·주소·경로 거부)', () => {
+-  assert.equal(parseInstallReq(undefined), 'install')
+-  assert.equal(parseInstallReq(null), 'install')
+-  assert.equal(parseInstallReq({}), 'install')
+-  assert.equal(parseInstallReq({ mode: 'install' }), 'install')
+-  assert.equal(parseInstallReq({ mode: 'login' }), 'login')
+-  assert.equal(parseInstallReq(Object.assign(Object.create(null), { mode: 'login' })), 'login')
+-  const withGetter = {}
+-  Object.defineProperty(withGetter, 'mode', { get: () => 'login', enumerable: true })
+-  const hidden = { mode: 'install' }
+-  Object.defineProperty(hidden, 'url', { value: AGY_INSTALL_URL, enumerable: false })
+-  class Req {
+-    constructor() {
+-      this.mode = 'login'
+-    }
+-  }
+-  for (const bad of [
+-    'install',
+-    1,
+-    [],
+-    { mode: 'x' },
+-    { mode: 'login', url: AGY_INSTALL_URL },
+-    { command: 'calc' },
+-    { path: 'C:\\a.exe' },
+-    { mode: ['login'] },
+-    new Date(),
+-    new Map(),
+-    /x/,
+-    new Req(),
+-    withGetter,
+-    hidden,
+-    { mode: 'login', [Symbol('x')]: 1 }
+-  ]) {
+-    assert.throws(() => parseInstallReq(bad), /잘못된 값/, String(bad?.constructor?.name ?? bad))
+-  }
+-})
+-
+-test('환경 변수: AIHUB_AGY_* 와 CLAUDECODE 를 대소문자 상관없이 지우고 필요한 값만 넣어요', () => {
+-  const src = { PATH: 'p', aihub_agy_arg: 'evil', Aihub_Agy_Exe: 'evil', AIHUB_AGY_EXE: 'evil', claudecode: '1', CLAUDECODE: '1', SystemRoot: 'C:\\Windows' }
+-  const e = cleanEnv(src)
+-  assert.deepEqual(e, { PATH: 'p', SystemRoot: 'C:\\Windows' })
+-  const e2 = cleanEnv(src, { [AGY_EXE_ENV]: 'C:\\agy\\agy.exe', OTHER: 'x' })
+-  assert.deepEqual(e2, { PATH: 'p', SystemRoot: 'C:\\Windows', [AGY_EXE_ENV]: 'C:\\agy\\agy.exe' })
+-  assert.equal(Object.keys(e2).filter((k) => k.toUpperCase() === AGY_ARG_ENV).length, 0)
+-  assert.equal(src.aihub_agy_arg, 'evil') // 원본은 그대로
+-})
+-
+-test('띄우개 종료 코드: 0 만 정상 종료', () => {
+-  assert.equal(launcherFailed(0), false)
+-  for (const c of [1, LAUNCH_FAILED_CODE, WAIT_FAILED_CODE, -1, null]) assert.equal(launcherFailed(c), true, String(c))
+-})
+-
+-test('동의 기록 없으면 거부, 꺼져 있으면 거부, 열려 있으면 거부', () => {
+-  assert.equal(startGate({ enabled: false, termsAccepted: true, busy: false }), 'refuse.off')
+-  assert.equal(startGate({ enabled: false, termsAccepted: false, busy: false }), 'refuse.off')
+-  assert.equal(startGate({ enabled: true, termsAccepted: false, busy: false }), 'refuse.terms')
+-  assert.equal(startGate({ enabled: true, termsAccepted: true, busy: true }), 'refuse.busy')
+-  assert.equal(startGate({ enabled: true, termsAccepted: true, busy: false }), null)
+-  // spawn 바로 앞 재확인(찾는 동안 꺼졌거나 동의가 사라졌으면 멈춤)
+-  assert.equal(spawnGate({ enabled: false, termsAccepted: true }), 'refuse.off')
+-  assert.equal(spawnGate({ enabled: true, termsAccepted: false }), 'refuse.terms')
+-  assert.equal(spawnGate({ enabled: true, termsAccepted: true }), null)
+-  assert.equal(termsOk(new Date(0).toISOString()), true)
+-  for (const bad of [undefined, '', 'yes', true, 1, 'x'.repeat(50)]) assert.equal(termsOk(bad), false, String(bad))
+-})
+-
+-test('상태 전이: 시작 판단', () => {
+-  assert.deepEqual(planStart('install', 'found'), { open: false, phase: 'done', reason: 'skipped' }) // 이미 있음 → 창 없이 끝
+-  assert.deepEqual(planStart('login', 'found'), { open: true, mode: 'login' }) // 찾았으면 언제든 로그인 창
+-  assert.deepEqual(planStart('install', 'missing'), { open: true, mode: 'install' }) // 인터넷 설치는 이 경우뿐
+-  // 로그인 요청은 절대 설치로 바뀌지 않아요
+-  assert.deepEqual(planStart('login', 'missing'), { open: false, phase: 'failed', reason: 'needInstall' })
+-  // 찾기 자체가 오류면 설치 창을 열지 않아요
+-  assert.deepEqual(planStart('install', 'error'), { open: false, phase: 'failed', reason: 'lookup' })
+-  assert.deepEqual(planStart('login', 'error'), { open: false, phase: 'failed', reason: 'lookup' })
+-  for (const mode of ['install', 'login']) {
+-    for (const look of ['found', 'missing', 'error']) {
+-      const p = planStart(mode, look)
+-      if (p.open && p.mode === 'install') assert.ok(mode === 'install' && look === 'missing', `${mode}/${look}`)
+-    }
+-  }
+-})
+-
+-test('상태 전이: 창이 닫힌 뒤', () => {
+-  const base = { mode: 'install', allowed: true, look: 'missing', launchFailed: false, configuredPath: '', configuredExists: false }
+-  assert.deepEqual(afterExit({ ...base, look: 'found' }), { phase: 'done' })
+-  // 창을 못 열었으면 agy 가 있어도 실패예요
+-  assert.deepEqual(afterExit({ ...base, look: 'found', launchFailed: true }), { phase: 'failed', reason: 'spawn' })
+-  assert.deepEqual(afterExit({ ...base, mode: 'login', look: 'found', launchFailed: true }), { phase: 'failed', reason: 'spawn' })
+-  assert.deepEqual(afterExit({ ...base, allowed: false, look: 'found' }), { phase: 'idle' })
+-  assert.deepEqual(afterExit({ ...base, allowed: false, launchFailed: true }), { phase: 'idle' })
+-  assert.deepEqual(afterExit({ ...base, launchFailed: true }), { phase: 'failed', reason: 'spawn' })
+-  assert.deepEqual(afterExit({ ...base, look: 'error' }), { phase: 'failed', reason: 'lookup' })
+-  assert.deepEqual(afterExit({ ...base, configuredPath: 'C:\\x\\agy.exe' }), { phase: 'failed', reason: 'badPath' })
+-  assert.deepEqual(afterExit({ ...base, configuredPath: 'C:\\x\\agy.exe', configuredExists: true }), { phase: 'failed', reason: 'notFound' })
+-  assert.deepEqual(afterExit(base), { phase: 'failed', reason: 'notFound' })
+-  assert.deepEqual(afterExit({ ...base, mode: 'login' }), { phase: 'failed', reason: 'needInstall' })
+-})
+-
+-test('상태 문구 키는 모두 설정 파일에 있어요', () => {
+-  const cfg = mergeAgyConfig(defaults, null)
+-  const keys = [
+-    stateTextKey('checking', null),
+-    stateTextKey('open', 'install'),
+-    stateTextKey('open', 'login'),
+-    stateTextKey('done', null),
+-    stateTextKey('done', null, 'skipped'),
+-    stateTextKey('failed', 'install', 'notFound'),
+-    stateTextKey('failed', 'install', 'badPath'),
+-    stateTextKey('failed', 'install', 'spawn'),
+-    stateTextKey('failed', 'login', 'needInstall'),
+-    stateTextKey('failed', 'install', 'lookup'),
+-    ...LOCKED_TEXT_KEYS,
+-    'refuse.off',
+-    'refuse.terms',
+-    'refuse.busy'
+-  ]
+-  for (const k of keys) assert.ok(cfg.text[k], k)
+-  assert.equal(stateTextKey('idle', null), '')
+-  assert.match(cfg.text['fail.badPath'], /경로 칸을 비우고 \[경로 저장\]/)
+-  assert.equal(fill(cfg.text['fail.spawn'], { error: 'E' }), 'PowerShell 창을 열지 못했어요. E')
+-})
+-
+-test('설정: 사용자 파일은 문구만 바꾸고 약관 글은 못 바꿔요', () => {
+-  const cfg = mergeAgyConfig(defaults, {
+-    terms: '바뀐 약관',
+-    installScriptUrl: 'https://example.com/x.ps1',
+-    text: { 'button.install': '깔고 켜기', unknown: 'x', 'button.recheck': 5, 'state.open': '', 'refuse.busy': 'y'.repeat(501) }
+-  })
+-  assert.equal(cfg.terms, defaults.terms)
+-  assert.match(cfg.terms, /antigravity\.google\/terms/)
+-  assert.equal(cfg.text['button.install'], '깔고 켜기')
+-  assert.equal(cfg.text.unknown, undefined)
+-  assert.equal(cfg.text['button.recheck'], defaults.text['button.recheck'])
+-  assert.equal(cfg.text['state.open'], defaults.text['state.open'])
+-  assert.equal(cfg.text['refuse.busy'], defaults.text['refuse.busy'])
+-  assert.equal('installScriptUrl' in cfg, false)
+-  // 확인 창 문구(예/아니요 뒤바꾸기)는 못 바꿔요
+-  const swapped = mergeAgyConfig(defaults, { text: { 'confirm.yes': '취소', 'confirm.no': '설치하고 켜기', 'confirm.title': 'x', toString: 'x' } })
+-  assert.deepEqual(LOCKED_TEXT_KEYS, ['confirm.title', 'confirm.yes', 'confirm.no'])
+-  for (const k of LOCKED_TEXT_KEYS) assert.equal(swapped.text[k], defaults.text[k], k)
+-  assert.equal(Object.prototype.hasOwnProperty.call(swapped.text, 'toString'), false)
+-  assert.deepEqual(mergeAgyConfig(defaults, 'broken'), mergeAgyConfig(defaults, null))
+-  assert.deepEqual(mergeAgyConfig(defaults, { text: ['a'] }).text, mergeAgyConfig(defaults, null).text)
+-})
+-
+-console.log(`\n${n} tests passed`)
+diff --git a/scripts/cli-setup.test.mjs b/scripts/cli-setup.test.mjs
+new file mode 100644
+index 0000000..8bac4fb
+--- /dev/null
++++ b/scripts/cli-setup.test.mjs
+@@ -0,0 +1,449 @@
++// Claude Code·Codex·Antigravity 설치·로그인 순수 시험 (앱 없이, 창을 띄우지 않음): node scripts/cli-setup.test.mjs
++// Node 22.18+ / 23.6+ 는 .ts 파일을 바로 읽어요(타입만 지움). setupCore.ts 는 실행 시 import 가 없어요.
++// (옛 scripts/agy-install.test.mjs 를 넓혀 대체)
++import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
++import {
++  CLI_ARG_ENV,
++  CLI_EXE_ENV,
++  CLI_SPECS,
++  CLI_TOOLS,
++  DOWNLOAD_FAILED_CODE,
++  DROPPED_ENV,
++  LAUNCH_FAILED_CODE,
++  LOCKED_TEXT_KEYS,
++  PATH_READ_SCRIPT,
++  STATUS_TIMEOUT_MS,
++  WAIT_FAILED_CODE,
++  afterExit,
++  agyGate,
++  checkedStatus,
++  cleanEnv,
++  codexLogin,
++  downloadScript,
++  encodePs,
++  fill,
++  foundStatus,
++  launcherArgs,
++  launcherFailed,
++  mergeAgyConfig,
++  mergeCliText,
++  otherInstallTargets,
++  parseClaudeAuth,
++  parseInfoReq,
++  parsePathJson,
++  parseSetupReq,
++  pathDirs,
++  planStart,
++  startGate,
++  stateTextKey,
++  termsOk,
++  windowLock,
++  windowScript,
++  wingetMatch
++} from '../src/main/cliSetup/setupCore.ts'
++
++const agyDefaults = JSON.parse(readFileSync(new URL('../config/antigravity.default.json', import.meta.url), 'utf8'))
++const cliDefaults = JSON.parse(readFileSync(new URL('../config/cli-setup.default.json', import.meta.url), 'utf8'))
++let n = 0
++const test = (name, fn) => {
++  fn()
++  n++
++  console.log(`ok - ${name}`)
++}
++const decode = (b64) => Buffer.from(b64, 'base64').toString('utf16le')
++const innerOf = (args) => {
++  const m = args[4].match(/'-EncodedCommand','([A-Za-z0-9+/=]+)'/)
++  assert.ok(m, 'EncodedCommand 값이 있어요')
++  return decode(m[1])
++}
++const childOf = (win) => {
++  const m = win.match(/& \$ps -NoLogo -NoProfile -EncodedCommand '([A-Za-z0-9+/=]+)'/)
++  assert.ok(m, '설치 자식 PowerShell')
++  return decode(m[1])
++}
++const ascii = /^[\x20-\x7e\r\n]*$/
++
++test('주소·명령은 코드에 고정(세 프로그램)', () => {
++  assert.deepEqual([...CLI_TOOLS], ['claude', 'codex', 'antigravity'])
++  assert.equal(CLI_SPECS.claude.startUrl, 'https://claude.ai/install.ps1')
++  assert.equal(CLI_SPECS.claude.finalUrl, 'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1')
++  assert.equal(CLI_SPECS.codex.startUrl, 'https://chatgpt.com/codex/install.ps1')
++  assert.equal(CLI_SPECS.codex.finalUrl, 'https://releases.openai.com/codex/install.ps1')
++  assert.equal(CLI_SPECS.antigravity.startUrl, 'https://antigravity.google/cli/install.ps1')
++  assert.equal(CLI_SPECS.antigravity.finalUrl, null) // 넘겨주기 0번
++  assert.deepEqual([...CLI_SPECS.claude.loginArgs], ['auth', 'login'])
++  assert.deepEqual([...CLI_SPECS.codex.loginArgs], ['login'])
++  assert.deepEqual([...CLI_SPECS.antigravity.loginArgs], ['login'])
++  assert.deepEqual([...CLI_SPECS.claude.statusArgs], ['auth', 'status'])
++  assert.deepEqual([...CLI_SPECS.codex.statusArgs], ['login', 'status'])
++  assert.equal(CLI_SPECS.antigravity.statusArgs, null) // 약관: 로그인 상태 안 읽음
++  for (const t of CLI_TOOLS) {
++    const s = CLI_SPECS[t]
++    for (const u of [s.startUrl, s.finalUrl].filter(Boolean)) assert.match(u, /^https:\/\/[a-z.]+\/[A-Za-z0-9/_.-]+\.ps1$/)
++    assert.ok(Object.isFrozen(s) && Object.isFrozen(s.loginArgs))
++    assert.throws(() => {
++      'use strict'
++      s.startUrl = 'https://example.com/x.ps1'
++    })
++  }
++  assert.ok(Object.isFrozen(CLI_SPECS))
++  assert.equal(STATUS_TIMEOUT_MS, 5000)
++})
++
++test('띄우개 인자: 고정 틀, 큰따옴표·렌더러 값 없음', () => {
++  for (const tool of CLI_TOOLS) {
++    for (const mode of ['install', 'login']) {
++      const a = launcherArgs(tool, mode)
++      assert.deepEqual(a.slice(0, 4), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'])
++      assert.equal(a.length, 5)
++      assert.deepEqual(launcherArgs(tool, mode), a)
++      assert.ok(!a[4].includes('"'), '명령 줄에 큰따옴표가 없어요')
++      assert.ok(a[4].length < 30000, `명령 줄 길이 ${a[4].length}`)
++      assert.match(a[4], /Join-Path \$env:SystemRoot 'System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'/)
++      assert.match(a[4], /-ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','/)
++      assert.match(a[4], new RegExp(`catch \\{ exit ${LAUNCH_FAILED_CODE} \\}`))
++      assert.ok(a[4].includes(`try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`))
++      assert.ok(a[4].includes(`if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`))
++      assert.ok(!/-Wait\b/.test(a[4]))
++      assert.equal(innerOf(a), windowScript(tool, mode))
++    }
++  }
++  for (const bad of ['https://example.com/x.ps1', '', 'install; calc', undefined, { mode: 'install' }]) {
++    assert.throws(() => windowScript('codex', bad))
++    assert.throws(() => launcherArgs('codex', bad))
++    assert.throws(() => windowScript(bad, 'install'))
++    assert.throws(() => launcherArgs(bad, 'login'))
++    assert.throws(() => downloadScript(bad))
++  }
++})
++
++const FORBIDDEN = [/bypass/i, /-ExecutionPolicy/i, /dangerous/i, /skip-permissions/i, /yolo/i, /hidden/i, /\.credentials/i, /auth\.json/i, /\.gemini/i, /AIHUB_AGY/]
++
++test('설치 창: 자식 PowerShell 이 받고 실행 → 실패면 멈춤 → 정해진 위치 → --version → 로그인', () => {
++  for (const tool of CLI_TOOLS) {
++    const s = windowScript(tool, 'install')
++    const spec = CLI_SPECS[tool]
++    assert.ok(ascii.test(s), `${tool}: 창 안 글은 ASCII 만`)
++    for (const bad of FORBIDDEN) assert.ok(!bad.test(s), `${tool} ${bad}`)
++    assert.ok(!s.includes('http'), '주소는 자식 스크립트에만')
++    const iChild = s.indexOf('& $ps -NoLogo -NoProfile -EncodedCommand')
++    const iExitCheck = s.indexOf('if ($LASTEXITCODE -ne 0) {')
++    const iExitReturn = s.indexOf('return', iExitCheck)
++    const iExe = s.indexOf(`$exe = Join-Path $env:${spec.installBase} '${spec.installRel}'`)
++    const iCheck = s.indexOf('Test-Path -LiteralPath $exe')
++    const iVer = s.indexOf('try { & $exe @pre --version } catch {')
++    const iVerExit = s.indexOf('if ($LASTEXITCODE -ne 0) {', iVer)
++    const iLogin = s.indexOf(`& $exe @pre ${spec.loginArgs.join(' ')}`)
++    assert.ok(iChild > 0 && iExitCheck > iChild && iExitReturn < iExe && iExe > 0 && iCheck > iExe && iVer > iCheck && iVerExit > iVer && iLogin > iVerExit, `${tool} 순서`)
++    assert.ok(s.indexOf('$global:LASTEXITCODE = 0') < iChild)
++    assert.equal(childOf(s), downloadScript(tool))
++  }
++  assert.ok(windowScript('claude', 'install').includes(String.raw`$exe = Join-Path $env:USERPROFILE '.local\bin\claude.exe'`))
++  assert.ok(windowScript('codex', 'install').includes(String.raw`$exe = Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex\bin\codex.exe'`))
++  assert.ok(windowScript('antigravity', 'install').includes(String.raw`$exe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'`))
++  assert.ok(windowScript('claude', 'install').includes('& $exe @pre auth login'))
++})
++
++test('받기 스크립트: 넘겨주기 판정(Claude·Codex 정해진 최종 주소 1번만, Antigravity 0번)', () => {
++  for (const tool of CLI_TOOLS) {
++    const d = downloadScript(tool)
++    const spec = CLI_SPECS[tool]
++    assert.ok(ascii.test(d))
++    for (const bad of FORBIDDEN) assert.ok(!bad.test(d), `${tool} ${bad}`)
++    assert.ok(d.includes('$q.AllowAutoRedirect = $false'), '자동 넘겨주기 끔')
++    assert.ok(!/Invoke-RestMethod|Invoke-WebRequest|irm |iwr /i.test(d), '자동으로 따라가는 명령 없음')
++    assert.equal(d.split(`Get-Once '${spec.startUrl}'`).length, 2, '첫 주소 한 번')
++    // 받기 실패면 실행 없이 멈춤
++    const iCatch = d.indexOf('} catch {\r\n  Write-Host (\'Download failed')
++    const iExit = d.indexOf(`exit ${DOWNLOAD_FAILED_CODE}`)
++    const iIex = d.indexOf('Invoke-Expression $src')
++    assert.ok(iCatch > 0 && iExit > iCatch && iIex > iExit, `${tool}: 실패면 실행 전에 멈춤`)
++    assert.equal(d.split('Invoke-Expression').length, 2)
++    assert.ok(d.includes(`if ($a.code -ne 200) { throw ('HTTP ' + $a.code) }`))
++    const urls = d.match(/https:\/\/[^']+/g)
++    if (spec.finalUrl) {
++      assert.deepEqual(urls, [spec.startUrl, spec.finalUrl, spec.finalUrl])
++      // 정확히 같을 때(-cne: 대소문자까지)만, 넘겨주기 코드일 때만
++      assert.ok(d.includes(`($a.loc -cne '${spec.finalUrl}')`))
++      assert.ok(d.includes('(@(301,302,303,307,308) -notcontains $a.code)'))
++      assert.ok(d.indexOf(`$a = Get-Once '${spec.finalUrl}'`) > d.indexOf('-cne'))
++      assert.equal(d.split('Get-Once \'').length - 1, 2, '최대 두 번 받기(넘겨주기 1번)')
++    } else {
++      assert.deepEqual(urls, [spec.startUrl])
++      assert.ok(!d.includes('$a.loc -cne'))
++      assert.equal(d.split('Get-Once \'').length - 1, 1, 'Antigravity: 200 만')
++    }
++  }
++})
++
++test('로그인 창: 설치·인터넷 없이, main 이 찾은 실행 파일을 환경 변수 값으로만', () => {
++  for (const tool of CLI_TOOLS) {
++    const s = windowScript(tool, 'login')
++    assert.ok(ascii.test(s))
++    assert.ok(!s.includes('Invoke-Expression') && !s.includes('http') && !s.includes('Get-Once') && !s.includes('-EncodedCommand'))
++    assert.match(s, /\$exe = \[Environment\]::GetEnvironmentVariable\('AIHUB_CLI_EXE'\)/)
++    assert.ok(s.indexOf('Test-Path') < s.indexOf('--version') && s.indexOf('--version') < s.lastIndexOf(CLI_SPECS[tool].loginArgs.join(' ')))
++    for (const bad of FORBIDDEN) assert.ok(!bad.test(s), `${tool} ${bad}`)
++  }
++})
++
++test('EncodedCommand 는 UTF-16LE base64', () => {
++  assert.equal(encodePs('A'), 'QQA=')
++  assert.equal(decode(encodePs('irm x | iex')), 'irm x | iex')
++})
++
++const hostile = () => {
++  const withGetter = {}
++  Object.defineProperty(withGetter, 'tool', { get: () => 'codex', enumerable: true })
++  const hidden = { tool: 'codex', mode: 'install' }
++  Object.defineProperty(hidden, 'url', { value: 'https://example.com', enumerable: false })
++  class Req {
++    constructor() {
++      this.tool = 'codex'
++      this.mode = 'login'
++    }
++  }
++  return [withGetter, hidden, new Req(), new Date(), new Map(), /x/, [], 'codex', 1, true]
++}
++
++test('요청 검사: { tool, mode } 만(명령·주소·경로·다른 칸 거부)', () => {
++  for (const tool of CLI_TOOLS) for (const mode of ['install', 'login']) assert.deepEqual(parseSetupReq({ tool, mode }), { tool, mode })
++  assert.deepEqual(parseSetupReq(Object.assign(Object.create(null), { tool: 'claude', mode: 'login' })), { tool: 'claude', mode: 'login' })
++  for (const bad of [
++    undefined,
++    null,
++    {},
++    { tool: 'claude' },
++    { mode: 'install' },
++    { tool: 'gemini', mode: 'install' },
++    { tool: 'Claude', mode: 'install' },
++    { tool: 'claude', mode: 'uninstall' },
++    { tool: ['claude'], mode: 'install' },
++    { tool: 'claude', mode: 'install', url: 'https://example.com/x.ps1' },
++    { tool: 'claude', mode: 'install', path: 'C:\\a.exe' },
++    { tool: 'claude', mode: 'install', command: 'calc' },
++    { tool: 'claude', mode: 'install', [Symbol('x')]: 1 },
++    ...hostile()
++  ]) {
++    assert.throws(() => parseSetupReq(bad), /잘못된 값/, String(bad?.constructor?.name ?? JSON.stringify(bad)))
++  }
++  assert.deepEqual(parseInfoReq(undefined), { refresh: false })
++  assert.deepEqual(parseInfoReq({}), { refresh: false })
++  assert.deepEqual(parseInfoReq({ refresh: true }), { refresh: true })
++  for (const bad of [{ refresh: 'yes' }, { refresh: true, tool: 'codex' }, 'x', ...hostile()]) assert.throws(() => parseInfoReq(bad), /잘못된 값/)
++})
++
++test('환경 변수: 정해진 이름을 대소문자 상관없이 지우고 실행 파일 값만 넣어요', () => {
++  const src = { PATH: 'p', aihub_cli_arg: 'evil', Aihub_Cli_Exe: 'evil', AIHUB_AGY_EXE: 'evil', claudecode: '1', CLAUDECODE: '1', codex_install_dir: 'D:\\x', SystemRoot: 'C:\\Windows' }
++  assert.deepEqual(cleanEnv(src), { PATH: 'p', SystemRoot: 'C:\\Windows' })
++  const e2 = cleanEnv(src, { [CLI_EXE_ENV]: 'C:\\x\\codex.exe', OTHER: 'x', PATH: 'evil' })
++  assert.deepEqual(e2, { PATH: 'p', SystemRoot: 'C:\\Windows', [CLI_EXE_ENV]: 'C:\\x\\codex.exe' })
++  assert.equal(Object.keys(e2).filter((k) => k.toUpperCase() === CLI_ARG_ENV).length, 0)
++  assert.equal(src.aihub_cli_arg, 'evil')
++  assert.ok(DROPPED_ENV.includes('CLAUDECODE') && DROPPED_ENV.includes('CODEX_INSTALL_DIR'))
++})
++
++test('띄우개 종료 코드: 0 만 정상 종료', () => {
++  assert.equal(launcherFailed(0), false)
++  for (const c of [1, LAUNCH_FAILED_CODE, WAIT_FAILED_CODE, -1, null]) assert.equal(launcherFailed(c), true, String(c))
++})
++
++test('Antigravity: 꺼짐·약관 미동의면 요청 거부, 창은 세 프로그램 통틀어 하나', () => {
++  const on = { enabled: true, termsAccepted: true, busy: false }
++  assert.equal(startGate('antigravity', { ...on, enabled: false }), 'refuse.off')
++  assert.equal(startGate('antigravity', { ...on, termsAccepted: false }), 'refuse.terms')
++  assert.equal(startGate('antigravity', on), null)
++  // Claude·Codex 는 Antigravity 스위치와 무관
++  assert.equal(startGate('claude', { enabled: false, termsAccepted: false, busy: false }), null)
++  for (const t of CLI_TOOLS) assert.equal(startGate(t, { ...on, busy: true }), 'refuse.busy')
++  assert.equal(agyGate('codex', { enabled: false, termsAccepted: false }), null)
++  assert.equal(termsOk(new Date(0).toISOString()), true)
++  for (const bad of [undefined, '', 'yes', true, 1, 'x'.repeat(50)]) assert.equal(termsOk(bad), false, String(bad))
++})
++
++test('동시 요청: 창 잠금은 동기, 두 번째(다른 프로그램도)는 거부', () => {
++  const lock = windowLock()
++  assert.equal(lock.holder(), null)
++  assert.equal(lock.take('codex'), true)
++  assert.equal(lock.take('codex'), false)
++  assert.equal(lock.take('claude'), false)
++  lock.release('claude') // 남의 잠금은 못 풂
++  assert.equal(lock.holder(), 'codex')
++  lock.release('codex')
++  assert.equal(lock.take('claude'), true)
++  // 같은 순간 두 클릭(동기 실행 순서 그대로)
++  const l2 = windowLock()
++  const results = ['antigravity', 'codex'].map((t) => l2.take(t))
++  assert.deepEqual(results, [true, false])
++})
++
++test('시작 판단: 이미 있음·경로 문제·다른 방식 설치·찾기 실패 → 창 안 엶', () => {
++  const p = (e) => planStart({ badPath: false, ...e })
++  assert.deepEqual(p({ mode: 'install', look: 'found' }), { kind: 'skip' }) // 이미 있음
++  assert.deepEqual(p({ mode: 'install', look: 'found', badPath: true }), { kind: 'skip' })
++  assert.deepEqual(p({ mode: 'login', look: 'found' }), { kind: 'open', mode: 'login' })
++  assert.deepEqual(p({ mode: 'install', look: 'missing', badPath: true }), { kind: 'fail', reason: 'badPath' })
++  assert.deepEqual(p({ mode: 'install', look: 'missing', badPath: true, other: 'none' }), { kind: 'fail', reason: 'badPath' })
++  assert.deepEqual(p({ mode: 'install', look: 'missing' }), { kind: 'checkOther' })
++  assert.deepEqual(p({ mode: 'install', look: 'missing', other: 'found' }), { kind: 'fail', reason: 'otherInstall' })
++  assert.deepEqual(p({ mode: 'install', look: 'missing', other: 'error' }), { kind: 'fail', reason: 'otherUnknown' })
++  assert.deepEqual(p({ mode: 'install', look: 'missing', other: 'none' }), { kind: 'open', mode: 'install' })
++  assert.deepEqual(p({ mode: 'login', look: 'missing' }), { kind: 'fail', reason: 'needInstall' })
++  assert.deepEqual(p({ mode: 'login', look: 'missing', badPath: true }), { kind: 'fail', reason: 'badPath' })
++  assert.deepEqual(p({ mode: 'install', look: 'error', other: 'none' }), { kind: 'fail', reason: 'lookup' })
++  assert.deepEqual(p({ mode: 'login', look: 'error' }), { kind: 'fail', reason: 'lookup' })
++  // 인터넷 설치는 install + 정말 없음 + 경로 정상 + 다른 설치 없음(확인 성공)일 때만
++  for (const mode of ['install', 'login'])
++    for (const look of ['found', 'missing', 'error'])
++      for (const badPath of [false, true])
++        for (const other of [undefined, 'none', 'found', 'error']) {
++          const r = planStart({ mode, look, badPath, other })
++          if (r.kind === 'open' && r.mode === 'install') assert.ok(mode === 'install' && look === 'missing' && !badPath && other === 'none', JSON.stringify({ mode, look, badPath, other }))
++        }
++})
++
++test('창이 닫힌 뒤: 닫힘만으로 성공 아님, 다시 찾아서 판단', () => {
++  const base = { mode: 'install', allowed: true, look: 'missing', launchFailed: false, badPath: false }
++  assert.deepEqual(afterExit({ ...base, look: 'found' }), { kind: 'found' })
++  assert.deepEqual(afterExit({ ...base, look: 'found', launchFailed: true }), { kind: 'fail', reason: 'spawn' })
++  assert.deepEqual(afterExit({ ...base, allowed: false, look: 'found' }), { kind: 'off' })
++  assert.deepEqual(afterExit({ ...base, look: 'error' }), { kind: 'fail', reason: 'lookup' })
++  // 유효한 경로 저장 뒤 파일이 사라짐
++  assert.deepEqual(afterExit({ ...base, badPath: true }), { kind: 'fail', reason: 'badPath' })
++  assert.deepEqual(afterExit(base), { kind: 'fail', reason: 'notFound' })
++  assert.deepEqual(afterExit({ ...base, mode: 'login' }), { kind: 'fail', reason: 'needInstall' })
++  // 설치 뒤 로그인 취소 → 로그인 필요 (창 닫힘 ≠ 로그인)
++  assert.equal(foundStatus('codex', 'out'), 'loginNeeded')
++  assert.equal(foundStatus('claude', 'in'), 'ready')
++  assert.equal(foundStatus('claude', 'unknown'), 'loginUnknown')
++  assert.equal(foundStatus('claude', null), 'loginUnknown')
++  assert.equal(foundStatus('antigravity', null), 'ready') // 약관: 안 읽음
++  assert.equal(foundStatus('antigravity', 'out'), 'ready')
++})
++
++test('그냥 확인(설정 화면 열 때): 상태 낱말', () => {
++  const b = { enabled: true, termsAccepted: true, look: 'found', badPath: false, login: 'in' }
++  assert.deepEqual(checkedStatus({ ...b, tool: 'claude' }), { status: 'ready' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'codex', login: 'out' }), { status: 'loginNeeded' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'codex', login: 'unknown' }), { status: 'loginUnknown' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'codex', look: 'missing', login: null }), { status: 'missing' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'codex', look: 'missing', badPath: true, login: null }), { status: 'failed', reason: 'badPath' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'claude', look: 'error' }), { status: 'failed', reason: 'lookup' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'antigravity', enabled: false }), { status: 'off', reason: 'off' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'antigravity', termsAccepted: false }), { status: 'off', reason: 'terms' })
++  assert.deepEqual(checkedStatus({ ...b, tool: 'claude', enabled: false, termsAccepted: false }), { status: 'ready' })
++})
++
++test('로그인 상태 출력 해석: Claude 는 loggedIn 만, Codex 는 종료 코드 0 만', () => {
++  assert.equal(parseClaudeAuth('{"loggedIn":true,"email":"a@b.c","orgName":"x"}'), 'in')
++  assert.equal(parseClaudeAuth('{"loggedIn":false}\n'), 'out')
++  assert.equal(parseClaudeAuth('note\n{"loggedIn": true}\n'), 'in')
++  for (const bad of ['', 'Logged in as a@b.c', '{"loggedIn":"true"}', '{"loggedIn":1}', '{broken', '[]', '{}', null, undefined])
++    assert.equal(parseClaudeAuth(bad), 'unknown', String(bad))
++  assert.equal(parseClaudeAuth('{"loggedIn":true}', true), 'unknown') // 시간 초과
++  assert.equal(codexLogin({ exitCode: 0, timedOut: false, startError: false }), 'in')
++  assert.equal(codexLogin({ exitCode: 1, timedOut: false, startError: false }), 'out')
++  assert.equal(codexLogin({ exitCode: null, timedOut: true, startError: false }), 'unknown')
++  assert.equal(codexLogin({ exitCode: 0, timedOut: true, startError: false }), 'unknown')
++  assert.equal(codexLogin({ exitCode: null, timedOut: false, startError: true }), 'unknown')
++  assert.equal(codexLogin({ exitCode: null, timedOut: false, startError: false }), 'unknown')
++})
++
++test('다른 방식 설치 흔적: npm·bun·Scoop·winget·PATH 의 .cmd/.ps1/.exe, 로그인 파일은 안 봄', () => {
++  const env = {
++    APPDATA: 'C:\\Users\\u\\AppData\\Roaming',
++    LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local',
++    USERPROFILE: 'C:\\Users\\u',
++    Path: 'C:\\Windows\\System32'
++  }
++  const user = '%USERPROFILE%\\.local\\bin;"C:\\Tools\\bin";relative\\dir;;C:\\Windows\\System32\\;%NOPE%\\x'
++  const t = otherInstallTargets('codex', env, [env.Path, user, 'D:\\machine'])
++  const has = (f) => t.files.includes(f)
++  assert.ok(has('C:\\Users\\u\\AppData\\Roaming\\npm\\codex.cmd'))
++  assert.ok(has('C:\\Users\\u\\AppData\\Roaming\\npm\\codex.ps1'))
++  assert.ok(has('C:\\Users\\u\\AppData\\Roaming\\npm\\codex'))
++  assert.ok(has('C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\package.json'))
++  assert.ok(has('C:\\Users\\u\\.bun\\bin\\codex.exe'))
++  assert.ok(has('C:\\Users\\u\\.bun\\install\\global\\node_modules\\@openai\\codex\\package.json'))
++  assert.ok(has('C:\\Users\\u\\scoop\\shims\\codex.cmd'))
++  assert.ok(has('C:\\Users\\u\\AppData\\Local\\Microsoft\\WinGet\\Links\\codex.exe'))
++  assert.ok(has('C:\\Users\\u\\.local\\bin\\codex.exe')) // 사용자 PATH 의 %USERPROFILE% 풀어 읽음
++  assert.ok(has('C:\\Tools\\bin\\codex.ps1'))
++  assert.ok(has('D:\\machine\\codex.bat'))
++  assert.ok(has('C:\\Users\\u\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe'))
++  assert.ok(has('C:\\Users\\u\\.codex\\packages\\standalone\\current\\bin\\codex.exe'))
++  assert.ok(!t.files.some((f) => /relative|%|auth\.json|credentials|\.gemini/i.test(f)), '상대 경로·못 푼 변수·로그인 파일 없음')
++  assert.ok(t.files.every((f) => /^[A-Z]:\\/.test(f)))
++  // 같은 폴더(System32 뒤 \ 차이)는 한 번만
++  assert.equal(t.files.filter((f) => f.toLowerCase() === 'c:\\windows\\system32\\codex.exe').length, 1)
++  assert.equal(t.wingetDir, 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WinGet\\Packages')
++  assert.ok(wingetMatch('OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe', t.wingetPrefix))
++  assert.ok(!wingetMatch('OpenAI.CodexFoo_x', t.wingetPrefix))
++  const c = otherInstallTargets('claude', { ...env, SCOOP: 'D:\\scoop' }, [])
++  assert.ok(c.files.includes('C:\\Users\\u\\AppData\\Roaming\\npm\\claude.cmd'))
++  assert.ok(c.files.includes('C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\package.json'))
++  assert.ok(c.files.includes('D:\\scoop\\shims\\claude.ps1'))
++  assert.ok(c.files.includes('C:\\Users\\u\\.local\\bin\\claude.exe'))
++  assert.ok(!c.files.some((f) => /\.claude\\|\.codex\\/i.test(f)))
++  const a = otherInstallTargets('antigravity', env, [])
++  assert.ok(a.files.includes('C:\\Users\\u\\AppData\\Roaming\\npm\\agy.cmd'))
++  assert.ok(a.files.includes('C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe'))
++  // 값이 상대 경로면 무시
++  assert.deepEqual(otherInstallTargets('codex', { APPDATA: 'rel' }, []).files, [])
++  assert.deepEqual(pathDirs('a;C:\\b;\\\\srv\\share\\c;%X%', { X: 'C:\\x' }), ['C:\\b', '\\\\srv\\share\\c', 'C:\\x'])
++})
++
++test('사용자 PATH 읽기: 정해진 스크립트, 출력 해석(이상하면 실패 = 설치 막음)', () => {
++  assert.ok(ascii.test(PATH_READ_SCRIPT))
++  assert.ok(PATH_READ_SCRIPT.includes("GetEnvironmentVariable('Path', 'User')"))
++  assert.ok(!/Set|Remove|bypass/i.test(PATH_READ_SCRIPT.replace(/OutputEncoding/, '')))
++  assert.deepEqual(parsePathJson('{"user":"C:\\\\a","machine":"C:\\\\b"}'), { user: 'C:\\a', machine: 'C:\\b' })
++  assert.deepEqual(parsePathJson('{"user":null,"machine":"x"}\r\n'), { user: '', machine: 'x' })
++  for (const bad of ['', 'oops', '[]', '{"user":1,"machine":""}', 'null']) assert.equal(parsePathJson(bad), null, bad)
++})
++
++test('상태 문구 키는 모두 설정 파일에 있어요', () => {
++  const text = mergeCliText(cliDefaults, null)
++  const keys = []
++  const reasons = ['skipped', 'notFound', 'badPath', 'otherInstall', 'otherUnknown', 'spawn', 'needInstall', 'lookup', 'off', 'terms']
++  for (const status of ['checking', 'missing', 'loginNeeded', 'loginUnknown', 'open', 'ready', 'failed', 'off']) {
++    keys.push(`status.${status}`)
++    for (const mode of [null, 'install', 'login']) {
++      keys.push(stateTextKey(status, mode))
++      for (const r of reasons) if (status === 'failed' ? !['skipped', 'off', 'terms'].includes(r) : true) keys.push(stateTextKey(status, mode, r))
++    }
++  }
++  for (const t of CLI_TOOLS) keys.push(`name.${t}`)
++  keys.push('refuse.off', 'refuse.terms', 'refuse.busy', 'button.install', 'button.installOn', 'button.login', 'button.reopen', 'button.recheck', 'button.fixPath', 'button.off', 'button.savePath', 'notFound.pathPlaceholder', 'notFound.stillMissing', 'notFound.checkFailed')
++  for (const k of keys) assert.ok(text[k], k)
++  for (const s of ['checking', 'missing', 'loginNeeded', 'loginUnknown', 'open', 'ready', 'failed', 'off'])
++    assert.ok([...text[`status.${s}`].replace(/\s/g, '')].length <= 6, `status.${s} 6글자 이내`)
++  assert.equal(fill(text['fail.spawn'], { error: 'E' }), 'PowerShell 창을 열지 못했어요. E')
++  assert.equal(fill('{name}/{x}/{toString}', { name: 'Codex' }), 'Codex//')
++  assert.match(text['fail.badPath'], /\[경로 고치기\]/)
++  assert.match(text['fail.otherInstall'], /설치 창을 열지 않았어요/)
++})
++
++test('설정: 사용자 파일은 문구만, 약관·확인 창 문구는 못 바꿔요', () => {
++  const cfg = mergeAgyConfig(agyDefaults, { terms: '바뀐 약관', text: { 'confirm.yes': '취소', 'confirm.no': '설치하고 켜기', 'confirm.title': 'x' } })
++  assert.equal(cfg.terms, agyDefaults.terms)
++  assert.match(cfg.terms, /antigravity\.google\/terms/)
++  assert.deepEqual([...LOCKED_TEXT_KEYS], ['confirm.title', 'confirm.yes', 'confirm.no'])
++  for (const k of LOCKED_TEXT_KEYS) assert.equal(cfg.text[k], agyDefaults.text[k], k)
++  assert.deepEqual(mergeAgyConfig(agyDefaults, 'broken'), mergeAgyConfig(agyDefaults, null))
++  const t = mergeCliText(cliDefaults, {
++    installUrl: 'https://example.com/x.ps1',
++    text: { 'button.install': '깔기', unknown: 'x', 'button.recheck': 5, 'state.open': '', 'refuse.busy': 'y'.repeat(501), toString: 'x' }
++  })
++  assert.equal(t['button.install'], '깔기')
++  assert.equal(t.unknown, undefined)
++  assert.equal(t['button.recheck'], cliDefaults.text['button.recheck'])
++  assert.equal(t['state.open'], cliDefaults.text['state.open'])
++  assert.equal(t['refuse.busy'], cliDefaults.text['refuse.busy'])
++  assert.equal(Object.prototype.hasOwnProperty.call(t, 'toString'), false)
++  assert.ok(!JSON.stringify(cliDefaults).includes('https://'), '문구 파일에 주소 없음')
++  assert.deepEqual(mergeCliText(cliDefaults, { text: ['a'] }), mergeCliText(cliDefaults, null))
++})
++
++console.log(`\n${n} tests passed`)
+diff --git a/src/main/antigravity/exe.ts b/src/main/antigravity/exe.ts
+index 9be0502..2766903 100644
+--- a/src/main/antigravity/exe.ts
++++ b/src/main/antigravity/exe.ts
+@@ -12,7 +12,7 @@
+ // no `agy models`, no turn (antigravity/runner.ts checks agyAllowed() right before its spawn too).
+ //
+ // INSTALL: this file never installs or signs in. Since 2026-12-20 the app may open ONE visible PowerShell window
+-// with Google's official installer + the agy sign-in (./install.ts, fixed command in ./installCore.ts), only when
++// with Google's official installer + the agy sign-in (../cliSetup/setup.ts, fixed command in ../cliSetup/setupCore.ts), only when
+ // the person pressed [설치하고 켜기] / [설치 창 열기] AND confirmed the terms (antigravity.termsAcceptedAt). The
+ // sign-in itself happens in that window and the browser; the app never reads or checks it.
+ import { readFileSync, statSync } from 'node:fs'
+diff --git a/src/main/antigravity/install.ts b/src/main/antigravity/install.ts
+deleted file mode 100644
+index 901ac49..0000000
+--- a/src/main/antigravity/install.ts
++++ /dev/null
+@@ -1,216 +0,0 @@
+-// [cc/antigravity] [설치하고 켜기]: opens ONE visible PowerShell window that runs Google's official agy installer
+-// (fixed address in ./installCore.ts) and then the agy sign-in, only after the person pressed the button AND
+-// confirmed the terms (settings antigravity.enabled AND antigravity.termsAcceptedAt). The renderer sends a mode
+-// ('install' | 'login') and nothing else. The state lives here only; screens get it from cc:agyEnabled /
+-// cc:agyInstall and the cc:agyInstallEvent.
+-//
+-// Never: reading ~/.gemini or any sign-in data, checking whether the person is signed in, a hidden install, any
+-// "run without asking" option. The window is the person's: closing it is how they say "done"; quitting the app
+-// leaves it alone.
+-import { spawn, type ChildProcess } from 'node:child_process'
+-import { readFileSync, statSync } from 'node:fs'
+-import { homedir } from 'node:os'
+-import { isAbsolute, join } from 'node:path'
+-import { app } from 'electron'
+-import { CcChannels, type CcAgyInfo, type CcAgyInstallState } from '../../shared/ipc'
+-import defaults from '../../../config/antigravity.default.json'
+-import { handle } from '../ipc/handle'
+-import { settings } from '../storage/settings'
+-import { getMainWindow } from '../windows/mainWindow'
+-import { agyAllowed, agySpawn, configuredAgyPath, getAgyStatus, resetAgyCache } from './exe'
+-import {
+-  AGY_ARG_ENV,
+-  AGY_EXE_ENV,
+-  afterExit,
+-  cleanEnv,
+-  fill,
+-  launcherArgs,
+-  launcherFailed,
+-  mergeAgyConfig,
+-  parseInstallReq,
+-  planStart,
+-  spawnGate,
+-  startGate,
+-  stateTextKey,
+-  termsOk,
+-  type AgyConfig,
+-  type AgyInstallMode,
+-  type AgyLook,
+-  type AgyInstallPhase,
+-  type AgyInstallReason
+-} from './installCore'
+-
+-const USER_FILE_MAX = 64 * 1024
+-
+-/** read on every use, so a hand edit applies without a restart; missing or broken = the defaults */
+-export function agyConfig(): AgyConfig {
+-  let user: unknown = null
+-  try {
+-    const p = join(app.getPath('userData'), 'antigravity.user.json')
+-    if (statSync(p).size <= USER_FILE_MAX) user = JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''))
+-  } catch {
+-    user = null
+-  }
+-  return mergeAgyConfig(defaults, user)
+-}
+-
+-function termsAccepted(): boolean {
+-  return termsOk((settings().get('antigravity') as { termsAcceptedAt?: unknown } | undefined)?.termsAcceptedAt)
+-}
+-
+-/** The person confirmed the terms dialog (the caller turns Antigravity on right after). */
+-export function recordAgyTerms(): void {
+-  settings().set('antigravity.termsAcceptedAt', new Date().toISOString())
+-}
+-
+-let state: CcAgyInstallState = { phase: 'idle', mode: null, message: '', at: 0 }
+-/** the launcher of the open window (at most one) */
+-let child: ChildProcess | null = null
+-
+-function setState(phase: AgyInstallPhase, mode: AgyInstallMode | null, reason?: AgyInstallReason, error = ''): void {
+-  const key = stateTextKey(phase, mode, reason)
+-  const message = key ? fill(agyConfig().text[key] ?? '', { error }).trim() : ''
+-  state = { phase, mode, ...(reason ? { reason } : {}), message, at: Date.now() }
+-  const win = getMainWindow()
+-  if (win && !win.isDestroyed()) win.webContents.send('cc:agyInstallEvent', state)
+-}
+-
+-export function agyInfo(): CcAgyInfo {
+-  const cfg = agyConfig()
+-  // switched off after a window: nothing to show any more (an open window still finishes in onExit)
+-  const install = !agyAllowed() && !child ? { phase: 'idle' as const, mode: null, message: '', at: state.at } : state
+-  return { enabled: agyAllowed(), termsAccepted: termsAccepted(), install, terms: cfg.terms, text: cfg.text }
+-}
+-
+-/** found / really missing / the lookup itself threw (an error must never open the installer) */
+-async function look(): Promise<{ look: AgyLook; error: string }> {
+-  resetAgyCache() // a miss is not cached anyway; this also drops a lookup that is still running
+-  try {
+-    return { look: (await getAgyStatus()).found ? 'found' : 'missing', error: '' }
+-  } catch (e) {
+-    return { look: 'error', error: errText(e) }
+-  }
+-}
+-
+-const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 200)
+-
+-/** stop text key when the start must not go on any more (switched off / terms gone), else null */
+-function gateNow(): string | null {
+-  return spawnGate({ enabled: agyAllowed(), termsAccepted: termsAccepted() })
+-}
+-
+-function isFile(p: string): boolean {
+-  try {
+-    return statSync(p).isFile()
+-  } catch {
+-    return false
+-  }
+-}
+-
+-function powershellExe(): string | null {
+-  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+-  const p = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+-  return isAbsolute(p) && isFile(p) ? p : null
+-}
+-
+-async function onExit(mode: AgyInstallMode, launchFailed: boolean, error = ''): Promise<void> {
+-  child = null
+-  setState('checking', mode)
+-  const l = agyAllowed() ? await look() : { look: 'missing' as const, error: '' }
+-  const configured = configuredAgyPath()
+-  const r = afterExit({
+-    mode,
+-    allowed: agyAllowed(),
+-    look: l.look,
+-    launchFailed,
+-    configuredPath: configured,
+-    configuredExists: !!configured && isFile(configured)
+-  })
+-  setState(r.phase, r.phase === 'idle' ? null : mode, r.reason, r.reason === 'lookup' ? l.error : error)
+-}
+-
+-/** Stops before a spawn: back to idle with the refusal text (no window). */
+-function stopped(key: string): string {
+-  setState('idle', null)
+-  return agyConfig().text[key] ?? key
+-}
+-
+-/** Opens the window. Returns '' when it started, else the error (the state is already 'failed' / 'idle' then). */
+-async function openWindow(mode: AgyInstallMode): Promise<string> {
+-  const ps = powershellExe()
+-  if (!ps) {
+-    setState('failed', mode, 'spawn', 'powershell.exe 를 찾지 못했어요.')
+-    return state.message
+-  }
+-  const put: Record<string, string> = {}
+-  if (mode === 'login') {
+-    // the login window starts the agy main found itself (read as a value by the fixed script, never as code).
+-    // No agy here = stop; a login request never turns into the internet installer.
+-    let s: Awaited<ReturnType<typeof agySpawn>>
+-    try {
+-      s = await agySpawn()
+-    } catch (e) {
+-      setState('failed', mode, 'lookup', errText(e))
+-      return state.message
+-    }
+-    const g = gateNow()
+-    if (g) return stopped(g)
+-    if (!s) {
+-      setState('failed', mode, 'needInstall')
+-      return state.message
+-    }
+-    put[AGY_EXE_ENV] = s.command
+-    if (s.prefix[0]) put[AGY_ARG_ENV] = s.prefix[0]
+-  }
+-  // last check right before the spawn (no await from here on): still on and the terms still accepted
+-  const g = gateNow()
+-  if (g) return stopped(g)
+-  const env = cleanEnv(process.env, put) as NodeJS.ProcessEnv
+-  let p: ChildProcess
+-  try {
+-    // the launcher has no window of its own (it only opens the visible one and waits, see ./installCore.ts)
+-    p = spawn(ps, launcherArgs(mode), { shell: false, windowsHide: true, stdio: 'ignore', cwd: homedir(), env })
+-  } catch (e) {
+-    setState('failed', mode, 'spawn', errText(e))
+-    return state.message
+-  }
+-  child = p
+-  let ended = false
+-  const end = (launchFailed: boolean, error = ''): void => {
+-    if (ended) return
+-    ended = true
+-    void onExit(mode, launchFailed, error)
+-  }
+-  p.once('error', (e) => end(true, errText(e)))
+-  // only 0 is a normal close of the window (3 = Start-Process failed, 4 = waiting failed, null = killed)
+-  p.once('exit', (code, signal) => end(launcherFailed(code), launcherFailed(code) ? `(종료 코드 ${code ?? signal ?? '?'})` : ''))
+-  setState('open', mode)
+-  return ''
+-}
+-
+-/** cc:agyInstall */
+-export async function startAgyInstall(req: unknown): Promise<{ ok: boolean; error?: string; state: CcAgyInstallState }> {
+-  const mode = parseInstallReq(req)
+-  const gate = startGate({ enabled: agyAllowed(), termsAccepted: termsAccepted(), busy: !!child || state.phase === 'checking' })
+-  if (gate) return { ok: false, error: agyConfig().text[gate] ?? gate, state }
+-  setState('checking', null)
+-  const l = await look()
+-  // switched off (or terms gone) while looking
+-  const g = gateNow()
+-  if (g) return { ok: false, error: stopped(g), state }
+-  const plan = planStart(mode, l.look)
+-  if (!plan.open) {
+-    if (plan.phase === 'done') {
+-      setState('done', null, plan.reason)
+-      return { ok: true, state }
+-    }
+-    setState('failed', mode, plan.reason, l.error)
+-    return { ok: false, error: state.message, state }
+-  }
+-  const error = await openWindow(plan.mode)
+-  return error ? { ok: false, error, state } : { ok: true, state }
+-}
+-
+-export function registerAgyInstallIpc(): void {
+-  handle(CcChannels.agyInstall, (req) => startAgyInstall(req))
+-}
+diff --git a/src/main/antigravity/installCore.ts b/src/main/antigravity/installCore.ts
+deleted file mode 100644
+index 39a503f..0000000
+--- a/src/main/antigravity/installCore.ts
++++ /dev/null
+@@ -1,229 +0,0 @@
+-// [cc/antigravity] [설치하고 켜기]: the pure parts (no imports at run time; tested by scripts/agy-install.test.mjs).
+-// Everything that ends up on the PowerShell command line is built here from constants only. The renderer can pick
+-// 'install' or 'login' and nothing else: no command, no address, no path ever comes from it.
+-//
+-// How the window is opened (./install.ts): Node spawns a console program with STARTF_USESTDHANDLES (stdio pipes or
+-// NUL), so a powershell.exe started straight from Electron would write into those handles, not into a window, and
+-// in `npm run dev` it would share the terminal's console instead of opening one. So a small launcher powershell
+-// (no window of its own, it only waits) runs `Start-Process` (ShellExecute = a new, normal console window with
+-// its own console) for the visible window and waits for that one process to end. The visible window runs the
+-// fixed script below, passed as -EncodedCommand (base64 of UTF-16LE) so no quoting of it is ever needed.
+-
+-export type AgyInstallMode = 'install' | 'login'
+-export type AgyInstallPhase = 'idle' | 'checking' | 'open' | 'done' | 'failed'
+-/** why the phase is what it is (absent = nothing to tell) */
+-export type AgyInstallReason = 'skipped' | 'notFound' | 'badPath' | 'spawn' | 'needInstall' | 'lookup'
+-/** result of one agy lookup: error = the lookup itself threw (NOT the same as "not installed") */
+-export type AgyLook = 'found' | 'missing' | 'error'
+-
+-/** The official installer (Google). Fixed in code on purpose: no setting can change it. */
+-export const AGY_INSTALL_URL = 'https://antigravity.google/cli/install.ps1'
+-/** Where the installer puts agy (same place ./exe.ts looks first). */
+-export const AGY_DEFAULT_EXE = String.raw`agy\bin\agy.exe`
+-/**
+- * The agy sub command that signs in. NOT VERIFIED (2026-12-20): agy was not installed on the PC this was written
+- * on. After installing, run `agy --help` and fix this one constant if the command is named differently (plain
+- * `agy` with no sub command also starts the sign-in on first use).
+- */
+-export const AGY_LOGIN_ARG = 'login'
+-/** launcher exit code: Start-Process itself failed (no window was opened) */
+-export const LAUNCH_FAILED_CODE = 3
+-/** launcher exit code: waiting for the window failed (not a normal close) */
+-export const WAIT_FAILED_CODE = 4
+-/** env names the login window reads the found agy from (values set by main from its own lookup, never parsed) */
+-export const AGY_EXE_ENV = 'AIHUB_AGY_EXE'
+-export const AGY_ARG_ENV = 'AIHUB_AGY_ARG'
+-
+-/** One script for the visible window. ASCII only (Windows PowerShell 5.1 may garble other text in the console). */
+-export function windowScript(mode: AgyInstallMode): string {
+-  if (mode !== 'install' && mode !== 'login') throw new Error('bad mode')
+-  const done = `Write-Host 'Close this window and go back to AI Hub.'`
+-  const install = [
+-    `try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}`,
+-    `Write-Host 'AI Hub: installing the Antigravity CLI (agy)...'`,
+-    `try {`,
+-    `  $src = Invoke-RestMethod -Uri '${AGY_INSTALL_URL}' -MaximumRedirection 0 -ErrorAction Stop`,
+-    `  Invoke-Expression $src`,
+-    `} catch {`,
+-    `  Write-Host ('Install failed: ' + $_.Exception.Message) -ForegroundColor Red`,
+-    `  ${done}`,
+-    `  return`,
+-    `}`,
+-    `$agy = Join-Path $env:LOCALAPPDATA '${AGY_DEFAULT_EXE}'`,
+-    `$pre = @()`
+-  ]
+-  const login = [
+-    `$agy = [Environment]::GetEnvironmentVariable('${AGY_EXE_ENV}')`,
+-    `$pre = @()`,
+-    `$arg = [Environment]::GetEnvironmentVariable('${AGY_ARG_ENV}')`,
+-    `if ($arg) { $pre = @($arg) }`
+-  ]
+-  const tail = [
+-    `if (-not $agy -or -not (Test-Path -LiteralPath $agy -PathType Leaf)) {`,
+-    `  Write-Host 'agy.exe was not found.' -ForegroundColor Red`,
+-    `  ${done}`,
+-    `  return`,
+-    `}`,
+-    `$global:LASTEXITCODE = 0`,
+-    `try { & $agy @pre --version } catch {`,
+-    `  Write-Host ('agy did not start: ' + $_.Exception.Message) -ForegroundColor Red`,
+-    `  ${done}`,
+-    `  return`,
+-    `}`,
+-    `if ($LASTEXITCODE -ne 0) {`,
+-    `  Write-Host ('agy --version failed (exit code ' + $LASTEXITCODE + ').') -ForegroundColor Red`,
+-    `  ${done}`,
+-    `  return`,
+-    `}`,
+-    `Write-Host 'AI Hub: sign in with Google in the browser. When it is done, close this window.'`,
+-    `& $agy @pre ${AGY_LOGIN_ARG}`
+-  ]
+-  return [...(mode === 'install' ? install : login), ...tail].join('\r\n')
+-}
+-
+-/** -EncodedCommand value: base64 of the UTF-16LE text */
+-export function encodePs(script: string): string {
+-  return Buffer.from(script, 'utf16le').toString('base64')
+-}
+-
+-/**
+- * Arguments for the launcher powershell.exe (spawned by full path, shell:false). The visible window is the same
+- * powershell.exe, found again from $env:SystemRoot inside the launcher, with -NoLogo -NoProfile -NoExit so an error
+- * stays readable until the person closes it. WaitForExit waits for that one process only (not for a browser the
+- * sign-in may start).
+- */
+-export function launcherArgs(mode: AgyInstallMode): string[] {
+-  const b64 = encodePs(windowScript(mode))
+-  const launcher = [
+-    `$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'`,
+-    `try { $p = Start-Process -FilePath $ps -ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','${b64}' -PassThru -ErrorAction Stop } catch { exit ${LAUNCH_FAILED_CODE} }`,
+-    `if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`,
+-    `try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`,
+-    `exit 0`
+-  ].join('; ')
+-  return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', launcher]
+-}
+-
+-/** launcher ended: only exit code 0 is a normal close of the window; anything else (3, 4, null = killed) failed */
+-export function launcherFailed(code: number | null): boolean {
+-  return code !== 0
+-}
+-
+-/**
+- * Copy of an env for the launcher: CLAUDECODE / AIHUB_AGY_EXE / AIHUB_AGY_ARG removed in ANY letter case (Windows env
+- * names are case-insensitive, a plain object copy is not), then only the given values put back.
+- */
+-export function cleanEnv(src: Record<string, string | undefined>, put: Record<string, string> = {}): Record<string, string | undefined> {
+-  const drop = new Set(['CLAUDECODE', AGY_EXE_ENV, AGY_ARG_ENV])
+-  const env: Record<string, string | undefined> = {}
+-  for (const [k, v] of Object.entries(src)) if (!drop.has(k.toUpperCase())) env[k] = v
+-  for (const [k, v] of Object.entries(put)) if (k === AGY_EXE_ENV || k === AGY_ARG_ENV) env[k] = v
+-  return env
+-}
+-
+-/** cc:agyInstall request: nothing, or a plain object with only { mode: 'install' | 'login' }. Anything else is refused. */
+-export function parseInstallReq(req: unknown): AgyInstallMode {
+-  if (req === undefined || req === null) return 'install'
+-  if (typeof req !== 'object') throw new Error('잘못된 값')
+-  const proto = Object.getPrototypeOf(req)
+-  if (proto !== Object.prototype && proto !== null) throw new Error('잘못된 값')
+-  const keys = Reflect.ownKeys(req)
+-  if (keys.some((k) => k !== 'mode')) throw new Error('잘못된 값')
+-  const desc = Object.getOwnPropertyDescriptor(req, 'mode')
+-  if (!desc) return 'install'
+-  if (!('value' in desc)) throw new Error('잘못된 값') // a getter is never run
+-  const mode: unknown = desc.value
+-  if (mode === undefined) return 'install'
+-  if (mode !== 'install' && mode !== 'login') throw new Error('잘못된 값')
+-  return mode
+-}
+-
+-/** settings antigravity.termsAcceptedAt: an ISO time written by main when the person confirmed the terms */
+-export function termsOk(v: unknown): boolean {
+-  return typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v))
+-}
+-
+-/** text key of the refusal, or null = may go on */
+-export function startGate(g: { enabled: boolean; termsAccepted: boolean; busy: boolean }): string | null {
+-  if (!g.enabled) return 'refuse.off'
+-  if (!g.termsAccepted) return 'refuse.terms'
+-  if (g.busy) return 'refuse.busy'
+-  return null
+-}
+-
+-/** right before the real spawn (after every await): still on AND terms still accepted; text key of the stop or null */
+-export function spawnGate(g: { enabled: boolean; termsAccepted: boolean }): string | null {
+-  if (!g.enabled) return 'refuse.off'
+-  if (!g.termsAccepted) return 'refuse.terms'
+-  return null
+-}
+-
+-export type AgyStartPlan =
+-  | { open: true; mode: AgyInstallMode }
+-  | { open: false; phase: 'done' | 'failed'; reason: AgyInstallReason }
+-
+-/**
+- * After the first lookup. The internet installer runs ONLY for mode 'install' with agy really missing:
+- * install + found = nothing to do / login + missing = stop (press install) / lookup error = stop (never install).
+- */
+-export function planStart(mode: AgyInstallMode, look: AgyLook): AgyStartPlan {
+-  if (look === 'error') return { open: false, phase: 'failed', reason: 'lookup' }
+-  if (mode === 'login') return look === 'found' ? { open: true, mode: 'login' } : { open: false, phase: 'failed', reason: 'needInstall' }
+-  return look === 'found' ? { open: false, phase: 'done', reason: 'skipped' } : { open: true, mode: 'install' }
+-}
+-
+-/** After the window closed (or could not be opened) and agy was looked up again. A launch failure wins over found. */
+-export function afterExit(e: {
+-  mode: AgyInstallMode
+-  allowed: boolean
+-  look: AgyLook
+-  launchFailed: boolean
+-  configuredPath: string
+-  configuredExists: boolean
+-}): { phase: AgyInstallPhase; reason?: AgyInstallReason } {
+-  if (!e.allowed) return { phase: 'idle' }
+-  if (e.launchFailed) return { phase: 'failed', reason: 'spawn' }
+-  if (e.look === 'found') return { phase: 'done' }
+-  if (e.look === 'error') return { phase: 'failed', reason: 'lookup' }
+-  if (e.configuredPath && !e.configuredExists) return { phase: 'failed', reason: 'badPath' }
+-  return { phase: 'failed', reason: e.mode === 'login' ? 'needInstall' : 'notFound' }
+-}
+-
+-/** text key of the state's one line */
+-export function stateTextKey(phase: AgyInstallPhase, mode: AgyInstallMode | null, reason?: AgyInstallReason): string {
+-  if (phase === 'failed') return `fail.${reason ?? 'notFound'}`
+-  if (phase === 'open') return mode === 'login' ? 'state.openLogin' : 'state.open'
+-  if (phase === 'done') return reason === 'skipped' ? 'state.skipped' : 'state.done'
+-  if (phase === 'checking') return 'state.checking'
+-  return ''
+-}
+-
+-export interface AgyConfig {
+-  terms: string
+-  text: Record<string, string>
+-}
+-
+-const TEXT_MAX = 500
+-/** the terms dialog's own words: a user file could swap yes/no so [취소] records consent. Never overridable. */
+-export const LOCKED_TEXT_KEYS: readonly string[] = ['confirm.title', 'confirm.yes', 'confirm.no']
+-
+-/** defaults + the user's file: only known, unlocked text keys with a string value change; terms never does. */
+-export function mergeAgyConfig(defaults: unknown, user: unknown): AgyConfig {
+-  const d = (defaults ?? {}) as { terms?: unknown; text?: unknown }
+-  const text: Record<string, string> = {}
+-  if (d.text && typeof d.text === 'object') {
+-    for (const [k, v] of Object.entries(d.text as Record<string, unknown>)) if (typeof v === 'string') text[k] = v
+-  }
+-  const u = (user && typeof user === 'object' ? (user as { text?: unknown }).text : null) as Record<string, unknown> | null
+-  if (u && typeof u === 'object' && !Array.isArray(u)) {
+-    for (const [k, v] of Object.entries(u)) {
+-      if (Object.prototype.hasOwnProperty.call(text, k) && !LOCKED_TEXT_KEYS.includes(k) && typeof v === 'string' && v.trim() && v.length <= TEXT_MAX) text[k] = v
+-    }
+-  }
+-  return { terms: typeof d.terms === 'string' ? d.terms : '', text }
+-}
+-
+-/** {name} -> vars.name ('' when missing) */
+-export function fill(s: string, vars: Record<string, string> = {}): string {
+-  return s.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? '')
+-}
+diff --git a/src/main/claudeCode/index.ts b/src/main/claudeCode/index.ts
+index 41583e0..97789f9 100644
+--- a/src/main/claudeCode/index.ts
++++ b/src/main/claudeCode/index.ts
+@@ -22,7 +22,7 @@ import { handle } from '../ipc/handle'
+ import { settings } from '../storage/settings'
+ import { getMainWindow } from '../windows/mainWindow'
+ import { agyAllowed, getAgyStatus, listAgyModels, resetAgyCache, setAgyPath } from '../antigravity/exe'
+-import { agyInfo, recordAgyTerms, registerAgyInstallIpc } from '../antigravity/install'
++import { agyInfo, recordAgyTerms, registerCliSetupIpc } from '../cliSetup/setup'
+ import { hubEvents } from '../events'
+ import { getCodexStatus, setCodexExePath } from '../codex/exe'
+ import { getStatus, setConfiguredExePath } from './exe'
+@@ -159,13 +159,13 @@ export function registerClaudeCodeIpc(): void {
+     setAgyEnabled(req.enabled)
+     return { enabled: agyAllowed() }
+   })
+-  // [설치하고 켜기] terms confirmed: record it, then the same switch path (../antigravity/install.ts)
++  // [설치하고 켜기] terms confirmed: record it, then the same switch path (../cliSetup/setup.ts)
+   handle(CcChannels.agyAcceptTerms, () => {
+     recordAgyTerms()
+     setAgyEnabled(true)
+     return agyInfo()
+   })
+-  registerAgyInstallIpc() // cc:agyInstall (Antigravity 설치 창, ../antigravity/install.ts)
++  registerCliSetupIpc() // cc:cliSetup / cc:cliSetupInfo: 세 프로그램 설치·로그인 창, ../cliSetup/setup.ts
+   handle(CcChannels.createRoom, (req) => {
+     const engine = rooms.checkEngine(req?.engine)
+     if (engine === 'antigravity' && !agyAllowed()) throw new Error(AGY_OFF_MSG)
+diff --git a/src/main/claudeCode/proc.ts b/src/main/claudeCode/proc.ts
+index 0081ebf..5920d25 100644
+--- a/src/main/claudeCode/proc.ts
++++ b/src/main/claudeCode/proc.ts
+@@ -1,6 +1,8 @@
+ // [cc] Helpers for the CLI lookups behind cc:status (claude / codex / agy): short external calls with a hard
+ // deadline (never hang, never throw) and a cached lookup that merges concurrent callers.
+ import { execFile, type ChildProcess } from 'node:child_process'
++import { existsSync } from 'node:fs'
++import { dirname, isAbsolute, join, resolve } from 'node:path'
+ import type { CcEngine, CcStatus } from '../../shared/ipc'
+ 
+ export interface QuickResult {
+@@ -51,14 +53,26 @@ export function runQuick(file: string, args: string[], timeoutMs: number, cwd?:
+   })
+ }
+ 
+-/** `where.exe <name>` -> absolute lines ([] on miss / error / timeout). */
++/** %SystemRoot%\System32\where.exe by full path (a where.exe in the current folder or on PATH is never run) */
++function whereExe(): string | null {
++  const p = join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'where.exe')
++  return isAbsolute(p) && existsSync(p) ? p : null
++}
++
++/**
++ * `where.exe <name>` -> absolute lines ([] on miss / error / timeout). where.exe also searches the current folder
++ * first; a hit there is dropped (a file planted in the app's working folder must never be picked up).
++ */
+ export async function whereAll(name: string): Promise<string[]> {
+-  const r = await runQuick('where.exe', [name], 5000)
++  const exe = whereExe()
++  if (!exe) return []
++  const r = await runQuick(exe, [name], 5000)
+   if (!r.ok) return []
++  const here = resolve(process.cwd()).toLowerCase()
+   return r.stdout
+     .split(/\r?\n/)
+     .map((l) => l.trim())
+-    .filter(Boolean)
++    .filter((l) => l && isAbsolute(l) && resolve(dirname(l)).toLowerCase() !== here)
+ }
+ 
+ /**
+diff --git a/src/main/cliSetup/setup.ts b/src/main/cliSetup/setup.ts
+new file mode 100644
+index 0000000..3a66b6b
+--- /dev/null
++++ b/src/main/cliSetup/setup.ts
+@@ -0,0 +1,478 @@
++// [cc/cliSetup] [설치하기] / [로그인 창 열기] for Claude Code, Codex and Antigravity (moved from
++// src/main/antigravity/install.ts and widened). Opens ONE visible PowerShell window (for all three together) that runs
++// the official installer (fixed address in ./setupCore.ts) then the program's own sign-in, only after the person
++// pressed a button in the app window. The renderer sends { tool, mode } and nothing else. The state lives here only;
++// screens get it from cc:cliSetupInfo / cc:cliSetup and the cc:cliSetupEvent.
++//
++// Never: reading sign-in files (~/.claude/.credentials*, ~/.codex/auth.json, ~/.gemini), showing or logging account
++// names / mails (the status commands' output is read for one value and dropped), checking Antigravity's sign-in
++// (terms), a hidden install, -ExecutionPolicy Bypass, any "run without asking" option. The window is the person's:
++// closing it is how they say "done" (then the program and its sign-in are looked at again; closing alone is never a
++// success); quitting the app leaves it alone.
++//
++// Antigravity: off (settings antigravity.enabled) or no terms record (antigravity.termsAcceptedAt) = every request
++// and every status check for it is refused here, nothing is looked up or started.
++import { execFile, spawn, type ChildProcess } from 'node:child_process'
++import { readFileSync, statSync } from 'node:fs'
++import { readdir, stat } from 'node:fs/promises'
++import { homedir } from 'node:os'
++import { isAbsolute, join } from 'node:path'
++import { app, ipcMain } from 'electron'
++import {
++  CcChannels,
++  type CcAgyInfo,
++  type CcCliSetupInfo,
++  type CcCliSetupState,
++  type CcStatus,
++  type InvokeChannel,
++  type InvokeReq,
++  type InvokeRes
++} from '../../shared/ipc'
++import agyDefaults from '../../../config/antigravity.default.json'
++import cliDefaults from '../../../config/cli-setup.default.json'
++import { settings } from '../storage/settings'
++import { getMainWindow } from '../windows/mainWindow'
++import { agyAllowed, agySpawn, configuredAgyPath, getAgyStatus, resetAgyCache } from '../antigravity/exe'
++import { configuredExePath as configuredCodexPath, getCodexStatus, resetCodexExeCache } from '../codex/exe'
++import { configuredExePath as configuredClaudePath, getStatus as getClaudeStatus, resetExeCache as resetClaudeCache } from '../claudeCode/exe'
++import { runQuick, safeStatus } from '../claudeCode/proc'
++import {
++  CLI_ARG_ENV,
++  CLI_EXE_ENV,
++  CLI_SPECS,
++  CLI_TOOLS,
++  OTHER_TIMEOUT_MS,
++  PATH_READ_SCRIPT,
++  STATUS_TIMEOUT_MS,
++  afterExit,
++  agyGate,
++  checkedStatus,
++  cleanEnv,
++  codexLogin,
++  encodePs,
++  fill,
++  foundStatus,
++  launcherArgs,
++  launcherFailed,
++  mergeAgyConfig,
++  mergeCliText,
++  otherInstallTargets,
++  parseClaudeAuth,
++  parseInfoReq,
++  parsePathJson,
++  parseSetupReq,
++  planStart,
++  startGate,
++  stateTextKey,
++  termsOk,
++  wingetMatch,
++  windowLock,
++  type AgyConfig,
++  type CliLogin,
++  type CliLook,
++  type CliMode,
++  type CliOther,
++  type CliReason,
++  type CliStatus,
++  type CliTool
++} from './setupCore'
++
++const USER_FILE_MAX = 64 * 1024
++
++function readUserJson(name: string): unknown {
++  try {
++    const p = join(app.getPath('userData'), name)
++    if (statSync(p).size <= USER_FILE_MAX) return JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''))
++  } catch {
++    /* missing or broken = the defaults */
++  }
++  return null
++}
++
++/** Antigravity terms + the terms dialog's words (read on every use: a hand edit applies without a restart) */
++export function agyConfig(): AgyConfig {
++  return mergeAgyConfig(agyDefaults, readUserJson('antigravity.user.json'))
++}
++
++/** status words, buttons, lines (config/cli-setup.default.json + cli-setup.user.json) */
++export function cliText(): Record<string, string> {
++  return mergeCliText(cliDefaults, readUserJson('cli-setup.user.json'))
++}
++
++function termsAccepted(): boolean {
++  return termsOk((settings().get('antigravity') as { termsAcceptedAt?: unknown } | undefined)?.termsAcceptedAt)
++}
++
++/** The person confirmed the terms dialog (the caller turns Antigravity on right after). */
++export function recordAgyTerms(): void {
++  settings().set('antigravity.termsAcceptedAt', new Date().toISOString())
++}
++
++/** off / terms missing text key for Antigravity (null for the others or when allowed) */
++const gateNow = (tool: CliTool): string | null => agyGate(tool, { enabled: agyAllowed(), termsAccepted: termsAccepted() })
++
++const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 200)
++
++function isFile(p: string): boolean {
++  try {
++    return statSync(p).isFile()
++  } catch {
++    return false
++  }
++}
++
++function powershellExe(): string | null {
++  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
++  const p = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
++  return isAbsolute(p) && isFile(p) ? p : null
++}
++
++/** where the official installer puts the exe */
++function fixedExe(tool: CliTool): string | null {
++  const s = CLI_SPECS[tool]
++  const base = s.installBase === 'USERPROFILE' ? homedir() : process.env.LOCALAPPDATA
++  if (!base || !isAbsolute(base)) return null
++  return join(base, s.installRel)
++}
++
++// ---------- state ----------
++
++const initial = (tool: CliTool): CcCliSetupState => ({ tool, status: 'checking', mode: null, message: '', at: 0 })
++const states: Record<CliTool, CcCliSetupState> = { claude: initial('claude'), codex: initial('codex'), antigravity: initial('antigravity') }
++/** the tool whose window is open / starting / being checked after closing (one for all three), else null */
++const lock = windowLock()
++/** bumped when a request starts: a background check that began before it never overwrites its result */
++const gen: Record<CliTool, number> = { claude: 0, codex: 0, antigravity: 0 }
++const refreshing = new Set<CliTool>()
++
++function send(channel: 'cc:cliSetupEvent', value: unknown): void {
++  const win = getMainWindow()
++  if (win && !win.isDestroyed()) win.webContents.send(channel, value)
++}
++
++function setState(tool: CliTool, status: CliStatus, mode: CliMode | null, reason?: CliReason, error = ''): CcCliSetupState {
++  const text = cliText()
++  const key = stateTextKey(status, mode, reason)
++  const message = fill(text[key] ?? '', { name: text[`name.${tool}`] ?? CLI_SPECS[tool].label, error }).trim()
++  const s: CcCliSetupState = { tool, status, mode, ...(reason ? { reason } : {}), message, at: Date.now() }
++  states[tool] = s
++  send('cc:cliSetupEvent', s)
++  return s
++}
++
++// ---------- looking ----------
++
++interface Look {
++  look: CliLook
++  /** the settings path is set but there is no file at it */
++  badPath: boolean
++  error: string
++  /** what to start (found only) */
++  command?: string
++  prefix?: string[]
++}
++
++function configuredPath(tool: CliTool): string {
++  return tool === 'claude' ? configuredClaudePath() : tool === 'codex' ? configuredCodexPath() : configuredAgyPath()
++}
++
++/**
++ * Found / really missing / the lookup itself failed (an error must never open the installer). The cached lookups
++ * of the runners are dropped first (the program may have just been installed or removed). fixedFirst (right after
++ * an install window): the official install place is looked at before PATH (the app's PATH is the old one).
++ */
++async function look(tool: CliTool, fixedFirst = false): Promise<Look> {
++  const configured = configuredPath(tool)
++  const badPath = !!configured && !isFile(configured)
++  if (fixedFirst && !configured && tool !== 'antigravity') {
++    const f = fixedExe(tool)
++    if (f && isFile(f)) return { look: 'found', badPath: false, error: '', command: f, prefix: [] }
++  }
++  let st: CcStatus
++  try {
++    if (tool === 'claude') {
++      resetClaudeCache()
++      st = await safeStatus('claude', getClaudeStatus)
++    } else if (tool === 'codex') {
++      resetCodexExeCache()
++      st = await safeStatus('codex', getCodexStatus)
++    } else {
++      resetAgyCache()
++      st = await safeStatus('antigravity', getAgyStatus)
++    }
++  } catch (e) {
++    return { look: 'error', badPath, error: errText(e) }
++  }
++  if (st.checkFailed) return { look: 'error', badPath, error: (st.error ?? '').slice(0, 200) }
++  if (!st.found || !st.path) return { look: 'missing', badPath, error: '' }
++  if (tool !== 'antigravity') return { look: 'found', badPath: false, error: '', command: st.path, prefix: [] }
++  try {
++    const s = await agySpawn()
++    return s ? { look: 'found', badPath: false, error: '', command: s.command, prefix: s.prefix } : { look: 'missing', badPath, error: '' }
++  } catch (e) {
++    return { look: 'error', badPath, error: errText(e) }
++  }
++}
++
++/** run a program with a deadline: exit code (null = killed / not started), stdout kept in memory only */
++function runCode(file: string, args: string[], ms: number): Promise<{ exitCode: number | null; timedOut: boolean; startError: boolean; stdout: string }> {
++  return new Promise((resolve) => {
++    let done = false
++    let p: ChildProcess | undefined
++    const finish = (r: { exitCode: number | null; timedOut: boolean; startError: boolean; stdout: string }): void => {
++      if (done) return
++      done = true
++      clearTimeout(hard)
++      resolve(r)
++    }
++    const hard = setTimeout(() => {
++      try {
++        p?.kill()
++      } catch {
++        /* gone */
++      }
++      finish({ exitCode: null, timedOut: true, startError: false, stdout: '' })
++    }, ms + 1000)
++    try {
++      p = execFile(
++        file,
++        args,
++        { timeout: ms, windowsHide: true, encoding: 'utf8', maxBuffer: 256 * 1024, cwd: homedir(), env: cleanEnv(process.env) as NodeJS.ProcessEnv, shell: false },
++        (err, stdout) => {
++          const e = err as (Error & { code?: unknown; killed?: boolean }) | null
++          if (!e) return finish({ exitCode: 0, timedOut: false, startError: false, stdout: String(stdout ?? '') })
++          finish({
++            exitCode: typeof e.code === 'number' ? e.code : null,
++            timedOut: !!e.killed,
++            startError: typeof e.code === 'string',
++            stdout: String(stdout ?? '')
++          })
++        }
++      )
++    } catch {
++      finish({ exitCode: null, timedOut: false, startError: true, stdout: '' })
++    }
++  })
++}
++
++/** official sign-in status (Claude / Codex only; Antigravity = null, never asked). The output is not kept. */
++async function loginOf(tool: CliTool, l: Look): Promise<CliLogin | null> {
++  const args = CLI_SPECS[tool].statusArgs
++  if (tool === 'antigravity' || !args || !l.command) return null
++  const r = await runCode(l.command, [...(l.prefix ?? []), ...args], STATUS_TIMEOUT_MS)
++  if (tool === 'claude') return r.startError ? 'unknown' : parseClaudeAuth(r.stdout, r.timedOut)
++  return codexLogin(r)
++}
++
++const NONE_CODES = new Set(['ENOENT', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG'])
++
++/** any trace of another install method? none / found / error (timeout or a failed check = error, never "none") */
++async function otherInstall(tool: CliTool): Promise<{ other: CliOther; error: string }> {
++  const ps = powershellExe()
++  if (!ps) return { other: 'error', error: 'powershell.exe 를 찾지 못했어요.' }
++  const started = Date.now()
++  const r = await runQuick(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(PATH_READ_SCRIPT)], OTHER_TIMEOUT_MS, homedir())
++  if (!r.ok) return { other: 'error', error: r.timedOut ? '시간이 초과됐어요.' : 'PATH 를 읽지 못했어요.' }
++  const pv = parsePathJson(r.stdout)
++  if (!pv) return { other: 'error', error: 'PATH 를 읽지 못했어요.' }
++  const t = otherInstallTargets(tool, process.env, [process.env.PATH ?? '', pv.user, pv.machine])
++  const exists = async (f: string): Promise<boolean> => {
++    try {
++      const s = await stat(f)
++      return s.isFile()
++    } catch (e) {
++      if (NONE_CODES.has(String((e as { code?: unknown }).code))) return false
++      throw e
++    }
++  }
++  const winget = async (): Promise<boolean> => {
++    if (!t.wingetDir) return false
++    try {
++      return (await readdir(t.wingetDir)).some((n) => wingetMatch(n, t.wingetPrefix))
++    } catch (e) {
++      if (NONE_CODES.has(String((e as { code?: unknown }).code))) return false
++      throw e
++    }
++  }
++  const left = Math.max(1000, OTHER_TIMEOUT_MS - (Date.now() - started))
++  let timer: NodeJS.Timeout | undefined
++  try {
++    const hits = await Promise.race([
++      Promise.all([...t.files.map(exists), winget()]),
++      new Promise<never>((_, rej) => {
++        timer = setTimeout(() => rej(new Error('시간이 초과됐어요.')), left)
++      })
++    ])
++    return { other: hits.some(Boolean) ? 'found' : 'none', error: '' }
++  } catch (e) {
++    return { other: 'error', error: errText(e) }
++  } finally {
++    clearTimeout(timer)
++  }
++}
++
++// ---------- the window ----------
++
++async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error = ''): Promise<void> {
++  try {
++    setState(tool, 'checking', mode)
++    const allowed = !gateNow(tool)
++    const l = allowed ? await look(tool, mode === 'install') : { look: 'missing' as const, badPath: false, error: '' }
++    const r = afterExit({ mode, allowed: !gateNow(tool), look: l.look, launchFailed, badPath: l.badPath })
++    if (r.kind === 'off') {
++      const c = checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: 'missing', badPath: false, login: null })
++      setState(tool, c.status, null, c.reason)
++    } else if (r.kind === 'found') {
++      // closing the window is never a sign-in by itself: ask the program again
++      setState(tool, foundStatus(tool, await loginOf(tool, l)), mode)
++    } else setState(tool, 'failed', mode, r.reason, r.reason === 'lookup' ? l.error : error)
++  } catch (e) {
++    setState(tool, 'failed', mode, 'lookup', errText(e))
++  } finally {
++    lock.release(tool)
++  }
++}
++
++/** Opens the window. Returns '' when it started, else the error (the state is already set then). */
++function openWindow(tool: CliTool, mode: CliMode, l: Look): string {
++  const ps = powershellExe()
++  if (!ps) return setState(tool, 'failed', mode, 'spawn', 'powershell.exe 를 찾지 못했어요.').message
++  const put: Record<string, string> = {}
++  if (mode === 'login') {
++    // the login window starts the program main found itself (read as a value by the fixed script, never as code)
++    if (!l.command) return setState(tool, 'failed', mode, 'needInstall').message
++    put[CLI_EXE_ENV] = l.command
++    if (l.prefix?.[0]) put[CLI_ARG_ENV] = l.prefix[0]
++  }
++  // last check right before the spawn (no await from here on)
++  const g = gateNow(tool)
++  if (g) return stopped(tool, g)
++  const env = cleanEnv(process.env, put) as NodeJS.ProcessEnv
++  let p: ChildProcess
++  try {
++    // the launcher has no window of its own (it only opens the visible one and waits, see ./setupCore.ts)
++    p = spawn(ps, launcherArgs(tool, mode), { shell: false, windowsHide: true, stdio: 'ignore', cwd: homedir(), env })
++  } catch (e) {
++    return setState(tool, 'failed', mode, 'spawn', errText(e)).message
++  }
++  let ended = false
++  const end = (failed: boolean, error = ''): void => {
++    if (ended) return
++    ended = true
++    void onExit(tool, mode, failed, error)
++  }
++  p.once('error', (e) => end(true, errText(e)))
++  // only 0 is a normal close of the window (3 = Start-Process failed, 4 = waiting failed, null = killed)
++  p.once('exit', (code, signal) => end(launcherFailed(code), launcherFailed(code) ? `(종료 코드 ${code ?? signal ?? '?'})` : ''))
++  setState(tool, 'open', mode)
++  return ''
++}
++
++/** Antigravity switched off / terms gone while looking: its off state, the refusal text back */
++function stopped(tool: CliTool, key: string): string {
++  const c = checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: 'missing', badPath: false, login: null })
++  setState(tool, c.status, null, c.reason)
++  return cliText()[key] ?? key
++}
++
++/** cc:cliSetup */
++export async function startCliSetup(req: unknown): Promise<{ ok: boolean; error?: string; state: CcCliSetupState }> {
++  const { tool, mode } = parseSetupReq(req)
++  const gate = startGate(tool, { enabled: agyAllowed(), termsAccepted: termsAccepted(), busy: lock.holder() !== null })
++  if (gate || !lock.take(tool)) {
++    const key = gate ?? 'refuse.busy'
++    return { ok: false, error: cliText()[key] ?? key, state: states[tool] }
++  }
++  // taken before the first await: a second click (any tool) is refused from here on
++  gen[tool]++
++  let keep = false
++  try {
++    setState(tool, 'checking', null)
++    const l = await look(tool)
++    let g = gateNow(tool)
++    if (g) return { ok: false, error: stopped(tool, g), state: states[tool] }
++    let plan = planStart({ mode, look: l.look, badPath: l.badPath })
++    let error = l.error
++    if (plan.kind === 'checkOther') {
++      const o = await otherInstall(tool)
++      g = gateNow(tool)
++      if (g) return { ok: false, error: stopped(tool, g), state: states[tool] }
++      plan = planStart({ mode, look: l.look, badPath: l.badPath, other: o.other })
++      error = o.error
++    }
++    if (plan.kind === 'skip') {
++      const s = setState(tool, foundStatus(tool, await loginOf(tool, l)), null, 'skipped')
++      return { ok: true, state: s }
++    }
++    if (plan.kind === 'fail' || plan.kind === 'checkOther') {
++      const s = setState(tool, 'failed', mode, plan.kind === 'fail' ? plan.reason : 'otherUnknown', error)
++      return { ok: false, error: s.message, state: s }
++    }
++    const e = openWindow(tool, plan.mode, l)
++    keep = !e
++    return e ? { ok: false, error: e, state: states[tool] } : { ok: true, state: states[tool] }
++  } catch (e) {
++    const s = setState(tool, 'failed', mode, 'lookup', errText(e))
++    return { ok: false, error: s.message, state: s }
++  } finally {
++    if (!keep) lock.release(tool)
++  }
++}
++
++/** one background check of a tool (settings screen opened): never opens a window */
++async function refreshTool(tool: CliTool): Promise<void> {
++  if (refreshing.has(tool) || lock.holder() === tool) return
++  const g = gateNow(tool)
++  if (g) {
++    if (states[tool].status !== 'off' || states[tool].at === 0) stopped(tool, g)
++    return
++  }
++  refreshing.add(tool)
++  const g0 = gen[tool]
++  try {
++    setState(tool, 'checking', null)
++    const l = await look(tool)
++    const login = l.look === 'found' ? await loginOf(tool, l) : null
++    if (gen[tool] !== g0 || lock.holder() === tool) return // a request started meanwhile: its result stands
++    const c = checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: l.look, badPath: l.badPath, login })
++    setState(tool, c.status, null, c.reason, c.reason === 'lookup' ? l.error : '')
++  } catch (e) {
++    if (gen[tool] === g0 && lock.holder() !== tool) setState(tool, 'failed', null, 'lookup', errText(e))
++  } finally {
++    refreshing.delete(tool)
++  }
++}
++
++/** cc:cliSetupInfo */
++export function cliSetupInfo(req: unknown): CcCliSetupInfo {
++  const { refresh } = parseInfoReq(req)
++  for (const tool of CLI_TOOLS) {
++    const g = gateNow(tool)
++    // Antigravity off: shown as off at once, nothing looked up (an open window still finishes in onExit)
++    if (g) {
++      if (lock.holder() !== tool && (states[tool].status !== 'off' || states[tool].at === 0)) stopped(tool, g)
++    } else if (refresh || states[tool].at === 0 || states[tool].status === 'off') void refreshTool(tool)
++  }
++  return { tools: { ...states }, busy: lock.holder(), agy: { enabled: agyAllowed(), termsAccepted: termsAccepted() }, text: cliText() }
++}
++
++/** invoke handler for the app's main window only (the mini window / quick ask can never start these) */
++function handleMain<K extends InvokeChannel>(channel: K, fn: (req: InvokeReq<K>) => InvokeRes<K> | Promise<InvokeRes<K>>): void {
++  ipcMain.handle(channel, (event, req: InvokeReq<K>) => {
++    const win = getMainWindow()
++    if (!win || win.isDestroyed() || event.sender !== win.webContents) throw new Error(`IPC ${channel} rejected: not the app window`)
++    return fn(req)
++  })
++}
++
++export function registerCliSetupIpc(): void {
++  handleMain(CcChannels.cliSetup, (req) => startCliSetup(req))
++  handleMain(CcChannels.cliSetupInfo, (req) => cliSetupInfo(req))
++}
++
++// ---------- cc:agyEnabled / cc:agyAcceptTerms answer (the terms dialog) ----------
++
++export function agyInfo(): CcAgyInfo {
++  const cfg = agyConfig()
++  return { enabled: agyAllowed(), termsAccepted: termsAccepted(), terms: cfg.terms, text: cfg.text }
++}
+diff --git a/src/main/cliSetup/setupCore.ts b/src/main/cliSetup/setupCore.ts
+new file mode 100644
+index 0000000..4bcef4c
+--- /dev/null
++++ b/src/main/cliSetup/setupCore.ts
+@@ -0,0 +1,588 @@
++// [cc/cliSetup] Install / sign-in windows for Claude Code, Codex and Antigravity: the pure parts (no imports at run
++// time; tested by scripts/cli-setup.test.mjs without the app). Moved from src/main/antigravity/installCore.ts and
++// widened to three programs. Everything that ends up on a PowerShell command line is built here from the constants
++// below only. The renderer picks a tool ('claude' | 'codex' | 'antigravity') and a mode ('install' | 'login') and
++// nothing else: no command, no address, no path ever comes from it.
++//
++// How the window is opened (./setup.ts): Node spawns a console program with STARTF_USESTDHANDLES (stdio pipes or
++// NUL), so a powershell.exe started straight from Electron would write into those handles, not into a window, and
++// in `npm run dev` it would share the terminal's console instead of opening one. So a small launcher powershell (no
++// window of its own, it only waits) runs `Start-Process` (ShellExecute = a new, normal console window) for the
++// visible window and waits for that one process to end. The visible window runs the fixed script below, passed as
++// -EncodedCommand (base64 of UTF-16LE) so no quoting of it is ever needed.
++//
++// Install: the visible window starts ONE more powershell in the same console for the download + the official
++// installer. Both official installers call `exit` on errors, and `exit` inside Invoke-Expression ends the whole
++// PowerShell, so in the window itself it would close it before the error can be read. In the child it only ends the
++// child; the window then reports the exit code and stops.
++//
++// Download (checked 2026-12-21 on Windows PowerShell 5.1): Invoke-RestMethod/Invoke-WebRequest with
++// -MaximumRedirection 0 -ErrorAction Stop throw on a 302 WITHOUT the response (no Location to read). So the download
++// uses System.Net.HttpWebRequest with AllowAutoRedirect = $false: 200 = take the body; 301/302/303/307/308 = only
++// when Location is EXACTLY the fixed final address of that tool (Claude, Codex; at most one hop, https, the second
++// request again without redirects); anything else = stop. Antigravity has no final address = 200 only.
++// No -ExecutionPolicy anywhere: Invoke-Expression of downloaded text is not subject to it (same as before for agy).
++
++export type CliTool = 'claude' | 'codex' | 'antigravity'
++export type CliMode = 'install' | 'login'
++/** one word per tool (the row's status word: text `status.<status>`) */
++export type CliStatus = 'checking' | 'missing' | 'loginNeeded' | 'loginUnknown' | 'open' | 'ready' | 'failed' | 'off'
++/** why the status is what it is (absent = nothing to tell) */
++export type CliReason =
++  | 'skipped'
++  | 'notFound'
++  | 'badPath'
++  | 'otherInstall'
++  | 'otherUnknown'
++  | 'spawn'
++  | 'needInstall'
++  | 'lookup'
++  | 'off'
++  | 'terms'
++/** one lookup of the program: error = the lookup itself failed (NOT the same as "not installed") */
++export type CliLook = 'found' | 'missing' | 'error'
++/** official status command: in / out / could not tell (never guessed as "out") */
++export type CliLogin = 'in' | 'out' | 'unknown'
++/** traces of another install method (npm, bun, Scoop, winget, shims, PATH): error = could not check */
++export type CliOther = 'none' | 'found' | 'error'
++
++export const CLI_TOOLS: readonly CliTool[] = Object.freeze(['claude', 'codex', 'antigravity'] as const)
++export const CLI_MODES: readonly CliMode[] = Object.freeze(['install', 'login'] as const)
++
++export interface CliSpec {
++  tool: CliTool
++  /** name on PATH (where / shims) */
++  cmd: string
++  /** short ASCII label for the window */
++  label: string
++  /** official installer address (fixed in code on purpose: no setting can change it) */
++  startUrl: string
++  /** the only address a redirect of startUrl may point to (exact match); null = no redirect allowed */
++  finalUrl: string | null
++  /** where the official installer puts the exe: env var + relative path */
++  installBase: 'USERPROFILE' | 'LOCALAPPDATA'
++  installRel: string
++  /** sign-in sub command */
++  loginArgs: readonly string[]
++  /** official status command (null = never read: Antigravity terms) */
++  statusArgs: readonly string[] | null
++  /** global npm / bun package folder (relative to node_modules) */
++  npmPackage: string | null
++  /** winget package folder name prefix (%LOCALAPPDATA%\Microsoft\WinGet\Packages\<Id>_<source>). GUESSED ids. */
++  wingetPrefix: string
++  /** browser hint in the window (ASCII) */
++  loginHint: string
++}
++
++const freeze = <T extends object>(o: T): Readonly<T> => Object.freeze(o)
++
++export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
++  claude: freeze({
++    tool: 'claude',
++    cmd: 'claude',
++    label: 'Claude Code',
++    startUrl: 'https://claude.ai/install.ps1',
++    finalUrl: 'https://downloads.claude.ai/claude-code-releases/bootstrap.ps1',
++    installBase: 'USERPROFILE',
++    installRel: String.raw`.local\bin\claude.exe`,
++    loginArgs: freeze(['auth', 'login']),
++    statusArgs: freeze(['auth', 'status']),
++    npmPackage: String.raw`@anthropic-ai\claude-code`,
++    wingetPrefix: 'Anthropic.ClaudeCode',
++    loginHint: 'AI Hub: sign in to Claude in the browser. When it is done, close this window.'
++  } as const),
++  codex: freeze({
++    tool: 'codex',
++    cmd: 'codex',
++    label: 'Codex CLI',
++    startUrl: 'https://chatgpt.com/codex/install.ps1',
++    finalUrl: 'https://releases.openai.com/codex/install.ps1',
++    installBase: 'LOCALAPPDATA',
++    installRel: String.raw`Programs\OpenAI\Codex\bin\codex.exe`,
++    loginArgs: freeze(['login']),
++    statusArgs: freeze(['login', 'status']),
++    npmPackage: String.raw`@openai\codex`,
++    wingetPrefix: 'OpenAI.Codex',
++    loginHint: 'AI Hub: sign in to ChatGPT in the browser. When it is done, close this window.'
++  } as const),
++  antigravity: freeze({
++    tool: 'antigravity',
++    cmd: 'agy',
++    label: 'Antigravity CLI (agy)',
++    startUrl: 'https://antigravity.google/cli/install.ps1',
++    finalUrl: null,
++    installBase: 'LOCALAPPDATA',
++    installRel: String.raw`agy\bin\agy.exe`,
++    // NOT VERIFIED (2026-12-20): agy was not installed on the PC this was written on (plain `agy` also signs in)
++    loginArgs: freeze(['login']),
++    statusArgs: null,
++    npmPackage: null,
++    wingetPrefix: 'Google.Antigravity',
++    loginHint: 'AI Hub: sign in with Google in the browser. When it is done, close this window.'
++  } as const)
++})
++
++/** launcher exit code: Start-Process itself failed (no window was opened) */
++export const LAUNCH_FAILED_CODE = 3
++/** launcher exit code: waiting for the window failed (not a normal close) */
++export const WAIT_FAILED_CODE = 4
++/** install child exit code: the download failed (nothing was run) */
++export const DOWNLOAD_FAILED_CODE = 2
++/** env names the login window reads the found exe from (values set by main from its own lookup, never parsed) */
++export const CLI_EXE_ENV = 'AIHUB_CLI_EXE'
++export const CLI_ARG_ENV = 'AIHUB_CLI_ARG'
++/** removed from every child env, any letter case (old agy names too; CODEX_INSTALL_DIR would move the install
++ *  away from the fixed place the app looks at) */
++export const DROPPED_ENV: readonly string[] = Object.freeze(['CLAUDECODE', CLI_EXE_ENV, CLI_ARG_ENV, 'AIHUB_AGY_EXE', 'AIHUB_AGY_ARG', 'CODEX_INSTALL_DIR'])
++/** login status command limit */
++export const STATUS_TIMEOUT_MS = 5000
++/** "is there another install" check limit (PowerShell start + file checks) */
++export const OTHER_TIMEOUT_MS = 10_000
++
++const REDIRECT_CODES = [301, 302, 303, 307, 308]
++
++function spec(tool: unknown): Readonly<CliSpec> {
++  if (tool !== 'claude' && tool !== 'codex' && tool !== 'antigravity') throw new Error('bad tool')
++  return CLI_SPECS[tool]
++}
++function checkMode(mode: unknown): CliMode {
++  if (mode !== 'install' && mode !== 'login') throw new Error('bad mode')
++  return mode
++}
++
++/** The child script that downloads the official installer and runs it (ASCII only). */
++export function downloadScript(tool: CliTool): string {
++  const s = spec(tool)
++  const lines = [
++    `$ProgressPreference = 'SilentlyContinue'`,
++    `try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}`,
++    `function Get-Once([string]$u) {`,
++    `  $q = [Net.HttpWebRequest]::Create($u)`,
++    `  $q.AllowAutoRedirect = $false`,
++    `  $q.Timeout = 60000`,
++    `  $q.ReadWriteTimeout = 60000`,
++    `  try { $r = $q.GetResponse() } catch [Net.WebException] { $r = $_.Exception.Response; if (-not $r) { throw } }`,
++    `  try {`,
++    `    $code = [int]$r.StatusCode`,
++    `    $body = $null`,
++    `    if ($code -eq 200) { $sr = New-Object IO.StreamReader($r.GetResponseStream(), [Text.Encoding]::UTF8); try { $body = $sr.ReadToEnd() } finally { $sr.Close() } }`,
++    `    return @{ code = $code; loc = [string]$r.Headers['Location']; body = $body }`,
++    `  } finally { $r.Close() }`,
++    `}`,
++    `try {`,
++    `  $a = Get-Once '${s.startUrl}'`
++  ]
++  if (s.finalUrl) {
++    lines.push(
++      `  if ($a.code -ne 200) {`,
++      `    if ((@(${REDIRECT_CODES.join(',')}) -notcontains $a.code) -or ($a.loc -cne '${s.finalUrl}')) { throw ('The install address changed (HTTP ' + $a.code + ').') }`,
++      `    $a = Get-Once '${s.finalUrl}'`,
++      `  }`
++    )
++  }
++  lines.push(
++    `  if ($a.code -ne 200) { throw ('HTTP ' + $a.code) }`,
++    `  $src = $a.body`,
++    `  if (-not $src) { throw 'The install script was empty.' }`,
++    `} catch {`,
++    `  Write-Host ('Download failed: ' + $_.Exception.Message) -ForegroundColor Red`,
++    `  exit ${DOWNLOAD_FAILED_CODE}`,
++    `}`,
++    `Invoke-Expression $src`
++  )
++  return lines.join('\r\n')
++}
++
++/** One script for the visible window (ASCII only: Windows PowerShell 5.1 may garble other text in the console). */
++export function windowScript(tool: CliTool, mode: CliMode): string {
++  const s = spec(tool)
++  checkMode(mode)
++  const done = `Write-Host 'Close this window and go back to AI Hub.'`
++  const stop = (msg: string): string[] => [`  Write-Host (${msg}) -ForegroundColor Red`, `  ${done}`, `  return`]
++  const install = [
++    `Write-Host 'AI Hub: installing ${s.label} with the official installer...'`,
++    `$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'`,
++    `$global:LASTEXITCODE = 0`,
++    `try { & $ps -NoLogo -NoProfile -EncodedCommand '${encodePs(downloadScript(tool))}' } catch {`,
++    ...stop(`'Install failed: ' + $_.Exception.Message`),
++    `}`,
++    `if ($LASTEXITCODE -ne 0) {`,
++    ...stop(`'Install failed (exit code ' + $LASTEXITCODE + ').'`),
++    `}`,
++    `$exe = Join-Path $env:${s.installBase} '${s.installRel}'`,
++    `$pre = @()`
++  ]
++  const login = [
++    `$exe = [Environment]::GetEnvironmentVariable('${CLI_EXE_ENV}')`,
++    `$pre = @()`,
++    `$arg = [Environment]::GetEnvironmentVariable('${CLI_ARG_ENV}')`,
++    `if ($arg) { $pre = @($arg) }`
++  ]
++  const tail = [
++    `if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {`,
++    ...stop(`'${s.cmd} was not found.'`),
++    `}`,
++    `$global:LASTEXITCODE = 0`,
++    `try { & $exe @pre --version } catch {`,
++    ...stop(`'${s.cmd} did not start: ' + $_.Exception.Message`),
++    `}`,
++    `if ($LASTEXITCODE -ne 0) {`,
++    ...stop(`'${s.cmd} --version failed (exit code ' + $LASTEXITCODE + ').'`),
++    `}`,
++    `Write-Host '${s.loginHint}'`,
++    `& $exe @pre ${s.loginArgs.join(' ')}`,
++    done
++  ]
++  return [...(mode === 'install' ? install : login), ...tail].join('\r\n')
++}
++
++/** -EncodedCommand value: base64 of the UTF-16LE text */
++export function encodePs(script: string): string {
++  return Buffer.from(script, 'utf16le').toString('base64')
++}
++
++/**
++ * Arguments for the launcher powershell.exe (spawned by full path, shell:false). The visible window is the same
++ * powershell.exe, found again from $env:SystemRoot inside the launcher, with -NoLogo -NoProfile -NoExit so an error
++ * stays readable until the person closes it. WaitForExit waits for that one process only (not for a browser the
++ * sign-in may start).
++ */
++export function launcherArgs(tool: CliTool, mode: CliMode): string[] {
++  const b64 = encodePs(windowScript(tool, mode))
++  const launcher = [
++    `$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'`,
++    `try { $p = Start-Process -FilePath $ps -ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','${b64}' -PassThru -ErrorAction Stop } catch { exit ${LAUNCH_FAILED_CODE} }`,
++    `if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`,
++    `try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`,
++    `exit 0`
++  ].join('; ')
++  return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', launcher]
++}
++
++/** launcher ended: only exit code 0 is a normal close of the window; anything else (3, 4, null = killed) failed */
++export function launcherFailed(code: number | null): boolean {
++  return code !== 0
++}
++
++/** Copy of an env for a child: DROPPED_ENV removed in ANY letter case, then only the two exe values put back. */
++export function cleanEnv(src: Record<string, string | undefined>, put: Record<string, string> = {}): Record<string, string | undefined> {
++  const drop = new Set(DROPPED_ENV)
++  const env: Record<string, string | undefined> = {}
++  for (const [k, v] of Object.entries(src)) if (!drop.has(k.toUpperCase())) env[k] = v
++  for (const [k, v] of Object.entries(put)) if (k === CLI_EXE_ENV || k === CLI_ARG_ENV) env[k] = v
++  return env
++}
++
++/** a plain object (or null prototype) with only own data properties from `allowed`; anything else throws */
++function plainFields(req: unknown, allowed: readonly string[]): Record<string, unknown> {
++  if (!req || typeof req !== 'object') throw new Error('잘못된 값')
++  const proto = Object.getPrototypeOf(req)
++  if (proto !== Object.prototype && proto !== null) throw new Error('잘못된 값')
++  const out: Record<string, unknown> = {}
++  for (const k of Reflect.ownKeys(req)) {
++    if (typeof k !== 'string' || !allowed.includes(k)) throw new Error('잘못된 값')
++    const d = Object.getOwnPropertyDescriptor(req, k)
++    if (!d || !('value' in d)) throw new Error('잘못된 값') // a getter is never run
++    out[k] = d.value
++  }
++  return out
++}
++
++/** cc:cliSetup request: exactly { tool, mode } with known values. Anything else is refused. */
++export function parseSetupReq(req: unknown): { tool: CliTool; mode: CliMode } {
++  const f = plainFields(req, ['tool', 'mode'])
++  if (!CLI_TOOLS.includes(f.tool as CliTool) || !CLI_MODES.includes(f.mode as CliMode)) throw new Error('잘못된 값')
++  return { tool: f.tool as CliTool, mode: f.mode as CliMode }
++}
++
++/** cc:cliSetupInfo request: nothing, or { refresh?: boolean } */
++export function parseInfoReq(req: unknown): { refresh: boolean } {
++  if (req === undefined || req === null) return { refresh: false }
++  const f = plainFields(req, ['refresh'])
++  if (f.refresh !== undefined && typeof f.refresh !== 'boolean') throw new Error('잘못된 값')
++  return { refresh: f.refresh === true }
++}
++
++/** settings antigravity.termsAcceptedAt: an ISO time written by main when the person confirmed the terms */
++export function termsOk(v: unknown): boolean {
++  return typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v))
++}
++
++/** Antigravity only: off / terms missing (text key) or null */
++export function agyGate(tool: CliTool, g: { enabled: boolean; termsAccepted: boolean }): string | null {
++  if (tool !== 'antigravity') return null
++  if (!g.enabled) return 'refuse.off'
++  if (!g.termsAccepted) return 'refuse.terms'
++  return null
++}
++
++/** text key of the refusal before anything starts, or null = may go on. One window for all three tools. */
++export function startGate(tool: CliTool, g: { enabled: boolean; termsAccepted: boolean; busy: boolean }): string | null {
++  return agyGate(tool, g) ?? (g.busy ? 'refuse.busy' : null)
++}
++
++/**
++ * One window for all three tools. take() is synchronous (called before the first await of a request), so two clicks
++ * in the same moment can never both pass. The holder releases it when no window opened, or after the window closed
++ * and the program was looked at again.
++ */
++export function windowLock(): { holder: () => CliTool | null; take: (tool: CliTool) => boolean; release: (tool: CliTool) => void } {
++  let holder: CliTool | null = null
++  return {
++    holder: () => holder,
++    take(tool) {
++      if (holder !== null) return false
++      holder = tool
++      return true
++    },
++    release(tool) {
++      if (holder === tool) holder = null
++    }
++  }
++}
++
++export type CliPlan =
++  | { kind: 'open'; mode: CliMode }
++  /** install asked but the program is there: no window, read the sign-in state instead */
++  | { kind: 'skip' }
++  /** install asked, program missing: check other install methods first */
++  | { kind: 'checkOther' }
++  | { kind: 'fail'; reason: CliReason }
++
++/**
++ * After the lookup(s). The internet installer runs ONLY for mode 'install' with the program really missing, no
++ * broken path in the settings and NO trace of another install method (and that check itself worked).
++ * A login request never turns into the installer.
++ */
++export function planStart(e: { mode: CliMode; look: CliLook; badPath: boolean; other?: CliOther }): CliPlan {
++  if (e.look === 'error') return { kind: 'fail', reason: 'lookup' }
++  if (e.look === 'found') return e.mode === 'login' ? { kind: 'open', mode: 'login' } : { kind: 'skip' }
++  if (e.badPath) return { kind: 'fail', reason: 'badPath' }
++  if (e.mode === 'login') return { kind: 'fail', reason: 'needInstall' }
++  if (e.other === undefined) return { kind: 'checkOther' }
++  if (e.other === 'found') return { kind: 'fail', reason: 'otherInstall' }
++  if (e.other === 'error') return { kind: 'fail', reason: 'otherUnknown' }
++  return { kind: 'open', mode: 'install' }
++}
++
++/** After the window closed (or could not be opened) and the program was looked up again. Launch failure wins. */
++export function afterExit(e: {
++  mode: CliMode
++  allowed: boolean
++  look: CliLook
++  launchFailed: boolean
++  badPath: boolean
++}): { kind: 'off' } | { kind: 'found' } | { kind: 'fail'; reason: CliReason } {
++  if (!e.allowed) return { kind: 'off' }
++  if (e.launchFailed) return { kind: 'fail', reason: 'spawn' }
++  if (e.look === 'found') return { kind: 'found' }
++  if (e.look === 'error') return { kind: 'fail', reason: 'lookup' }
++  if (e.badPath) return { kind: 'fail', reason: 'badPath' }
++  return { kind: 'fail', reason: e.mode === 'login' ? 'needInstall' : 'notFound' }
++}
++
++/** status once the program was found: Antigravity is never asked (terms) = ready; the others from the command */
++export function foundStatus(tool: CliTool, login: CliLogin | null): CliStatus {
++  if (tool === 'antigravity' || CLI_SPECS[tool].statusArgs === null) return 'ready'
++  if (login === 'in') return 'ready'
++  if (login === 'out') return 'loginNeeded'
++  return 'loginUnknown'
++}
++
++/** status of a plain check (settings screen opened / after a window): no window is opened by this */
++export function checkedStatus(e: {
++  tool: CliTool
++  enabled: boolean
++  termsAccepted: boolean
++  look: CliLook
++  badPath: boolean
++  login: CliLogin | null
++}): { status: CliStatus; reason?: CliReason } {
++  const g = agyGate(e.tool, e)
++  if (g) return { status: 'off', reason: g === 'refuse.off' ? 'off' : 'terms' }
++  if (e.look === 'error') return { status: 'failed', reason: 'lookup' }
++  if (e.look === 'found') return { status: foundStatus(e.tool, e.login) }
++  if (e.badPath) return { status: 'failed', reason: 'badPath' }
++  return { status: 'missing' }
++}
++
++/** `claude auth status` (JSON by default): only loggedIn is read; anything else = unknown */
++export function parseClaudeAuth(stdout: string, timedOut = false): CliLogin {
++  if (timedOut) return 'unknown'
++  const t = String(stdout ?? '').trim()
++  const a = t.indexOf('{')
++  const b = t.lastIndexOf('}')
++  if (a < 0 || b <= a) return 'unknown'
++  try {
++    const j = JSON.parse(t.slice(a, b + 1)) as { loggedIn?: unknown }
++    return j.loggedIn === true ? 'in' : j.loggedIn === false ? 'out' : 'unknown'
++  } catch {
++    return 'unknown'
++  }
++}
++
++/** `codex login status`: exit code 0 = in, another exit code = out, not started / killed / timeout = unknown */
++export function codexLogin(r: { exitCode: number | null; timedOut: boolean; startError: boolean }): CliLogin {
++  if (r.timedOut || r.startError || r.exitCode === null) return 'unknown'
++  return r.exitCode === 0 ? 'in' : 'out'
++}
++
++/** text key of the state's one line */
++export function stateTextKey(status: CliStatus, mode: CliMode | null, reason?: CliReason): string {
++  switch (status) {
++    case 'failed':
++      return `fail.${reason ?? 'notFound'}`
++    case 'open':
++      return mode === 'login' ? 'state.openLogin' : 'state.open'
++    case 'ready':
++      return reason === 'skipped' ? 'state.skipped' : 'state.ready'
++    case 'loginNeeded':
++      return reason === 'skipped' ? 'state.skippedLogin' : 'state.loginNeeded'
++    case 'loginUnknown':
++      return reason === 'skipped' ? 'state.skippedLogin' : 'state.loginUnknown'
++    case 'off':
++      return reason === 'terms' ? 'state.offTerms' : 'state.off'
++    case 'checking':
++      return 'state.checking'
++    case 'missing':
++      return 'state.missing'
++  }
++}
++
++// ---------- other install methods (so a second copy is never installed) ----------
++
++/** PowerShell (no window) that prints the user and machine PATH as JSON (latest registry values, Unicode safe) */
++export const PATH_READ_SCRIPT = [
++  `[Console]::OutputEncoding = [Text.Encoding]::UTF8`,
++  `$o = @{ user = [Environment]::GetEnvironmentVariable('Path', 'User'); machine = [Environment]::GetEnvironmentVariable('Path', 'Machine') }`,
++  `$o | ConvertTo-Json -Compress`
++].join('; ')
++
++/** output of PATH_READ_SCRIPT -> the two values, or null (not what we printed = the check failed) */
++export function parsePathJson(stdout: string): { user: string; machine: string } | null {
++  try {
++    const j = JSON.parse(String(stdout ?? '').trim()) as { user?: unknown; machine?: unknown }
++    if (!j || typeof j !== 'object' || Array.isArray(j) || !('user' in j) || !('machine' in j)) return null
++    const str = (v: unknown): string | null => (v === null || v === undefined ? '' : typeof v === 'string' ? v : null)
++    const user = str(j.user)
++    const machine = str(j.machine)
++    return user === null || machine === null ? null : { user, machine }
++  } catch {
++    return null
++  }
++}
++
++const isAbs = (p: string): boolean => /^[A-Za-z]:\\/.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p)
++const winJoin = (...parts: string[]): string => parts.map((p, i) => (i === 0 ? p.replace(/[\\/]+$/, '') : p.replace(/^[\\/]+|[\\/]+$/g, ''))).join('\\')
++
++/** a PATH value -> absolute folders (%VAR% expanded from env, quotes removed, relative entries dropped) */
++export function pathDirs(value: string, env: Record<string, string | undefined>): string[] {
++  const lower = new Map(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]))
++  return String(value ?? '')
++    .split(';')
++    .map((p) => p.trim().replace(/^"(.*)"$/, '$1').replace(/%([A-Za-z0-9_()]+)%/g, (m, k: string) => lower.get(k.toUpperCase()) ?? m).replace(/\//g, '\\'))
++    .filter((p) => p && !p.includes('%') && isAbs(p))
++}
++
++const MAX_DIRS = 300
++
++/**
++ * Files whose existence means "installed another way" (any one is enough), and the winget packages folder to
++ * list. pathValues = process PATH + the user / machine PATH just read from the registry (the app's own PATH is the
++ * one it started with). Never a sign-in file: only program files, shims and package folders.
++ */
++export function otherInstallTargets(
++  tool: CliTool,
++  env: Record<string, string | undefined>,
++  pathValues: string[]
++): { files: string[]; wingetDir: string | null; wingetPrefix: string } {
++  const s = spec(tool)
++  const lower = new Map(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]))
++  const get = (k: string): string => {
++    const v = lower.get(k)
++    return typeof v === 'string' && isAbs(v) ? v : ''
++  }
++  const seen = new Set<string>()
++  const dirs: string[] = []
++  const addDir = (d: string): void => {
++    const k = d.replace(/\\+$/, '').toLowerCase()
++    if (!d || seen.has(k) || dirs.length >= MAX_DIRS) return
++    seen.add(k)
++    dirs.push(d.replace(/\\+$/, ''))
++  }
++  for (const v of pathValues) for (const d of pathDirs(v, env)) addDir(d)
++  const appData = get('APPDATA')
++  const home = get('USERPROFILE')
++  const local = get('LOCALAPPDATA')
++  const scoop = get('SCOOP') || (home ? winJoin(home, 'scoop') : '')
++  if (appData) addDir(winJoin(appData, 'npm'))
++  if (home) addDir(winJoin(home, '.bun', 'bin'))
++  if (scoop) addDir(winJoin(scoop, 'shims'))
++  if (local) addDir(winJoin(local, 'Microsoft', 'WinGet', 'Links'))
++  const files: string[] = []
++  for (const d of dirs) for (const ext of ['.exe', '.cmd', '.ps1', '.bat', '']) files.push(winJoin(d, s.cmd + ext))
++  if (s.npmPackage) {
++    if (appData) files.push(winJoin(appData, 'npm', 'node_modules', s.npmPackage, 'package.json'))
++    if (home) files.push(winJoin(home, '.bun', 'install', 'global', 'node_modules', s.npmPackage, 'package.json'))
++  }
++  if (home || local) files.push(winJoin(s.installBase === 'USERPROFILE' ? home : local, s.installRel))
++  if (tool === 'codex') {
++    const codexHome = get('CODEX_HOME') || (home ? winJoin(home, '.codex') : '')
++    if (codexHome) files.push(winJoin(codexHome, 'packages', 'standalone', 'current', 'bin', 'codex.exe'))
++  }
++  const once = new Set<string>()
++  return {
++    files: files.filter((f) => isAbs(f) && !once.has(f.toLowerCase()) && !!once.add(f.toLowerCase())),
++    wingetDir: local ? winJoin(local, 'Microsoft', 'WinGet', 'Packages') : null,
++    wingetPrefix: s.wingetPrefix
++  }
++}
++
++/** a winget packages folder name belongs to the tool ("<Id>_<source>"; case-insensitive) */
++export function wingetMatch(name: string, prefix: string): boolean {
++  const n = name.toLowerCase()
++  const p = prefix.toLowerCase()
++  return n === p || n.startsWith(`${p}_`) || n.startsWith(`${p}.`)
++}
++
++// ---------- texts ----------
++
++export interface AgyConfig {
++  terms: string
++  text: Record<string, string>
++}
++
++const TEXT_MAX = 500
++/** the terms dialog's own words: a user file could swap yes/no so [취소] records consent. Never overridable. */
++export const LOCKED_TEXT_KEYS: readonly string[] = Object.freeze(['confirm.title', 'confirm.yes', 'confirm.no'])
++
++function mergeText(defaults: unknown, user: unknown, locked: readonly string[]): Record<string, string> {
++  const text: Record<string, string> = {}
++  if (defaults && typeof defaults === 'object' && !Array.isArray(defaults)) {
++    for (const [k, v] of Object.entries(defaults as Record<string, unknown>)) if (typeof v === 'string') text[k] = v
++  }
++  if (user && typeof user === 'object' && !Array.isArray(user)) {
++    for (const [k, v] of Object.entries(user as Record<string, unknown>)) {
++      if (Object.prototype.hasOwnProperty.call(text, k) && !locked.includes(k) && typeof v === 'string' && v.trim() && v.length <= TEXT_MAX) text[k] = v
++    }
++  }
++  return text
++}
++
++const textOf = (o: unknown): unknown => (o && typeof o === 'object' ? (o as { text?: unknown }).text : null)
++
++/** config/antigravity.default.json + antigravity.user.json: only known, unlocked text keys change; terms never. */
++export function mergeAgyConfig(defaults: unknown, user: unknown): AgyConfig {
++  const d = (defaults ?? {}) as { terms?: unknown }
++  return { terms: typeof d.terms === 'string' ? d.terms : '', text: mergeText(textOf(defaults), textOf(user), LOCKED_TEXT_KEYS) }
++}
++
++/** config/cli-setup.default.json + cli-setup.user.json: only known text keys with a short non-empty string */
++export function mergeCliText(defaults: unknown, user: unknown): Record<string, string> {
++  return mergeText(textOf(defaults), textOf(user), [])
++}
++
++/** {name} -> vars.name ('' when missing) */
++export function fill(s: string, vars: Record<string, string> = {}): string {
++  return s.replace(/\{(\w+)\}/g, (_, k: string) => (Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : ''))
++}
+diff --git a/src/main/codex/exe.ts b/src/main/codex/exe.ts
+index 5832912..f3a2a24 100644
+--- a/src/main/codex/exe.ts
++++ b/src/main/codex/exe.ts
+@@ -1,8 +1,9 @@
+ // [cc/codex] Locate the user's OpenAI Codex CLI (codex.exe) and read its version.
+ // Order: settings codex.exePath -> %APPDATA%\npm global install (vendor exe) -> `where codex` (resolve the
+-// vendor exe next to the npm shim). The SDK spawns the path directly (no shell), so .cmd/.ps1 shims are
+-// never used: we always resolve the native vendor codex.exe.
+-import { statSync } from 'node:fs'
++// vendor exe next to the npm shim) -> the official standalone place %LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe.
++// The SDK spawns the path directly (no shell), so .cmd/.ps1 shims are never used: we always resolve the native
++// vendor codex.exe.
++import { realpathSync, statSync } from 'node:fs'
+ import { basename, dirname, isAbsolute, join } from 'node:path'
+ import type { CcStatus } from '../../shared/ipc'
+ import { settings } from '../storage/settings'
+@@ -60,12 +61,34 @@ async function fromPath(): Promise<string | null> {
+   return null
+ }
+ 
++/**
++ * The official standalone install (checked in its install.ps1, 2026-12-21): %LOCALAPPDATA%\Programs\OpenAI\Codex\bin
++ * is a junction to %CODEX_HOME%\packages\standalone\current\bin and is added to the user PATH, which an app that
++ * is already running does not see. So this exact place is looked at too (last, the order above is unchanged).
++ */
++export function standaloneCodexExe(): string | null {
++  const local = process.env.LOCALAPPDATA
++  if (!local) return null
++  const p = join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')
++  return usable(p) ? p : null
++}
++
+ /** Folders the npm launcher would put on PATH for this exe (bundled rg.exe etc.). */
+ export function codexPathDirs(exe: string): string[] {
+-  const parent = dirname(dirname(exe))
+-  if (basename(dirname(exe)).toLowerCase() === 'bin') return [join(parent, 'codex-path')].filter(isDir)
+-  if (basename(dirname(exe)).toLowerCase() === 'codex') return [join(parent, 'path')].filter(isDir)
+-  return []
++  // standalone: bin is a junction, the side folders (codex-path\rg.exe) sit next to its real target
++  let real = exe
++  try {
++    real = realpathSync.native(exe)
++  } catch {
++    real = exe
++  }
++  const out: string[] = []
++  for (const p of real === exe ? [exe] : [real, exe]) {
++    const parent = dirname(dirname(p))
++    if (basename(dirname(p)).toLowerCase() === 'bin') out.push(join(parent, 'codex-path'))
++    else if (basename(dirname(p)).toLowerCase() === 'codex') out.push(join(parent, 'path'))
++  }
++  return [...new Set(out)].filter(isDir)
+ }
+ 
+ interface Found {
+@@ -80,7 +103,7 @@ async function resolve(): Promise<{ path: string | null; error?: string }> {
+     if (usable(configured)) return { path: configured }
+     return { path: null, error: `설정된 경로에 codex.exe 가 없어요: ${configured}` }
+   }
+-  const p = fromAppData() ?? (await fromPath())
++  const p = fromAppData() ?? (await fromPath()) ?? standaloneCodexExe()
+   return { path: p }
+ }
+ 
+diff --git a/src/renderer/ClaudeCode/NotFound.tsx b/src/renderer/ClaudeCode/NotFound.tsx
+index feb53b9..f0ae0bf 100644
+--- a/src/renderer/ClaudeCode/NotFound.tsx
++++ b/src/renderer/ClaudeCode/NotFound.tsx
+@@ -1,176 +1,100 @@
+-// [cc] Shown when the CLI (claude.exe / codex.exe / agy) cannot be found: install help + manual path setting.
+-import { useEffect, useState } from 'react'
+-import type {
+-  CcAgyInfo,
+-  CcAgyInstallMode,
+-  CcAgyInstallPhase,
+-  CcAgyInstallState,
+-  CcEngine,
+-  CcStatus
+-} from '../../shared/ipc'
++// [cc] Shown when the CLI (claude.exe / codex.exe / agy) cannot be found: one state line + the step button + manual
++// path + [다시 찾기]. Same shape for the three programs. Install / sign-in run only when the person presses a button
++// here (or in Settings > 서비스): main opens ONE visible PowerShell window (src/main/cliSetup/setup.ts). This screen
++// sends only { tool, mode } and shows main's state line; every text comes from config/cli-setup.default.json.
++import { useEffect, useRef, useState } from 'react'
++import type { CcCliMode, CcCliSetupState, CcCliTool, CcEngine, CcStatus } from '../../shared/ipc'
+ import { refreshStatus, setStatus } from './store'
+ 
+-function ClaudeSteps(): React.JSX.Element {
+-  return (
+-    <>
+-      <h3>Claude Code 를 찾지 못했어요</h3>
+-      <p>이 탭은 내 컴퓨터에 설치된 Claude Code 프로그램(claude.exe)을 사용해요.</p>
+-      <ol>
+-        <li>
+-          PowerShell 을 열고 아래 명령으로 설치해요.
+-          <pre>irm https://claude.ai/install.ps1 | iex</pre>
+-        </li>
+-        <li>
+-          설치가 끝나면 PowerShell 에서 <code>claude</code> 를 한 번 실행해 로그인해요.
+-        </li>
+-        <li>아래 [다시 찾기] 를 누르세요.</li>
+-      </ol>
+-      <p className="cc-dim">
+-        이미 설치했다면 claude.exe 의 전체 경로를 직접 넣어도 돼요. (보통
+-        <code>C:\Users\내이름\.local\bin\claude.exe</code>)
+-      </p>
+-    </>
+-  )
+-}
++const errLine = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
+ 
+-/** PowerShell blocks npm's .ps1 shims by default, so always show the .cmd forms. */
+-function CodexSteps(): React.JSX.Element {
+-  return (
+-    <>
+-      <h3>Codex 를 찾지 못했어요</h3>
+-      <p>이 탭은 내 컴퓨터에 설치된 OpenAI Codex 프로그램(codex.exe)을 사용해요. (Node.js 가 필요해요)</p>
+-      <ol>
+-        <li>
+-          PowerShell 을 열고 아래 명령으로 설치해요.
+-          <pre>npm.cmd install -g @openai/codex</pre>
+-        </li>
+-        <li>
+-          설치가 끝나면 아래 명령으로 ChatGPT 계정에 로그인해요.
+-          <pre>codex.cmd login</pre>
+-        </li>
+-        <li>아래 [다시 찾기] 를 누르세요.</li>
+-      </ol>
+-      <p className="cc-dim">
+-        이미 설치했다면 codex.exe 의 전체 경로를 직접 넣어도 돼요. (codex.cmd 는 안 돼요. 보통
+-        <code>
+-          %APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe
+-        </code>
+-        )
+-      </p>
+-    </>
+-  )
+-}
+-
+-/** Antigravity CLI (agy). Install / sign-in run only when the person presses a button here (or [설치하고 켜기] in
+- *  Settings after the terms): main opens ONE visible PowerShell window (src/main/antigravity/install.ts). This
+- *  screen only shows main's state line; every text comes from config/antigravity.default.json (cc:agyEnabled). */
+-function useAgyInstall(on: boolean): {
+-  info: CcAgyInfo | null
+-  install: CcAgyInstallState | null
+-  take: (s: CcAgyInstallState) => void
++/** main's state for this tool + the texts; also which tool holds the one window (busy). */
++function useCliSetup(tool: CcCliTool, on: boolean): {
++  text: Record<string, string> | null
++  state: CcCliSetupState | null
++  busy: CcCliTool | null
++  take: (s: CcCliSetupState) => void
++  reload: (refresh: boolean) => void
+ } {
+-  const [info, setInfo] = useState<CcAgyInfo | null>(null)
+-  const [install, setInstall] = useState<CcAgyInstallState | null>(null)
++  const [text, setText] = useState<Record<string, string> | null>(null)
++  const [state, setState] = useState<CcCliSetupState | null>(null)
++  const [busy, setBusy] = useState<CcCliTool | null>(null)
+   // an invoke reply may come after a newer event: keep the newest
+-  const take = (s: CcAgyInstallState): void => setInstall((cur) => (cur && cur.at > s.at ? cur : s))
+-  useEffect(() => {
+-    if (!on) return
+-    let alive = true
++  const take = (s: CcCliSetupState): void => setState((cur) => (cur && cur.at > s.at ? cur : s))
++  const alive = useRef(true)
++
++  const reload = (refresh: boolean): void => {
+     void window.hub
+-      .invoke('cc:agyEnabled')
++      .invoke('cc:cliSetupInfo', refresh ? { refresh: true } : undefined)
+       .then((r) => {
+-        if (!alive) return
+-        setInfo(r)
+-        take(r.install)
+-        // the window ended (agy found) while this pane was not shown: ask the status again now
+-        if (r.install.phase === 'done') void refreshStatus('antigravity').catch(() => undefined)
++        if (!alive.current) return
++        setText(r.text)
++        setBusy(r.busy)
++        const s = r.tools[tool]
++        take(s)
++        // main already found the program while this pane said "not found": ask the status again now
++        if (!refresh && (s.status === 'ready' || s.status === 'loginNeeded' || s.status === 'loginUnknown'))
++          void refreshStatus(tool).catch(() => undefined)
+       })
+       .catch(() => undefined)
+-    // state line only; a 'done' event re-asks the status in the store (subscribed once there, also while unmounted)
+-    const off = window.hub.on('cc:agyInstallEvent', take)
++  }
++
++  useEffect(() => {
++    if (!on) return
++    alive.current = true
++    reload(false)
++    // state line only; re-asking the status after the window closes is done in the store (subscribed once there)
++    const off = window.hub.on('cc:cliSetupEvent', (s) => {
++      // one window for all three: follow who holds it
++      if (s.status === 'open') setBusy(s.tool)
++      else if (s.status !== 'checking') setBusy((b) => (b === s.tool ? null : b))
++      if (s.tool === tool) take(s)
++    })
+     return () => {
+-      alive = false
++      alive.current = false
+       off()
+     }
+-  }, [on])
+-  return { info, install, take }
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [on, tool])
++  return { text, state, busy, take, reload }
+ }
+ 
+-function AgyState({ info, install }: { info: CcAgyInfo; install: CcAgyInstallState | null }): React.JSX.Element {
+-  const phase = install?.phase ?? 'idle'
+-  const t = info.text
+-  const line =
+-    phase === 'idle'
+-      ? t['state.notFound']
+-      : install?.message ||
+-        (phase === 'checking'
+-          ? t['state.checking']
+-          : phase === 'open'
+-            ? t[install?.mode === 'login' ? 'state.openLogin' : 'state.open']
+-            : phase === 'failed'
+-              ? t['fail.notFound']
+-              : t['state.done'])
+-  const tone = phase === 'open' ? 'wait' : phase === 'failed' ? 'error' : ''
+-  return (
+-    <>
+-      <h3>Antigravity 를 찾지 못했어요</h3>
+-      {line && (
+-        <p className={`cc-agy-state${tone ? ` ${tone}` : ''}`} role="status">
+-          {line}
+-        </p>
+-      )}
+-    </>
+-  )
++/** The step button for main's state (null = no button, the state line says what to do). */
++function stepButton(s: CcCliSetupState): { key: string; mode: CcCliMode | 'fixPath' } | null {
++  if (s.status === 'missing') return { key: 'button.openInstall', mode: 'install' }
++  if (s.status !== 'failed') return null // checking / open / off / ready...: the line only
++  switch (s.reason) {
++    case 'notFound':
++    case 'spawn':
++      return { key: 'button.reopen', mode: s.mode ?? 'install' }
++    case 'needInstall':
++      return { key: 'button.install', mode: 'install' }
++    case 'badPath':
++      return { key: 'button.fixPath', mode: 'fixPath' }
++    default:
++      // lookup / otherUnknown: [다시 찾기] (always there) is the step; otherInstall: the line only
++      return null
++  }
+ }
+ 
+-/** One row: the step for this phase first, then [다시 찾기] (the common part). [로그인 창 열기] only after a failure. */
+-function AgyButtons(p: {
+-  text: Record<string, string>
+-  phase: CcAgyInstallPhase
+-  busy: boolean
+-  onInstall: () => void
+-  onLogin: () => void
+-  onRetry: () => void
+-}): React.JSX.Element {
+-  const t = p.text
+-  const wait = p.busy || p.phase === 'checking'
+-  const install = p.phase === 'failed' ? t['button.reopen'] : p.phase === 'open' ? '' : t['button.openInstall']
+-  return (
+-    <div className="cc-row-gap">
+-      {install && p.phase !== 'checking' && (
+-        <button className="cx-btn primary" disabled={wait} onClick={p.onInstall}>
+-          {install}
+-        </button>
+-      )}
+-      {p.phase === 'failed' && t['button.login'] && (
+-        <button className="cx-btn" disabled={wait} onClick={p.onLogin}>
+-          {t['button.login']}
+-        </button>
+-      )}
+-      <button className={`cx-btn${p.phase === 'open' ? ' primary' : ''}`} disabled={wait} onClick={p.onRetry}>
+-        {t['button.recheck'] || '다시 찾기'}
+-      </button>
+-    </div>
+-  )
+-}
++const fill = (t: string, name: string): string => t.replace(/\{name\}/g, name).replace(/\{error\}/g, '').trim()
+ 
+ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engine?: CcEngine }): React.JSX.Element {
+   const [path, setPath] = useState(status.configuredPath)
+   const [msg, setMsg] = useState(status.error ?? '')
+   const [busy, setBusy] = useState(false)
+-  const isAgy = engine === 'antigravity' && !status.disabled
+-  const agy = useAgyInstall(isAgy)
+-  const agyPhase = agy.install?.phase ?? 'idle'
++  const pathRef = useRef<HTMLInputElement>(null)
++  const cli = useCliSetup(engine, !status.disabled)
+ 
+-  const startAgy = async (mode: CcAgyInstallMode): Promise<void> => {
++  const start = async (mode: CcCliMode): Promise<void> => {
+     setBusy(true)
+     setMsg('')
+     try {
+-      const r = await window.hub.invoke('cc:agyInstall', { mode })
+-      agy.take(r.state)
+-      if (!r.ok && r.error) setMsg(r.error)
++      const r = await window.hub.invoke('cc:cliSetup', { tool: engine, mode })
++      cli.take(r.state)
++      if (!r.ok && r.error && r.error !== r.state.message) setMsg(r.error)
+     } catch (e) {
+-      setMsg(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
++      setMsg(errLine(e))
+     } finally {
+       setBusy(false)
+     }
+@@ -182,26 +106,28 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
+     try {
+       const s = await window.hub.invoke('cc:setExePath', { path: p.trim(), engine })
+       setStatus(engine, s)
+-      if (!s.found) setMsg(s.error ?? '아직 찾지 못했어요.')
++      if (!s.found) setMsg(s.error ?? cli.text?.['notFound.stillMissing'] ?? '')
+     } catch (e) {
+-      setMsg(String((e as Error).message).replace(/^.*Error: /, ''))
++      setMsg(errLine(e))
+     } finally {
+       setBusy(false)
+     }
+   }
+ 
+   const retry = async (): Promise<void> => {
++    // main's state line too (an old failure / "already open" line goes away)
++    cli.reload(true)
+     if (status.configuredPath) return apply(status.configuredPath)
+     try {
+       const s = await refreshStatus(engine)
+-      if (!s.found) setMsg('아직 찾지 못했어요.')
++      if (!s.found) setMsg(cli.text?.['notFound.stillMissing'] ?? '')
+     } catch (e) {
+-      setMsg(`확인하지 못했어요: ${String((e as Error)?.message ?? e)}`)
++      setMsg(`${cli.text?.['notFound.checkFailed'] ?? ''} ${String((e as Error)?.message ?? e)}`.trim())
+     }
+   }
+ 
+   if (status.disabled) {
+-    // Antigravity switched off (normally its tab is hidden then): nothing to look for
++    // Antigravity switched off (normally its tab is hidden then): nothing to look for; turning on is in Settings
+     return (
+       <div className="cc-pane cc-center">
+         <div className="cc-welcome cc-notfound">
+@@ -211,47 +137,58 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
+     )
+   }
+ 
++  const t = cli.text ?? {}
++  const name = t[`name.${engine}`] ?? engine
++  const s = cli.state
++  const line = s ? s.message || (s.status === 'checking' ? fill(t['state.checking'] ?? '', name) : '') : ''
++  const tone = s?.status === 'open' ? 'wait' : s?.status === 'failed' ? 'error' : ''
++  const step = s ? stepButton(s) : null
++  const stepLabel = step ? t[step.key] : ''
++  const windowBusy = busy || cli.busy !== null || s?.status === 'checking'
++  const recheckFirst = !step || !stepLabel
++
+   return (
+     <div className="cc-pane cc-center">
+       <div className="cc-welcome cc-notfound">
+-        {engine === 'codex' ? (
+-          <CodexSteps />
+-        ) : engine === 'antigravity' ? (
+-          agy.info ? (
+-            <AgyState info={agy.info} install={agy.install} />
+-          ) : (
+-            <h3>Antigravity 를 찾지 못했어요</h3>
+-          )
+-        ) : (
+-          <ClaudeSteps />
++        <h3>{name}</h3>
++        {line && (
++          <p className={`cc-agy-state${tone ? ` ${tone}` : ''}`} role="status">
++            {line}
++          </p>
++        )}
++        {step && stepLabel && (
++          <div className="cc-row-gap">
++            <button
++              className="cx-btn primary"
++              disabled={step.mode === 'fixPath' ? busy : windowBusy}
++              onClick={() => {
++                if (step.mode === 'fixPath') {
++                  pathRef.current?.focus()
++                  pathRef.current?.select()
++                } else void start(step.mode)
++              }}
++            >
++              {stepLabel}
++            </button>
++          </div>
+         )}
+         <div className="cc-folder-row">
+           <input
++            ref={pathRef}
+             className="cx-input"
+             value={path}
+-            placeholder="비워 두면 자동으로 찾아요"
++            placeholder={t['notFound.pathPlaceholder'] ?? ''}
+             onChange={(e) => setPath(e.target.value)}
+           />
+           <button className="cx-btn" disabled={busy} onClick={() => void apply(path)}>
+-            경로 저장
++            {t['button.savePath']}
++          </button>
++        </div>
++        <div className="cc-row-gap">
++          <button className={`cx-btn${recheckFirst ? ' primary' : ''}`} disabled={busy} onClick={() => void retry()}>
++            {t['button.recheck'] || '다시 찾기'}
+           </button>
+         </div>
+-        {isAgy && agy.info ? (
+-          <AgyButtons
+-            text={agy.info.text}
+-            phase={agyPhase}
+-            busy={busy}
+-            onInstall={() => void startAgy('install')}
+-            onLogin={() => void startAgy('login')}
+-            onRetry={() => void retry()}
+-          />
+-        ) : (
+-          <div className="cc-row-gap">
+-            <button className="cx-btn primary" disabled={busy} onClick={() => void retry()}>
+-              다시 찾기
+-            </button>
+-          </div>
+-        )}
+         {msg && <p className="cx-warn">{msg}</p>}
+       </div>
+     </div>
+diff --git a/src/renderer/ClaudeCode/store.ts b/src/renderer/ClaudeCode/store.ts
+index 331a541..4e2cd05 100644
+--- a/src/renderer/ClaudeCode/store.ts
++++ b/src/renderer/ClaudeCode/store.ts
+@@ -4,6 +4,7 @@
+ import { useSyncExternalStore } from 'react'
+ import type {
+   CcBoard,
++  CcCliSetupState,
+   CcCompareColumn,
+   CcCompareTarget,
+   CcEngine,
+@@ -292,18 +293,33 @@ function loadAgyEnabled(): void {
+ let started = false
+ let offEvent: (() => void) | null = null
+ let offAgy: (() => void) | null = null
+-let offAgyInstall: (() => void) | null = null
++let offCliSetup: (() => void) | null = null
++/** tools whose install / sign-in window was seen open (cc:cliSetupEvent) and has not settled yet */
++const cliWindowOpen = new Set<CcEngine>()
++/** cc:cliSetupEvent (main src/main/cliSetup/setup.ts): after the window closes (open -> checking -> a settled state),
++ *  or when main found the program while this store still says "not found" (e.g. install skipped), ask that engine's
++ *  status again, even while its pane is unmounted, so coming back shows the usual screen instead of the old one. */
++function onCliSetupEvent(s: CcCliSetupState): void {
++  const tool: CcEngine = s.tool
++  if (!(tool in state.status)) return
++  if (s.status === 'open') {
++    cliWindowOpen.add(tool)
++    return
++  }
++  if (s.status === 'checking') return // the window just closed: wait for the result line
++  const closed = cliWindowOpen.delete(tool)
++  const found = s.status === 'ready' || s.status === 'loginNeeded' || s.status === 'loginUnknown'
++  const stale = found && state.status[tool] && !state.status[tool]!.found
++  if (closed || stale) void refreshStatus(tool).catch(() => undefined)
++}
+ function start(): void {
+   if (started) return
+   started = true
+   offEvent = window.hub.on('cc:event', onEvent)
+   // the switch emits services:changed (tabs refresh); the engine choices follow it here
+   offAgy = window.hub.on('shell:servicesChanged', loadAgyEnabled)
+-  // install / sign-in window ended with agy found: ask the status again even while the Antigravity pane is unmounted
+-  // (another tab shown), so coming back shows the usual screen instead of the old "not found"
+-  offAgyInstall = window.hub.on('cc:agyInstallEvent', (s) => {
+-    if (s.phase === 'done') void refreshStatus('antigravity').catch(() => undefined)
+-  })
++  // install / sign-in window of any of the three programs: see onCliSetupEvent
++  offCliSetup = window.hub.on('cc:cliSetupEvent', onCliSetupEvent)
+   loadAgyEnabled()
+   void window.hub.invoke('cc:listRooms').then((rooms) => set({ rooms: sortRooms(rooms), roomsLoaded: true }))
+   void window.hub.invoke('cc:listSections').then((sections) => set({ sections: sortSections(sections) }))
+@@ -464,8 +480,9 @@ if (import.meta.hot) {
+       offEvent = null
+       offAgy?.()
+       offAgy = null
+-      offAgyInstall?.()
+-      offAgyInstall = null
++      offCliSetup?.()
++      offCliSetup = null
++      cliWindowOpen.clear()
+       for (const e of [...retryTimer.keys()]) clearRetry(e)
+       document.removeEventListener('visibilitychange', recheckMissing)
+       window.removeEventListener('focus', recheckMissing)
+diff --git a/src/renderer/Settings/SettingsPanel.tsx b/src/renderer/Settings/SettingsPanel.tsx
+index 6bfc92f..0226721 100644
+--- a/src/renderer/Settings/SettingsPanel.tsx
++++ b/src/renderer/Settings/SettingsPanel.tsx
+@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+ import { createPortal } from 'react-dom'
+ import { ArrowDown, ArrowUp, Plus, TriangleAlert } from 'lucide-react'
+ import { isCliKind, type BackupInfo, type LayoutState, type ZoomInfo, type ServiceRow, type SettingsKey, type SettingsSnapshot } from '../../shared/ipc'
+-import type { CcAgyInfo, CcAgyInstallState } from '../../shared/ipc' // [cc] Antigravity switch
++import type { CcAgyInfo, CcCliMode, CcCliSetupInfo, CcCliSetupState, CcCliTool } from '../../shared/ipc' // [cc] CLI 설치·로그인 줄
+ import { Fold, RoomCommonSettings } from '../ClaudeCode/CommonSettings'
+ import { useOverlay } from '../layout/overlay'
+ import { UpdatePanel } from '../Update/UpdatePanel'
+@@ -252,6 +252,7 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
+ 
+   const reload = useCallback(() => void window.hub.invoke('custom:listServices').then(setRows), [])
+   useEffect(reload, [reload])
++  const cli = useCliSetup(reload)
+ 
+   const persist = async (next: ServiceRow[]): Promise<void> => {
+     setRows(next)
+@@ -301,7 +302,10 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
+       {rows.map((r, i) => (
+         <Fragment key={r.id}>
+         <div className="cx-row">
+-          <label className="cx-check grow" title={r.url}>
++          <label
++            className={`cx-check grow${r.kind === 'antigravity' && cli.info?.tools.antigravity.status === 'off' ? ' cx-dim' : ''}`}
++            title={r.url}
++          >
+             <input type="checkbox" checked={!r.hidden} onChange={() => toggle(i)} aria-label={`${r.name} 표시`} />
+             {r.name}
+             {r.userAdded && <span className="cx-tag">직접 추가</span>}
+@@ -312,6 +316,7 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
+           <button className="cx-btn cx-small" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="아래로" title="아래로">
+             <ArrowDown size={14} strokeWidth={1.75} aria-hidden />
+           </button>
++          {CLI_TOOL_OF[r.kind ?? ''] && <CliCell tool={CLI_TOOL_OF[r.kind ?? '']!} cli={cli} />}
+           {!isCliKind(r.kind) && (
+             <select
+               className="cx-select"
+@@ -333,10 +338,20 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
+         {!isCliKind(r.kind) && (r.loginHint || isGoogle(r.url)) && (
+           <p className="cx-hint">{r.loginHint ?? 'Google 계정 로그인은 앱 안에서 막힐 수 있어요.'}</p>
+         )}
++        {CLI_TOOL_OF[r.kind ?? ''] && <CliLines tool={CLI_TOOL_OF[r.kind ?? '']!} cli={cli} />}
+         </Fragment>
+       ))}
+       <p className="cx-hint">체크를 끄면 탭에서 숨겨져요. 기본 서비스는 삭제 대신 숨길 수 있어요.</p>
+-      <AntigravitySwitch onChanged={reload} />
++      {cli.asking && (
++        <AgyConfirm
++          terms={cli.asking.terms}
++          title={cli.asking.text['confirm.title'] ?? ''}
++          yes={cli.asking.text['confirm.yes'] ?? ''}
++          no={cli.asking.text['confirm.no'] ?? ''}
++          onYes={() => void cli.agree()}
++          onNo={() => cli.setAsking(null)}
++        />
++      )}
+       {!adding ? (
+         <button className="cx-btn" style={{ marginTop: 10 }} onClick={() => setAdding(true)}>
+           <Plus size={14} strokeWidth={1.75} aria-hidden />
+@@ -372,176 +387,205 @@ function Services({ cfg, save }: SectionProps): React.JSX.Element {
+   )
+ }
+ 
+-// ---------- [cc] Antigravity switch (default off) ----------
+-
+-/** While off the app never runs agy and the Antigravity tab / choices are hidden. Off = one [설치하고 켜기] button:
+- *  terms dialog -> cc:agyAcceptTerms (records the terms, turns on) -> cc:agyInstall (main looks for agy first and
+- *  opens the PowerShell window only when it is missing). Progress / failures show on the Antigravity tab, not here.
+- *  On + terms: a small [로그인 창 열기] in the switch row (installed PC); its state shows in the note / warn lines.
+- *  Texts and terms come from config/antigravity.default.json (cc:agyEnabled). */
+-function AntigravitySwitch({ onChanged }: { onChanged: () => void }): React.JSX.Element {
+-  const [info, setInfo] = useState<CcAgyInfo | null>(null)
+-  const [loaded, setLoaded] = useState(false)
+-  const [asking, setAsking] = useState(false)
+-  const [busy, setBusy] = useState(false)
+-  const [error, setError] = useState('')
+-  /** the short line after the button (settings.opened / already installed); cleared when the window's state moves on */
+-  const [note, setNote] = useState('')
+-  const noteAt = useRef(0)
+-  /** set while a [로그인 창 열기] from here is being followed: later window states show in the note / warn lines */
+-  const loginAt = useRef(0)
+-  const textRef = useRef<Record<string, string>>({})
+-  textRef.current = info?.text ?? {}
+-
+-  /** one login-window state -> the note line (open / done) or the warn line (failed; unknown reasons show message) */
+-  const showLogin = (s: CcAgyInstallState): void => {
+-    const tx = textRef.current
+-    noteAt.current = s.at
+-    if (s.phase === 'failed') {
+-      setNote('')
+-      setError(s.message || tx['fail.notFound'] || '')
+-    } else {
+-      setError('')
+-      setNote(s.phase === 'open' ? (tx['state.openLogin'] ?? '') : s.message || (tx['state.done'] ?? ''))
++// ---------- [cc] CLI 세 줄: 설치·로그인 (main 의 cc:cliSetup* 상태를 보여 주기만 함) ----------
++
++const CLI_TOOL_OF: Record<string, CcCliTool | undefined> = {
++  'claude-code': 'claude',
++  codex: 'codex',
++  antigravity: 'antigravity'
++}
++type Tone = 'wait' | 'ask' | 'ok' | 'problem'
++const toneOf = (s: CcCliSetupState['status']): Tone =>
++  s === 'ready' ? 'ok' : s === 'failed' ? 'problem' : s === 'loginNeeded' || s === 'open' ? 'ask' : 'wait'
++
++/** the state of the three CLI rows. Reads once when the services screen opens, again after Antigravity on/off,
++ *  and follows cc:cliSetupEvent only while this screen is open. The renderer sends only tool + mode. */
++function useCliSetup(reloadRows: () => void) {
++  const [info, setInfo] = useState<CcCliSetupInfo | null>(null)
++  const [errors, setErrors] = useState<Partial<Record<CcCliTool, string>>>({})
++  const [pending, setPending] = useState(false)
++  const [asking, setAsking] = useState<CcAgyInfo | null>(null)
++  const [fixing, setFixing] = useState<CcCliTool | null>(null)
++
++  const load = useCallback(async (refresh: boolean): Promise<void> => {
++    try {
++      setInfo(await window.hub.invoke('cc:cliSetupInfo', { refresh }))
++    } catch {
++      /* 못 읽으면 줄에 아무것도 안 보여요 */
+     }
+-  }
++  }, [])
+ 
+   useEffect(() => {
+-    void window.hub
+-      .invoke('cc:agyEnabled')
+-      .then((r) => setInfo(r))
+-      .catch(() => setInfo(null))
+-      .finally(() => setLoaded(true))
+-    const off = window.hub.on('cc:agyInstallEvent', (s: CcAgyInstallState) => {
+-      if (loginAt.current && s.mode === 'login' && s.at >= loginAt.current) {
+-        if (s.at > noteAt.current) showLogin(s)
+-        if (s.phase === 'done' || s.phase === 'failed') loginAt.current = 0
+-        return
+-      }
+-      if (s.at > noteAt.current) setNote('')
++    void load(true)
++    const off = window.hub.on('cc:cliSetupEvent', (s: CcCliSetupState) => {
++      setInfo((cur) =>
++        cur
++          ? {
++              ...cur,
++              tools: { ...cur.tools, [s.tool]: s },
++              busy: s.status === 'open' || s.status === 'checking' ? s.tool : cur.busy === s.tool ? null : cur.busy
++            }
++          : cur
++      )
+     })
+     return off
+-    // showLogin reads refs / state setters only
+-    // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [])
++  }, [load])
+ 
+-  const enabled = !!info?.enabled
+-  const t = info?.text ?? {}
+   const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
++  const setError = (tool: CcCliTool, msg: string): void => setErrors((cur) => ({ ...cur, [tool]: msg }))
+ 
+-  const turnOff = async (): Promise<void> => {
+-    setBusy(true)
+-    setError('')
+-    setNote('')
+-    loginAt.current = 0
++  const run = async (tool: CcCliTool, mode: CcCliMode): Promise<void> => {
++    setPending(true)
++    setError(tool, '')
+     try {
+-      const r = await window.hub.invoke('cc:setAgyEnabled', { enabled: false })
+-      setInfo((cur) => (cur ? { ...cur, enabled: r.enabled } : cur))
+-      onChanged()
++      const r = await window.hub.invoke('cc:cliSetup', { tool, mode })
++      setInfo((cur) =>
++        cur
++          ? { ...cur, tools: { ...cur.tools, [tool]: r.state }, busy: r.ok && r.state.status === 'open' ? tool : cur.busy }
++          : cur
++      )
++      if (!r.ok && r.error) setError(tool, r.error)
+     } catch (e) {
+-      setError(errText(e))
++      setError(tool, errText(e))
+     } finally {
+-      setBusy(false)
++      setPending(false)
+     }
+   }
+ 
+-  const installAndOn = async (): Promise<void> => {
+-    setBusy(true)
+-    setError('')
+-    setNote('')
+-    loginAt.current = 0
++  const recheck = async (tool: CcCliTool): Promise<void> => {
++    setError(tool, '')
++    await load(true)
++  }
++
++  /** [경로 고치기]: the settings path has no file -> empty it (= find again by itself), then read again */
++  const fixPath = async (tool: CcCliTool): Promise<void> => {
++    setFixing(tool)
++    setError(tool, '')
+     try {
+-      const accepted = await window.hub.invoke('cc:agyAcceptTerms')
+-      setInfo(accepted)
+-      onChanged()
+-      const r = await window.hub.invoke('cc:agyInstall', { mode: 'install' })
+-      if (!r.ok) {
+-        if (r.error) setError(r.error)
+-        return
+-      }
+-      noteAt.current = r.state.at
+-      setNote(r.state.phase === 'open' ? (accepted.text['settings.opened'] ?? '') : r.state.message)
++      await window.hub.invoke('cc:setExePath', { path: '', engine: tool })
++      await load(true)
+     } catch (e) {
+-      setError(errText(e))
++      setError(tool, errText(e))
+     } finally {
+-      setBusy(false)
++      setFixing(null)
+     }
+   }
+ 
+-  /** [로그인 창 열기] (already installed PC): only a mode goes to main; refusals / failures show in the warn line */
+-  const openLogin = async (): Promise<void> => {
+-    setBusy(true)
+-    setError('')
+-    setNote('')
+-    loginAt.current = Date.now()
++  /** [설치하고 켜기]: terms dialog first (texts from cc:agyEnabled) */
++  const askTerms = async (): Promise<void> => {
++    setError('antigravity', '')
++    try {
++      setAsking(await window.hub.invoke('cc:agyEnabled'))
++    } catch (e) {
++      setError('antigravity', errText(e))
++    }
++  }
++  const agree = async (): Promise<void> => {
++    setAsking(null)
++    setPending(true)
++    try {
++      await window.hub.invoke('cc:agyAcceptTerms')
++      reloadRows()
++      await load(true)
++    } catch (e) {
++      setError('antigravity', errText(e))
++      setPending(false)
++      return
++    }
++    setPending(false)
++    await run('antigravity', 'install')
++  }
++  const turnOff = async (): Promise<void> => {
++    setPending(true)
++    setError('antigravity', '')
+     try {
+-      const r = await window.hub.invoke('cc:agyInstall', { mode: 'login' })
+-      if (!r.ok) {
+-        loginAt.current = 0
+-        setError(r.error || r.state.message || t['fail.notFound'] || '')
+-        return
+-      }
+-      if (r.state.at > noteAt.current) showLogin(r.state)
+-      if (r.state.phase === 'done' || r.state.phase === 'failed') loginAt.current = 0
++      await window.hub.invoke('cc:setAgyEnabled', { enabled: false })
++      reloadRows()
++      await load(true)
+     } catch (e) {
+-      loginAt.current = 0
+-      setError(errText(e))
++      setError('antigravity', errText(e))
+     } finally {
+-      setBusy(false)
++      setPending(false)
+     }
+   }
+ 
+-  // switched on earlier without the terms record (before [설치하고 켜기]): the install starts from the terms again
+-  const showInstall = !enabled || !info?.termsAccepted
++  return { info, errors, pending, asking, setAsking, fixing, run, recheck, fixPath, askTerms, agree, turnOff }
++}
+ 
++type CliSetup = ReturnType<typeof useCliSetup>
++
++/** the status word + one button that take the place of "열기 방식" */
++function CliCell({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.Element | null {
++  const { info } = cli
++  if (!info) return null
++  const t = info.text
++  const s = info.tools[tool]
++  const lock = cli.pending || (!!info.busy && info.busy !== tool) || cli.fixing !== null
++  const btn = (label: string | undefined, onClick: () => void, primary = false): React.JSX.Element | null =>
++    label ? (
++      <button className={`cx-btn cx-small${primary ? ' primary' : ''}`} disabled={lock} onClick={onClick}>
++        {label}
++      </button>
++    ) : null
++
++  let button: React.JSX.Element | null = null
++  switch (s.status) {
++    case 'missing':
++      button = btn(t['button.install'], () => void cli.run(tool, 'install'))
++      break
++    case 'loginNeeded':
++    case 'loginUnknown':
++      button = btn(t['button.login'], () => void cli.run(tool, 'login'))
++      break
++    case 'ready':
++      if (tool === 'antigravity') button = btn(t['button.login'], () => void cli.run(tool, 'login'))
++      break
++    case 'off':
++      button = btn(t['button.installOn'], () => void cli.askTerms(), true)
++      break
++    case 'failed':
++      if (s.reason === 'badPath') button = btn(t['button.fixPath'], () => void cli.fixPath(tool))
++      else if (s.reason === 'lookup' || s.reason === 'otherUnknown') button = btn(t['button.recheck'], () => void cli.recheck(tool))
++      else if (s.reason === 'notFound' || s.reason === 'spawn') button = btn(t['button.reopen'], () => void cli.run(tool, s.mode ?? 'install'))
++      else if (s.reason === 'needInstall') button = btn(t['button.install'], () => void cli.run(tool, 'install'))
++      break
++    default:
++      break
++  }
+   return (
+     <>
+-      <h3 style={{ marginTop: 18 }}>Antigravity</h3>
+-      {enabled && (
+-        <div className="cx-row">
+-          <label className="cx-check grow">
+-            <input type="checkbox" checked disabled={busy} onChange={() => void turnOff()} />
+-            Antigravity 사용 (기본 꺼짐)
+-          </label>
+-          {!showInstall && t['button.login'] && (
+-            <button className="cx-btn" disabled={busy} onClick={() => void openLogin()}>
+-              {t['button.login']}
++      <span className="cx-cli-status" data-tone={toneOf(s.status)}>
++        {t[`status.${s.status}`] ?? ''}
++      </span>
++      {button}
++    </>
++  )
++}
++
++/** the one line(s) under a CLI row: window open / failure message, Antigravity on-line + [끄기], refusal text */
++function CliLines({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.Element | null {
++  const { info } = cli
++  if (!info) return null
++  const t = info.text
++  const s = info.tools[tool]
++  const agyOn = tool === 'antigravity' && info.agy.enabled && info.agy.termsAccepted
++  const showMsg = (s.status === 'open' || s.status === 'failed') && !!s.message
++  const err = cli.errors[tool]
++  if (!showMsg && !agyOn && !err) return null
++  return (
++    <>
++      {showMsg && <p className={s.status === 'failed' ? 'cx-warn' : 'cx-hint'}>{s.message}</p>}
++      {agyOn && (
++        <div className="cx-cli-line">
++          <span className="cx-hint">{t['agy.onLine']}</span>
++          {t['button.off'] && (
++            <button className="cx-btn cx-small" disabled={cli.pending} onClick={() => void cli.turnOff()}>
++              {t['button.off']}
+             </button>
+           )}
+         </div>
+       )}
+-      {showInstall && info && (
+-        <>
+-          <div className="cx-row">
+-            <button className="cx-btn primary" disabled={busy || !loaded} onClick={() => setAsking(true)}>
+-              {t['button.install']}
+-            </button>
+-          </div>
+-          {t['settings.hint'] && <p className="cx-hint">{t['settings.hint']}</p>}
+-        </>
+-      )}
+-      {loaded && !info && <p className="cx-warn">Antigravity 설정을 읽지 못했어요.</p>}
+-      {enabled && (
+-        <p className="cx-hint">
+-          꺼져 있으면 Antigravity 탭이 숨겨지고, AI Hub 는 agy 프로그램을 어떤 경우에도 실행하지 않아요. 끄면 실행 중인
+-          Antigravity 작업도 바로 멈춰요. 만들어 둔 방·예약·회의 참가 설정은 그대로 남아요.
+-        </p>
+-      )}
+-      {note && <p className="cx-hint">{note}</p>}
+-      {error && <p className="cx-warn">{error}</p>}
+-      {asking && info && (
+-        <AgyConfirm
+-          terms={info.terms}
+-          title={t['confirm.title'] ?? ''}
+-          yes={t['confirm.yes'] ?? ''}
+-          no={t['confirm.no'] ?? ''}
+-          onYes={() => {
+-            setAsking(false)
+-            void installAndOn()
+-          }}
+-          onNo={() => setAsking(false)}
+-        />
+-      )}
++      {err && <p className="cx-warn">{err}</p>}
+     </>
+   )
+ }
+diff --git a/src/renderer/Settings/settings.css b/src/renderer/Settings/settings.css
+index 8a6cb4b..c776b77 100644
+--- a/src/renderer/Settings/settings.css
++++ b/src/renderer/Settings/settings.css
+@@ -523,3 +523,30 @@ input[type='range'] {
+   border-radius: var(--radius-pill);
+   background: currentColor;
+ }
++
++/* 설정 > 서비스: CLI 세 줄의 상태 낱말(대기=흐림, 내 답을 기다림=경고색, 완료=초록, 문제=빨강) */
++.cx-cli-status {
++  font-size: var(--font-sm);
++  white-space: nowrap;
++  color: var(--text-dim);
++}
++.cx-cli-status[data-tone='ask'] {
++  color: var(--warn);
++}
++.cx-cli-status[data-tone='ok'] {
++  color: var(--ok);
++}
++.cx-cli-status[data-tone='problem'] {
++  color: var(--danger);
++}
++.cx-check.cx-dim {
++  opacity: 0.55;
++}
++.cx-cli-line {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++}
++.cx-cli-line .cx-hint {
++  margin: var(--space-2) 0 var(--space-3);
++}
+diff --git a/src/shared/ipc/cc.ts b/src/shared/ipc/cc.ts
+index 00f0803..4cd9339 100644
+--- a/src/shared/ipc/cc.ts
++++ b/src/shared/ipc/cc.ts
+@@ -975,34 +975,57 @@ export interface CcStatus {
+   disabled?: boolean
+ }
+ 
+-// ---------- Antigravity [설치하고 켜기] (src/main/antigravity/install.ts, one state in main) ----------
+-/** 'install' = official installer then sign-in; 'login' = sign-in only (agy already found) */
+-export type CcAgyInstallMode = 'install' | 'login'
+-/** idle = no window this session (or switched off) / checking = looking for agy / open = the PowerShell window is
+- *  open (waits for the person) / done = agy found / failed = the window closed (or could not open) and no agy */
+-export type CcAgyInstallPhase = 'idle' | 'checking' | 'open' | 'done' | 'failed'
+-/** skipped = already installed, no window (done) / notFound | badPath | spawn = why it failed /
+- *  needInstall = login asked but no agy (no window; press install) / lookup = the lookup itself errored (no window) */
+-export type CcAgyInstallReason = 'skipped' | 'notFound' | 'badPath' | 'spawn' | 'needInstall' | 'lookup'
+-export interface CcAgyInstallState {
+-  phase: CcAgyInstallPhase
+-  /** what the open (or last) window does; null while idle / when no window was opened */
+-  mode: CcAgyInstallMode | null
+-  reason?: CcAgyInstallReason
+-  /** the line to show (Korean, from config/antigravity.default.json text; '' = nothing) */
+-  message: string
+-  /** ms epoch of the last change (0 = never) */
+-  at: number
+-}
+ /** cc:agyEnabled / cc:agyAcceptTerms answer: the switch, the terms record and the texts the screens show */
+ export interface CcAgyInfo {
+   enabled: boolean
+-  /** main has a valid settings antigravity.termsAcceptedAt (cc:agyInstall needs this AND enabled) */
++  /** main has a valid settings antigravity.termsAcceptedAt (cc:cliSetup for antigravity needs this AND enabled) */
+   termsAccepted: boolean
+-  install: CcAgyInstallState
+   /** terms note (config/antigravity.default.json only, the user file cannot change it) */
+   terms: string
+-  /** button / state lines by key (config text, user file may change them) */
++  /** terms dialog words only: confirm.title / confirm.yes / confirm.no (locked, config/antigravity.default.json) */
++  text: Record<string, string>
++}
++
++// ---------- 설치·로그인 공통 (Claude Code · Codex · Antigravity, src/main/cliSetup/setup.ts, one state in main) ----------
++export type CcCliTool = 'claude' | 'codex' | 'antigravity'
++export type CcCliMode = 'install' | 'login'
++/** the row's status word = text[`status.${status}`]:
++ *  checking 확인 중 / missing 설치 안 됨 / loginNeeded 로그인 필요 / loginUnknown 로그인 확인 못 함 /
++ *  open PowerShell 창 열림 / ready 준비됨 / failed 실패(reason) / off Antigravity 꺼짐·약관 미동의 */
++export type CcCliStatus = 'checking' | 'missing' | 'loginNeeded' | 'loginUnknown' | 'open' | 'ready' | 'failed' | 'off'
++/** skipped = install asked but already there (no window) / notFound = the install window closed without the program /
++ *  badPath = the settings path has no file ([경로 고치기]) / otherInstall = another install method found (no window) /
++ *  otherUnknown = could not check for another install (no window) / spawn = window could not open /
++ *  needInstall = login asked but no program / lookup = the lookup itself failed / off | terms = Antigravity status off */
++export type CcCliReason =
++  | 'skipped'
++  | 'notFound'
++  | 'badPath'
++  | 'otherInstall'
++  | 'otherUnknown'
++  | 'spawn'
++  | 'needInstall'
++  | 'lookup'
++  | 'off'
++  | 'terms'
++export interface CcCliSetupState {
++  tool: CcCliTool
++  status: CcCliStatus
++  reason?: CcCliReason
++  /** what the open (or last) window does; null when no window is involved */
++  mode: CcCliMode | null
++  /** the one line to show (Korean, config/cli-setup.default.json, already filled; '' = nothing) */
++  message: string
++  /** ms epoch of the last change (0 = never checked yet) */
++  at: number
++}
++export interface CcCliSetupInfo {
++  tools: Record<CcCliTool, CcCliSetupState>
++  /** the tool whose window is open / starting (one window for all three), else null */
++  busy: CcCliTool | null
++  /** Antigravity switch + terms record (status 'off' until both) */
++  agy: { enabled: boolean; termsAccepted: boolean }
++  /** status words, buttons, lines by key (config/cli-setup.default.json + user file); name.<tool> = display name */
+   text: Record<string, string>
+ }
+ 
+@@ -1546,7 +1569,8 @@ export const CcChannels = {
+   agyEnabled: 'cc:agyEnabled',
+   setAgyEnabled: 'cc:setAgyEnabled',
+   agyAcceptTerms: 'cc:agyAcceptTerms',
+-  agyInstall: 'cc:agyInstall',
++  cliSetup: 'cc:cliSetup',
++  cliSetupInfo: 'cc:cliSetupInfo',
+   mcpList: 'cc:mcpList',
+   mcpGet: 'cc:mcpGet',
+   mcpPreview: 'cc:mcpPreview',
+@@ -1665,18 +1689,23 @@ export interface CcInvoke {
+   /** slash commands for an engine (default + user file merged). With roomId of a claude room: also the skills /
+    *  commands found in that room's folders (source set), name clashes already resolved, app commands first. */
+   'cc:commands': { req: { engine: CcEngine; roomId?: string }; res: CcCommand[] }
+-  /** settings antigravity.enabled (default false) + terms record, [설치하고 켜기] state and texts */
++  /** settings antigravity.enabled (default false) + terms record + the terms dialog texts (install state: cc:cliSetupInfo) */
+   'cc:agyEnabled': { req: void; res: CcAgyInfo }
+   /** The person confirmed the terms dialog: main records antigravity.termsAcceptedAt and turns Antigravity on
+    *  (same path as cc:setAgyEnabled true). Nothing is installed or run by this call. */
+   'cc:agyAcceptTerms': { req: void; res: CcAgyInfo }
+-  /** [설치하고 켜기] / [설치 창 열기] / [로그인 창 열기]: only a mode, never a command, address or path. Needs enabled
+-   *  AND termsAccepted. Looks for agy first: found + install = done without a window. One window at a time.
+-   *  ok false + error = refused (off / no terms / already open); the state also comes as cc:agyInstallEvent. */
+-  'cc:agyInstall': {
+-    req: { mode?: CcAgyInstallMode } | void
+-    res: { ok: boolean; error?: string; state: CcAgyInstallState }
++  /** [설치하기] / [설치 창 열기] / [로그인 창 열기] for one of the three programs. Only { tool, mode }; main window
++   *  only. Looks first: found + install = no window (status from the official login check, reason 'skipped');
++   *  missing + settings path broken / another install method / check failed = no window. One window for all three.
++   *  ok false + error = refused or stopped; every change also comes as cc:cliSetupEvent. */
++  'cc:cliSetup': {
++    req: { tool: CcCliTool; mode: CcCliMode }
++    res: { ok: boolean; error?: string; state: CcCliSetupState }
+   }
++  /** States + texts at once (no waiting). refresh true (or never checked yet) = main looks up the three programs
++   *  and runs the official login status commands (5 s each, Antigravity never) in the background; results come as
++   *  cc:cliSetupEvent. Call on opening the services screen; main never repeats it by itself. */
++  'cc:cliSetupInfo': { req: { refresh?: boolean } | void; res: CcCliSetupInfo }
+   /** Turn Antigravity on / off (the renderer shows the terms warning before turning it on). Off = running agy
+    *  runs are killed and their waiting messages dropped. Emits services:changed (tabs refresh). */
+   'cc:setAgyEnabled': { req: { enabled: boolean }; res: { enabled: boolean } }
+@@ -1907,6 +1936,6 @@ export interface CcEvents {
+   'cc:mcpEvent': CcMcpEvent
+   /** 캐시 만료 전 안내 of one room changed (info null = hide) */
+   'cc:cacheWarnEvent': { roomId: string; info: CcCacheWarn | null }
+-  /** Antigravity [설치하고 켜기] state changed (src/main/antigravity/install.ts) */
+-  'cc:agyInstallEvent': CcAgyInstallState
++  /** one program's install / sign-in state changed (src/main/cliSetup/setup.ts) */
++  'cc:cliSetupEvent': CcCliSetupState
+ }
+
+===== 기획서 =====
+# AI 프로그램 설치·로그인 공통화 (Claude Code · Codex · Antigravity) 기획서
+
+- 날짜: 2026-12-21 / 쓴 이: planner / 상태: 초안
+- 바탕: Antigravity 한 번에 설치(docs/plans/2026-12-20-agy-one-click.md + 검토 반영 7개). 그 방식(숨긴 PowerShell 이 보이는 PowerShell 창을 띄워 공식 설치 → `--version` → 로그인, 창을 닫으면 다시 찾기)을 세 프로그램이 같이 쓰게 한다.
+- 코드에서 확인한 사실: 배포본은 `electron-builder.yml` 24~27줄에서 `@anthropic-ai/claude-agent-sdk-*`(claude.exe 약 331MB)와 `@openai/codex`, `@openai/codex-win32-*`(codex.exe 약 479MB)를 뺀다. 앱은 `runner.ts` 의 `pathToClaudeCodeExecutable`, `codex/runner.ts` 의 `codexPathOverride` 로 **사용자가 설치한** claude.exe / codex.exe 만 실행한다. 그래서 새 PC 는 두 프로그램 설치가 꼭 필요하다(맞음).
+
+## 1. 누가 언제 쓰나
+다른 PC 에 AI Hub 를 처음 깔고 Claude Code 탭을 열었는데 "찾지 못했어요"와 명령어 3단계가 나올 때. 또는 로그인이 풀려 방에서 "로그인이 필요해요" 오류를 본 뒤 다시 로그인하려 할 때.
+
+## 2. 화면 어디에
+새 칸·띠 없음. **이미 있는 서비스 목록의 세 줄**(SettingsPanel.tsx `Services`, config/services.default.json 의 `claude-code`·`codex`·`antigravity` 줄)을 쓴다. 지금 이 줄들은 웹 서비스 줄에 있는 "열기 방식" 고르기 자리가 비어 있다(`!isCliKind`). 그 자리에 **상태 한 낱말 + 버튼 하나**를 넣는다.
+
+```
+[v] Claude Code  [↑][↓]   준비됨
+[v] Codex        [↑][↓]   로그인 필요        [로그인 창 열기]
+[v] Antigravity  [↑][↓]   꺼짐               [설치하고 켜기]
+```
+| 상태 낱말(색) | 버튼 | 아래 한 줄(있을 때만) |
+|---|---|---|
+| 확인 중(대기) | 없음 | - |
+| 설치 안 됨(대기) | [설치하기] | - |
+| 로그인 필요(내 답을 기다림) | [로그인 창 열기] | - |
+| 창 열림(내 답을 기다림) | 없음 | PowerShell 창에서 설치와 로그인을 마친 뒤 그 창을 닫아 주세요 |
+| 준비됨(완료) | Claude·Codex: 없음 / Antigravity: [로그인 창 열기](로그인 확인을 약관상 안 하므로 지금처럼 남김) | - |
+| 실패(문제 생김) | [창 다시 열기] | 이유 한 줄(설치 안 끝남 / 경로 칸 문제 / 다른 방식 설치 있음 / 창 못 엶) |
+| 로그인 확인 못 함(대기) | [로그인 창 열기] | - |
+| 꺼짐(Antigravity 만) | [설치하고 켜기] → 지금의 약관 창 `AgyConfirm` 그대로 | - |
+
+- 버전·경로는 여기 쓰지 않는다(도구 → 점검·업데이트에 있음).
+- Antigravity 켜짐일 때 끄는 길: 줄 아래 한 줄 "끄면 탭이 숨고 앱이 agy 를 실행하지 않아요. 방·설정은 남아요. [끄기]". 약관 동의·기본 꺼짐은 그대로.
+- **탭의 "찾지 못했어요" 화면**(NotFound.tsx)은 Claude·Codex 도 Antigravity 와 같은 모양으로: 상태 한 줄 + [설치 창 열기] + 경로 칸 + [다시 찾기]. 새 PC 에서 사용자가 제일 먼저 보는 곳이라 남긴다.
+- 로그인 상태는 **서비스 화면을 열 때와 창이 닫힌 뒤에만** 공식 명령으로 읽는다(저절로 반복하지 않음): `claude auth status --json` 의 `loggedIn` 하나, `codex login status` 의 끝 코드. 출력(계정·메일)은 화면에도 기록에도 남기지 않는다. 로그인 정보 파일은 읽지 않는다. Antigravity 는 읽지 않는다(약관).
+
+## 3. 대신 뺄 것 · 합칠 것
+- **뺀다**: 서비스 화면 아래의 따로 있는 "Antigravity" 제목 칸(`AntigravitySwitch`: 체크칸 "Antigravity 사용", 3줄 설명, [로그인 창 열기]). Antigravity 줄 안으로 합친다. 지금은 Antigravity 체크칸이 두 개(줄의 "표시", 칸의 "사용")라 헷갈린다 → 줄의 "표시"만 남고, 꺼져 있을 땐 흐리게.
+- **뺀다**: NotFound.tsx 의 `ClaudeSteps`·`CodexSteps`(명령어 3단계 글). Codex 글의 "Node.js 가 필요해요"는 공식 단독 설치에는 틀린 말이다.
+- **고친다**: config/health.default.json 의 claude·codex·antigravity `hint`("npm install -g …" 등) → "설정 > 서비스에서 [설치하기]를 눌러 주세요." 점검 화면에 설치 버튼은 넣지 않는다.
+- **합친다(코드)**: src/main/antigravity/install.ts·installCore.ts 를 세 프로그램 공통 `src/main/cliSetup/`(setup.ts·setupCore.ts)로 옮긴다. 프로그램마다 다른 것(공식 주소·설치 위치·로그인 명령·상태 명령)은 코드 상수 표 하나. IPC 는 `cc:cliSetup`(값: `{ tool, mode }` 만) / `cc:cliSetupInfo` / `cc:cliSetupEvent` 셋으로 합치고 `cc:agyInstall`·`cc:agyInstallEvent` 는 없앤다. `cc:agyEnabled`·`cc:agyAcceptTerms`(켜기·약관)는 남긴다.
+- **문구**: config/antigravity.default.json 의 버튼·상태 문구는 새 config/cli-setup.default.json(공통, `{name}` 자리)로 옮긴다. 약관 글과 확인 창 문구는 antigravity.default.json 에 남기고 지금처럼 덮어쓰기 금지.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+- 상태는 main 한 곳(setup.ts)에만 있고, 서비스 줄과 못 찾음 화면은 보여 주기만 한다. 못 찾음 화면은 "설치 안 됨"일 때만 보이고, 설정 창은 그 위를 덮으므로 동시에 보이지 않는다.
+- 버전·경로 = 점검 화면만. 로그인 여부 = 서비스 줄만. 새 버전·업데이트 = 점검 화면의 "AI 도구 업데이트"만(이번에 안 건드림).
+
+## 5. 1280×672 에서
+설정 창은 720×624. 세 줄은 원래 있던 줄이고 "열기 방식" 자리를 바꿔 쓰므로 줄 수가 늘지 않는다. 따로 있던 Antigravity 칸(제목+체크칸+설명 3줄)이 빠져 세로 약 5줄 줄어든다. 긴 글은 줄 아래 한 줄로만(창 열림·실패·Antigravity 켜짐일 때). 좁아도 접히는 것 없음. 상태 낱말은 6글자 이내로 문구 파일에서 정한다. 방 머리 칩을 안 건드려 narrow.config.json 변화 없음.
+
+## 보안·설치 규칙 (Codex 높음 검토 대상)
+- 주소는 코드 상수만(설정으로 못 바꿈): `https://claude.ai/install.ps1`, `https://chatgpt.com/codex/install.ps1`, `https://antigravity.google/cli/install.ps1`. 렌더러는 `tool`(세 값 중 하나)·`mode`(install|login)만 보낸다.
+- 창은 한 번에 하나(세 프로그램 통틀어). 실행은 지금 Antigravity 와 같은 틀: powershell.exe 전체 경로, `shell:false`, `-NoLogo -NoProfile -NoExit -EncodedCommand`, 창 안 글은 짧은 영어, 실패하면 바로 멈춤.
+- 로그인 명령: `claude auth login`, `codex login`, `agy login`. 로그인 창은 **앱이 찾은 그 실행 파일**로 띄운다(값은 환경 변수로 전달, 지금 agy 방식). 승인 없이 실행하는 옵션(`--dangerously-skip-permissions`, bypassPermissions 등)은 어디에도 없다.
+- **이미 있을 때(두 개 생기는 것 막기)**: [설치하기]는 다시 찾아본 뒤 아래면 설치 창을 열지 않는다.
+  1) 찾음 → 설치 건너뜀, 로그인 필요면 로그인 창으로. 2) 설정에 경로가 적혀 있는데 파일 없음 → "경로 칸을 비워 주세요". 3) `where claude`/`where codex` 에 .cmd·.ps1 등 다른 방식 설치가 보이는데 쓸 수 있는 .exe 가 없음 → "다른 방식으로 설치된 것이 있어요" 안내만(덮어쓰지 않음).
+- **어느 파일을 쓰나**: 지금 순서를 바꾸지 않는다. Claude = 설정 경로 → PATH 의 .exe → `%USERPROFILE%\.local\bin\claude.exe`(공식 설치 위치, 이미 들어 있음). Codex = 설정 경로 → `%APPDATA%\npm` 설치 → PATH. 즉 npm Codex 가 있으면 그것을 계속 쓴다.
+- **Codex 단독 설치 위치는 미확인**: 구현 첫 일로 공식 스크립트를 내려받아(빈 새 폴더, 실행하지 않고 읽기만) 설치 위치·PATH 등록 방법을 적는다. 앱은 켜진 뒤 바뀐 PATH 를 못 보므로(`where.exe` 가 앱의 옛 PATH 사용) codex/exe.ts 에 그 기본 위치를 찾는 줄을 더한다(Claude 의 `.local\bin` 과 같은 방식). 단독 Codex 의 rg.exe 등 곁 폴더(`codexPathDirs`)도 확인.
+- Codex 공식 명령의 `-ExecutionPolicy ByPass` 는 Codex 창에만, 그 창 한정으로 붙인다(추천: 공식 안내와 같게 해야 설치가 막히지 않음. 검토 질문 2).
+
+## 6. 고칠 영역과 담당
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|---|---|---|
+| src/main/cliSetup/(새, antigravity/install.ts·installCore.ts 옮김), codex/exe.ts(단독 설치 위치 한 줄), config/cli-setup.default.json(새), config/antigravity.default.json(문구 이동), scripts/cli-setup.test.mjs(agy-install.test.mjs 를 넓힘) | run-dev | 낮음 |
+| src/shared/ipc/cc.ts(자기 줄), src/main/claudeCode/index.ts(등록) | run-dev | 예. 함께 쓰는 파일, 푸시 전 pull |
+| SettingsPanel.tsx `Services` 의 CLI 세 줄 + `AntigravitySwitch` 정리(`AgyConfirm` 은 그대로 씀) | app-base-dev | 예. 설정 화면 고치는 방 |
+| NotFound.tsx, store.ts(창 닫힘 이벤트 → 세 엔진 상태 다시 읽기) | chat-ui-dev | 낮음(store.ts 는 함께 쓰는 편) |
+| config/health.default.json hint 3줄 | tools-dev 영역이나 글 3줄이라 총괄 직접 추천 | 낮음 |
+
+순서: run-dev(IPC 모양 확정) → app-base-dev·chat-ui-dev 동시에.
+
+## 7. "됐다"의 기준 (이 PC: Claude·Codex 설치·로그인됨, agy 없음. AIHUB_PROFILE=test)
+1. 설정 > 서비스: Claude Code·Codex 줄에 "준비됨", 버튼 없음. 따로 있던 "Antigravity" 제목 칸이 없다. Antigravity 줄은 "꺼짐" + [설치하고 켜기], 누르면 지금 약관 창이 뜬다.
+2. 앱을 `CODEX_HOME`·`CLAUDE_CONFIG_DIR` 를 빈 임시 폴더로 정해 띄운다(진짜 로그인을 안 건드리려는 것. 이 두 변수로 로그인이 분리된다는 건 추측 → 첫 점검 때 확인) → 두 줄이 "로그인 필요" + [로그인 창 열기].
+3. Codex [로그인 창 열기] → PowerShell 창이 뜨고 `codex --version` 뒤 로그인 안내가 나온다. 로그인 없이 창을 닫으면 몇 초 안에 다시 "로그인 필요". 창이 열린 동안 Claude 줄 버튼을 누르면 "창이 이미 열려 있어요".
+4. 설정 경로 칸에 없는 codex.exe 경로를 넣는다 → Codex 탭 못 찾음 화면에 [설치 창 열기]; 누르면 창이 뜨지 않고 "경로 칸을 비워 주세요"(이 PC 에 두 번째 Codex 가 깔리지 않음). 명령어 3단계 글은 없다.
+5. 도구 → 점검·업데이트: claude/codex 를 못 찾았을 때 설명이 "설정 > 서비스에서 [설치하기]…"이다. 설치 버튼은 없다.
+6. `node scripts/cli-setup.test.mjs` 통과(주소 고정, 잘못된 tool/mode 거부, 이미 있음·경로 문제·다른 방식 설치 → 창 안 엶, 상태 출력 읽기). **처음부터 설치**는 다른 PC 나 Windows 샌드박스에서 설치본으로 한 번 — 못 하면 docs/UNVERIFIED.md 에 한 줄.
+
+## 8. 하지 않을 것
+- 로그아웃·계정 바꾸기 버튼, 로그인 정보 파일 읽기·복사, 계정 이름·메일 표시.
+- 점검 화면·방 머리·방 목록에 설치 버튼, 저절로 반복하는 로그인 확인.
+- npm Codex 를 단독 설치로 바꾸거나 지우기, 설치 방식 고르기 화면.
+- 단독 설치 Codex 의 앱 자동 업데이트(지금 `toolUpdate.ts` 는 npm Codex 만 올림 → 단독은 "새 버전 있음" 알림만. 단독 Codex 가 스스로 업데이트하는지는 미확인).
+- Git for Windows·Node 설치(Claude 는 Git 선택, Codex 단독은 Node 불필요).
+
+## Codex 검토 때 물을 것
+1. claude.ai·chatgpt.com 설치 주소가 다른 주소로 넘겨주면(redirect) 지금 틀의 `-MaximumRedirection 0` 이 설치를 막는다. 넘겨받는 주소를 정해 둔 공식 도메인으로만 허용하는 게 맞나, 아니면 넘겨주기 0 을 지키고 실패를 받아들이나?
+2. Codex 창에만 `-ExecutionPolicy Bypass`(그 창 한정)를 붙이는 것이 안전 규칙에 맞나?
+3. "다른 방식 설치(.cmd 등)가 보이면 설치하지 않음" 규칙이 두 개 생기는 문제를 충분히 막나? 놓친 경우(예: winget·scoop 설치)는?
+4. `claude auth status --json`·`codex login status` 를 서비스 화면 열 때 실행하는 것이 "로그인 정보는 공식 상태 명령으로만" 원칙과 약관에 맞나? 실행 시간이 길면 화면이 늦어지는데 제한 시간은 몇 초가 적당한가?
+5. agy 전용 IPC(`cc:agyInstall`·`cc:agyInstallEvent`)를 없애고 공통 채널로 합칠 때 어제 만든 Antigravity 흐름(약관 → 켜기 → 설치)에서 깨질 수 있는 곳은?
+
+## 검토 반영 (Codex)
+- 
+
+## 총괄이 확인한 사실 (기획 뒤 추가, 2026-12-21)
+- 넘겨주기: `https://claude.ai/install.ps1` → 302 → `https://downloads.claude.ai/claude-code-releases/bootstrap.ps1`. `https://chatgpt.com/codex/install.ps1` → 302 → `https://releases.openai.com/codex/install.ps1`. Antigravity 는 200(넘겨주기 없음). → "넘겨주기 0번" 규칙은 Claude·Codex 에 못 씀. 프로그램마다 "허용하는 최종 주소(정확히 1개)"를 고정해 두고, 넘겨주기는 최대 1번·그 주소일 때만 허용하는 쪽으로.
+- Claude 스크립트(3KB): downloads.claude.ai 에서 claude.exe 를 받아 SHA256 확인 뒤 `claude.exe install` 실행 → %USERPROFILE%\.local\bin\claude.exe. 내려받기 임시 폴더 %USERPROFILE%\.claude\downloads.
+- Codex 스크립트(71KB): 설치 위치 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, 사용자 PATH 에 추가(SetEnvironmentVariable User). releases.openai.com 우선, 실패 시 GitHub Releases, 체크섬 확인. 기존 npm/bun 설치를 찾으면 **"Uninstall the existing npm-managed Codex now? [y/N]" 를 Read-Host 로 묻는다**(창에서 사용자가 답함). 앱은 npm 설치가 있으면 설치 창을 아예 열지 않기로 했으므로 보통은 안 나오지만, 보이는 창이라 나와도 사용자가 답할 수 있다.
+- 앱이 Codex 를 찾는 순서에 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 를 넣어야 설치 직후(앱 재시작 없이) 찾는다.
+
+## 검토 반영 (Codex 보통, 고치면 통과 → 아래대로. 본문과 다르면 이 절이 우선)
+1. 넘겨주기: Antigravity 는 0번 유지. Claude·Codex 는 첫 요청을 -MaximumRedirection 0 으로 보내 Location 을 받고, 그 값이 고정된 최종 주소(Claude `https://downloads.claude.ai/claude-code-releases/bootstrap.ps1`, Codex `https://releases.openai.com/codex/install.ps1`)와 정확히 같을 때만 그 주소를 다시 -MaximumRedirection 0 으로 받는다(최대 1번, https 만). 다르면 실패(이유: 설치 주소가 바뀜). 스크립트 내용 자체가 바뀌는 위험은 남는다(공식 방법과 같은 수준).
+2. -ExecutionPolicy Bypass 쓰지 않음. 받은 글을 Invoke-Expression 하는 방식은 실행 정책과 무관(지금 Antigravity 와 같음). 막히면 이유를 안내.
+3. 바꿔치기: where.exe 는 %SystemRoot%\System32\where.exe 전체 경로로 부르고, 작업 폴더(현재 폴더)에서 찾은 결과는 버린다. 설치 직후에는 정해진 설치 경로(Claude %USERPROFILE%\.local\bin\claude.exe, Codex %LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe)를 먼저 본다. 설치·로그인 요청은 앱 본창(신뢰하는 앱 화면)에서만 받는다.
+4. 중복 설치: npm·bun·Scoop·winget·.ps1/.cmd 흔적과 사용자 PATH(레지스트리의 최신 값)를 확인해 하나라도 있으면 설치 창을 열지 않고 "이미 다른 방식으로 설치돼 있어요" 로 안내. 찾기 실패(시간 초과·오류)와 "없음"을 구분: 실패면 설치를 막는다. 설치 스크립트의 "기존 설치 지울까요?" 질문에는 앱이 자동으로 답하지 않는다.
+5. 로그인 상태: Claude `claude auth status`(기본 JSON), Codex `codex login status` 는 종료 코드 0 만 로그인됨, 실행 오류는 "확인 못 함"(미로그인으로 단정하지 않음). 화면을 먼저 그리고 각 명령 5초 제한.
+6. Antigravity 꺼짐·약관 미동의면 공통 요청·상태 조회 모두 main 에서 막는다. 창을 닫은 것만으로 로그인 성공 처리하지 않고 다시 상태를 읽는다(설치 후 로그인 취소 → "로그인 필요"). 경로가 틀렸으면 [경로 고치기](기존 경로 설정 자리로) 제공. 점검 화면의 Antigravity 안내 문구도 [설치하고 켜기]에 맞춘다. 문구는 JSON.
+7. 시험 추가: Codex 경로는 "유효한 경로 저장 뒤 파일이 사라짐"으로, 잘못된 넘겨주기·찾기 시간 초과·동시 클릭·설치 중 창 닫기·재시작 없는 첫 설치(가능하면 Windows 샌드박스)·1280×672 에서 세 줄 모두 오류 화면.

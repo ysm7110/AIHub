@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
-import { cachedLookup, runQuick, whereAll } from './proc'
+import { cachedLookup, fileKind, runQuick, whereLookup } from './proc'
 
 const isFile = (p: string): boolean => {
   try {
@@ -23,27 +23,30 @@ export function configuredExePath(): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
-async function fromPath(): Promise<string | null> {
-  return (await whereAll('claude')).find((l) => usable(l)) ?? null
+async function fromPath(): Promise<{ path: string | null; failed: boolean }> {
+  const w = await whereLookup('claude')
+  return { path: w.lines.find((l) => usable(l)) ?? null, failed: w.kind === 'error' }
 }
 
 interface Found {
   path: string | null
   version: string | null
   error?: string
+  /** a step of a miss could not be checked (where.exe failed, the fixed place could not be read): not "missing" */
+  lookupFailed?: boolean
 }
 
-async function resolve(): Promise<{ path: string | null; error?: string }> {
+async function resolve(): Promise<{ path: string | null; error?: string; lookupFailed?: boolean }> {
   const configured = configuredExePath()
   if (configured) {
     if (usable(configured)) return { path: configured }
     return { path: null, error: `설정된 경로에 claude.exe 가 없어요: ${configured}` }
   }
   const viaPath = await fromPath()
-  if (viaPath) return { path: viaPath }
+  if (viaPath.path) return { path: viaPath.path }
   const fallback = join(homedir(), '.local', 'bin', 'claude.exe')
   if (existsSync(fallback) && usable(fallback)) return { path: fallback }
-  return { path: null }
+  return { path: null, lookupFailed: viaPath.failed || fileKind(fallback) === 'error' }
 }
 
 async function readVersion(exe: string): Promise<string | null> {
@@ -57,7 +60,7 @@ async function readVersion(exe: string): Promise<string | null> {
 const lookup = cachedLookup<Found>(
   async () => {
     const r = await resolve()
-    return { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error }
+    return { path: r.path, version: r.path ? await readVersion(r.path) : null, error: r.error, lookupFailed: r.lookupFailed }
   },
   (f) => !!f.path
 )
@@ -66,16 +69,23 @@ export function resetExeCache(): void {
   lookup.reset()
 }
 
+const statusOf = (f: Found): CcStatus => ({
+  engine: 'claude',
+  found: !!f.path,
+  path: f.path,
+  version: f.version,
+  configuredPath: configuredExePath(),
+  error: f.error
+})
+
 export async function getStatus(): Promise<CcStatus> {
+  return statusOf(await lookup.get())
+}
+
+/** getStatus + whether a miss could really be checked (../cliSetup/setup.ts: an unchecked miss never installs) */
+export async function probeStatus(): Promise<{ status: CcStatus; lookupFailed: boolean }> {
   const f = await lookup.get()
-  return {
-    engine: 'claude',
-    found: !!f.path,
-    path: f.path,
-    version: f.version,
-    configuredPath: configuredExePath(),
-    error: f.error
-  }
+  return { status: statusOf(f), lookupFailed: !f.path && !!f.lookupFailed }
 }
 
 /** Path to spawn, or null. */

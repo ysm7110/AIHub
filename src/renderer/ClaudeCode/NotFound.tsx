@@ -1,176 +1,99 @@
-// [cc] Shown when the CLI (claude.exe / codex.exe / agy) cannot be found: install help + manual path setting.
-import { useEffect, useState } from 'react'
-import type {
-  CcAgyInfo,
-  CcAgyInstallMode,
-  CcAgyInstallPhase,
-  CcAgyInstallState,
-  CcEngine,
-  CcStatus
-} from '../../shared/ipc'
+// [cc] Shown when the CLI (claude.exe / codex.exe / agy) cannot be found: one state line + the step button + manual
+// path + [다시 찾기]. Same shape for the three programs. Install / sign-in run only when the person presses a button
+// here (or in Settings > 서비스): main opens ONE visible PowerShell window (src/main/cliSetup/setup.ts). This screen
+// sends only { tool, mode } and shows main's state line; every text comes from config/cli-setup.default.json.
+import { useEffect, useRef, useState } from 'react'
+import type { CcCliMode, CcCliSetupState, CcCliTool, CcEngine, CcStatus } from '../../shared/ipc'
 import { refreshStatus, setStatus } from './store'
 
-function ClaudeSteps(): React.JSX.Element {
-  return (
-    <>
-      <h3>Claude Code 를 찾지 못했어요</h3>
-      <p>이 탭은 내 컴퓨터에 설치된 Claude Code 프로그램(claude.exe)을 사용해요.</p>
-      <ol>
-        <li>
-          PowerShell 을 열고 아래 명령으로 설치해요.
-          <pre>irm https://claude.ai/install.ps1 | iex</pre>
-        </li>
-        <li>
-          설치가 끝나면 PowerShell 에서 <code>claude</code> 를 한 번 실행해 로그인해요.
-        </li>
-        <li>아래 [다시 찾기] 를 누르세요.</li>
-      </ol>
-      <p className="cc-dim">
-        이미 설치했다면 claude.exe 의 전체 경로를 직접 넣어도 돼요. (보통
-        <code>C:\Users\내이름\.local\bin\claude.exe</code>)
-      </p>
-    </>
-  )
-}
+const errLine = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
 
-/** PowerShell blocks npm's .ps1 shims by default, so always show the .cmd forms. */
-function CodexSteps(): React.JSX.Element {
-  return (
-    <>
-      <h3>Codex 를 찾지 못했어요</h3>
-      <p>이 탭은 내 컴퓨터에 설치된 OpenAI Codex 프로그램(codex.exe)을 사용해요. (Node.js 가 필요해요)</p>
-      <ol>
-        <li>
-          PowerShell 을 열고 아래 명령으로 설치해요.
-          <pre>npm.cmd install -g @openai/codex</pre>
-        </li>
-        <li>
-          설치가 끝나면 아래 명령으로 ChatGPT 계정에 로그인해요.
-          <pre>codex.cmd login</pre>
-        </li>
-        <li>아래 [다시 찾기] 를 누르세요.</li>
-      </ol>
-      <p className="cc-dim">
-        이미 설치했다면 codex.exe 의 전체 경로를 직접 넣어도 돼요. (codex.cmd 는 안 돼요. 보통
-        <code>
-          %APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe
-        </code>
-        )
-      </p>
-    </>
-  )
-}
-
-/** Antigravity CLI (agy). Install / sign-in run only when the person presses a button here (or [설치하고 켜기] in
- *  Settings after the terms): main opens ONE visible PowerShell window (src/main/antigravity/install.ts). This
- *  screen only shows main's state line; every text comes from config/antigravity.default.json (cc:agyEnabled). */
-function useAgyInstall(on: boolean): {
-  info: CcAgyInfo | null
-  install: CcAgyInstallState | null
-  take: (s: CcAgyInstallState) => void
+/** main's state for this tool + the texts; also which tool holds the one window (busy). */
+function useCliSetup(tool: CcCliTool, on: boolean): {
+  text: Record<string, string> | null
+  state: CcCliSetupState | null
+  busy: CcCliTool | null
+  take: (s: CcCliSetupState) => void
+  reload: (refresh: boolean) => void
 } {
-  const [info, setInfo] = useState<CcAgyInfo | null>(null)
-  const [install, setInstall] = useState<CcAgyInstallState | null>(null)
+  const [text, setText] = useState<Record<string, string> | null>(null)
+  const [state, setState] = useState<CcCliSetupState | null>(null)
+  const [busy, setBusy] = useState<CcCliTool | null>(null)
   // an invoke reply may come after a newer event: keep the newest
-  const take = (s: CcAgyInstallState): void => setInstall((cur) => (cur && cur.at > s.at ? cur : s))
-  useEffect(() => {
-    if (!on) return
-    let alive = true
+  const take = (s: CcCliSetupState): void => setState((cur) => (cur && cur.at > s.at ? cur : s))
+  const alive = useRef(true)
+
+  const reload = (refresh: boolean): void => {
     void window.hub
-      .invoke('cc:agyEnabled')
+      .invoke('cc:cliSetupInfo', refresh ? { refresh: true, tool } : undefined)
       .then((r) => {
-        if (!alive) return
-        setInfo(r)
-        take(r.install)
-        // the window ended (agy found) while this pane was not shown: ask the status again now
-        if (r.install.phase === 'done') void refreshStatus('antigravity').catch(() => undefined)
+        if (!alive.current) return
+        setText(r.text)
+        const s = r.tools[tool]
+        setBusy(s.busy)
+        take(s)
+        // main already found the program while this pane said "not found": ask the status again now
+        if (!refresh && (s.status === 'ready' || s.status === 'loginNeeded' || s.status === 'loginUnknown'))
+          void refreshStatus(tool).catch(() => undefined)
       })
       .catch(() => undefined)
-    // state line only; a 'done' event re-asks the status in the store (subscribed once there, also while unmounted)
-    const off = window.hub.on('cc:agyInstallEvent', take)
+  }
+
+  useEffect(() => {
+    if (!on) return
+    alive.current = true
+    reload(false)
+    // state line only; re-asking the status after the window closes is done in the store (subscribed once there)
+    const off = window.hub.on('cc:cliSetupEvent', (s) => {
+      // one window for all three: every state carries who holds it now (main)
+      setBusy(s.busy)
+      if (s.tool === tool) take(s)
+    })
     return () => {
-      alive = false
+      alive.current = false
       off()
     }
-  }, [on])
-  return { info, install, take }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [on, tool])
+  return { text, state, busy, take, reload }
 }
 
-function AgyState({ info, install }: { info: CcAgyInfo; install: CcAgyInstallState | null }): React.JSX.Element {
-  const phase = install?.phase ?? 'idle'
-  const t = info.text
-  const line =
-    phase === 'idle'
-      ? t['state.notFound']
-      : install?.message ||
-        (phase === 'checking'
-          ? t['state.checking']
-          : phase === 'open'
-            ? t[install?.mode === 'login' ? 'state.openLogin' : 'state.open']
-            : phase === 'failed'
-              ? t['fail.notFound']
-              : t['state.done'])
-  const tone = phase === 'open' ? 'wait' : phase === 'failed' ? 'error' : ''
-  return (
-    <>
-      <h3>Antigravity 를 찾지 못했어요</h3>
-      {line && (
-        <p className={`cc-agy-state${tone ? ` ${tone}` : ''}`} role="status">
-          {line}
-        </p>
-      )}
-    </>
-  )
+/** The step button for main's state (null = no button, the state line says what to do). */
+function stepButton(s: CcCliSetupState): { key: string; mode: CcCliMode | 'fixPath' } | null {
+  if (s.status === 'missing') return { key: 'button.openInstall', mode: 'install' }
+  if (s.status !== 'failed') return null // checking / open / off / ready...: the line only
+  switch (s.reason) {
+    case 'notFound':
+    case 'spawn':
+      return { key: 'button.reopen', mode: s.mode ?? 'install' }
+    case 'needInstall':
+      return { key: 'button.install', mode: 'install' }
+    case 'badPath':
+      return { key: 'button.fixPath', mode: 'fixPath' }
+    default:
+      // lookup / otherUnknown: [다시 찾기] (always there) is the step; otherInstall: the line only
+      return null
+  }
 }
 
-/** One row: the step for this phase first, then [다시 찾기] (the common part). [로그인 창 열기] only after a failure. */
-function AgyButtons(p: {
-  text: Record<string, string>
-  phase: CcAgyInstallPhase
-  busy: boolean
-  onInstall: () => void
-  onLogin: () => void
-  onRetry: () => void
-}): React.JSX.Element {
-  const t = p.text
-  const wait = p.busy || p.phase === 'checking'
-  const install = p.phase === 'failed' ? t['button.reopen'] : p.phase === 'open' ? '' : t['button.openInstall']
-  return (
-    <div className="cc-row-gap">
-      {install && p.phase !== 'checking' && (
-        <button className="cx-btn primary" disabled={wait} onClick={p.onInstall}>
-          {install}
-        </button>
-      )}
-      {p.phase === 'failed' && t['button.login'] && (
-        <button className="cx-btn" disabled={wait} onClick={p.onLogin}>
-          {t['button.login']}
-        </button>
-      )}
-      <button className={`cx-btn${p.phase === 'open' ? ' primary' : ''}`} disabled={wait} onClick={p.onRetry}>
-        {t['button.recheck'] || '다시 찾기'}
-      </button>
-    </div>
-  )
-}
+const fill = (t: string, name: string): string => t.replace(/\{name\}/g, name).replace(/\{error\}/g, '').trim()
 
 export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engine?: CcEngine }): React.JSX.Element {
   const [path, setPath] = useState(status.configuredPath)
   const [msg, setMsg] = useState(status.error ?? '')
   const [busy, setBusy] = useState(false)
-  const isAgy = engine === 'antigravity' && !status.disabled
-  const agy = useAgyInstall(isAgy)
-  const agyPhase = agy.install?.phase ?? 'idle'
+  const pathRef = useRef<HTMLInputElement>(null)
+  const cli = useCliSetup(engine, !status.disabled)
 
-  const startAgy = async (mode: CcAgyInstallMode): Promise<void> => {
+  const start = async (mode: CcCliMode): Promise<void> => {
     setBusy(true)
     setMsg('')
     try {
-      const r = await window.hub.invoke('cc:agyInstall', { mode })
-      agy.take(r.state)
-      if (!r.ok && r.error) setMsg(r.error)
+      const r = await window.hub.invoke('cc:cliSetup', { tool: engine, mode })
+      cli.take(r.state)
+      if (!r.ok && r.error && r.error !== r.state.message) setMsg(r.error)
     } catch (e) {
-      setMsg(String((e as Error)?.message ?? e).replace(/^.*Error: /, ''))
+      setMsg(errLine(e))
     } finally {
       setBusy(false)
     }
@@ -182,26 +105,29 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
     try {
       const s = await window.hub.invoke('cc:setExePath', { path: p.trim(), engine })
       setStatus(engine, s)
-      if (!s.found) setMsg(s.error ?? '아직 찾지 못했어요.')
+      cli.reload(true) // main's state line for the new path (an old [경로 고치기] goes away)
+      if (!s.found) setMsg(s.error ?? cli.text?.['notFound.stillMissing'] ?? '')
     } catch (e) {
-      setMsg(String((e as Error).message).replace(/^.*Error: /, ''))
+      setMsg(errLine(e))
     } finally {
       setBusy(false)
     }
   }
 
   const retry = async (): Promise<void> => {
+    // main's state line too (an old failure / "already open" line goes away)
+    cli.reload(true)
     if (status.configuredPath) return apply(status.configuredPath)
     try {
       const s = await refreshStatus(engine)
-      if (!s.found) setMsg('아직 찾지 못했어요.')
+      if (!s.found) setMsg(cli.text?.['notFound.stillMissing'] ?? '')
     } catch (e) {
-      setMsg(`확인하지 못했어요: ${String((e as Error)?.message ?? e)}`)
+      setMsg(`${cli.text?.['notFound.checkFailed'] ?? ''} ${String((e as Error)?.message ?? e)}`.trim())
     }
   }
 
   if (status.disabled) {
-    // Antigravity switched off (normally its tab is hidden then): nothing to look for
+    // Antigravity switched off (normally its tab is hidden then): nothing to look for; turning on is in Settings
     return (
       <div className="cc-pane cc-center">
         <div className="cc-welcome cc-notfound">
@@ -211,47 +137,58 @@ export function NotFound({ status, engine = 'claude' }: { status: CcStatus; engi
     )
   }
 
+  const t = cli.text ?? {}
+  const name = t[`name.${engine}`] ?? engine
+  const s = cli.state
+  const line = s ? s.message || (s.status === 'checking' ? fill(t['state.checking'] ?? '', name) : '') : ''
+  const tone = s?.status === 'open' ? 'wait' : s?.status === 'failed' ? 'error' : ''
+  const step = s ? stepButton(s) : null
+  const stepLabel = step ? t[step.key] : ''
+  const windowBusy = busy || cli.busy !== null
+  const recheckFirst = !step || !stepLabel
+
   return (
     <div className="cc-pane cc-center">
       <div className="cc-welcome cc-notfound">
-        {engine === 'codex' ? (
-          <CodexSteps />
-        ) : engine === 'antigravity' ? (
-          agy.info ? (
-            <AgyState info={agy.info} install={agy.install} />
-          ) : (
-            <h3>Antigravity 를 찾지 못했어요</h3>
-          )
-        ) : (
-          <ClaudeSteps />
+        <h3>{name}</h3>
+        {line && (
+          <p className={`cc-agy-state${tone ? ` ${tone}` : ''}`} role="status">
+            {line}
+          </p>
         )}
-        <div className="cc-folder-row">
-          <input
-            className="cx-input"
-            value={path}
-            placeholder="비워 두면 자동으로 찾아요"
-            onChange={(e) => setPath(e.target.value)}
-          />
-          <button className="cx-btn" disabled={busy} onClick={() => void apply(path)}>
-            경로 저장
-          </button>
-        </div>
-        {isAgy && agy.info ? (
-          <AgyButtons
-            text={agy.info.text}
-            phase={agyPhase}
-            busy={busy}
-            onInstall={() => void startAgy('install')}
-            onLogin={() => void startAgy('login')}
-            onRetry={() => void retry()}
-          />
-        ) : (
+        {step && stepLabel && (
           <div className="cc-row-gap">
-            <button className="cx-btn primary" disabled={busy} onClick={() => void retry()}>
-              다시 찾기
+            <button
+              className="cx-btn primary"
+              disabled={step.mode === 'fixPath' ? busy : windowBusy}
+              onClick={() => {
+                if (step.mode === 'fixPath') {
+                  pathRef.current?.focus()
+                  pathRef.current?.select()
+                } else void start(step.mode)
+              }}
+            >
+              {stepLabel}
             </button>
           </div>
         )}
+        <div className="cc-folder-row">
+          <input
+            ref={pathRef}
+            className="cx-input"
+            value={path}
+            placeholder={t['notFound.pathPlaceholder'] ?? ''}
+            onChange={(e) => setPath(e.target.value)}
+          />
+          <button className="cx-btn" disabled={busy} onClick={() => void apply(path)}>
+            {t['button.savePath']}
+          </button>
+        </div>
+        <div className="cc-row-gap">
+          <button className={`cx-btn${recheckFirst ? ' primary' : ''}`} disabled={busy} onClick={() => void retry()}>
+            {t['button.recheck']}
+          </button>
+        </div>
         {msg && <p className="cx-warn">{msg}</p>}
       </div>
     </div>

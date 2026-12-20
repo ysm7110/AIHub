@@ -25,6 +25,8 @@ export interface ServiceRow {
   openMode?: 'embedded' | 'external'
   /** services JSON `loginHint`: one line shown under the row (optional) */
   loginHint?: string
+  /** settings list only: the Antigravity row while it is switched off (not a tab yet) */
+  off?: true
 }
 
 export interface PromptItem {
