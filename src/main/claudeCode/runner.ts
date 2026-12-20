@@ -290,8 +290,8 @@ function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
       if (h.hook_event_name !== 'PreToolUse') return {}
       const input = (h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}) as Record<string, unknown>
       // 방 도우미: the person's own aihub-agents is never used in an app room; an aihub-room tool of this run from the
-      // app's own server (name + source, ../codex/collabCore.ts) always gets the card ('ask' makes the CLI ask
-      // canUseTool even where an allow rule matches), any other one is refused (no / unknown source too)
+      // app's own server (name + source, ../codex/collabCore.ts) goes to canUseTool ('ask' makes the CLI ask it even
+      // where an allow rule matches; canUseTool then allows it without a card), any other one is refused
       const helper = helperToolDecision(h.tool_name, run.helperTools ?? null, (h as { mcp_server?: unknown }).mcp_server)
       if (helper === 'ask' && h.tool_use_id) {
         let seen = helperCallsSeen.get(run)
@@ -429,8 +429,10 @@ function makeCanUseTool(run: Run): CanUseTool {
       }
       return askPerson(run, ask, toolName, callInput, opts.signal)
     }
-    // 방 도우미 (mcp__aihub-room__*): never allowed by a rule, "계속 허용" or the room's level: always the card, also
-    // in a 읽기만 room (the helper itself reads only there). The person's own aihub-agents: never.
+    // 방 도우미 (mcp__aihub-room__*): allowed without a card (the same as Codex rooms, the person's choice 2026-12-21:
+    // ticking the helper in 방 설정 → AI 협업 is the permission), also in a 읽기만 room (the helper itself reads only
+    // there). Still refused: a deny rule, a helper the room did not tick, a server that is not exactly the app's, and
+    // the person's own aihub-agents (always).
     // the server's provenance as canUseTool reports it; a CLI that leaves it out here: the hook's check of this very
     // call (by tool_use id) counts, nothing else
     const server =
@@ -444,6 +446,10 @@ function makeCanUseTool(run: Run): CanUseTool {
     if (hit?.action === 'deny') {
       logRuleDeny(run, toolName, input, hit)
       return { behavior: 'deny', message: ruleDeny(hit) }
+    }
+    if (helperCall) {
+      if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+      return allow()
     }
     const mustAsk = hit?.action === 'ask' || helperCall
     if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()

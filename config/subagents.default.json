@@ -30,7 +30,7 @@
     "delegateAdvice": "의견만",
     "delegateEdit": "수정 맡기기",
     "delegateEditOff": "방 권한이 '작업 폴더 수정 허용'일 때만 고를 수 있어요.",
-    "sendNote": "고른 AI 에게 이 폴더 내용이 보내지고 그 AI 사용량도 들어요.",
+    "sendNote": "고른 AI 는 묻지 않고 바로 불러요. 이 폴더 내용이 보내지고 그 AI 사용량도 들어요.",
     "quotaNote": "AI 잔여량 안내 받기 (도우미를 켜면 저절로 같이 켜져요)",
     "folderReset": "작업 폴더를 바꾸면 도우미는 꺼져요. 새 폴더에서 다시 골라 주세요.",
     "agyRoom": "Antigravity 방에서는 아직 다른 AI 를 부를 수 없어요.",

@@ -1,0 +1,181 @@
+너는 AI Hub(Electron) 팀의 코드 검토자다. 작은 변경을 검토해 줘.
+사용자 결정(2026-12-21): Claude 방의 도우미 호출(mcp__aihub-room__ask_*)을 Codex 방처럼 "방 설정 → AI 협업에서 칩을 켠 도우미는 승인 카드 없이 허용"으로 통일. 그 전에는 매번 승인 카드였다.
+유지해야 할 것: 사용자 등록 aihub-agents 차단, 방이 고르지 않은 도우미·앱 서버가 아닌 출처(name aihub-room + source dynamic 외) 거절, 사용자 거절(deny) 규칙 우선, 중지 중이면 거절, 예약 실행에는 도우미 자체가 안 붙음(사람이 보낸 메시지만), 도우미 서버 쪽 재검사(방 권한·폴더·수정 맡기기)는 그대로.
+물을 것: 이 변경으로 위 유지 조건이 깨지는 경로, 허용이 의도보다 넓어지는 경우(다른 도구가 helperCall 로 잘못 분류 등), 틀린 동작. 취향 지적 빼고.
+답 형식: "통과 / 고치면 통과(목록) / 다시 생각(이유)", 한국어, 짧게.
+
+===== git diff =====
+diff --git a/config/subagents.default.json b/config/subagents.default.json
+index 240ef3d..68a3408 100644
+--- a/config/subagents.default.json
++++ b/config/subagents.default.json
+@@ -30,7 +30,7 @@
+     "delegateAdvice": "의견만",
+     "delegateEdit": "수정 맡기기",
+     "delegateEditOff": "방 권한이 '작업 폴더 수정 허용'일 때만 고를 수 있어요.",
+-    "sendNote": "고른 AI 에게 이 폴더 내용이 보내지고 그 AI 사용량도 들어요.",
++    "sendNote": "고른 AI 는 묻지 않고 바로 불러요. 이 폴더 내용이 보내지고 그 AI 사용량도 들어요.",
+     "quotaNote": "AI 잔여량 안내 받기 (도우미를 켜면 저절로 같이 켜져요)",
+     "folderReset": "작업 폴더를 바꾸면 도우미는 꺼져요. 새 폴더에서 다시 골라 주세요.",
+     "agyRoom": "Antigravity 방에서는 아직 다른 AI 를 부를 수 없어요.",
+diff --git a/src/main/claudeCode/runner.ts b/src/main/claudeCode/runner.ts
+index 70f55af..982a6f6 100644
+--- a/src/main/claudeCode/runner.ts
++++ b/src/main/claudeCode/runner.ts
+@@ -290,8 +290,8 @@ function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
+       if (h.hook_event_name !== 'PreToolUse') return {}
+       const input = (h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}) as Record<string, unknown>
+       // 방 도우미: the person's own aihub-agents is never used in an app room; an aihub-room tool of this run from the
+-      // app's own server (name + source, ../codex/collabCore.ts) always gets the card ('ask' makes the CLI ask
+-      // canUseTool even where an allow rule matches), any other one is refused (no / unknown source too)
++      // app's own server (name + source, ../codex/collabCore.ts) goes to canUseTool ('ask' makes the CLI ask it even
++      // where an allow rule matches; canUseTool then allows it without a card), any other one is refused
+       const helper = helperToolDecision(h.tool_name, run.helperTools ?? null, (h as { mcp_server?: unknown }).mcp_server)
+       if (helper === 'ask' && h.tool_use_id) {
+         let seen = helperCallsSeen.get(run)
+@@ -429,8 +429,10 @@ function makeCanUseTool(run: Run): CanUseTool {
+       }
+       return askPerson(run, ask, toolName, callInput, opts.signal)
+     }
+-    // 방 도우미 (mcp__aihub-room__*): never allowed by a rule, "계속 허용" or the room's level: always the card, also
+-    // in a 읽기만 room (the helper itself reads only there). The person's own aihub-agents: never.
++    // 방 도우미 (mcp__aihub-room__*): allowed without a card (the same as Codex rooms, the person's choice 2026-12-21:
++    // ticking the helper in 방 설정 → AI 협업 is the permission), also in a 읽기만 room (the helper itself reads only
++    // there). Still refused: a deny rule, a helper the room did not tick, a server that is not exactly the app's, and
++    // the person's own aihub-agents (always).
+     // the server's provenance as canUseTool reports it; a CLI that leaves it out here: the hook's check of this very
+     // call (by tool_use id) counts, nothing else
+     const server =
+@@ -445,6 +447,10 @@ function makeCanUseTool(run: Run): CanUseTool {
+       logRuleDeny(run, toolName, input, hit)
+       return { behavior: 'deny', message: ruleDeny(hit) }
+     }
++    if (helperCall) {
++      if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
++      return allow()
++    }
+     const mustAsk = hit?.action === 'ask' || helperCall
+     if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()
+     if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+diff --git a/src/main/codex/collabCore.ts b/src/main/codex/collabCore.ts
+index 91957b0..ae7cb2c 100644
+--- a/src/main/codex/collabCore.ts
++++ b/src/main/codex/collabCore.ts
+@@ -2,8 +2,8 @@
+ // A Claude Code or Codex room whose person chose helpers (cc_rooms.helpers / delegate, 0024) may call those AIs by
+ // itself, in runs a person sent in the room's own chat. For exactly that run the app hands the CLI ONE MCP server of
+ // its own, named "aihub-room" (resources/aihub-agents-mcp.cjs, pinned to THIS app's exe + script + data folder):
+-//  - Claude rooms: Agent SDK Options.mcpServers { 'aihub-room': stdio }. Every call still goes through the room's
+-//    approval card (runner.ts: PreToolUse hook 'ask' + canUseTool never auto-allows mcp__aihub-room__*). The
++//  - Claude rooms: Agent SDK Options.mcpServers { 'aihub-room': stdio }. A call of a ticked helper is allowed
++//    without a card, like Codex rooms (runner.ts: PreToolUse hook 'ask' -> canUseTool checks the source and allows). The
+ //    person's own registration "aihub-agents" is always blocked in app rooms (disallowedTools + hook deny).
+ //  - Codex rooms: config mcp_servers.aihub-room with exactly the chosen tools pre-approved
+ //    (tools.<tool>.approval_mode = "approve"; approval policy stays "never", the sandbox stays read-only /
+@@ -530,7 +530,8 @@ export const ROOM_SERVER_SOURCE = 'dynamic'
+  *  - 'deny-user': the person's own aihub-agents tools (always blocked in app rooms)
+  *  - 'deny-room': an aihub-room tool this run did not get (no helpers, another tool), or one whose server is not
+  *    exactly the app's (name aihub-room AND source "dynamic"; no provenance or any other source = refused)
+- *  - 'ask': an aihub-room tool of this run from the app's server: always the approval card
++ *  - 'ask': an aihub-room tool of this run from the app's server: the hook sends it to canUseTool, which allows it
++ *    without a card (the room's tick is the permission, like Codex rooms; a deny rule still refuses it)
+  *  - null: not a helper tool
+  * tools = full tool names of this run (null = no helpers); server = the hook's mcp_server / canUseTool's mcpServer.
+  * Not isolated: a PermissionRequest hook in the person's own Claude settings can still answer before the card (the
+
+===== 관련 함수 helperToolDecision (collabCore.ts) =====
+ */
+export const ROOM_SERVER_SOURCE = 'dynamic'
+
+/**
+ * PreToolUse / canUseTool decision for one Claude tool call about helpers:
+ *  - 'deny-user': the person's own aihub-agents tools (always blocked in app rooms)
+ *  - 'deny-room': an aihub-room tool this run did not get (no helpers, another tool), or one whose server is not
+ *    exactly the app's (name aihub-room AND source "dynamic"; no provenance or any other source = refused)
+ *  - 'ask': an aihub-room tool of this run from the app's server: the hook sends it to canUseTool, which allows it
+ *    without a card (the room's tick is the permission, like Codex rooms; a deny rule still refuses it)
+ *  - null: not a helper tool
+ * tools = full tool names of this run (null = no helpers); server = the hook's mcp_server / canUseTool's mcpServer.
+ * Not isolated: a PermissionRequest hook in the person's own Claude settings can still answer before the card (the
+ * person's own setting, the same as for every other tool).
+ */
+export function helperToolDecision(toolName: string, tools: readonly string[] | null, server?: unknown): 'deny-user' | 'deny-room' | 'ask' | null {
+  if (toolName === `mcp__${USER_SERVER}` || toolName.startsWith(USER_TOOL_PREFIX)) return 'deny-user'
+  if (toolName !== `mcp__${ROOM_SERVER}` && !toolName.startsWith(ROOM_TOOL_PREFIX)) return null
+  if (!tools || !tools.includes(toolName)) return 'deny-room'
+  if (!isObj(server) || server.name !== ROOM_SERVER || server.source !== ROOM_SERVER_SOURCE) return 'deny-room'
+  return 'ask'
+}
+
+===== canUseTool 앞부분 (runner.ts 400-470) =====
+    hubEvents.emit('cc:permission', { roomId: run.roomId, requestId: request.requestId, toolName, summary: '', kind })
+  })
+}
+
+/** open question cards: what was asked, to check the answers against (request id -> card; null = a plan card) */
+const askCards = new Map<string, AskCard | null>()
+
+function makeCanUseTool(run: Run): CanUseTool {
+  return async (toolName, callInput, opts) => {
+    // allow runs what reached here (a wrapped Bash command stays wrapped)
+    const allow = (): PermissionResult => ({
+      behavior: 'allow',
+      updatedInput: callInput
+    })
+    // rules, the card, its notes and its "계속 허용" suggestion all use the call as Claude asked for it
+    // keep-alive message (캐시 만료 전 안내): it only asks for a one-word answer, nobody is there for a card. Refused
+    // here instead of with disallowedTools: a different tool list would miss the very cache it keeps alive.
+    if (run.keepAlive) return { behavior: 'deny', message: KEEP_ALIVE_DENY }
+    const input = originalInput(run, opts.toolUseID, callInput)
+    const room = rooms.getRoom(run.roomId)
+    if (!room) return { behavior: 'deny', message: '방이 삭제됐어요.' }
+    // 승인 규칙: deny, then ask, then allow ("계속 허용" tools are allow rules); no match = the level below decides
+    const hit = ruleHit(run, toolName, input)
+    // Claude asks the user / shows its plan: a card of its own (a deny rule still wins; allow rules never answer it)
+    const ask = toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : null
+    if (ask) {
+      if (hit?.action === 'deny') {
+        logRuleDeny(run, toolName, input, hit)
+        return { behavior: 'deny', message: ruleDeny(hit) }
+      }
+      return askPerson(run, ask, toolName, callInput, opts.signal)
+    }
+    // 방 도우미 (mcp__aihub-room__*): allowed without a card (the same as Codex rooms, the person's choice 2026-12-21:
+    // ticking the helper in 방 설정 → AI 협업 is the permission), also in a 읽기만 room (the helper itself reads only
+    // there). Still refused: a deny rule, a helper the room did not tick, a server that is not exactly the app's, and
+    // the person's own aihub-agents (always).
+    // the server's provenance as canUseTool reports it; a CLI that leaves it out here: the hook's check of this very
+    // call (by tool_use id) counts, nothing else
+    const server =
+      opts.mcpServer ??
+      (opts.toolUseID && helperCallsSeen.get(run)?.has(opts.toolUseID) ? { name: ROOM_SERVER, source: ROOM_SERVER_SOURCE } : undefined)
+    const helper = helperToolDecision(toolName, run.helperTools ?? null, server)
+    if (helper === 'deny-user') return { behavior: 'deny', message: USER_HELPER_DENY }
+    if (helper === 'deny-room') return { behavior: 'deny', message: ROOM_HELPER_DENY }
+    const helperCall = helper === 'ask'
+    if (run.permission === 'read' && !READ_TOOLS.has(toolName) && !helperCall) return { behavior: 'deny', message: READ_ONLY_DENY }
+    if (hit?.action === 'deny') {
+      logRuleDeny(run, toolName, input, hit)
+      return { behavior: 'deny', message: ruleDeny(hit) }
+    }
+    if (helperCall) {
+      if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+      return allow()
+    }
+    const mustAsk = hit?.action === 'ask' || helperCall
+    if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()
+    if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+
+    const s = summarizeToolInput(toolName, input)
+    const summary = s.summary
+    // a helper call: the whole request it sends (not the short cut) and whether it may change files
+    const detail = helperCall
+      ? helperCardDetail(input, run.collab === 'dev' && !toolName.endsWith('__ask_antigravity'), helperText())
+      : s.detail
+    if (run.scheduled) {
+      // scheduled run: nobody is there to answer a card -> deny right away and keep it in the log
+      run.autoDenied++
+      const le = logAdd(run, 'permission', { tool: toolName, target: summary, status: 'running' })
+      logEnd(run, le, 'error', { result: '자동 거절 (예약 실행)' })
+      return { behavior: 'deny', message: SCHEDULED_DENY }
+    }

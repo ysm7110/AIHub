@@ -2,8 +2,8 @@
 // A Claude Code or Codex room whose person chose helpers (cc_rooms.helpers / delegate, 0024) may call those AIs by
 // itself, in runs a person sent in the room's own chat. For exactly that run the app hands the CLI ONE MCP server of
 // its own, named "aihub-room" (resources/aihub-agents-mcp.cjs, pinned to THIS app's exe + script + data folder):
-//  - Claude rooms: Agent SDK Options.mcpServers { 'aihub-room': stdio }. Every call still goes through the room's
-//    approval card (runner.ts: PreToolUse hook 'ask' + canUseTool never auto-allows mcp__aihub-room__*). The
+//  - Claude rooms: Agent SDK Options.mcpServers { 'aihub-room': stdio }. A call of a ticked helper is allowed
+//    without a card, like Codex rooms (runner.ts: PreToolUse hook 'ask' -> canUseTool checks the source and allows). The
 //    person's own registration "aihub-agents" is always blocked in app rooms (disallowedTools + hook deny).
 //  - Codex rooms: config mcp_servers.aihub-room with exactly the chosen tools pre-approved
 //    (tools.<tool>.approval_mode = "approve"; approval policy stays "never", the sandbox stays read-only /
@@ -530,7 +530,8 @@ export const ROOM_SERVER_SOURCE = 'dynamic'
  *  - 'deny-user': the person's own aihub-agents tools (always blocked in app rooms)
  *  - 'deny-room': an aihub-room tool this run did not get (no helpers, another tool), or one whose server is not
  *    exactly the app's (name aihub-room AND source "dynamic"; no provenance or any other source = refused)
- *  - 'ask': an aihub-room tool of this run from the app's server: always the approval card
+ *  - 'ask': an aihub-room tool of this run from the app's server: the hook sends it to canUseTool, which allows it
+ *    without a card (the room's tick is the permission, like Codex rooms; a deny rule still refuses it)
  *  - null: not a helper tool
  * tools = full tool names of this run (null = no helpers); server = the hook's mcp_server / canUseTool's mcpServer.
  * Not isolated: a PermissionRequest hook in the person's own Claude settings can still answer before the card (the
