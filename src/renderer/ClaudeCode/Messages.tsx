@@ -337,9 +337,9 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
       if (m.undoId) return <RevertLine m={m} />
       if (m.review) return <ReviewCard m={m} />
       if (m.unityCheck) return <UnityCheckCard m={m} />
-      // Claude 검토 결과 (/claude-review) and Claude 답변 (Claude 협업): long reports from Claude, drawn like an
-      // assistant reply (left aligned, markdown without raw HTML) so they stay readable
-      for (const head of ['Claude 검토 결과', 'Claude 답변']) {
+      // Claude 검토 결과 (/claude-review) and Claude / Antigravity 답변 (방 도우미, codex/runner.ts): long reports from
+      // a helper, drawn like an assistant reply (left aligned, markdown without raw HTML) so they stay readable
+      for (const head of ['Claude 검토 결과', 'Claude 답변', 'Antigravity 답변']) {
         if (m.text.startsWith(`${head}\n`)) {
           return (
             <div className="cc-msg">
