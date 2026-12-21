@@ -173,6 +173,28 @@ export function ClaudeCodePane({
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [])
+  // Ctrl+F: 이 방에서 찾기 in the pane that has the focus (or picked text) — ChatView / ChatFind.tsx. Fixed key, like
+  // Ctrl+B. Not over a dialog or the 작업실; a web tab / terminal with the focus is outside this pane.
+  const [findReq, setFindReq] = useState(0)
+  const findBlocked = useRef(true)
+  findBlocked.current = wrOpen || !room
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => {
+      if (e.isComposing || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.code !== 'KeyF') return
+      const pane = paneEl.current
+      const active = document.activeElement
+      const here =
+        !!pane &&
+        (pane.contains(active) || ((!active || active === document.body) && pane.contains(window.getSelection()?.anchorNode ?? null)))
+      if (!here || findBlocked.current || e.defaultPrevented || document.querySelector('.cx-backdrop')) return
+      // a popup open in this pane (모델 선택, 대화 정리, [⋯] 메뉴) keeps its keys; the chat input box does not count
+      if (pane.querySelector('.cc-modelpop, .cc-ctxpop, .cc-hmenu')) return
+      e.preventDefault()
+      setFindReq((n) => n + 1)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
   const sidePaneRef = side.paneRef // a stable state setter (useSidebar.ts)
   const paneRef = useCallback(
     (el: HTMLElement | null): void => {
@@ -291,6 +313,7 @@ export function ClaudeCodePane({
           covered={wrOpen}
           workroomOpen={wrOpen}
           onToggleWorkroom={toggleWorkroom}
+          findReq={findReq}
         />
       ) : (
         !wrOpen && (

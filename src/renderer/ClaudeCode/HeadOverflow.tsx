@@ -26,6 +26,8 @@ interface Props {
   level?: '' | 'warn' | 'danger'
   /** changes when another room is shown (closes the menu) */
   roomId: string
+  /** width kept for the name place when something else is drawn there (the find box, ChatFind.tsx) */
+  mainMin?: number
 }
 
 const PRIO: Record<string, number> = cfg.head.priority
@@ -36,7 +38,7 @@ const GUESS_FULL = 110
 const GUESS_COMPACT = 90
 const MORE_W = 26
 
-export function HeadOverflow({ headRef, items, level = '', roomId }: Props): React.JSX.Element {
+export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Props): React.JSX.Element {
   const rowRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLDivElement>(null)
   const widths = useRef(new Map<string, { full: number; compact: number }>())
@@ -85,7 +87,7 @@ export function HeadOverflow({ headRef, items, level = '', roomId }: Props): Rea
       count++
     }
     const name = head.querySelector<HTMLElement>('.cc-head-name')
-    const nameMin = Math.max(72, Math.min(name?.scrollWidth ?? 0, cfg.head.nameMinPx))
+    const nameMin = mainMin ?? Math.max(72, Math.min(name?.scrollWidth ?? 0, cfg.head.nameMinPx))
     // items in the line: the others + name + row (+ ⋯)
     const avail = head.clientWidth - pad - others - nameMin - gap * (count + 1) - cfg.head.spareMinPx
     const availWithMore = avail - MORE_W - gap
@@ -104,6 +106,8 @@ export function HeadOverflow({ headRef, items, level = '', roomId }: Props): Rea
 
   // menu: closes on another room, a click outside it, Esc, or when nothing is left in it
   useEffect(() => setOpen(false), [roomId])
+  // the name place changed (the find box opened from this menu or closed): the menu has done its job
+  useEffect(() => setOpen(false), [mainMin])
   useEffect(() => {
     if (!fit.hidden.length) setOpen(false)
   }, [fit.hidden.length])

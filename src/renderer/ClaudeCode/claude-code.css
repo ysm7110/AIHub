@@ -5086,3 +5086,73 @@
   font-size: var(--font-xs, 11px);
   background: color-mix(in srgb, currentColor 18%, transparent);
 }
+
+/* ---------- 이 방에서 찾기 (Ctrl+F, ChatFind.tsx) ----------
+   방 이름 자리에 [입력칸] n/전체 [↑][↓][×]. 찾은 곳은 글자를 바꾸지 않고 색만 칠해요(::highlight).
+   지금 고른 곳은 색 + 밑줄(색만으로 구분하지 않게). 좁은 칸(4칸 분할)에서는 [↑] 를 숨겨요(Shift+Enter 로 이전). */
+/* 찾기 칸이 열려 있을 때만: 좁은 칸(아래 560px 규칙의 줄바꿈)에서도 머리줄 한 줄. 넘치는 칩은 [⋯]로 (HeadOverflow) */
+.cc-head:has(> .cc-find) {
+  flex-wrap: nowrap;
+}
+.cc-head-main.cc-find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.cc-find-input {
+  flex: 0 1 240px;
+  width: 0; /* 입력칸 기본 폭(글자 20개)에 묶이지 않게: 폭은 flex 로만 */
+  min-width: 100px;
+  height: var(--btn-h-sm, 24px);
+  padding: 0 var(--space-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-sm, 12px);
+  outline: 0;
+}
+.cc-find-input:focus-visible,
+.cc-find-input:focus {
+  border-color: var(--accent);
+  box-shadow: none;
+}
+.cc-find-input::placeholder {
+  color: var(--text-dim);
+}
+.cc-find-count {
+  flex: none;
+  padding: 0 4px;
+  font-size: var(--font-xs, 11px);
+  color: var(--text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cc-find-count:empty {
+  display: none;
+}
+.cc-find-count.none {
+  color: var(--text);
+}
+@container cc-chat (max-width: 380px) {
+  .cc-find-prev {
+    display: none;
+  }
+  .cc-find-input {
+    min-width: 64px;
+  }
+}
+::highlight(cc-find) {
+  background-color: var(--accent-weak);
+  color: inherit;
+}
+::highlight(cc-find-now) {
+  background-color: var(--find-now);
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}

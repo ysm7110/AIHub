@@ -45,6 +45,8 @@
   --st-error-bg: #ff6b78;
   --st-error-on: #1b0508;
   --focus-ring: 0 0 0 2px var(--accent-weak), 0 0 0 1px var(--accent);
+  /* 이 방에서 찾기(Ctrl+F): 지금 고른 곳. 다른 찾은 곳은 --accent-weak */
+  --find-now: rgba(255, 166, 0, 0.5);
   --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.35);
   --ease: 120ms ease;
   color-scheme: dark;
@@ -61,6 +63,7 @@
   --st-wait-on: #2a1e00;
   --st-error-bg: #d63a4a;
   --st-error-on: #ffffff;
+  --find-now: rgba(255, 160, 0, 0.42);
 }
 
 * {

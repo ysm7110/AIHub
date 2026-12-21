@@ -36,7 +36,9 @@ import { SaverChips } from './TokenSaver'
 import { UnityChip, UnityDialog } from './Unity'
 import { GalleryPanel } from './Gallery'
 import { Images, Workflow } from 'lucide-react'
-import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Settings } from 'lucide-react'
+import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Search, Settings } from 'lucide-react'
+import { ChatFind, FIND_CFG } from './ChatFind'
+import { selectionQuery } from './chatFindCore'
 import { Ic } from './icons'
 import { WrAlertChip } from './WrAlert'
 import { useWrAlerts } from './wrStore'
@@ -57,6 +59,8 @@ interface Props {
   /** 작업실 is shown / its button */
   workroomOpen: boolean
   onToggleWorkroom: () => void
+  /** 이 방에서 찾기: changes on every Ctrl+F in this pane (index.tsx) */
+  findReq?: number
 }
 
 const NEAR_BOTTOM_PX = 80
@@ -119,7 +123,8 @@ export function ChatView({
   onToggleWide,
   covered = false,
   workroomOpen,
-  onToggleWorkroom
+  onToggleWorkroom,
+  findReq = 0
 }: Props): React.JSX.Element {
   const [dragging, setDragging] = useState(false)
   /** compare send dialog: text to start with (undefined = closed); onSent clears the composer */
@@ -268,11 +273,48 @@ export function ChatView({
     setTimeout(() => el.classList.remove('cc-flash'), 2200)
     return true
   }, [])
+  // 이 방에서 찾기 (ChatFind.tsx): drawn in the room name's place while open
+  const [find, setFind] = useState<{ text: string; tick: number } | null>(null)
+  /** where the focus goes back to when the find box closes (usually the input box) */
+  const findBack = useRef<HTMLElement | null>(null)
+  /** ChatFind's own scrolls end before this time (onScroll below tells them from the person's) */
+  const findScrollPin = useRef(0)
+  const openFind = useCallback((): void => {
+    const sel = window.getSelection()
+    const picked =
+      sel && sel.rangeCount && listRef.current?.contains(sel.anchorNode) ? selectionQuery(sel.toString(), FIND_CFG.selectionMax) : ''
+    const active = document.activeElement
+    if (active instanceof HTMLElement && !active.closest('.cc-find')) findBack.current = active
+    setFind((f) => ({ text: picked, tick: (f?.tick ?? 0) + 1 }))
+  }, [])
+  const closeFind = useCallback((): void => {
+    setFind(null)
+    const back = findBack.current
+    findBack.current = null
+    const to = back?.isConnected ? back : headRef.current?.parentElement?.querySelector<HTMLElement>('textarea')
+    to?.focus()
+  }, [])
+  const findSeen = useRef(findReq)
+  useEffect(() => {
+    if (findReq === findSeen.current) return
+    findSeen.current = findReq
+    if (!covered) openFind()
+  }, [findReq, covered, openFind])
+  // another room / the 작업실 covers the chat: the find box closes
+  useEffect(() => {
+    setFind(null)
+  }, [room.id, covered])
+
   // Name tag only when the speaker changes (render-time walk over `shown`)
   let lastSpeaker: Speaker | null = null
 
   const onScroll = (): void => {
     const el = listRef.current
+    // a scroll made by 이 방에서 찾기 (to a hit): the follow-the-bottom stays off even near the bottom
+    if (performance.now() < findScrollPin.current) {
+      stick.current = false
+      return
+    }
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX
   }
 
@@ -344,15 +386,19 @@ export function ChatView({
         >
           <Ic icon={listOpen ? PanelLeftClose : PanelLeft} size="md" />
         </button>
-        <div className="cc-head-main">
-          <div className="cc-head-name" title={room.name}>
-            {room.name}
+        {find ? (
+          <ChatFind roomName={room.name} listRef={listRef} stick={stick} scrollPin={findScrollPin} seed={find} onClose={closeFind} />
+        ) : (
+          <div className="cc-head-main">
+            <div className="cc-head-name" title={room.name}>
+              {room.name}
+            </div>
+            <div className="cc-head-sub" title={room.cwd}>
+              <Ic icon={Folder} size="xs" className="lead" />
+              {room.cwd}
+            </div>
           </div>
-          <div className="cc-head-sub" title={room.cwd}>
-            <Ic icon={Folder} size="xs" className="lead" />
-            {room.cwd}
-          </div>
-        </div>
+        )}
         {/* 내 답 필요 · 문제 (모든 방): never moved to ⋯ */}
         <WrAlertChip engine={room.engine} />
         {/* order = left to right; what moves to ⋯ first: narrow.config.json head.priority; always in ⋯: head.alwaysMenu */}
@@ -360,6 +406,7 @@ export function ChatView({
           headRef={headRef}
           roomId={room.id}
           level={ctxLevel}
+          mainMin={find ? FIND_CFG.headMinPx : undefined}
           items={[
             ...(hasCompare
               ? [
@@ -462,6 +509,15 @@ export function ChatView({
                   <Ic icon={MoveHorizontal} size="md" />
                   {/* the words show only inside the ⋯ menu (.cc-hmenu-only) */}
                   <span className="cc-hmenu-only">넓게 보기{wide ? ' 켬' : ''}</span>
+                </button>
+              )
+            },
+            {
+              key: 'find',
+              node: (
+                <button className="cc-icon" title={FIND_CFG.text.menu} aria-label={FIND_CFG.text.menu} aria-keyshortcuts="Control+F" onClick={openFind}>
+                  <Ic icon={Search} size="md" />
+                  <span className="cc-hmenu-only">{FIND_CFG.text.menu}</span>
                 </button>
               )
             }
