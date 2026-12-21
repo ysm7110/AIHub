@@ -1001,7 +1001,9 @@ function refreshCurrent(): Promise<void> {
   if (currentReading) return currentReading
   if (Date.now() - currentReadAt < CURRENT_REFRESH_MS) return Promise.resolve()
   const job = (async () => {
-    for (const tool of ['claude', 'codex'] as InstallTool[]) {
+    // Antigravity too (only while allowed): an update from the login window or `agy update` left the card behind
+    const tools: ToolId[] = agyAllowed() ? ['claude', 'codex', 'antigravity'] : ['claude', 'codex']
+    for (const tool of tools) {
       if (running[tool]) continue // a check / install of its own writes it
       try {
         const before = readState().tools[tool].current
