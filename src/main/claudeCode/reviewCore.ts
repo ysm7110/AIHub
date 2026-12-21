@@ -34,6 +34,8 @@ export interface ReviewConfig {
   format: string
   /** text sent by [반영해 줘]; {reviewer} and {items} are filled in */
   applyTemplate: string
+  /** grey line when the run was already reviewed during it (plan review / the reviewer asked) and no review runs */
+  skippedLine: string
   /** 계획 검토: what the reviewer is asked to look at in a plan (format / focus are shared with 결과 검토) */
   planInstructions: string
   /** 계획 검토: the plan part of the prompt */
@@ -70,7 +72,8 @@ export const REVIEW_DEFAULTS: ReviewConfig = {
   instructions: '',
   focus: '',
   format: '',
-  applyTemplate: '다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요.\n\n{items}',
+  applyTemplate: '다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요. 제가 요청한 범위 밖은 고치지 말고, 필요하면 알려만 주세요.\n\n{items}',
+  skippedLine: '이번 작업은 작업 중에 이미 검토(계획 검토 또는 다른 AI 에게 묻기)를 받아서 자동 검토를 건너뛰었어요.',
   planInstructions:
     '너는 다른 AI 가 세운 코딩 계획을 실행 전에 검토하는 검토자야. 파일을 고치거나 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해.\n확인할 것: 사용자의 요청을 빠짐없이 해내는 계획인지, 빠뜨린 단계·잘못 짚은 파일·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지우려는지, 더 간단하고 안전한 방법이 있는지.\n사소한 글자 모양·말투 지적은 하지 마.',
   maxPlanChars: 12000,
@@ -136,6 +139,7 @@ export function mergeReviewConfig(...layers: unknown[]): ReviewConfig {
     else o.focus = text(l.focus, REVIEW_FOCUS_MAX, o.focus)
     o.format = text(l.format, 2000, o.format)
     o.applyTemplate = text(l.applyTemplate, 2000, o.applyTemplate)
+    o.skippedLine = text(l.skippedLine, 300, o.skippedLine)
     o.planInstructions = text(l.planInstructions, 4000, o.planInstructions)
     o.maxPlanChars = int(l.maxPlanChars, 1000, 50000, o.maxPlanChars)
     o.planApplyTemplate = text(l.planApplyTemplate, 2000, o.planApplyTemplate)
@@ -177,6 +181,25 @@ export interface ReviewTrigger {
   changedFiles: number
   /** files the AI wrote with its edit tools in git-ignored places (absent = 0) */
   untrackedWrites?: number
+  /** the run already got a review while it ran: plan review, or the room's reviewer asked (helper tool / its CLI) */
+  reviewedDuring?: boolean
+}
+
+/** Claude room: a shell command that runs the Codex CLI's review / exec (the AI asked Codex itself). */
+export function asksCodexByShell(name: string, input: Record<string, unknown> | null | undefined): boolean {
+  if (name !== 'Bash' && name !== 'PowerShell') return false
+  const c = input?.command
+  if (typeof c !== 'string' || c.length > 20000) return false
+  // a failure hidden on purpose (`|| true`, `; exit 0`) does not count as a review
+  if (/\|\|\s*(true|:|exit\s+0)\b|;\s*exit\s+0\b/i.test(c)) return false
+  // one command of the line (split at && ; | newline) that starts with the Codex CLI and runs exec / review
+  return c.split(/&&|\|\||[;|\n]/).some((seg) => {
+    const s = seg.trim().replace(/^&\s*/, '')
+    return (
+      /^(?:"[^"]*[\\/])?(?:'[^']*[\\/])?(?:[^\s"']*[\\/])?codex(\.cmd|\.exe|\.ps1)?["']?\s+(?:-\S+\s+(?:\S+\s+)?)*(exec|review)\b/i.test(s) &&
+      !/\s(--help|-h)\b/.test(s)
+    )
+  })
 }
 
 /** null = review; otherwise the reason it is skipped (for tests / logs, never shown) */
@@ -194,6 +217,8 @@ export function skipReason(t: ReviewTrigger): string | null {
   if (t.compareRoom && mode !== 'on') return 'compare'
   // nothing the AI changed (a pull's files are not counted): no review, no tokens spent
   if (t.changesState !== 'ok' || (t.changedFiles <= 0 && !((t.untrackedWrites ?? 0) > 0))) return 'no-changes'
+  // already reviewed during the run (plan review / the reviewer asked as a helper or by its CLI): not twice
+  if (t.reviewedDuring) return 'reviewed'
   return null
 }
 
@@ -388,7 +413,9 @@ const BARE_RE = /^[\s>#*_`]*(문제\s*없음|이상\s*없음|확인\s*필요)[\s
 const ITEM_RE = /^\s*(?:[-*•·]|\d+[.)])\s+(.+)$/
 const OK_RE = /^(문제\s*없음|이상\s*없음|문제\s*없어요|ok|no\s+issues?|lgtm)$/i
 
-const cleanItem = (s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM)
+const NOTE_RE = /^[*_`\s]*참고[*_`\s]*[:：][*_`\s]*/
+
+const cleanItem =(s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM)
 
 /** "결과: 문제 없음" / "결과: 확인 필요" + "- " items; anything else = raw (shown as it is). */
 export function parseReview(answer: string): Pick<CcReviewInfo, 'verdict' | 'items' | 'raw'> {
@@ -405,19 +432,29 @@ export function parseReview(answer: string): Pick<CcReviewInfo, 'verdict' | 'ite
     }
   }
   if (at < 0) return { verdict: 'raw', items: [], raw }
-  const ok = OK_RE.test(word)
+  let ok = OK_RE.test(word)
   const after = lines.slice(at + 1)
-  let items = after
+  let all = after
     .map((l) => l.match(ITEM_RE)?.[1])
     .filter((x): x is string => !!x && !!x.trim())
     .map(cleanItem)
-    .slice(0, MAX_ITEMS)
-  if (!ok && !items.length) {
-    items = after
+  let limit = MAX_ITEMS
+  if (!ok && !all.length) {
+    all = after
       .map((l) => l.trim())
       .filter((l) => l && !/^```/.test(l))
       .map(cleanItem)
-      .slice(0, 5)
+    limit = 5
+  }
+  // "참고: …" = outside the request (format in config/review.default.json): never part of [반영해 줘].
+  // Split before cutting, so notes never push real items out. Only notes -> "문제 없음" with them as 참고;
+  // with real items the notes stay in raw only.
+  const fix = all.filter((x) => !NOTE_RE.test(x)).slice(0, limit)
+  const notes = all.filter((x) => NOTE_RE.test(x)).map((x) => x.replace(NOTE_RE, '').trim()).filter(Boolean)
+  let items = fix
+  if (!fix.length && notes.length) {
+    ok = true
+    items = notes.slice(0, MAX_ITEMS)
   }
   if (!ok && !items.length) return { verdict: 'raw', items: [], raw }
   return { verdict: ok ? 'ok' : 'issues', items, raw }

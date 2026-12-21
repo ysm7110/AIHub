@@ -1,0 +1,8 @@
+고치면 통과(고칠 것)
+
+- **`reviewCore.ts` 정규식 오탐** — `echo "codex exec"`, `git grep "codex review"`, `codex exec --help`도 검토로 인정해 자동 검토를 건너뜀. `codex exec … || true`도 실패를 성공으로 오인함.
+- **`changes.ts` 메모리 누수** — 중단·취소로 결과가 안 오면 `askPending`이 `Run`을 계속 붙잡음. `WeakMap<Run, Set<string>>`으로 관리 권장.
+- **`reviewCore.ts` 참고 판정** — `MAX_ITEMS`로 먼저 자르면 앞쪽 참고 때문에 뒤쪽 실제 지적이 누락될 수 있음. 참고와 지적을 분리한 뒤 각각 제한해야 함.
+- **`reviewCore.ts` 참고 우회** — `확인 필요` 아래 불릿 없이 `참고: …`가 오면 기존 대체 파싱 경로에서 수정 대상으로 들어갈 수 있음. 최종 항목 추출 후 참고를 분리해야 함.
+
+하위 Agent의 tool ID 전달과 `collabUsed`의 성공 여부는 제공된 diff만으로 확인 불가. 계획 검토와 결과 검토가 같은 `Run`을 쓰는지도 확인 필요.

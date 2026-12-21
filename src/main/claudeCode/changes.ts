@@ -30,6 +30,7 @@ import { getMainWindow } from '../windows/mainWindow'
 import * as g from './git'
 import * as rooms from './rooms'
 import type { Run } from './runCore'
+import { asksCodexByShell } from './reviewCore'
 import {
   HEAD_UNREADABLE,
   NO_HEAD,
@@ -157,8 +158,20 @@ const writesOf = (run: Run): { pending: Map<string, string>; done: Set<string> }
   return w
 }
 
+/** Claude runs that asked Codex by its CLI (`codex exec` / `codex review` in a shell command) and it did not fail */
+const asked = new WeakSet<Run>()
+/** tool_use ids of such commands whose result has not come yet (per run: gone with the run, also if cut off) */
+const askPending = new WeakMap<Run, Set<string>>()
+/** the run asked the reviewer (Codex) itself by a shell command: ./review.ts skips the review after it */
+export const askedReviewerByShell = (run: Run): boolean => asked.has(run)
+
 /** Claude: the runner saw a tool call (main conversation or a sub-agent). Never throws. */
 export function noteToolUse(run: Run, id: string, name: string, input: Record<string, unknown>): void {
+  if (id && asksCodexByShell(name, input)) {
+    let s = askPending.get(run)
+    if (!s) askPending.set(run, (s = new Set()))
+    if (s.size < 100) s.add(id)
+  }
   const p = writtenPath(name, input)
   if (!p || !id) return
   const w = writesOf(run)
@@ -167,6 +180,7 @@ export function noteToolUse(run: Run, id: string, name: string, input: Record<st
 
 /** Claude: the tool call's result came. Only a write that did not fail counts. Never throws. */
 export function noteToolResult(run: Run, id: string, isError: boolean): void {
+  if (askPending.get(run)?.delete(id) && !isError) asked.add(run)
   const w = writes.get(run)
   const p = w?.pending.get(id)
   if (!w || p === undefined) return

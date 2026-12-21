@@ -99,6 +99,8 @@ interface ReviewSlot {
 
 type Active = ReviewSlot & { live: CcReviewLive }
 const active = new Map<string, ReviewSlot>()
+/** runs whose plan Codex reviewed (계획 검토 gave an answer): no 결과 검토 after them */
+const planReviewed = new WeakSet<Run>()
 /** "CLI not found" told once per room and reviewer in this app session */
 const told = new Set<string>()
 let quitting = false
@@ -587,8 +589,7 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
 
 /** runCore calls this once every run has ended (see setAfterRun). Never throws. */
 function onRunEnded(run: Run): void {
-  // collabUsed: Codex already asked Claude itself in this run (Claude 협업): no second Claude review on top
-  if (quitting || run.claudeReviewOnce || run.collabUsed) return
+  if (quitting || run.claudeReviewOnce) return
   const room = rooms.getRoom(run.roomId)
   if (!room) return
   const cfg = reviewConfig()
@@ -614,8 +615,11 @@ function onRunEnded(run: Run): void {
     reviewFix: !!first?.reviewFix,
     changesState: run.changes?.state,
     changedFiles: run.changes?.total ?? 0,
-    untrackedWrites: extra.ignoredWrites.length
+    untrackedWrites: extra.ignoredWrites.length,
+    // collabUsed: the room's reviewer already answered as a helper (Codex room: ask_claude, Claude room: ask_codex)
+    reviewedDuring: !!run.collabUsed || planReviewed.has(run) || changes.askedReviewerByShell(run)
   })
+  if (skip === 'reviewed') line(run.roomId, `🔍 ${cfg.skippedLine}`)
   if (skip) return
   void startReview(run, room, msgs, cfg, extra).catch(() => undefined)
 }
@@ -732,6 +736,8 @@ async function startPlanReview(run: Run, room: CcRoom, requestId: string, plan: 
       line(roomId, `🔍 계획 검토: ${r.reason}`)
       return
     }
+    // the plan was reviewed: the run's 결과 검토 is skipped (계획 먼저 → 검토 → 구현 is reviewed once)
+    planReviewed.add(run)
     const parsed = planCoverage(parseReview(r.text), plan.length, cfg.maxPlanChars)
     const info: CcReviewInfo = {
       reviewer,

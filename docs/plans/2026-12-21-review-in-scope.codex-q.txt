@@ -1,0 +1,240 @@
+너는 AI Hub 코드 검토자야. 파일을 고치지 말고 아래 자료만 보고 답해.
+배경: 자동 교차 검토(작업이 끝나면 다른 AI가 읽기 전용으로 검토)가 사용자가 요청하지 않은 부분까지 지적하고 [반영해 줘]가 그것을 고치게 해서, 사용자가 검토를 꺼 버렸다. 이번 변경:
+1) 검토자 지시(config instructions/format)를 "요청 범위 안만" 으로 바꾸고, 범위 밖 위험은 "- 참고: " 항목으로만.
+2) parseReview: 참고 항목은 [반영해 줘](items)에 넣지 않음. 참고만 있으면 verdict ok + items=참고(카드에 "문제 없음 · 참고 N개"로 보임).
+3) applyTemplate 에 "범위 밖은 고치지 말고 알려만".
+4) 이미 작업 중 검토받은 턴(계획 검토 답을 받음, Claude 방이 ask_codex 도우미를 씀(collabUsed), Claude 방이 Bash/PowerShell 로 codex exec/review 를 성공 실행)은 결과 검토를 건너뛰고 회색 한 줄.
+물을 것: 틀린 동작, 빠진 경우(정규식 오탐/누락, 참고 판정, 메모리 누수, 하위 Agent 의 tool id), 기존 동작 깨짐. 취향 지적 빼.
+답은 "통과 / 고치면 통과(고칠 것) / 다시 생각(이유)" 로 시작, 한국어, 짧게.
+```diff
+diff --git a/config/review.default.json b/config/review.default.json
+index 36e2308..10d4325 100644
+--- a/config/review.default.json
++++ b/config/review.default.json
+@@ -12,9 +12,11 @@
+   "claudeModel": "",
+   "codexModel": "",
+   "codexEffort": "",
+-  "instructions": "너는 다른 AI 가 방금 끝낸 코딩 작업을 검토하는 검토자야. 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해(파일을 읽는 명령은 괜찮아).\n확인할 것: 사용자의 요청을 제대로 해냈는지, 버그·빠뜨린 부분·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지웠는지.\n사소한 글자 모양·스타일 지적은 하지 마. 확실하지 않은 것은 근거를 짧게 붙여서 적어.",
+-  "format": "답은 한국어로 짧게, 아래 형식만 지켜.\n첫 줄: '결과: 문제 없음' 또는 '결과: 확인 필요'\n확인 필요일 때만 그 아래에 '- '로 시작하는 항목을 최대 5개 적어. 항목마다 한 줄로, 파일 이름과 무엇이 문제인지.",
+-  "applyTemplate": "다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요.\n\n{items}",
++  "_scope": "검토 범위: 사용자가 요청한 것을 이번 변경이 해냈는지만 봐요. 범위 밖 의견은 '참고'로만 오고(카드의 '참고 N개'), [반영해 줘]에는 들어가지 않아요. skippedLine = 작업 중 이미 검토받은 턴(계획 검토, 다른 AI 에게 묻기)이라 자동 검토를 건너뛸 때의 회색 한 줄.",
++  "instructions": "너는 다른 AI 가 방금 끝낸 코딩 작업을 검토하는 검토자야. 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해(파일을 읽는 명령은 괜찮아).\n검토 범위: 아래 '사용자의 요청'을 이번 변경이 제대로 해냈는지만 봐.\n확인할 것: 요청한 것을 빠뜨렸는지, 이번에 바뀐 부분의 버그·깨질 수 있는 곳·보안 문제, 지우면 안 되는 것을 지웠는지.\n지적하지 말 것: 사용자가 요청하지 않은 개선·기능 추가·정리, 이번에 바뀌지 않은 곳에 원래 있던 문제, 요청과 관계없는 파일, 사소한 글자 모양·스타일. 확실하지 않은 것은 근거를 짧게 붙여서 적어.",
++  "format": "답은 한국어로 짧게, 아래 형식만 지켜.\n첫 줄: '결과: 문제 없음' 또는 '결과: 확인 필요'\n확인 필요일 때만 그 아래에 '- '로 시작하는 항목을 최대 5개 적어. 항목마다 한 줄로, 파일 이름과 무엇이 문제인지. 요청 범위 안의 것만 적어.\n요청 범위 밖이지만 그냥 두면 데이터가 지워지거나 보안 위험이 있는 것만 '- 참고: '로 시작하는 항목으로 최대 2개 적어도 돼(이것만 있으면 첫 줄은 '결과: 문제 없음'). 그 밖의 범위 밖 의견은 적지 마.",
++  "applyTemplate": "다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요. 제가 요청한 범위 밖은 고치지 말고, 필요하면 알려만 주세요.\n\n{items}",
++  "skippedLine": "이번 작업은 작업 중에 이미 검토(계획 검토 또는 다른 AI 에게 묻기)를 받아서 자동 검토를 건너뛰었어요.",
+   "_planHelp": "계획 검토: Claude 방에 계획 카드가 뜨면 Codex 가 계획을 읽기만 하면서 검토해요. 답 형식(format)과 '특히 봐 줬으면 하는 것'(focus)은 위와 같이 써요.",
+   "planInstructions": "너는 다른 AI 가 세운 코딩 계획을 실행 전에 검토하는 검토자야. 파일을 고치거나 무언가를 바꾸는 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해(파일을 읽는 명령은 괜찮아).\n확인할 것: 사용자의 요청을 빠짐없이 해내는 계획인지, 빠뜨린 단계·잘못 짚은 파일·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지우려는지, 더 간단하고 안전한 방법이 있는지.\n사소한 글자 모양·말투 지적은 하지 마.",
+   "maxPlanChars": 12000,
+diff --git a/scripts/changes-core.test.mjs b/scripts/changes-core.test.mjs
+index 60e8ad1..68fc297 100644
+--- a/scripts/changes-core.test.mjs
++++ b/scripts/changes-core.test.mjs
+@@ -35,6 +35,31 @@ const ok = (name, fn) => {
+ }
+ 
+ // ---------- 1) pure ----------
++ok('review scope: 참고 items never reach [반영해 줘]; only notes = 문제 없음', () => {
++  const both = rc.parseReview('결과: 확인 필요\n- a.ts: 요청한 버튼이 없음\n- 참고: b.ts 의 기존 삭제 위험')
++  assert.equal(both.verdict, 'issues')
++  assert.deepEqual(both.items, ['a.ts: 요청한 버튼이 없음'])
++  assert.ok(!rc.applyText(rc.mergeReviewConfig(), { ...both, reviewer: 'codex' }).includes('b.ts'))
++  const notes = rc.parseReview('결과: 확인 필요\n- **참고:** c.ts 보안 위험')
++  assert.equal(notes.verdict, 'ok')
++  assert.deepEqual(notes.items, ['c.ts 보안 위험'])
++  assert.equal(rc.parseReview('결과: 확인 필요\n- d.ts 문제').verdict, 'issues')
++})
++ok('already reviewed during the run: skipped; Codex CLI by shell detected', () => {
++  const base = { engine: 'claude', roomMode: undefined, globalOn: true, ok: true, stopped: false, compact: false, human: true,
++    scheduled: false, includeScheduled: true, teamRoom: false, compareRoom: false, reviewFix: false, changesState: 'ok', changedFiles: 2 }
++  assert.equal(rc.skipReason(base), null)
++  assert.equal(rc.skipReason({ ...base, reviewedDuring: true }), 'reviewed')
++  assert.equal(rc.skipReason({ ...base, changedFiles: 0, reviewedDuring: true }), 'no-changes')
++  const sh = (command, name = 'Bash') => rc.asksCodexByShell(name, { command })
++  assert.ok(sh('cd x && codex exec -m m -s read-only - < q.txt'))
++  assert.ok(sh('codex.cmd review --base main', 'PowerShell'))
++  assert.ok(sh('"C:/bin/codex.exe" exec -'))
++  assert.ok(!sh('codex --version'))
++  assert.ok(!sh('grep -n codex src/x.ts'))
++  assert.ok(!sh('npm run codex-exec'))
++  assert.ok(!rc.asksCodexByShell('Read', { command: 'codex exec' }))
++})
+ ok('diffOrder: documents go after code, order kept, user list merged', () => {
+   const cfg = rc.mergeReviewConfig({ diffLast: ['docs/', '.md'] }, { diffLast: 'bad' })
+   const files = ['docs/plans/q.txt', 'src/a.ts', 'README.md', 'sub/docs/x.ts', 'src/b.ts'].map((path) => ({ path }))
+diff --git a/src/main/claudeCode/changes.ts b/src/main/claudeCode/changes.ts
+index 6ab0f59..899d796 100644
+--- a/src/main/claudeCode/changes.ts
++++ b/src/main/claudeCode/changes.ts
+@@ -30,6 +30,7 @@ import { getMainWindow } from '../windows/mainWindow'
+ import * as g from './git'
+ import * as rooms from './rooms'
+ import type { Run } from './runCore'
++import { asksCodexByShell } from './reviewCore'
+ import {
+   HEAD_UNREADABLE,
+   NO_HEAD,
+@@ -157,8 +158,16 @@ const writesOf = (run: Run): { pending: Map<string, string>; done: Set<string> }
+   return w
+ }
+ 
++/** Claude runs that asked Codex by its CLI (`codex exec` / `codex review` in a shell command) and it did not fail */
++const asked = new WeakSet<Run>()
++/** tool_use id -> run, for such a command whose result has not come yet (small: deleted on the result) */
++const askPending = new Map<string, Run>()
++/** the run asked the reviewer (Codex) itself by a shell command: ./review.ts skips the review after it */
++export const askedReviewerByShell = (run: Run): boolean => asked.has(run)
++
+ /** Claude: the runner saw a tool call (main conversation or a sub-agent). Never throws. */
+ export function noteToolUse(run: Run, id: string, name: string, input: Record<string, unknown>): void {
++  if (id && asksCodexByShell(name, input)) askPending.set(id, run)
+   const p = writtenPath(name, input)
+   if (!p || !id) return
+   const w = writesOf(run)
+@@ -167,6 +176,10 @@ export function noteToolUse(run: Run, id: string, name: string, input: Record<st
+ 
+ /** Claude: the tool call's result came. Only a write that did not fail counts. Never throws. */
+ export function noteToolResult(run: Run, id: string, isError: boolean): void {
++  if (askPending.get(id) === run) {
++    askPending.delete(id)
++    if (!isError) asked.add(run)
++  }
+   const w = writes.get(run)
+   const p = w?.pending.get(id)
+   if (!w || p === undefined) return
+diff --git a/src/main/claudeCode/review.ts b/src/main/claudeCode/review.ts
+index af5829b..57c920e 100644
+--- a/src/main/claudeCode/review.ts
++++ b/src/main/claudeCode/review.ts
+@@ -99,6 +99,8 @@ interface ReviewSlot {
+ 
+ type Active = ReviewSlot & { live: CcReviewLive }
+ const active = new Map<string, ReviewSlot>()
++/** runs whose plan Codex reviewed (계획 검토 gave an answer): no 결과 검토 after them */
++const planReviewed = new WeakSet<Run>()
+ /** "CLI not found" told once per room and reviewer in this app session */
+ const told = new Set<string>()
+ let quitting = false
+@@ -587,8 +589,7 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
+ 
+ /** runCore calls this once every run has ended (see setAfterRun). Never throws. */
+ function onRunEnded(run: Run): void {
+-  // collabUsed: Codex already asked Claude itself in this run (Claude 협업): no second Claude review on top
+-  if (quitting || run.claudeReviewOnce || run.collabUsed) return
++  if (quitting || run.claudeReviewOnce) return
+   const room = rooms.getRoom(run.roomId)
+   if (!room) return
+   const cfg = reviewConfig()
+@@ -614,8 +615,11 @@ function onRunEnded(run: Run): void {
+     reviewFix: !!first?.reviewFix,
+     changesState: run.changes?.state,
+     changedFiles: run.changes?.total ?? 0,
+-    untrackedWrites: extra.ignoredWrites.length
++    untrackedWrites: extra.ignoredWrites.length,
++    // collabUsed: the room's reviewer already answered as a helper (Codex room: ask_claude, Claude room: ask_codex)
++    reviewedDuring: !!run.collabUsed || planReviewed.has(run) || changes.askedReviewerByShell(run)
+   })
++  if (skip === 'reviewed') line(run.roomId, `🔍 ${cfg.skippedLine}`)
+   if (skip) return
+   void startReview(run, room, msgs, cfg, extra).catch(() => undefined)
+ }
+@@ -732,6 +736,8 @@ async function startPlanReview(run: Run, room: CcRoom, requestId: string, plan:
+       line(roomId, `🔍 계획 검토: ${r.reason}`)
+       return
+     }
++    // the plan was reviewed: the run's 결과 검토 is skipped (계획 먼저 → 검토 → 구현 is reviewed once)
++    planReviewed.add(run)
+     const parsed = planCoverage(parseReview(r.text), plan.length, cfg.maxPlanChars)
+     const info: CcReviewInfo = {
+       reviewer,
+diff --git a/src/main/claudeCode/reviewCore.ts b/src/main/claudeCode/reviewCore.ts
+index 98a5d3f..804fdec 100644
+--- a/src/main/claudeCode/reviewCore.ts
++++ b/src/main/claudeCode/reviewCore.ts
+@@ -34,6 +34,8 @@ export interface ReviewConfig {
+   format: string
+   /** text sent by [반영해 줘]; {reviewer} and {items} are filled in */
+   applyTemplate: string
++  /** grey line when the run was already reviewed during it (plan review / the reviewer asked) and no review runs */
++  skippedLine: string
+   /** 계획 검토: what the reviewer is asked to look at in a plan (format / focus are shared with 결과 검토) */
+   planInstructions: string
+   /** 계획 검토: the plan part of the prompt */
+@@ -70,7 +72,8 @@ export const REVIEW_DEFAULTS: ReviewConfig = {
+   instructions: '',
+   focus: '',
+   format: '',
+-  applyTemplate: '다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요.\n\n{items}',
++  applyTemplate: '다른 AI({reviewer})가 방금 한 작업을 검토했어요. 아래 지적을 하나씩 확인해서, 맞는 것은 고치고 틀린 것은 왜 괜찮은지 짧게 알려 주세요. 제가 요청한 범위 밖은 고치지 말고, 필요하면 알려만 주세요.\n\n{items}',
++  skippedLine: '이번 작업은 작업 중에 이미 검토(계획 검토 또는 다른 AI 에게 묻기)를 받아서 자동 검토를 건너뛰었어요.',
+   planInstructions:
+     '너는 다른 AI 가 세운 코딩 계획을 실행 전에 검토하는 검토자야. 파일을 고치거나 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해.\n확인할 것: 사용자의 요청을 빠짐없이 해내는 계획인지, 빠뜨린 단계·잘못 짚은 파일·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지우려는지, 더 간단하고 안전한 방법이 있는지.\n사소한 글자 모양·말투 지적은 하지 마.',
+   maxPlanChars: 12000,
+@@ -136,6 +139,7 @@ export function mergeReviewConfig(...layers: unknown[]): ReviewConfig {
+     else o.focus = text(l.focus, REVIEW_FOCUS_MAX, o.focus)
+     o.format = text(l.format, 2000, o.format)
+     o.applyTemplate = text(l.applyTemplate, 2000, o.applyTemplate)
++    o.skippedLine = text(l.skippedLine, 300, o.skippedLine)
+     o.planInstructions = text(l.planInstructions, 4000, o.planInstructions)
+     o.maxPlanChars = int(l.maxPlanChars, 1000, 50000, o.maxPlanChars)
+     o.planApplyTemplate = text(l.planApplyTemplate, 2000, o.planApplyTemplate)
+@@ -177,6 +181,15 @@ export interface ReviewTrigger {
+   changedFiles: number
+   /** files the AI wrote with its edit tools in git-ignored places (absent = 0) */
+   untrackedWrites?: number
++  /** the run already got a review while it ran: plan review, or the room's reviewer asked (helper tool / its CLI) */
++  reviewedDuring?: boolean
++}
++
++/** Claude room: a shell command that runs the Codex CLI's review / exec (the AI asked Codex itself). */
++export function asksCodexByShell(name: string, input: Record<string, unknown> | null | undefined): boolean {
++  if (name !== 'Bash' && name !== 'PowerShell') return false
++  const c = input?.command
++  return typeof c === 'string' && /(^|[\s;&|("'\\/])codex(\.cmd|\.exe|\.ps1)?["']?\s+(?:[^\n;&|]*\s)?(exec|review)\b/i.test(c)
+ }
+ 
+ /** null = review; otherwise the reason it is skipped (for tests / logs, never shown) */
+@@ -194,6 +207,8 @@ export function skipReason(t: ReviewTrigger): string | null {
+   if (t.compareRoom && mode !== 'on') return 'compare'
+   // nothing the AI changed (a pull's files are not counted): no review, no tokens spent
+   if (t.changesState !== 'ok' || (t.changedFiles <= 0 && !((t.untrackedWrites ?? 0) > 0))) return 'no-changes'
++  // already reviewed during the run (plan review / the reviewer asked as a helper or by its CLI): not twice
++  if (t.reviewedDuring) return 'reviewed'
+   return null
+ }
+ 
+@@ -388,7 +403,9 @@ const BARE_RE = /^[\s>#*_`]*(문제\s*없음|이상\s*없음|확인\s*필요)[\s
+ const ITEM_RE = /^\s*(?:[-*•·]|\d+[.)])\s+(.+)$/
+ const OK_RE = /^(문제\s*없음|이상\s*없음|문제\s*없어요|ok|no\s+issues?|lgtm)$/i
+ 
+-const cleanItem = (s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM)
++const NOTE_RE = /^[*_`\s]*참고[*_`\s]*[:：][*_`\s]*/
++
++const cleanItem =(s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM)
+ 
+ /** "결과: 문제 없음" / "결과: 확인 필요" + "- " items; anything else = raw (shown as it is). */
+ export function parseReview(answer: string): Pick<CcReviewInfo, 'verdict' | 'items' | 'raw'> {
+@@ -405,13 +422,21 @@ export function parseReview(answer: string): Pick<CcReviewInfo, 'verdict' | 'ite
+     }
+   }
+   if (at < 0) return { verdict: 'raw', items: [], raw }
+-  const ok = OK_RE.test(word)
++  let ok = OK_RE.test(word)
+   const after = lines.slice(at + 1)
+   let items = after
+     .map((l) => l.match(ITEM_RE)?.[1])
+     .filter((x): x is string => !!x && !!x.trim())
+     .map(cleanItem)
+     .slice(0, MAX_ITEMS)
++  // "- 참고: …" = outside the request (format in config/review.default.json): never part of [반영해 줘].
++  // Only notes -> "문제 없음" with them as 참고; with real items the notes stay in raw only.
++  const notes = items.filter((x) => NOTE_RE.test(x)).map((x) => x.replace(NOTE_RE, '').trim()).filter(Boolean)
++  if (notes.length) {
++    const fix = items.filter((x) => !NOTE_RE.test(x))
++    if (!fix.length) ok = true
++    items = fix.length ? fix : notes
++  }
+   if (!ok && !items.length) {
+     items = after
+       .map((l) => l.trim())
+```

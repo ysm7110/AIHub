@@ -35,6 +35,44 @@ const ok = (name, fn) => {
 }
 
 // ---------- 1) pure ----------
+ok('review scope: 참고 items never reach [반영해 줘]; only notes = 문제 없음', () => {
+  const both = rc.parseReview('결과: 확인 필요\n- a.ts: 요청한 버튼이 없음\n- 참고: b.ts 의 기존 삭제 위험')
+  assert.equal(both.verdict, 'issues')
+  assert.deepEqual(both.items, ['a.ts: 요청한 버튼이 없음'])
+  assert.ok(!rc.applyText(rc.mergeReviewConfig(), { ...both, reviewer: 'codex' }).includes('b.ts'))
+  const notes = rc.parseReview('결과: 확인 필요\n- **참고:** c.ts 보안 위험')
+  assert.equal(notes.verdict, 'ok')
+  assert.deepEqual(notes.items, ['c.ts 보안 위험'])
+  assert.equal(rc.parseReview('결과: 확인 필요\n- d.ts 문제').verdict, 'issues')
+  // many notes first never push the real item out
+  const many = rc.parseReview(`결과: 확인 필요\n${Array.from({ length: 12 }, (_, i) => `- 참고: n${i}`).join('\n')}\n- e.ts 진짜 문제`)
+  assert.deepEqual(many.items, ['e.ts 진짜 문제'])
+  // no bullets: the fallback lines are split the same way
+  const bare = rc.parseReview('결과: 확인 필요\n참고: f.ts 범위 밖')
+  assert.equal(bare.verdict, 'ok')
+  assert.deepEqual(bare.items, ['f.ts 범위 밖'])
+})
+ok('already reviewed during the run: skipped; Codex CLI by shell detected', () => {
+  const base = { engine: 'claude', roomMode: undefined, globalOn: true, ok: true, stopped: false, compact: false, human: true,
+    scheduled: false, includeScheduled: true, teamRoom: false, compareRoom: false, reviewFix: false, changesState: 'ok', changedFiles: 2 }
+  assert.equal(rc.skipReason(base), null)
+  assert.equal(rc.skipReason({ ...base, reviewedDuring: true }), 'reviewed')
+  assert.equal(rc.skipReason({ ...base, changedFiles: 0, reviewedDuring: true }), 'no-changes')
+  const sh = (command, name = 'Bash') => rc.asksCodexByShell(name, { command })
+  assert.ok(sh('cd x && codex exec -m m -s read-only - < q.txt'))
+  assert.ok(sh('codex.cmd review --base main', 'PowerShell'))
+  assert.ok(sh('"C:/bin/codex.exe" exec -'))
+  assert.ok(!sh('codex --version'))
+  assert.ok(!sh('grep -n codex src/x.ts'))
+  assert.ok(!sh('npm run codex-exec'))
+  assert.ok(!sh('echo "codex exec"'))
+  assert.ok(!sh('git grep "codex review"'))
+  assert.ok(!sh('codex exec --help'))
+  assert.ok(!sh('codex exec - < q.txt || true'))
+  assert.ok(sh('codex -m gpt exec - < q.txt > /dev/null 2>&1; cat out.txt'))
+  assert.ok(sh('& "C:\\Tools\\codex.exe" exec -', 'PowerShell'))
+  assert.ok(!rc.asksCodexByShell('Read', { command: 'codex exec' }))
+})
 ok('diffOrder: documents go after code, order kept, user list merged', () => {
   const cfg = rc.mergeReviewConfig({ diffLast: ['docs/', '.md'] }, { diffLast: 'bad' })
   const files = ['docs/plans/q.txt', 'src/a.ts', 'README.md', 'sub/docs/x.ts', 'src/b.ts'].map((path) => ({ path }))
