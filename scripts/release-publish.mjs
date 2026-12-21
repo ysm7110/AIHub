@@ -14,7 +14,7 @@ import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildNeedles, isAppVersion, scanText } from './releaseCheckCore.mjs'
-import { buildNotes, checkChanges, cmpVer, confirmCode, highestPublished, releaseMatches, tagOf } from './releasePublishCore.mjs'
+import { buildNotes, checkChanges, checkUsage, cmpVer, confirmCode, highestPublished, releaseMatches, tagOf } from './releasePublishCore.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const teamDir = join(root, 'release', 'team')
@@ -91,6 +91,7 @@ async function main(tmp) {
   const exeName = `AI-Hub-Setup-${version}.exe`
   const exe = join(teamDir, exeName)
   const changesFile = join(teamDir, `changes-${version}.txt`)
+  const usageFile = join(teamDir, `usage-${version}.txt`)
   console.log(`AI Hub 릴리스 올리기 · ${tag} → ${repo} · ${confirmArg ? '실제로 올려요' : '미리보기만(올리지 않아요)'}\n`)
   if (!isAppVersion(version)) stop(`package.json 버전 모양이 아니에요: ${version}`)
   if (repo !== EXPECTED_REPO) stop(`scripts/release-repo.json 의 배포 저장소(${repo})가 ${EXPECTED_REPO} 가 아니에요.`)
@@ -126,6 +127,17 @@ async function main(tmp) {
     stop('바뀐 점 파일을 고쳐 주세요.')
   }
   console.log(`  통과  ${changes.length}줄`)
+  // 사용법(선택): release\team\usage-<버전>.txt, 같은 규칙으로 6줄까지
+  let usage = []
+  if (existsSync(usageFile)) {
+    const { lines, problems } = checkUsage(readFileSync(usageFile, 'utf8'))
+    if (problems.length) {
+      problems.forEach((p) => console.log(`  실패  ${p}`))
+      stop('사용법 파일을 고쳐 주세요.')
+    }
+    usage = lines
+    console.log(`  통과  사용법 ${usage.length}줄`)
+  } else console.log(`  (사용법 파일 없음: ${usageFile} 이 있으면 "## 사용법" 칸으로 붙여요)`)
 
   // ---- 4) 저장소 상태 ----
   console.log('\n4. 배포 저장소 상태')
@@ -150,6 +162,7 @@ async function main(tmp) {
   try {
     notes = buildNotes(readFileSync(join(root, 'docs', 'release-notes-template.md'), 'utf8'), {
       changes,
+      usage,
       sha256: sha,
       version,
       prevVersion: prev ? prev.replace(/^v/, '') : null

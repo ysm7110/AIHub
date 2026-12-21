@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assetMatches, buildNotes, checkChanges, cmpVer, confirmCode, highestPublished, parseVer, releaseMatches, tagOf } from './releasePublishCore.mjs'
+import { assetMatches, buildNotes, checkChanges, checkUsage, cmpVer, confirmCode, highestPublished, parseVer, releaseMatches, tagOf } from './releasePublishCore.mjs'
 
 let n = 0
 const test = (name, fn) => {
@@ -64,6 +64,20 @@ test('설명: 틀의 자리를 모두 채운다', () => {
   assert.ok(body.includes('(v0.9.7)'))
   assert.ok(!body.includes('올리는 사람 체크'), '올리는 사람 체크는 빠져야 한다')
   assert.ok(!/<[^<>\n]{1,40}>/.test(body.replace(/<받은 파일>/g, '')))
+})
+
+test('설명: 사용법은 바뀐 점 바로 아래에, 없으면 칸도 없다', () => {
+  const body = buildNotes(template, { changes: ['하나'], usage: ['방 설정 창에서 켜요', '$1 그대로'], sha256: SHA, version: '0.9.8', prevVersion: '0.9.7' })
+  assert.ok(body.startsWith('## 바뀐 점\n- 하나\n\n## 사용법\n- 방 설정 창에서 켜요\n- $1 그대로\n\n## 설치하는 순서'))
+  const none = buildNotes(template, { changes: ['하나'], sha256: SHA, version: '0.9.8', prevVersion: '0.9.7' })
+  assert.ok(!none.includes('## 사용법'))
+})
+
+test('사용법 파일 검사: 6줄까지, 같은 규칙', () => {
+  assert.deepEqual(checkUsage('- 하나\n- 둘').lines, ['하나', '둘'])
+  assert.ok(checkUsage(Array.from({ length: 6 }, (_, i) => `- 줄 ${i}`).join('\n')).problems.length === 0)
+  assert.ok(checkUsage(Array.from({ length: 7 }, (_, i) => `- 줄 ${i}`).join('\n')).problems.some((p) => p.includes('사용법은 6줄')))
+  assert.ok(checkUsage('- [버튼]').problems.length)
 })
 
 test('설명: $ 글자가 치환 문법으로 읽히지 않는다', () => {

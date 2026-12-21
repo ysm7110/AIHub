@@ -28,7 +28,7 @@ const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-
  * - <...> 빈칸, 꾸미는 표시(#, **, `, [ ]), 주소, 제어 글자는 쓰지 않는다(앱 창에 글자 그대로 보임)
  * 문제 안내에는 줄 내용을 넣지 않는다(토큰 같은 것이 섞였을 수 있다). 줄 번호와 종류만.
  */
-export function checkChanges(text) {
+export function checkChanges(text, { max = 5, label = '바뀐 점' } = {}) {
   const problems = []
   const lines = []
   let count = 0
@@ -54,24 +54,33 @@ export function checkChanges(text) {
       else lines.push(body)
     }
   })
-  if (count === 0) problems.push('바뀐 점이 비어 있어요')
-  if (lines.length > 5) problems.push(`바뀐 점은 5줄까지예요(지금 ${lines.length}줄)`)
+  if (count === 0) problems.push(`${label}이 비어 있어요`)
+  if (lines.length > max) problems.push(`${label}은 ${max}줄까지예요(지금 ${lines.length}줄)`)
   return { lines, problems }
 }
+
+/**
+ * 사용법 파일 검사(있을 때만). 바뀐 점과 같은 규칙, 6줄까지.
+ * 설명에서 "바뀐 점" 바로 아래에 붙어 앱의 [앱 업데이트] 창(앞 40줄·1500자)에도 보인다.
+ */
+export const USAGE_MAX_LINES = 6
+export const checkUsage = (text) => checkChanges(text, { max: USAGE_MAX_LINES, label: '사용법' })
 
 /**
  * 틀(docs/release-notes-template.md)의 첫 --- 와 둘째 --- 사이가 릴리스 설명이다.
  * 바뀐 점 · SHA256 · 직전 버전 자리를 채운다. 채우지 못한 <...> 가 남으면 오류.
  */
-export function buildNotes(template, { changes, sha256, version, prevVersion }) {
+export function buildNotes(template, { changes, usage = [], sha256, version, prevVersion }) {
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('SHA256 모양이 아니에요')
   if (!isAppVersion(version)) throw new Error(`버전 모양이 아니에요: ${version}`)
   const parts = String(template).replace(/\r\n/g, '\n').split(/^---$/m)
   if (parts.length < 3) throw new Error('설명 틀에서 --- 두 줄 사이를 찾지 못했어요')
   let body = parts[1].trim()
   const changeBlock = changes.map((c) => `- ${c}`).join('\n')
+  // 사용법이 있으면 바뀐 점 바로 아래에 "## 사용법" 칸으로 붙인다
+  const usageBlock = usage.length ? `\n## 사용법\n${usage.map((u) => `- ${u}`).join('\n')}\n` : ''
   // "## 바뀐 점" 아래의 빈칸 줄들을 바꾼다($ 같은 글자가 치환 문법으로 읽히지 않게 함수로 넘긴다)
-  body = body.replace(/(## 바뀐 점\n)(?:- <[^\n]*>\n?)+/, (_, head) => `${head}${changeBlock}\n`)
+  body = body.replace(/(## 바뀐 점\n)(?:- <[^\n]*>\n?)+/, (_, head) => `${head}${changeBlock}\n${usageBlock}`)
   body = body.split('AI-Hub-Setup-<버전>.exe').join(`AI-Hub-Setup-${version}.exe`)
   body = body.split('<release:check 가 알려 준 값>').join(sha256)
   if (prevVersion) body = body.split('<직전 버전>').join(tagOf(prevVersion))
