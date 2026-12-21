@@ -65,6 +65,7 @@ import {
   claudeReviewArgs,
   codexErrorLines,
   codexMcpNames,
+  diffOrder,
   codexReviewArgs,
   failReason,
   fillCount,
@@ -515,7 +516,8 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
       return
     }
     // diffs of the run (start -> end snapshot), read until the budget is used up
-    const files: DiffFile[] = ch.files
+    // code first: long documents / notes never use up the diff budget before it (config diffLast)
+    const files: DiffFile[] = diffOrder(ch.files, cfg.diffLast)
     const diffs = new Map<string, string | null>()
     let size = 0
     for (const f of files) {

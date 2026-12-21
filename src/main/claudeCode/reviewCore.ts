@@ -52,6 +52,8 @@ export interface ReviewConfig {
   unsureNote: string
   /** grey line in the room for the same */
   unsureLine: string
+  /** diffs of these are read last (code first): 'dir/' = folder prefix, '.ext' = file ending */
+  diffLast: string[]
 }
 
 export const REVIEW_DEFAULTS: ReviewConfig = {
@@ -79,7 +81,23 @@ export const REVIEW_DEFAULTS: ReviewConfig = {
   pulledLine: '작업 중 다른 곳에서 내려받은 변경 {n}개는 이번 작업에서 뺐어요.',
   mixedNote: '그중 {n}개 파일은 내려받은 변경 위에 이 AI 가 또 고친 파일이에요. 그 파일의 변경 내용은 내려받은 상태를 기준으로 AI 가 고친 부분만 실었어요.',
   unsureNote: '주의: 작업 중에 git 의 현재 커밋이 바뀌었는데(pull · checkout 등) 어떤 변경이 이 AI 의 것인지 가려내지 못했어요. 아래 목록에는 다른 사람의 변경이 섞였을 수 있으니, 요청과 관계없어 보이는 변경은 이 AI 의 잘못으로 단정하지 마세요.',
-  unsureLine: '작업 중 git 의 현재 커밋이 바뀌었는데(pull 등) 어떤 변경이 AI 작업인지 가려내지 못했어요. 바뀐 파일 목록에 다른 변경이 섞였을 수 있어서, 이 답변은 되돌리기를 막아 뒀어요.'
+  unsureLine: '작업 중 git 의 현재 커밋이 바뀌었는데(pull 등) 어떤 변경이 AI 작업인지 가려내지 못했어요. 바뀐 파일 목록에 다른 변경이 섞였을 수 있어서, 이 답변은 되돌리기를 막아 뒀어요.',
+  diffLast: []
+}
+
+/**
+ * Files in the order their diffs are read into the prompt: everything else first, then the ones matching diffLast
+ * (documents, notes, logs …), each group keeping its order. So that long text files never use up the diff budget
+ * before the code.
+ */
+export function diffOrder<T extends { path: string }>(files: T[], last: readonly string[]): T[] {
+  if (!last.length) return files
+  const rules = last.map((x) => x.toLowerCase())
+  const isLast = (p: string): boolean => {
+    const s = p.replace(/\\/g, '/').toLowerCase()
+    return rules.some((r) => (r.endsWith('/') ? s.startsWith(r) || s.includes(`/${r}`) : s.endsWith(r)))
+  }
+  return [...files.filter((f) => !isLast(f.path)), ...files.filter((f) => isLast(f.path))]
 }
 
 /** "{n}" in a text -> n */
@@ -127,6 +145,8 @@ export function mergeReviewConfig(...layers: unknown[]): ReviewConfig {
     o.mixedNote = text(l.mixedNote, 500, o.mixedNote)
     o.unsureNote = text(l.unsureNote, 500, o.unsureNote)
     o.unsureLine = text(l.unsureLine, 300, o.unsureLine)
+    if (Array.isArray(l.diffLast))
+      o.diffLast = l.diffLast.filter((x): x is string => typeof x === 'string' && !!x.trim() && x.length <= 100).map((x) => x.trim()).slice(0, 50)
   }
   return o
 }

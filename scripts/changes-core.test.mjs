@@ -35,6 +35,12 @@ const ok = (name, fn) => {
 }
 
 // ---------- 1) pure ----------
+ok('diffOrder: documents go after code, order kept, user list merged', () => {
+  const cfg = rc.mergeReviewConfig({ diffLast: ['docs/', '.md'] }, { diffLast: 'bad' })
+  const files = ['docs/plans/q.txt', 'src/a.ts', 'README.md', 'sub/docs/x.ts', 'src/b.ts'].map((path) => ({ path }))
+  assert.deepEqual(rc.diffOrder(files, cfg.diffLast).map((f) => f.path), ['src/a.ts', 'src/b.ts', 'docs/plans/q.txt', 'README.md', 'sub/docs/x.ts'])
+  assert.equal(rc.diffOrder(files, []), files)
+})
 const A = 'a'.repeat(40)
 const B = 'b'.repeat(40)
 const C = 'c'.repeat(40)
