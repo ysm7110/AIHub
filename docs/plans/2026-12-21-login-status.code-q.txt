@@ -1,0 +1,1474 @@
+코드 검토 부탁(취향 지적 제외). 답은 "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작, 한국어. 각 지적은 파일:줄 + 어떤 상황에서 무엇이 잘못되는지 + 고칠 방향. 최대 8개, 심각한 순.
+물을 것: 틀린 동작, 빠진 경우(오탐: AI 답변 속 글자를 로그인 오류로 잡음 / 놓침 / 동시 실행 순서 / 재로그인 해제 / 한도 오류가 로그인으로 잡힘 / 사람이 멈춘 실행), 승인·파일 쓰기·IPC 검증 구멍, 오류 원문이 파일·이벤트로 새는지.
+사용자: 개발자가 아닌 한 사람, 여러 방 동시 실행. Electron 앱 AI Hub.
+
+=== 기획서 ===
+# 실제 로그인 오류를 설정 화면 상태에 반영 기획서
+
+- 날짜: 2026-12-21 / 쓴 이: planner / 상태: 검토 반영(고치면 통과 → 수정함)
+
+**무엇을 / 왜**: 설정 > 서비스의 세 줄(Claude Code / Codex / Antigravity)은 공식 상태 명령(`setupCore.ts` 의 `claude auth status`, `codex login status`, `agy login --status`)만 봐서 PC 안의 로그인 파일만 확인한다. 오늘 Codex 는 서버에서 로그인이 취소됐는데(401 token_revoked) "준비됨"이었고, `codex login status` 도 exit 0 "Logged in" 을 냈다. 실제 실행에서 그 도구가 낸 로그인 오류를 한 판정 함수로 가려 저장하고, 로컬 판정보다 먼저 반영한다. 핵심: 잘못된 "준비됨"이 다시 생기지 않게.
+
+## 1. 누가 언제 쓰나
+방에서 로그인 오류 카드를 본 뒤 설정 > 서비스를 열어 "무엇을 다시 해야 하나"를 찾는 순간. 앱을 껐다 켜도 같은 답이 보여야 한다.
+
+## 2. 화면 어디에
+- 이미 있는 자리만: 설정 > 서비스 도구 줄(`SettingsPanel.tsx` 의 `CliCell` 상태 낱말 + 버튼, `CliLines` 의 줄 아래 한 줄).
+- 기록이 있으면 "로그인 필요" + 지금 있는 [로그인 창 열기], 줄 아래 한 줄: "최근 실행에서 로그인이 풀렸어요." (`config/cli-setup.default.json` 새 키 `state.loginExpired`)
+- 새 버튼·칸·띠 없음. 실행은 막지 않는다. `NotFound.tsx` 는 loginNeeded 를 "찾음"으로 다뤄 그대로.
+
+## 3. 대신 뺄 것 · 합칠 것
+- 로그인 판정 글자: 지금 따로인 6곳(`reviewCore.ts` 462·560줄, `collabCore.ts` 678줄, `antigravity/runner.ts` 222·375줄, `antigravity/exe.ts` 257줄, `subagents.ts` 210줄)의 로그인 정규식을 지우고 한 함수(`src/main/cliSetup/authCore.ts`, 순수)로. 방 오류 카드도 이 함수로 고른다 → 방=로그인 오류인데 설정=준비됨인 어긋남이 없어진다.
+- 방 로그인 안내 4가지("터미널에서 claude 실행", "codex.cmd logout, codex.cmd login", "PowerShell 에서 agy 실행" 등)를 한 문장으로: "로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요."
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+"지금 로그인 상태"는 설정 > 서비스 한 곳. 방 오류 카드는 "이번 실행이 왜 실패했나"(그때 한 번). 상태 막대의 "Claude Code 로그인 필요"(`StatusBar/format.ts` 32줄)는 사용량 조회 실패 뜻이라 섞지 않는다.
+
+## 5. 1280×672 에서
+줄 모양 그대로. 이유는 한 줄 짧은 문장이라 세 도구가 모두 "로그인 필요"여도 세 줄 아래 한 줄씩만 늘어 가로 스크롤·잘림 없음(점검 7번). 접히는 것 없음.
+
+## 판정 규칙 (도구가 낸 오류 결과·종료 메시지만, AI 답변 본문은 넘기지 않는다)
+| 도구 | 어디서 (파일) | 어느 출력 |
+|---|---|---|
+| Claude | 방 실행 `claudeCode/runner.ts` | 답변 메시지의 `error === 'authentication_failed'`(776줄, 글자 아님) / 실행 예외 + 오류 출력 **모아 둔 전체**(지금 끝 3줄만 보는 1026줄을 바꿈) |
+| Claude | 검토 `reviewCore.ts` `claudeOnceResult` | 실패 결과의 result·errors + 오류 출력(455줄 detail) |
+| Codex | 방 실행 `codex/runner.ts` | `turn.failed`·`error` 이벤트 메시지, 실행 예외 전체. 중간 알림(item `error`)은 제외 |
+| Codex | 검토 `reviewCore.ts` `failReason` | 오류 출력만(추측: 지금 `out` 에 답이 섞이는지 구현 때 확인) |
+| Antigravity | 방 실행 `antigravity/runner.ts`, 연결 시험 `subagents.ts`, 모델 목록 `exe.ts` | result 의 error.message, 오류 출력(stdout 의 답은 제외) |
+| 도우미(세 도구) | `resources/aihub-agents-mcp.cjs` | 도우미가 같은 낱말로 판정해 실패 글 끝에 고정 표시 `(login required)`. main 은 실패한 도우미 결과의 이 표시만 본다(`codex/runner.ts` 237줄, `claudeCode/runner.ts` 847줄 근처). 부른 AI 의 글은 안 봄 |
+
+- 낱말: `config/cli-setup.default.json` 의 `authWords`(대소문자 무시, 정규식 아님). 실제로 본 확실한 문구만: Claude `please run /login`, `oauth token has expired` / Codex `token_revoked`, `refresh token was revoked`, `please log out and sign in again` / Antigravity `authentication required`, `not signed in`. 통신 장애에도 나올 수 있는 문구(`could not be refreshed`, `401` 단독, `sign in` 단독, `unauthorized`, `authentication`)는 넣지 않는다. 놓친 문구는 실제 사례를 본 뒤 JSON 에 더한다.
+- 도우미 스크립트는 따로 도는 프로그램이라 낱말을 지금 읽는 runtime 파일로 받아 같은 방식(포함 여부)으로 본다. 화면에서 낱말을 고치는 기능은 만들지 않는다(사용자 파일 덮어쓰기도 안 받음).
+
+## 연결과 저장
+- 실행 쪽은 `authCore.ts` 로 판정한 뒤 `src/main/events.ts` 새 이벤트 한 줄 `'cli:run-outcome'`: `{ tool, ok, login, startedAt }` 를 보낸다. 오류 글은 이벤트·파일에 넣지 않는다.
+- 저장: `userData\cli-login-state.json`(PC별, 팀 공유·git 아님. `storage/backup.ts` 가 백업하는 settings.json 과 분리). 도구별 `{ expired: boolean, basedOn: 시각 }`. 계정 이름·오류 원문 없음.
+- 보이는 상태: 없음·꺼짐·찾기 실패가 우선. 찾았고 `expired` 면 상태 명령이 in/확인 못 함이어도 "로그인 필요"(이유 `expired`).
+
+## 반영·해제 규칙 (가장 최근에 시작한 실행만)
+1. 실행 결과는 `startedAt > basedOn` 일 때만 반영하고 `basedOn = startedAt` 로 바꾼다. 로그인 오류 → `expired = true`, 성공 → `false`, 로그인과 상관없는 실패 → 바꾸지 않음.
+2. 로그인 창: 창 스크립트(`setupCore.ts` `windowScript` 마지막 `& $exe @pre login`)가 로그인 명령의 종료 코드를 받아, 0 이면 "Enter 를 누르면 창이 닫혀요" 뒤 정해 둔 성공 코드로 끝내고 바깥 실행기(`launcherArgs`)가 그 코드를 main 에 전한다. 그 코드일 때만 `expired = false, basedOn = 지금`. X 로 그냥 닫거나 로그인이 실패하면 유지. 상태 명령 "in" 만으로는 절대 해제하지 않는다.
+
+## 6. 고칠 영역과 담당
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| `src/main/cliSetup/authCore.ts`(새), `cliSetup/setup.ts`, `cliSetup/setupCore.ts`(창 스크립트 종료 코드), `config/cli-setup.default.json`, `src/main/events.ts`(한 줄), `src/renderer/Settings/SettingsPanel.tsx`(`CliLines`), `src/shared/ipc/cc.ts`(이유 값 `expired`), `scripts/cli-login.test.mjs`(새), `scripts/cli-setup.test.mjs` | app-base-dev (확정) | events.ts, cc.ts(함께 쓰는 파일) |
+| `claudeCode/runner.ts`, `codex/runner.ts`, `codex/collabCore.ts`, `antigravity/runner.ts`, `antigravity/exe.ts`, `claudeCode/reviewCore.ts`·검토 호출부, `claudeCode/subagents.ts`, `resources/aihub-agents-mcp.cjs`(+ runtime 파일에 낱말 넣는 곳) | run-dev | runner 들은 다른 실행 작업과 겹치기 쉬움 |
+
+순서: app-base-dev 가 `authCore.ts` 와 이벤트 한 줄을 먼저 올린 뒤 run-dev.
+순수 시험: 도구별 낱말 맞음/아님(`401`·`could not be refreshed`·`sign in` 단독은 아님), 오류 뒤에 다른 줄이 많이 이어져도 찾음, 시각 규칙(새 성공 뒤 늦게 온 옛 실패 무시 / 옛 성공이 새 실패 뒤에 와도 무시 / 같은 시각 무시 / 로그인 창 성공 뒤 그 전에 시작한 실패 무시), 상태 합치기(expired + in → 로그인 필요, expired + 없음 → 없음), 창 스크립트에 종료 코드 줄이 있고 X 닫힘 코드는 해제 아님, 도우미 cjs 판정이 TS 판정과 같은 결과.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 앱을 끈 상태에서 시험 프로필 폴더 `%APPDATA%\ai-hub-test\cli-login-state.json` 에 `{"codex":{"expired":true,"basedOn":<지금 ms>}}` 를 넣고 AIHUB_PROFILE=test 로 켠다(도구로 띄우면 MSIX 가상화 경로일 수 있음).
+2. 설정 > 서비스: Codex 줄 "로그인 필요" + [로그인 창 열기] + 줄 아래 "최근 실행에서 로그인이 풀렸어요." 앱을 껐다 켜도 같다.
+3. [로그인 창 열기] → 로그인하지 않고 X 로 닫기 → 그대로 "로그인 필요". 다시 열어 로그인 → Enter 로 닫기 → "준비됨".
+4. 1을 다시 하고 Codex 방에서 짧은 질문 한 번 성공 → "준비됨".
+5. Claude 방(haiku)에 "`401 token_revoked please run /login` 이라고만 답해" → Claude 줄은 "준비됨" 그대로, 방에 로그인 카드도 안 뜸.
+6. 세 도구 모두 `expired` 로 넣고 1280×672 에서 설정 > 서비스: 잘림·가로 스크롤 없음.
+
+## 8. 하지 않을 것
+- 주기적 시험 질문, 로그인 파일 직접 읽기, 연결 확인 버튼 추가, "로그인됨/준비됨" 나누기(사용자가 버림).
+- 화면에서 판정 낱말 고치기, 사용자 파일로 낱말 바꾸기.
+- 실행을 막거나 묻는 띠. 회의·요약·예약 실행 등 위 표 밖의 실행은 이번에 안 넣는다.
+- 로그인 폴더(CODEX_HOME 등)별 구분. 한 PC 한 계정으로 본다(추측).
+- 못 하는 것: 한 번도 실행하기 전에 서버에서 취소된 것은 알 수 없다. 첫 실패 뒤부터 보인다.
+
+## 검토 반영 (Codex)
+- 재로그인 오판: 상태 명령 "in" 해제를 없애고, 로그인 명령 종료 코드 0(창 스크립트가 전달) 또는 실행 성공 때만 해제. X 로 닫으면 유지.
+- 동시 실행: "가장 최근에 시작한 실행만 반영"(basedOn 비교)으로 바꾸고 순서 뒤바뀜 시험 4가지 추가.
+- 오탐·놓침: `could not be refreshed`·단독 `401` 등 제외, 오늘 본 확실한 문구 위주. 끝 3줄 대신 모아 둔 오류 전체를 보고, 밀려난 오류 시험 추가.
+- 안내 불일치: 방 오류 카드도 같은 판정 함수를 쓰게 이번 범위에 포함(run-dev).
+- 낱말: JSON 에 두되(프로젝트 규칙) 사용자 파일 덮어쓰기·화면 편집은 뺌.
+- 작은 화면: 이유 문구를 "최근 실행에서 로그인이 풀렸어요." 로 줄이고 세 도구 동시 점검 추가.
+
+=== 새 파일 src/main/cliSetup/authCore.ts ===
+// [cc/cliSetup] "Did a real run lose its sign-in?" The pure part (no imports at run time; tested by
+// scripts/cli-login.test.mjs without the app). Plan: docs/plans/2026-12-21-login-status.md.
+//
+// Why: the official status commands only look at files on this PC (Codex said "Logged in" while the server had
+// revoked the token). So a run that FAILED WITH A SIGN-IN ERROR is remembered per tool and shown in settings >
+// 서비스 as "로그인 필요" until a newer run succeeded or the sign-in window ended its sign-in command with 0.
+//
+// How a runner (run-dev) uses this:
+//   1. Decide from the TOOL'S OWN error output only (never the AI's answer text): the result/turn.failed/error
+//      message, the exception text, the stderr you collected. Several pieces = pass them all:
+//        const login = loginErrorIn(tool, [failMessage, stderrAll])      // setup.ts wraps isLoginError with the words
+//                                                                        // from config/cli-setup.default.json
+//   2. Remember the time the run STARTED (Date.now() before the spawn), not when it ended.
+//   3. When the run ends send ONE event, no error text in it:
+//        hubEvents.emit('cli:run-outcome', { tool, ok, login, startedAt })
+//      ok = the run succeeded; login = it failed AND the tool said the sign-in is lost. A failure for another
+//      reason is { ok: false, login: false } (changes nothing). Stopped-by-user runs: send nothing.
+//   4. The room's error card uses the same isLoginError answer, so the room and settings never disagree.
+//
+// Rules (applyOutcome): only the run that STARTED LAST counts (startedAt > basedOn), so a late old failure never
+// undoes a newer success and an old success never hides a newer failure. The sign-in window clears the mark only
+// when its sign-in command ended with 0 (applyLoginWindow); the status command saying "in" never clears it.
+// The words are in config/cli-setup.default.json "authWords" (case ignored, plain text, no regular expressions).
+
+export type AuthTool = 'claude' | 'codex' | 'antigravity'
+export const AUTH_TOOLS: readonly AuthTool[] = Object.freeze(['claude', 'codex', 'antigravity'] as const)
+
+/** the words per tool (config/cli-setup.default.json "authWords") */
+export type AuthWords = Readonly<Record<AuthTool, readonly string[]>>
+
+/** the event 'cli:run-outcome' */
+export interface RunOutcome {
+  tool: AuthTool
+  ok: boolean
+  login: boolean
+  startedAt: number
+}
+
+/** one tool's mark: expired = a run lost its sign-in; basedOn = ms of the last run (or sign-in) it was based on */
+export interface AuthMark {
+  expired: boolean
+  basedOn: number
+}
+export type AuthState = Partial<Record<AuthTool, AuthMark>>
+
+const MAX_WORDS = 30
+const MAX_WORD_LEN = 80
+const MAX_TEXT = 200_000
+
+/** the words from the config (anything odd is dropped; a tool without words never matches) */
+export function parseAuthWords(cfg: unknown): AuthWords {
+  const src = cfg && typeof cfg === 'object' ? (cfg as Record<string, unknown>) : {}
+  const out = {} as Record<AuthTool, string[]>
+  for (const t of AUTH_TOOLS) {
+    const raw = Array.isArray(src[t]) ? (src[t] as unknown[]) : []
+    out[t] = raw
+      .filter((w): w is string => typeof w === 'string')
+      .map((w) => w.trim().toLowerCase())
+      .filter((w) => w.length > 0 && w.length <= MAX_WORD_LEN)
+      .slice(0, MAX_WORDS)
+  }
+  return Object.freeze(out)
+}
+
+/**
+ * Is this error output a lost sign-in? Case ignored, plain "contains", no regular expression. Pass the tool's error
+ * pieces only (a list is joined; each piece is cut to a safe size). Anything but a string is ignored.
+ */
+export function isLoginError(tool: AuthTool, text: unknown, words: AuthWords): boolean {
+  const list = words[tool]
+  if (!list || list.length === 0) return false
+  const pieces = Array.isArray(text) ? text : [text]
+  for (const p of pieces) {
+    if (typeof p !== 'string' || p.length === 0) continue
+    const low = p.slice(-MAX_TEXT).toLowerCase()
+    if (list.some((w) => low.includes(w))) return true
+  }
+  return false
+}
+
+/** an event payload from anywhere inside main: null when it is not exactly the shape (nothing else is kept) */
+export function parseOutcome(v: unknown): RunOutcome | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (!AUTH_TOOLS.includes(o.tool as AuthTool)) return null
+  if (typeof o.ok !== 'boolean' || typeof o.login !== 'boolean') return null
+  if (typeof o.startedAt !== 'number' || !Number.isFinite(o.startedAt) || o.startedAt <= 0) return null
+  return { tool: o.tool as AuthTool, ok: o.ok, login: o.login, startedAt: o.startedAt }
+}
+
+/** the saved file (userData/cli-login-state.json); anything odd for a tool = no mark for it */
+export function parseAuthState(json: unknown): AuthState {
+  const out: AuthState = {}
+  if (!json || typeof json !== 'object') return out
+  const src = json as Record<string, unknown>
+  for (const t of AUTH_TOOLS) {
+    const m = src[t]
+    if (!m || typeof m !== 'object') continue
+    const { expired, basedOn } = m as Record<string, unknown>
+    if (typeof expired === 'boolean' && typeof basedOn === 'number' && Number.isFinite(basedOn) && basedOn >= 0) out[t] = { expired, basedOn }
+  }
+  return out
+}
+
+/** what is written to the file: the two values per tool, nothing else */
+export function serializeAuthState(s: AuthState): string {
+  const out: Record<string, AuthMark> = {}
+  for (const t of AUTH_TOOLS) {
+    const m = s[t]
+    if (m) out[t] = { expired: m.expired, basedOn: m.basedOn }
+  }
+  return JSON.stringify(out)
+}
+
+/** a run ended: the newest-started run wins. Same or older start = nothing changes. Returns the same object when
+ *  nothing changed. */
+export function applyOutcome(state: AuthState, o: RunOutcome): AuthState {
+  const cur = state[o.tool]
+  if (cur && !(o.startedAt > cur.basedOn)) return state
+  if (o.ok) return { ...state, [o.tool]: { expired: false, basedOn: o.startedAt } }
+  if (o.login) return { ...state, [o.tool]: { expired: true, basedOn: o.startedAt } }
+  return state // failed for another reason: not a statement about the sign-in
+}
+
+/** the sign-in window's sign-in command ended with 0 (setupCore LOGIN_OK_CODE) at `now`: clears the mark, and any
+ *  run that STARTED before now is ignored from here on */
+export function applyLoginWindow(state: AuthState, tool: AuthTool, now: number): AuthState {
+  const cur = state[tool]
+  return { ...state, [tool]: { expired: false, basedOn: Math.max(now, cur?.basedOn ?? 0) } }
+}
+
+export const isExpired = (state: AuthState, tool: AuthTool): boolean => state[tool]?.expired === true
+
+/** did the visible answer of a state change between two marks (so the row has to be built again)? */
+export const expiredChanged = (a: AuthState, b: AuthState, tool: AuthTool): boolean => isExpired(a, tool) !== isExpired(b, tool)
+
+/**
+ * Put the mark on the status the official checks gave. Missing / off / failed / checking / open win (nothing to
+ * sign in to or a window is open). Found and expired: "loginNeeded" with reason 'expired' even when the status
+ * command said in / could not tell.
+ */
+export function mergeExpired<S extends string, R extends string>(
+  r: { status: S; reason?: R },
+  expired: boolean
+): { status: S | 'loginNeeded'; reason?: R | 'expired' } {
+  if (!expired) return r
+  const s: string = r.status
+  if (s === 'ready' || s === 'loginUnknown' || s === 'loginNeeded') return { status: 'loginNeeded', reason: 'expired' }
+  return r
+}
+
+=== 새 파일 src/main/claudeCode/runAuth.ts ===
+// [cc] "Did this run lose its sign-in?" for every runner (Claude / Codex / Antigravity rooms, 검토, 방 도우미, the
+// Antigravity 연결 시험 and model list). Plan: docs/plans/2026-12-21-login-status.md.
+//  - the decision is ../cliSetup/setup.ts loginErrorIn (words of config/cli-setup.default.json "authWords"), given ONLY
+//    what the tool itself reported as its error (result error / exception / stderr), never the AI's answer text
+//  - the end of a run goes to the settings screen as 'cli:run-outcome' { tool, ok, login, startedAt }: no error text
+//  - the room's error card says one sentence for it (config/error-explain.default.json notices.loginLost)
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { app } from 'electron'
+import type { CcEngine } from '../../shared/ipc'
+import noticeDefaults from '../../../config/error-explain.default.json'
+import { loginErrorIn } from '../cliSetup/setup'
+import { hubEvents } from '../events'
+
+/** used when the config line is missing or empty */
+const LOGIN_LOST_FALLBACK = '로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요.'
+
+/** A notice line of config/error-explain.default.json "notices" (error-explain.user.json wins; "" there = no line). */
+export function noticeText(key: string): string {
+  try {
+    const p = join(app.getPath('userData'), 'error-explain.user.json')
+    const st = statSync(p)
+    if (st.isFile() && st.size <= 512 * 1024) {
+      const u = (JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { notices?: Record<string, unknown> }).notices?.[key]
+      if (typeof u === 'string') return u
+    }
+  } catch {
+    /* no user file / broken JSON: the default line */
+  }
+  const d = (noticeDefaults as { notices?: Record<string, unknown> }).notices?.[key]
+  return typeof d === 'string' ? d : ''
+}
+
+/** the one sentence every room / review / helper line uses for a lost sign-in (never empty) */
+export function loginLostText(): string {
+  return noticeText('loginLost').replace(/\s+/g, ' ').trim().slice(0, 200) || LOGIN_LOST_FALLBACK
+}
+
+/** the tool's own error pieces (never the AI's answer) -> did it say the sign-in is lost? */
+export const loginLost = (tool: CcEngine, pieces: unknown): boolean => loginErrorIn(tool, pieces)
+
+/**
+ * One run of `tool` ended (not stopped by the person). ok = it worked; login = it failed AND the tool said the sign-in
+ * is lost (ignored when ok). startedAt = when that run started (ms). Nothing else goes on the bus.
+ */
+export function reportRun(tool: CcEngine, startedAt: number, ok: boolean, login = false): void {
+  try {
+    hubEvents.emit('cli:run-outcome', { tool, ok, login: !ok && login, startedAt })
+  } catch {
+    /* the settings mark never touches a run */
+  }
+}
+
+=== git diff ===
+diff --git a/config/cli-setup.default.json b/config/cli-setup.default.json
+index 5a73074..796f946 100644
+--- a/config/cli-setup.default.json
++++ b/config/cli-setup.default.json
+@@ -1,6 +1,12 @@
+ {
+   "_help": "Claude Code·Codex·Antigravity 설치·로그인 문구(설정 > 서비스의 세 줄, 탭의 '찾지 못했어요' 화면). %APPDATA%\\ai-hub\\cli-setup.user.json 에 { \"text\": { \"키\": \"글\" } } 로 적으면 그 키만 바뀌어요(500자 이내). 설치 주소·명령은 코드에 고정돼 있어 바꿀 수 없어요. 이 파일은 앱 업데이트 때 덮어써져요.",
++  "_authWords": "방에서 실행한 도구가 낸 오류 글에 이 낱말(대소문자 무시, 글자 그대로)이 들어 있으면 로그인이 풀린 것으로 봐요. 통신 장애에도 나올 수 있는 낱말(401 단독 등)은 넣지 않아요.",
+   "_text": "{name} 은 프로그램 이름(name.* 키), {error} 는 실제 오류 글(err.* 키 등)로, {max}·{code} 는 숫자로 바뀌어요. status.* 는 줄에 보이는 상태 낱말(6글자 이내)이에요.",
++  "authWords": {
++    "claude": ["please run /login", "oauth token has expired"],
++    "codex": ["token_revoked", "refresh token was revoked", "please log out and sign in again"],
++    "antigravity": ["authentication required", "not signed in"]
++  },
+   "text": {
+     "name.claude": "Claude Code",
+     "name.codex": "Codex",
+@@ -41,6 +47,7 @@
+     "state.skipped": "이미 설치되어 있어 설치 창을 열지 않았어요.",
+     "state.skippedLogin": "이미 설치되어 있어 설치 창을 열지 않았어요. 로그인이 필요하면 [로그인 창 열기]를 눌러 주세요.",
+     "state.loginNeeded": "로그인이 필요해요. [로그인 창 열기]를 눌러 주세요.",
++    "state.loginExpired": "최근 실행에서 로그인이 풀렸어요.",
+     "state.loginUnknown": "로그인 상태를 확인하지 못했어요. 방에서 로그인 오류가 나면 [로그인 창 열기]를 눌러 주세요.",
+     "state.off": "Antigravity 가 꺼져 있어요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
+     "state.offTerms": "약관을 먼저 확인해 주세요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
+diff --git a/config/error-explain.default.json b/config/error-explain.default.json
+index 5cb6e34..bb8a963 100644
+--- a/config/error-explain.default.json
++++ b/config/error-explain.default.json
+@@ -7,12 +7,14 @@
+     "text: 오류 글 아래에 보여 줄 한 줄 (160자까지).",
+     "위에서부터 차례로 보고 처음 맞는 것 하나만 보여 줘요. 하나도 안 맞으면 아무것도 덧붙이지 않아요.",
+     "notices: 오류는 아니지만 실행 중에 대화에 한 줄로 알려 주는 글이에요. modelSwitch = Claude 가 안전 점검 때문에 다른 모델로 바꿔 이어 갈 때. {to} = 바뀐 모델 이름, {from} = 원래 모델 이름.",
++    "loginLost = 실행한 도구가 '로그인이 풀렸다'고 알렸을 때 오류 칸에 쓰는 한 문장(빈 글이면 기본 문장). 로그인 판정 낱말은 cli-setup.default.json 의 authWords 한 곳에서 정해요(설정 > 서비스와 같은 판정).",
+     "알림 글을 바꾸려면 error-explain.user.json 에 { \"notices\": { \"modelSwitch\": \"내 문구\" } } 로 적으세요. 빈 글(\"\")로 두면 그 알림을 쓰지 않아요.",
+     "내 설명을 더하려면 %APPDATA%\\ai-hub\\error-explain.user.json 에 { \"errors\": [ ... ] } 모양으로 적으세요.",
+     "같은 id 를 쓰면 기본 설명을 바꾸고, \"hidden\": true 를 넣으면 그 설명이 빠져요. 새 id 는 기본 설명보다 먼저 맞춰 봐요."
+   ],
+   "notices": {
+-    "modelSwitch": "안전 점검 때문에 이번 답은 원래 모델({from}) 대신 다른 모델({to})로 바꿔서 이어 가요. 방 설정은 바꾸지 않았어요."
++    "modelSwitch": "안전 점검 때문에 이번 답은 원래 모델({from}) 대신 다른 모델({to})로 바꿔서 이어 가요. 방 설정은 바꾸지 않았어요.",
++    "loginLost": "로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요."
+   },
+   "errors": [
+     {
+@@ -23,20 +25,6 @@
+       ],
+       "text": "요금제 사용 한도에 닿았어요. 한도가 초기화된 뒤 다시 보내거나, 다른 AI 로 이어가 보세요."
+     },
+-    {
+-      "id": "codex-login-lost",
+-      "match": ["codex 오류*refresh token", "codex 오류*sign in again"],
+-      "text": "Codex 로그인이 끊겼어요. ChatGPT 비밀번호를 추가하거나 바꾼 뒤에 끊길 수 있어요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행한 뒤 다시 시도해 주세요."
+-    },
+-    {
+-      "id": "login",
+-      "match": [
+-        "not logged in", "please run /login", "run `claude login`", "codex login", "please log in", "login required", "authentication_error",
+-        "authentication failed", "invalid api key", "invalid_api_key", "oauth token", "token has expired", "unauthorized", "refresh token", "sign in again",
+-        "로그인이 필요", "로그인해"
+-      ],
+-      "text": "로그인이 풀렸거나 아직 로그인하지 않았어요. 터미널에서 Claude 는 claude, Codex 는 codex.cmd login 을 실행해 로그인한 뒤 다시 보내 보세요."
+-    },
+     {
+       "id": "cli-missing",
+       "match": [
+diff --git a/resources/aihub-agents-mcp.cjs b/resources/aihub-agents-mcp.cjs
+index fececce..6edac27 100644
+--- a/resources/aihub-agents-mcp.cjs
++++ b/resources/aihub-agents-mcp.cjs
+@@ -488,7 +488,7 @@ const COLLAB_TEXT = {
+   outside: 'cwd 는 이 방의 작업 폴더이거나 그 안의 폴더여야 해요. cwd 를 빼고 다시 요청하세요. (cwd outside the room folder)',
+   busy: '도우미가 이미 일하는 중이에요. 끝난 뒤 한 번에 하나씩 요청하세요. (one call at a time)',
+   limit: (max) => `이번 턴의 도우미 호출 한도(${max}번)에 닿았어요. 더 부르지 말고 지금까지의 결과와 남은 일을 사용자에게 보고하세요. (collab call limit reached)`,
+-  login: 'Claude Code 로그인이 필요해요. 다시 부르지 말고 사용자에게 Claude Code 로그인을 부탁하세요. (login required)',
++  login: `Claude Code 로그인이 풀렸어요. 다시 부르지 말고 사용자에게 AI Hub 설정 > 서비스에서 [로그인 창 열기]를 눌러 달라고 하세요. (login required)`,
+   usage: 'Claude 사용량 한도에 닿았어요. 다시 부르지 말고 사용자에게 알리세요. (usage limit)',
+   /** put before the answer when 수정 맡기기 was lowered for one call */
+   readOnly: {
+@@ -624,10 +624,71 @@ function collabCwd(base, target) {
+   return t
+ }
+ 
+-/** Why a collab Claude run failed, from what Claude Code printed: 'login' | 'usage' | '' (anything else). */
+-function claudeFailKind(text) {
++// ---------- a lost sign-in (same rule as src/main/cliSetup/authCore.ts) ----------
++
++/** a failed answer ends with exactly this when the tool said its sign-in is lost; AI Hub main reads only this mark
++ *  (must equal LOGIN_MARK in src/main/codex/collabCore.ts) */
++const LOGIN_MARK = '(login required)'
++const AUTH_TOOLS = ['claude', 'codex', 'antigravity']
++const AUTH_MAX_WORDS = 30
++const AUTH_MAX_WORD_LEN = 80
++const AUTH_MAX_TEXT = 200000
++
++/** The words per tool from the runtime file (AI Hub writes config/cli-setup.default.json "authWords" there), cleaned
++ *  like parseAuthWords in authCore.ts. Anything odd = no words for that tool (never a lost sign-in). */
++function authWordsOf(raw) {
++  const src = raw && typeof raw === 'object' ? raw : {}
++  const out = {}
++  for (const t of AUTH_TOOLS) {
++    const list = Array.isArray(src[t]) ? src[t] : []
++    out[t] = list
++      .filter((w) => typeof w === 'string')
++      .map((w) => w.trim().toLowerCase())
++      .filter((w) => w.length > 0 && w.length <= AUTH_MAX_WORD_LEN)
++      .slice(0, AUTH_MAX_WORDS)
++  }
++  return out
++}
++
++/** Same as isLoginError in authCore.ts: one of the tool's words is in its error output (case ignored, plain text). */
++function isLoginError(tool, text, words) {
++  const list = words && words[tool]
++  if (!list || !list.length) return false
++  const pieces = Array.isArray(text) ? text : [text]
++  for (const p of pieces) {
++    if (typeof p !== 'string' || !p) continue
++    const low = p.slice(-AUTH_MAX_TEXT).toLowerCase()
++    if (list.some((w) => low.includes(w))) return true
++  }
++  return false
++}
++
++/** Codex's own error lines of a `codex exec` stderr (the rest is the AI's transcript and command outputs, never
++ *  looked at). Must equal codexErrorLines in src/main/claudeCode/reviewCore.ts. */
++const CODEX_ERROR_LINE = /^\s*(?:\[[^\]\n]{1,40}\]\s*)?(?:(?:error|stream error|fatal)\s*:|\S+\s+ERROR\s+[\w:-]+:)/i
++function codexErrorLines(stderr) {
++  if (typeof stderr !== 'string' || !stderr) return ''
++  return stderr
++    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
++    .split(/\r?\n/)
++    .filter((l) => CODEX_ERROR_LINE.test(l))
++    .join('\n')
++}
++
++/** what the calling AI reads for a lost sign-in (fixed text, nothing the tool printed about the account) */
++const loginText = (name) =>
++  `${name} 로그인이 풀렸어요. 다시 부르지 말고 사용자에게 AI Hub 설정 > 서비스에서 [로그인 창 열기]를 눌러 달라고 하세요. ${LOGIN_MARK}`
++
++/** any other failure never ends with the mark (a tool's last line could happen to say it) */
++function withoutLoginMark(text) {
++  const t = String(text || '')
++  return t.trimEnd().toLowerCase().endsWith(LOGIN_MARK) ? `${t}\n(failed)` : t
++}
++
++/** Why a collab Claude run failed, from Claude Code's error output: 'login' | 'usage' | '' (anything else). */
++function claudeFailKind(text, words) {
++  if (isLoginError('claude', text, words)) return 'login'
+   const t = String(text || '')
+-  if (/not logged in|please run \/login|invalid api key|authentication[_ ]error|unauthorized|oauth token/i.test(t)) return 'login'
+   if (/usage limit|rate limit|hit your limit|limit reached|quota|too many requests|\b429\b/i.test(t)) return 'usage'
+   return ''
+ }
+@@ -701,6 +762,7 @@ function main() {
+     }
+   }
+   const runtime = () => readJson('subagents.runtime.json') || {}
++  const authWords = () => authWordsOf(runtime().authWords)
+   const options = () => {
+     const rt = runtime()
+     const o = mergeOptions(rt.defaults, readJson('subagents.json'))
+@@ -802,9 +864,12 @@ function main() {
+     const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 })
+     const j = parseClaudeJson(r.stdout)
+     if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
++    // the failed result's text, stderr and a plain-text stdout: Claude Code's error output, not an answer
++    const errOut = [j && !j.ok ? j.text : '', r.stderr, j ? '' : r.stdout]
++    if (!r.timedOut && !r.cancelled && isLoginError('claude', errOut, authWords())) return [COLLAB_TEXT.login, true, true]
+     if (collab && !r.timedOut && !r.cancelled) {
+       // fixed texts only: what Claude Code printed about the account is not passed on
+-      const kind = claudeFailKind(`${j ? j.text : ''}\n${r.stderr}\n${j ? '' : r.stdout}`)
++      const kind = claudeFailKind(errOut.join('\n'), authWords())
+       if (kind) return [COLLAB_TEXT[kind], true]
+     }
+     if (j && !j.ok && j.text) return [`Claude Code 오류: ${tail(j.text, 600)}`, true]
+@@ -837,6 +902,8 @@ function main() {
+         /* not written */
+       }
+       if (r.code === 0 && !r.timedOut && !r.cancelled) return [cut(last || r.stdout, opts.maxAnswerChars) || '(빈 답변)', false]
++      // only Codex's own error lines (its stderr also holds the AI's transcript), never stdout (the answer)
++      if (!r.timedOut && !r.cancelled && isLoginError('codex', codexErrorLines(r.stderr), authWords())) return [loginText('Codex'), true, true]
+       return [failText('Codex', r, opts), true]
+     } finally {
+       fs.rm(lastFile, { force: true }, () => {})
+@@ -856,10 +923,11 @@ function main() {
+     const r = await runChild(id, sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 })
+     const j = parseAgyStream(r.stdout)
+     if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
+-    if (j && !j.ok) {
+-      const t = /authentication required/i.test(j.text) ? 'Antigravity 로그인이 필요해요. 터미널에서 agy 를 한 번 실행해 로그인해 주세요.' : j.text
+-      return [`Antigravity 오류: ${tail(t, 600)}`, true]
++    // the result's error and agy's stderr (the answer is only in the JSON lines of stdout, never looked at)
++    if (!r.timedOut && !r.cancelled && isLoginError('antigravity', [j && !j.ok ? j.text : '', r.stderr], authWords())) {
++      return [loginText('Antigravity'), true, true]
+     }
++    if (j && !j.ok) return [`Antigravity 오류: ${tail(j.text, 600)}`, true]
+     return [failText('Antigravity', r, opts), true]
+   }
+ 
+@@ -903,7 +971,7 @@ function main() {
+     }
+     running.set(id, () => {}) // reserve before the first await
+     try {
+-      const [text, isError] =
++      const [text, isError, login] =
+         name === 'ask_codex'
+           ? await askCodex(id, input, opts)
+           : name === 'ask_claude'
+@@ -911,7 +979,8 @@ function main() {
+             : name === 'ask_antigravity'
+               ? await askAgy(id, input, opts)
+               : ['이 도우미는 쓸 수 없어요. (not available)', true]
+-      toolText(id, isError ? `${mark}${text}` : note ? `${note}\n\n${text}` : text, isError)
++      // the sign-in mark only at the end of a real lost sign-in (AI Hub main reads nothing else)
++      toolText(id, isError ? `${mark}${login ? text : withoutLoginMark(text)}` : note ? `${note}\n\n${text}` : text, isError)
+     } catch {
+       toolText(id, `${mark}도우미를 실행하지 못했어요. (internal error)`, true)
+     } finally {
+@@ -1010,6 +1079,12 @@ module.exports = {
+   failMark,
+   HELPER_TOOL,
+   claudeFailKind,
++  isLoginError,
++  authWordsOf,
++  codexErrorLines,
++  withoutLoginMark,
++  loginText,
++  LOGIN_MARK,
+   COLLAB_ENV_STRIP,
+   COLLAB_FAIL_MARK,
+   COLLAB_TEXT,
+diff --git a/src/main/antigravity/exe.ts b/src/main/antigravity/exe.ts
+index 7e1474f..65eba84 100644
+--- a/src/main/antigravity/exe.ts
++++ b/src/main/antigravity/exe.ts
+@@ -21,6 +21,7 @@ import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
+ import { AGY_MODEL_RE, AGY_OFF_MSG, type CcStatus } from '../../shared/ipc'
+ import { settings } from '../storage/settings'
+ import { cachedLookup, fileKind, runQuick, whereAll, whereLookup } from '../claudeCode/proc'
++import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
+ 
+ /** What to spawn: command (always an .exe) + leading args (e.g. the .js script for node.exe). */
+ export interface AgySpawn {
+@@ -251,10 +252,17 @@ export async function listAgyModels(): Promise<{ models: string[]; error?: strin
+   if (modelCache && Date.now() - modelCache.at < MODEL_TTL_MS) return { models: modelCache.models }
+   const spawn = await agySpawn()
+   if (!spawn) return { models: [], error: 'agy 를 찾지 못했어요.' }
++  const startedAt = Date.now()
+   const r = await run(spawn, ['models'], 20_000)
+   if (!r.ok) {
+     const msg = (r.err || r.out).trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 200)
+-    return { models: [], error: /auth/i.test(msg) ? '로그인이 필요해요. 터미널에서 agy 를 한 번 실행해 로그인해 주세요.' : msg || '모델 목록을 읽지 못했어요.' }
++    // the same sign-in check as the rooms (../claudeCode/runAuth.ts) on agy's whole output (a list, no AI answer).
++    // Only a lost sign-in is reported: a listed model does not prove the sign-in still works on Google's side.
++    if (loginLost('antigravity', [r.err, r.out])) {
++      reportRun('antigravity', startedAt, false, true)
++      return { models: [], error: loginLostText() }
++    }
++    return { models: [], error: msg || '모델 목록을 읽지 못했어요.' }
+   }
+   const found = new Set<string>()
+   const add = (v: unknown): void => {
+diff --git a/src/main/antigravity/runner.ts b/src/main/antigravity/runner.ts
+index 02d4300..e798896 100644
+--- a/src/main/antigravity/runner.ts
++++ b/src/main/antigravity/runner.ts
+@@ -30,6 +30,7 @@ import {
+   type Run
+ } from '../claudeCode/runCore'
+ import { agyAllowed, type AgySpawn } from './exe'
++import { loginLost, loginLostText } from '../claudeCode/runAuth'
+ 
+ /** Windows command lines are limited to 32767 chars; leave room for the exe path and flags. */
+ export const AGY_MAX_PROMPT = 24_000
+@@ -37,8 +38,6 @@ const MAX_ADD_DIRS = 10
+ const MAX_NOTICES = 30
+ /** conversation ids we pass back with --conversation (never something that looks like a flag) */
+ const CONV_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
+-const LOGIN_HELP =
+-  'Antigravity 로그인이 필요해요. PowerShell 에서 agy 를 한 번 실행해 브라우저로 로그인한 뒤 다시 보내 주세요.'
+ 
+ // ---------- safety guard ----------
+ 
+@@ -219,7 +218,9 @@ function onResult(run: Run, st: AgyState, r: Record<string, unknown>): void {
+     (err && typeof err === 'object' ? str((err as Record<string, unknown>).message) || str(err) : str(err)) ||
+     (status === 'WAITING' ? '승인이 필요한 작업에서 멈췄어요. (앱에서는 승인할 수 없어 자동으로 거절돼요)' : '') ||
+     `실행이 ${status || '알 수 없는 상태'}(으)로 끝났어요.`
+-  fail(run, /authentication required/i.test(msg) ? LOGIN_HELP : msg)
++  // a lost sign-in: the result's error and agy's error output (never the answer: it is in the JSON lines, not there)
++  if (loginLost('antigravity', [msg, run.stderr])) run.loginLost = true
++  fail(run, run.loginLost ? loginLostText() : msg)
+ }
+ 
+ function onLine(run: Run, st: AgyState, line: string): void {
+@@ -336,6 +337,7 @@ export async function driveAgy(
+     // last line of defence: never start agy while Antigravity is off (or the run was stopped meanwhile)
+     if (run.stopping) throw new Error('중지했어요.')
+     if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
++    run.cliRan = true
+     cp = spawn(exe.command, [...exe.prefix, '-p', prompt, ...flags], {
+       cwd: room.cwd,
+       env: childEnv(h ? { room: run.roomId, run: run.runId, data: h.paths.data } : null),
+@@ -372,7 +374,10 @@ export async function driveAgy(
+     }
+     if (!run.sawResult) {
+       const tail = run.stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join('\n')
+-      if (/authentication required|not (?:logged|signed) in|login required/i.test(run.stderr)) fail(run, LOGIN_HELP)
++      if (loginLost('antigravity', run.stderr)) {
++        run.loginLost = true
++        fail(run, loginLostText())
++      }
+       else if (exit.code !== 0) fail(run, `agy 가 종료 코드 ${exit.code} 로 끝났어요.${tail ? `\n${tail}` : ''}`)
+       else fail(run, `답변 없이 끝났어요.${tail ? `\n${tail}` : ''}`)
+     }
+@@ -381,7 +386,9 @@ export async function driveAgy(
+     if (run.stopping) {
+       if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
+     } else if (!run.error) {
+-      const msg = ((e as Error)?.message || String(e)).slice(0, 2000)
++      const raw = (e as Error)?.message || String(e)
++      if (loginLost('antigravity', [raw, run.stderr])) run.loginLost = true
++      const msg = run.loginLost ? loginLostText() : raw.slice(0, 2000)
+       run.ok = false
+       run.error = msg
+       run.failedAt = run.failedAt ?? Date.now()
+diff --git a/src/main/claudeCode/review.ts b/src/main/claudeCode/review.ts
+index 660ebfc..e9c4190 100644
+--- a/src/main/claudeCode/review.ts
++++ b/src/main/claudeCode/review.ts
+@@ -45,6 +45,7 @@ import * as midrun from './midrun'
+ import * as rooms from './rooms'
+ import { mergeHelperText } from './subagentsCore'
+ import { emitRoom, persist, runs, send, setAfterRun, type Run } from './runCore'
++import { loginLost, loginLostText, reportRun } from './runAuth'
+ import {
+   REVIEWER_NAME,
+   REVIEW_EFFORTS,
+@@ -61,6 +62,7 @@ import {
+   planFixText,
+   planSkipReason,
+   claudeReviewArgs,
++  codexErrorLines,
+   codexMcpNames,
+   codexReviewArgs,
+   failReason,
+@@ -297,11 +299,19 @@ async function runReviewer(
+   if (reviewer === 'claude') {
+     const args = claudeReviewArgs(model)
+     assertReviewArgs(args)
++    const startedAt = Date.now()
+     const r = await runChild(a, exe, args, cwd, prompt, timeoutMs, env)
+     const j = parseClaudeJson(r.stdout)
++    const answered = !!j && j.ok && !r.timedOut
++    // sign-in (./runAuth.ts): the failed result's text, stderr, a plain-text stdout; never an answer
++    const login = !answered && !r.timedOut && loginLost('claude', [j && !j.ok ? j.text : '', r.stderr, j ? '' : r.stdout])
++    if (!a.cancelled) reportRun('claude', startedAt, answered, login)
+     if (j && j.ok && !r.timedOut && j.text.trim()) return { ok: true, text: j.text }
+     if (!r.timedOut && j && j.ok) return { ok: false, reason: 'Claude 가 빈 답을 보냈어요.' }
+-    return { ok: false, reason: failReason('claude', { timedOut: r.timedOut, code: r.code, out: `${j?.text ?? ''}\n${r.stderr}\n${j ? '' : r.stdout}` }, cfg.timeoutMin) }
++    return {
++      ok: false,
++      reason: failReason('claude', { timedOut: r.timedOut, code: r.code, out: `${j?.text ?? ''}\n${r.stderr}\n${j ? '' : r.stdout}` }, cfg.timeoutMin, login ? loginLostText() : undefined)
++    }
+   }
+   const mcp = codexMcpNames(codexConfigToml())
+   if (mcp.unsafe) {
+@@ -315,7 +325,12 @@ async function runReviewer(
+   assertReviewArgs(args.filter((_, i) => args[i - 1] !== '-C' && args[i - 1] !== '-o'))
+   try {
+     // 한글 깨짐 안내 (Windows read-only): how to read files so that Korean is not garbled
++    const startedAt = Date.now()
+     const r = await runChild(a, exe, args, cwd, withLead(prompt, codexWinHint('read-only')), timeoutMs, env)
++    const worked = r.code === 0 && !r.timedOut
++    // sign-in (./runAuth.ts): only Codex's own error lines of stderr (the rest is the AI's transcript), never stdout
++    const login = !worked && !r.timedOut && loginLost('codex', codexErrorLines(r.stderr))
++    if (!a.cancelled) reportRun('codex', startedAt, worked, login)
+     let last = ''
+     try {
+       last = readFileSync(lastFile, 'utf8')
+@@ -326,7 +341,10 @@ async function runReviewer(
+       const text = (last || r.stdout).trim()
+       return text ? { ok: true, text } : { ok: false, reason: 'Codex 가 빈 답을 보냈어요.' }
+     }
+-    return { ok: false, reason: failReason('codex', { timedOut: r.timedOut, code: r.code, out: `${r.stderr}\n${r.stdout}` }, cfg.timeoutMin) }
++    return {
++      ok: false,
++      reason: failReason('codex', { timedOut: r.timedOut, code: r.code, out: `${r.stderr}\n${r.stdout}` }, cfg.timeoutMin, login ? loginLostText() : undefined)
++    }
+   } finally {
+     rm(lastFile, { force: true }, () => undefined)
+   }
+@@ -369,8 +387,12 @@ export async function reviewClaudeOnce(roomId: string, request: string, signal:
+     if (a.cancelled) return stopped
+     const why = claudeOnceAuthError(auth.stdout)
+     if (auth.timedOut || auth.code !== 0 || why) return failed(why || 'Claude Code 로그인을 확인하지 못했어요.')
++    const startedAt = Date.now()
+     const result = await runChild(a, exe, args, cwd, request, cfg.timeoutMin * 60_000, env)
+-    return a.cancelled ? stopped : claudeOnceResult(result, cfg.timeoutMin)
++    if (a.cancelled) return stopped
++    const once = claudeOnceResult(result, cfg.timeoutMin, { test: (p) => loginLost('claude', p), line: loginLostText() })
++    reportRun('claude', startedAt, once.ok, !once.ok && !!once.login)
++    return once
+   } catch {
+     return a.cancelled ? stopped : failed('Claude 검토를 시작하지 못했어요. Claude Code 설치 상태를 확인해 주세요.')
+   } finally {
+diff --git a/src/main/claudeCode/reviewCore.ts b/src/main/claudeCode/reviewCore.ts
+index a200057..902bbde 100644
+--- a/src/main/claudeCode/reviewCore.ts
++++ b/src/main/claudeCode/reviewCore.ts
+@@ -434,12 +434,21 @@ export function claudeOnceAuthError(stdout: string): string {
+   }
+ }
+ 
+-export type OnceResult = { ok: true; text: string } | { ok: false; reason: string }
++/** login = the tool said its sign-in is lost (../cliSetup/authCore.ts words; the settings screen is told too) */
++export type OnceResult = { ok: true; text: string } | { ok: false; reason: string; login?: boolean }
++
++/** The sign-in check of a review run (../claudeCode/runAuth.ts): test = the shared words check, line = the room's
++ *  one sentence for it. Absent = no sign-in check (nothing is called a lost sign-in). */
++export interface LoginCheck {
++  test: (pieces: string[]) => boolean
++  line: string
++}
+ 
+ /** Do not echo stderr, account details or raw error JSON into the room. */
+ export function claudeOnceResult(
+   r: { code: number | null; stdout: string; stderr: string; timedOut: boolean },
+-  timeoutMin: number
++  timeoutMin: number,
++  login?: LoginCheck
+ ): OnceResult {
+   const failed = (reason: string): OnceResult => ({ ok: false, reason })
+   if (r.timedOut) return failed(`Claude 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`)
+@@ -459,8 +468,8 @@ export function claudeOnceResult(
+   const out = `${detail}\n${r.stderr}`
+   if (/usage limit|rate[ _-]?limit|quota|limit reached|hit your .*limit|out of extra usage|\b429\b|한도/i.test(out))
+     return failed('Claude 사용 한도에 도달해 검토를 멈췄어요.')
+-  if (/not logged in|\/login|\b401\b|unauthori[sz]ed|invalid api key|authentication|refresh token|sign in again/i.test(out))
+-    return failed('Claude Code 로그인을 확인해 주세요.')
++  // the failed result's own error parts + Claude Code's stderr (a success answer never gets here)
++  if (login?.test([detail, r.stderr])) return { ok: false, reason: `Claude Code ${login.line}`, login: true }
+   if (/ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|connection (error|failed)|network|fetch failed|timed? ?out|unreachable|\b50[234]\b/i.test(out))
+     return failed('Claude 서버에 연결하지 못했어요. 인터넷 연결과 서비스 상태를 확인해 주세요.')
+   if (/\b403\b|denied|permission|forbidden|refusal|refused|거절/i.test(out)) return failed(denied)
+@@ -552,16 +561,35 @@ export function parseClaudeJson(stdout: string): { ok: boolean; text: string } |
+   }
+ }
+ 
+-/** Short plain-Korean reason of a failed review run (shown as a small grey line). */
+-export function failReason(reviewer: CcReviewer, r: { timedOut?: boolean; code?: number | null; out?: string }, timeoutMin: number): string {
++/**
++ * The lines of a `codex exec` stderr that are Codex's own errors ("ERROR: …", "Error: …", "stream error: …", a log
++ * line at level ERROR). Its stderr also carries the AI's messages and command outputs (the progress transcript), which
++ * must never decide anything: only these lines go to the sign-in check. Must equal codexErrorLines in
++ * resources/aihub-agents-mcp.cjs.
++ */
++export function codexErrorLines(stderr: unknown): string {
++  if (typeof stderr !== 'string' || !stderr) return ''
++  return stderr
++    // eslint-disable-next-line no-control-regex
++    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
++    .split(/\r?\n/)
++    .filter((l) => CODEX_ERROR_LINE.test(l))
++    .join('\n')
++}
++const CODEX_ERROR_LINE = /^\s*(?:\[[^\]\n]{1,40}\]\s*)?(?:(?:error|stream error|fatal)\s*:|\S+\s+ERROR\s+[\w:-]+:)/i
++
++/** Short plain-Korean reason of a failed review run (shown as a small grey line). loginLine = the tool said its sign-in
++ *  is lost (decided by the caller from the tool's error output only): the room's one sentence for it. */
++export function failReason(
++  reviewer: CcReviewer,
++  r: { timedOut?: boolean; code?: number | null; out?: string },
++  timeoutMin: number,
++  loginLine?: string
++): string {
+   const name = REVIEWER_NAME[reviewer]
+   if (r.timedOut) return `${name} 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`
+   const out = String(r.out ?? '')
+-  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required|refresh token|sign in again/i.test(out)) {
+-    return reviewer === 'codex'
+-      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행해 주세요.'
+-      : 'Claude 로그인이 필요해서 검토를 못 했어요. 터미널에서 claude 를 실행해 로그인해 주세요.'
+-  }
++  if (loginLine) return `${name} ${loginLine}`
+   if (/usage limit|rate limit|quota|limit reached|429/i.test(out)) return `${name} 사용 한도에 걸려 검토를 못 했어요.`
+   const last = out
+     // eslint-disable-next-line no-control-regex
+diff --git a/src/main/claudeCode/runCore.ts b/src/main/claudeCode/runCore.ts
+index 6e82b9a..b59f89e 100644
+--- a/src/main/claudeCode/runCore.ts
++++ b/src/main/claudeCode/runCore.ts
+@@ -22,6 +22,7 @@ import { endChanges } from './changes'
+ import { getMainWindow } from '../windows/mainWindow'
+ import { idLabel, modelErrorHint } from './models'
+ import * as rooms from './rooms'
++import { reportRun } from './runAuth'
+ import { beatMark, endMark } from './runMarks'
+ 
+ const DELTA_FLUSH_MS = 50
+@@ -109,6 +110,12 @@ export interface Run {
+   heldError?: string
+   /** last result was a success (for the activity area) */
+   ok?: boolean
++  // ---- 로그인 상태 (./runAuth.ts, ../cliSetup/authCore.ts) ----
++  /** the driver really started the room's CLI (not a dev fake, not stopped before it): only then does endRun report
++   *  how this run of that CLI ended ('cli:run-outcome') */
++  cliRan?: boolean
++  /** the CLI itself said the sign-in is lost (its error field / error output, never the answer text) */
++  loginLost?: boolean
+   // ---- progress log (진행 로그) ----
+   runId: string
+   startedAt: number
+@@ -606,6 +613,8 @@ export async function endRun(run: Run): Promise<void> {
+   endMark(run)
+   runs.delete(run.roomId)
+   send({ roomId: run.roomId, type: 'run-end' })
++  // settings > 서비스 sign-in state: how this run of the room's CLI ended (a run the person stopped says nothing)
++  if (run.cliRan && !run.stopping) reportRun(run.engine, run.startedAt, !!run.ok, !!run.loginLost)
+   hubEvents.emit('cc:run-end', {
+     roomId: run.roomId,
+     engine: run.engine,
+diff --git a/src/main/claudeCode/runner.ts b/src/main/claudeCode/runner.ts
+index 5a39176..fcb5748 100644
+--- a/src/main/claudeCode/runner.ts
++++ b/src/main/claudeCode/runner.ts
+@@ -2,9 +2,7 @@
+ // become inline cards); Codex rooms are handed to ../codex/runner.ts, Antigravity rooms to
+ // ../antigravity/runner.ts. Shared run state: ./runCore.ts
+ import { randomUUID } from 'node:crypto'
+-import { readFileSync, statSync } from 'node:fs'
+-import { join } from 'node:path'
+-import { app } from 'electron'
++import { statSync } from 'node:fs'
+ import {
+   query,
+   type CanUseTool,
+@@ -33,6 +31,8 @@ import {
+   USER_SERVER,
+   claudeMcpProblem,
+   helperCardDetail,
++  helperOfTool,
++  helperSaysLogin,
+   helperToolDecision,
+   roomMcpServers,
+   roomToolNames
+@@ -54,8 +54,8 @@ import { getCatalog, settingLabel, supportedEffort } from './models'
+ import { devFakeKind, driveFake } from './devFake'
+ import { firstSwitchTo, modelSwitchOf, modelSwitchText } from './modelSwitchCore'
+ import { ccNameOfId } from '../../shared/ccModels'
+-import noticeDefaults from '../../../config/error-explain.default.json'
+ import { richHint } from './richHint'
++import { loginLost, loginLostText, noticeText, reportRun } from './runAuth'
+ import * as rooms from './rooms'
+ import { beginMark } from './runMarks'
+ import { evaluateRules, ruleLabel, suggestRule, type RuleHit } from './rules'
+@@ -92,6 +92,8 @@ import { toolStartBlock } from './toolGate'
+ import { postHelperImages } from '../codex/genImages'
+ import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
+ 
++/** stderr kept per Claude run (the error card shows its last lines; the sign-in check reads all of it) */
++const STDERR_KEEP = 16_000
+ /** 'read' rooms: only these run (auto-allowed); everything else is denied. */
+ const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch', 'TodoWrite'])
+ /** 'read' rooms: also hide write-capable tools from the model entirely (covers user allow-rules). */
+@@ -601,22 +603,6 @@ function finishCompact(run: Run): void {
+ /** per run: fallback models already announced in the chat (memory only, gone with the run) */
+ const switchSeen = new WeakMap<Run, Set<string>>()
+ 
+-/** A notice line of config/error-explain.default.json "notices" (error-explain.user.json wins; "" there = no line). */
+-function noticeText(key: string): string {
+-  try {
+-    const p = join(app.getPath('userData'), 'error-explain.user.json')
+-    const st = statSync(p)
+-    if (st.isFile() && st.size <= 512 * 1024) {
+-      const u = (JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as { notices?: Record<string, unknown> }).notices?.[key]
+-      if (typeof u === 'string') return u
+-    }
+-  } catch {
+-    /* no user file / broken JSON: the default line */
+-  }
+-  const d = (noticeDefaults as { notices?: Record<string, unknown> }).notices?.[key]
+-  return typeof d === 'string' ? d : ''
+-}
+-
+ /**
+  * The CLI moved the main conversation to another model after a refusal: one system line at this point of the
+  * chat, once per run and model (rules: ./modelSwitchCore.ts). Only the line: the room's model setting, lastModel
+@@ -762,6 +748,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
+           setRunContext(run, used)
+         }
+       }
++      // the CLI's own error kind of this message (a field, never the text): a lost sign-in (./runAuth.ts)
++      if ((m as { error?: unknown }).error === 'authentication_failed') run.loginLost = true
+       for (const b of (m.message.content ?? []) as Block[]) {
+         if (b.type === 'text' && b.text?.trim()) {
+           flushDelta(run)
+@@ -842,6 +830,13 @@ function handleMessage(run: Run, m: SDKMessage): void {
+         } catch {
+           /* room deleted */
+         }
++        // 방 도우미 (Codex / Antigravity run by the helper script): how that tool's run ended, for the settings sign-in
++        // state. Only the script's fixed end mark counts as a lost sign-in, never the helper's answer.
++        const helper = msg.tool.name.startsWith(ROOM_TOOL_PREFIX) ? helperOfTool(msg.tool.name.slice(ROOM_TOOL_PREFIX.length)) : null
++        if (helper && !run.stopping) {
++          const started = run.startedAt + (run.toolEntries.get(b.tool_use_id)?.at ?? 0)
++          reportRun(helper, started, !b.is_error, !!b.is_error && helperSaysLogin(resultText(b.content)))
++        }
+         // 서로 도우미: a picture Codex drew for Claude is shown here as a card (path read from the answer)
+         // only Codex can draw; only pictures made during this run count (not paths of older / other conversations)
+         if (!b.is_error && msg.tool.name === `${ROOM_TOOL_PREFIX}ask_codex`) {
+@@ -896,10 +891,14 @@ function handleMessage(run: Run, m: SDKMessage): void {
+       // nothing was written after it and the run ended fine, or was stopped: the held text is shown as the answer it was
+       if (held && (ok || run.stopping)) persist(roomId, 'assistant', held)
+       if (!ok) {
++        // a lost sign-in: the message's error field, the result's errors or the CLI's stderr (never the answer text)
++        if (!run.stopping && (run.loginLost || loginLost('claude', [...(r.errors ?? []), run.stderr]))) run.loginLost = true
+         error = run.stopping
+           ? '중지했어요.'
+-          : (r.errors?.filter(Boolean).join('\n') || r.result || `오류 (${r.subtype})`).slice(0, 2000)
+-        if (held && !run.stopping && !error.includes(held.slice(0, 200))) error = `${held}\n${error}`.slice(0, 2000)
++          : run.loginLost
++            ? loginLostText()
++            : (r.errors?.filter(Boolean).join('\n') || r.result || `오류 (${r.subtype})`).slice(0, 2000)
++        if (held && !run.stopping && !run.loginLost && !error.includes(held.slice(0, 200))) error = `${held}\n${error}`.slice(0, 2000)
+         persist(roomId, run.stopping ? 'system' : 'error', error)
+         run.error = error
+         run.failedAt = run.failedAt ?? Date.now()
+@@ -987,8 +986,9 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
+       `mcp__${USER_SERVER}`,
+       ...(helpers ? [] : [`mcp__${ROOM_SERVER}`])
+     ],
++    // kept whole (up to this size) so a sign-in error is found even when many lines follow it (./runAuth.ts)
+     stderr: (d: string) => {
+-      run.stderr = (run.stderr + d).slice(-2000)
++      run.stderr = (run.stderr + d).slice(-STDERR_KEEP)
+     }
+   }
+   const model = requestedModel(room)
+@@ -1010,6 +1010,7 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
+ 
+   try {
+     // streaming input: the first message was pushed by startRun, messages sent during the run follow
++    run.cliRan = true
+     run.q = query({ prompt: run.input as InputQueue, options })
+     for await (const m of run.q) handleMessage(run, m)
+   } catch (e) {
+@@ -1024,7 +1025,11 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
+       // the same failure, not a second one
+     } else {
+       const tail = run.stderr.trim().split(/\r?\n/).slice(-3).join('\n')
+-      const msg = `${held ? `${held}\n` : ''}${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
++      // a lost sign-in: the error field seen earlier, the exception or the whole stderr collected (not only its end)
++      if (run.loginLost || loginLost('claude', [(e as Error)?.message, run.stderr])) run.loginLost = true
++      const msg = run.loginLost
++        ? loginLostText()
++        : `${held ? `${held}\n` : ''}${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
+       run.ok = false
+       run.error = msg
+       run.failedAt = run.failedAt ?? Date.now()
+diff --git a/src/main/claudeCode/subagents.ts b/src/main/claudeCode/subagents.ts
+index c0b4983..906c813 100644
+--- a/src/main/claudeCode/subagents.ts
++++ b/src/main/claudeCode/subagents.ts
+@@ -16,6 +16,9 @@ import { CcChannels, type CcMcpEngine, type CcMcpResult, type CcSubagentStatus,
+ import type { Helper } from '../codex/collabCore'
+ import { ccFindModel } from '../../shared/ccModels'
+ import subagentDefaults from '../../../config/subagents.default.json'
++import cliDefaults from '../../../config/cli-setup.default.json'
++import { parseAuthWords } from '../cliSetup/authCore'
++import { loginLost, loginLostText, reportRun } from './runAuth'
+ import { handle } from '../ipc/handle'
+ import { codexExePath } from '../codex/exe'
+ import { exePath } from './exe'
+@@ -39,6 +42,9 @@ import {
+   type SubagentPaths
+ } from './subagentsCore'
+ 
++/** config/cli-setup.default.json "authWords", cleaned the way the app reads them (for the helper script) */
++const helperAuthWords = parseAuthWords((cliDefaults as { authWords?: unknown }).authWords)
++
+ const SCRIPT = 'aihub-agents-mcp.cjs'
+ const RUNTIME_FILE = 'subagents.runtime.json'
+ const USER_FILE = 'subagents.json'
+@@ -92,7 +98,8 @@ async function writeRuntime(): Promise<{ claudeExe: string | null; codexExe: str
+     wantAgy ? agySpawn().catch(() => null) : Promise.resolve(null)
+   ])
+   const agyOk = wantAgy && agyAllowed() ? agy : null
+-  const data = { version: 1, claudeExe, codexExe, agy: agyOk, defaults: subagentDefaults }
++  // authWords: the helper script judges a lost sign-in with the same words as the app (../cliSetup/authCore.ts)
++  const data = { version: 1, claudeExe, codexExe, agy: agyOk, defaults: subagentDefaults, authWords: helperAuthWords }
+   writeAtomic(join(app.getPath('userData'), RUNTIME_FILE), `${JSON.stringify(data, null, 2)}\n`)
+   return { claudeExe, codexExe, agy: !!agyOk }
+ }
+@@ -207,7 +214,6 @@ export async function setModel(helper: unknown, model: unknown, effort?: unknown
+ /** last test this app session (login can change outside the app, so it is never stored) */
+ let agyTest: { at: number; ok: boolean; text: string } | null = null
+ let agyTesting = false
+-const AGY_LOGIN_RE = /authentication required|not (?:logged|signed) in|login required|sign in/i
+ 
+ /** One tiny read-only `agy -p` with the same pinned read-only settings as the helper. Never throws for a failed
+  *  run: the result goes into status().antigravity.test. */
+@@ -221,6 +227,7 @@ export async function testAgy(): Promise<CcSubagentStatus> {
+   const flags = ['--output-format', 'json', '--settings', AGY_READ_ONLY_SETTINGS]
+   assertSafeAgyFlags(flags)
+   agyTesting = true
++  const startedAt = Date.now()
+   try {
+     const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1' }
+     delete env.CLAUDECODE
+@@ -235,20 +242,28 @@ export async function testAgy(): Promise<CcSubagentStatus> {
+       )
+     })
+     let success = false
++    let jsonError = ''
++    let isJson = false
+     try {
+-      const j = JSON.parse(r.stdout.trim()) as { status?: unknown }
++      const j = JSON.parse(r.stdout.trim()) as { status?: unknown; error?: unknown }
++      isJson = true
+       success = j.status === 'SUCCESS'
++      const err = j.error
++      jsonError = typeof err === 'string' ? err : err && typeof err === 'object' ? String((err as { message?: unknown }).message ?? '') : ''
+     } catch {
+       /* not JSON: failed below */
+     }
+     const errText = `${r.stderr}\n${r.stdout}`
++    // sign-in check (./runAuth.ts): agy's error output and the result's error, never its answer (the JSON's response)
++    const login = !success && loginLost('antigravity', [r.stderr, jsonError, isJson ? '' : r.stdout])
++    reportRun('antigravity', startedAt, success, login)
+     agyTest = success
+       ? { at: Date.now(), ok: true, text: '시험 성공: Antigravity 가 답했어요.' }
+       : {
+           at: Date.now(),
+           ok: false,
+-          text: AGY_LOGIN_RE.test(errText)
+-            ? '로그인이 필요해요. PowerShell 에서 agy 를 한 번 실행해 브라우저로 로그인한 뒤 다시 시험해 주세요.'
++          text: login
++            ? loginLostText()
+             : `시험 실패: ${errText.trim().split(/\r?\n/).filter(Boolean).slice(0, 2).join(' ').slice(0, 200) || (r.failed ? '실행이 실패했어요.' : '답이 없었어요.')}`
+         }
+   } finally {
+diff --git a/src/main/cliSetup/setup.ts b/src/main/cliSetup/setup.ts
+index c78107c..7f58108 100644
+--- a/src/main/cliSetup/setup.ts
++++ b/src/main/cliSetup/setup.ts
+@@ -16,7 +16,7 @@
+ // Also registered here (main window top frame only, like cc:cliSetup): cc:setExePath, cc:setAgyEnabled,
+ // cc:agyAcceptTerms. A settings path saved while a request is judging throws that judgement away (pathChanges).
+ import { execFile, spawn, type ChildProcess } from 'node:child_process'
+-import { readFileSync, statSync } from 'node:fs'
++import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+ import { readdir, stat } from 'node:fs/promises'
+ import { homedir } from 'node:os'
+ import { isAbsolute, join } from 'node:path'
+@@ -33,12 +33,26 @@ import {
+ } from '../../shared/ipc'
+ import agyDefaults from '../../../config/antigravity.default.json'
+ import cliDefaults from '../../../config/cli-setup.default.json'
++import { hubEvents } from '../events'
+ import { settings } from '../storage/settings'
+ import { getMainWindow } from '../windows/mainWindow'
+ import { agyAllowed, agySpawn, configuredAgyPath, probeAgyStatus, resetAgyCache } from '../antigravity/exe'
+ import { configuredExePath as configuredCodexPath, probeCodexStatus, resetCodexExeCache } from '../codex/exe'
+ import { configuredExePath as configuredClaudePath, probeStatus as probeClaudeStatus, resetExeCache as resetClaudeCache } from '../claudeCode/exe'
+ import { fileKind, runQuick, safeStatus } from '../claudeCode/proc'
++import {
++  applyLoginWindow,
++  applyOutcome,
++  expiredChanged,
++  isExpired,
++  isLoginError,
++  mergeExpired,
++  parseAuthState,
++  parseAuthWords,
++  parseOutcome,
++  serializeAuthState,
++  type AuthState
++} from './authCore'
+ import {
+   CLI_ARG_ENV,
+   CLI_EXE_ENV,
+@@ -62,6 +76,7 @@ import {
+   judgeFresh,
+   launcherArgs,
+   launcherFailed,
++  loginWindowOk,
+   lookOutcome,
+   mergeAgyConfig,
+   mergeCliText,
+@@ -110,6 +125,49 @@ export function cliText(): Record<string, string> {
+   return mergeCliText(cliDefaults, readUserJson('cli-setup.user.json'))
+ }
+ 
++// ---------- "a recent run lost its sign-in" (pure rules: ./authCore.ts) ----------
++
++const AUTH_FILE = 'cli-login-state.json'
++const authWords = parseAuthWords((cliDefaults as { authWords?: unknown }).authWords)
++let authState: AuthState | null = null
++
++/** For the runners: is this tool error output a lost sign-in? (the words come from config/cli-setup.default.json) */
++export function loginErrorIn(tool: CliTool, text: unknown): boolean {
++  return isLoginError(tool, text, authWords)
++}
++
++function loadAuth(): AuthState {
++  if (!authState) authState = parseAuthState(readUserJson(AUTH_FILE))
++  return authState
++}
++
++/** the new mark is kept in memory and written next to the settings (PC only, never the backup/git; no account, no error text) */
++function saveAuth(next: AuthState): void {
++  authState = next
++  try {
++    const p = join(app.getPath('userData'), AUTH_FILE)
++    writeFileSync(`${p}.tmp`, serializeAuthState(next), 'utf8')
++    renameSync(`${p}.tmp`, p)
++  } catch {
++    /* kept in memory for this run */
++  }
++}
++
++/** the official check's status with the mark put on it */
++const withMark = (tool: CliTool, r: { status: CliStatus; reason?: CliReason }): { status: CliStatus; reason?: CliReason } =>
++  mergeExpired(r, isExpired(loadAuth(), tool))
++
++/** 'cli:run-outcome' from a runner: remember it, and read the row again when what it shows changed */
++function onRunOutcome(v: unknown): void {
++  const o = parseOutcome(v)
++  if (!o || (o.tool === 'antigravity' && gateNow('antigravity'))) return
++  const before = loadAuth()
++  const after = applyOutcome(before, o)
++  if (after === before) return
++  saveAuth(after)
++  if (expiredChanged(before, after, o.tool) && states[o.tool].at !== 0) void refreshTool(o.tool)
++}
++
+ /** one text by key, {vars} filled (the key itself when the file lacks it) */
+ const say = (key: string, vars: Record<string, string> = {}): string => fill(cliText()[key] ?? key, vars)
+ 
+@@ -357,8 +415,10 @@ async function otherInstall(tool: CliTool): Promise<{ other: CliOther; error: st
+ 
+ // ---------- the window ----------
+ 
+-async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error = ''): Promise<void> {
++async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error = '', signedIn = false): Promise<void> {
+   try {
++    // the sign-in command ended with 0 in the window: the only thing (besides a newer successful run) that clears the mark
++    if (signedIn) saveAuth(applyLoginWindow(loadAuth(), tool, Date.now()))
+     setState(tool, 'checking', mode)
+     const allowed = !gateNow(tool)
+     const l = allowed ? await look(tool, mode === 'install') : { look: 'missing' as const, badPath: false, error: '' }
+@@ -368,7 +428,8 @@ async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error
+       setState(tool, c.status, null, c.reason)
+     } else if (r.kind === 'found') {
+       // closing the window is never a sign-in by itself: ask the program again
+-      setState(tool, foundStatus(tool, await loginOf(tool, l)), mode)
++      const m = withMark(tool, { status: foundStatus(tool, await loginOf(tool, l)) })
++      setState(tool, m.status, mode, m.reason)
+     } else setState(tool, 'failed', mode, r.reason, r.reason === 'lookup' ? l.error : error)
+   } catch (e) {
+     setState(tool, 'failed', mode, 'lookup', errText(e))
+@@ -402,14 +463,14 @@ function openWindow(tool: CliTool, mode: CliMode, l: Look, stamp: string): { err
+     return { error: setState(tool, 'failed', mode, 'spawn', errText(e)).message }
+   }
+   let ended = false
+-  const end = (failed: boolean, error = ''): void => {
++  const end = (failed: boolean, error = '', signedIn = false): void => {
+     if (ended) return
+     ended = true
+-    void onExit(tool, mode, failed, error)
++    void onExit(tool, mode, failed, error, signedIn)
+   }
+   p.once('error', (e) => end(true, errText(e)))
+-  // only 0 is a normal close of the window (3 = Start-Process failed, 4 = waiting failed, null = killed)
+-  p.once('exit', (code, signal) => end(launcherFailed(code), launcherFailed(code) ? say('err.exitCode', { code: String(code ?? signal ?? '?') }) : ''))
++  // 0 and the sign-in success code are a normal close of the window (3 = Start-Process failed, 4 = waiting failed, null = killed)
++  p.once('exit', (code, signal) => end(launcherFailed(code), launcherFailed(code) ? say('err.exitCode', { code: String(code ?? signal ?? '?') }) : '', loginWindowOk(code)))
+   setState(tool, 'open', mode)
+   return { error: '' }
+ }
+@@ -459,7 +520,8 @@ export async function startCliSetup(req: unknown): Promise<{ ok: boolean; error?
+     }
+     const { l, plan, error } = j.value
+     if (plan.kind === 'skip') {
+-      const s = setState(tool, foundStatus(tool, await loginOf(tool, l)), null, 'skipped')
++      const m = withMark(tool, { status: foundStatus(tool, await loginOf(tool, l)), reason: 'skipped' })
++      const s = setState(tool, m.status, null, m.reason)
+       return { ok: true, state: s }
+     }
+     if (plan.kind === 'fail' || plan.kind === 'checkOther') {
+@@ -495,7 +557,7 @@ async function refreshTool(tool: CliTool): Promise<void> {
+     const l = await look(tool)
+     const login = l.look === 'found' ? await loginOf(tool, l) : null
+     if (gen[tool] !== g0 || lock.holder() === tool) return // a request started meanwhile: its result stands
+-    const c = checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: l.look, badPath: l.badPath, login })
++    const c = withMark(tool, checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: l.look, badPath: l.badPath, login }))
+     setState(tool, c.status, null, c.reason, c.reason === 'lookup' ? l.error : '')
+   } catch (e) {
+     if (gen[tool] === g0 && lock.holder() !== tool) setState(tool, 'failed', null, 'lookup', errText(e))
+@@ -546,6 +608,7 @@ function exePathTool(v: unknown): CliTool {
+ }
+ 
+ export function registerCliSetupIpc(deps: CliSetupDeps): void {
++  hubEvents.on('cli:run-outcome', onRunOutcome)
+   handleMain(CcChannels.cliSetup, (req) => startCliSetup(req))
+   handleMain(CcChannels.cliSetupInfo, (req) => cliSetupInfo(req))
+   handleMain(CcChannels.setExePath, async (req) => {
+diff --git a/src/main/cliSetup/setupCore.ts b/src/main/cliSetup/setupCore.ts
+index 774439c..daca097 100644
+--- a/src/main/cliSetup/setupCore.ts
++++ b/src/main/cliSetup/setupCore.ts
+@@ -42,6 +42,8 @@ export type CliReason =
+   | 'lookup'
+   | 'off'
+   | 'terms'
++  /** a recent run said the sign-in was lost (./authCore.ts) */
++  | 'expired'
+ /** one lookup of the program: error = the lookup itself failed (NOT the same as "not installed") */
+ export type CliLook = 'found' | 'missing' | 'error'
+ /** official status command: in / out / could not tell (never guessed as "out") */
+@@ -138,6 +140,9 @@ export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
+ export const LAUNCH_FAILED_CODE = 3
+ /** launcher exit code: waiting for the window failed (not a normal close) */
+ export const WAIT_FAILED_CODE = 4
++/** launcher exit code: the sign-in command inside the window ended with 0 and the person pressed Enter (a window
++ *  closed with X, a failed sign-in or any other end is never this code) */
++export const LOGIN_OK_CODE = 17
+ /** install child exit code: the download failed (nothing was run) */
+ export const DOWNLOAD_FAILED_CODE = 2
+ /** env names the login window reads the found exe from (values set by main from its own lookup, never parsed) */
+@@ -294,7 +299,15 @@ export function windowScript(tool: CliTool, mode: CliMode): string {
+         ]
+       : []),
+     `Write-Host '${s.loginHint}'`,
+-    `& $exe @pre ${s.loginArgs.join(' ')}`,
++    `$global:LASTEXITCODE = 1`,
++    `$loginCode = 1`,
++    `try { & $exe @pre ${s.loginArgs.join(' ')}; $loginCode = $LASTEXITCODE } catch { $loginCode = 1 }`,
++    // only a sign-in command that ended with 0 reaches the exit code the launcher passes on (X = never)
++    `if ($loginCode -eq 0) {`,
++    `  Write-Host 'Signed in. Press Enter to close this window.'`,
++    `  [void](Read-Host)`,
++    `  exit ${LOGIN_OK_CODE}`,
++    `}`,
+     done
+   ]
+   return [...(mode === 'install' ? install : login), ...tail].join('\r\n')
+@@ -317,7 +330,9 @@ export function launcherArgs(tool: CliTool, mode: CliMode): string[] {
+     `$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'`,
+     `try { $p = Start-Process -FilePath $ps -ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','${b64}' -PassThru -ErrorAction Stop } catch { exit ${LAUNCH_FAILED_CODE} }`,
+     `if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`,
+-    `try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`,
++    `try { $null = $p.Handle; $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`,
++    `$c = 0; try { $c = [int]$p.ExitCode } catch { $c = 0 }`,
++    `if ($c -eq ${LOGIN_OK_CODE}) { exit ${LOGIN_OK_CODE} }`,
+     `exit 0`
+   ].join('; ')
+   return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', launcher]
+@@ -325,7 +340,12 @@ export function launcherArgs(tool: CliTool, mode: CliMode): string[] {
+ 
+ /** launcher ended: only exit code 0 is a normal close of the window; anything else (3, 4, null = killed) failed */
+ export function launcherFailed(code: number | null): boolean {
+-  return code !== 0
++  return code !== 0 && code !== LOGIN_OK_CODE
++}
++
++/** launcher ended with the sign-in success code (the only thing that clears "login lost" from a window) */
++export function loginWindowOk(code: number | null): boolean {
++  return code === LOGIN_OK_CODE
+ }
+ 
+ /** a name removed from every child env (DROPPED_ENV / DROPPED_ENV_PREFIXES, any letter case) */
+@@ -597,7 +617,7 @@ export function stateTextKey(status: CliStatus, mode: CliMode | null, reason?: C
+     case 'ready':
+       return reason === 'skipped' ? 'state.skipped' : 'state.ready'
+     case 'loginNeeded':
+-      return reason === 'skipped' ? 'state.skippedLogin' : 'state.loginNeeded'
++      return reason === 'skipped' ? 'state.skippedLogin' : reason === 'expired' ? 'state.loginExpired' : 'state.loginNeeded'
+     case 'loginUnknown':
+       return reason === 'skipped' ? 'state.skippedLogin' : 'state.loginUnknown'
+     case 'off':
+diff --git a/src/main/codex/collabCore.ts b/src/main/codex/collabCore.ts
+index 7e258f4..ef476df 100644
+--- a/src/main/codex/collabCore.ts
++++ b/src/main/codex/collabCore.ts
+@@ -667,6 +667,15 @@ export function collabCallFailed(status: unknown, errorMessage: unknown, answer:
+ 
+ export type CollabFailKind = 'off' | 'limit' | 'notAllowed' | 'busy' | 'input' | 'login' | 'usage' | 'timeout' | 'cancelled' | 'connect'
+ 
++/** resources/aihub-agents-mcp.cjs ends a failed answer with exactly this when the tool it ran said the sign-in is
++ *  lost (judged there with the same words as ../cliSetup/authCore.ts). Must equal LOGIN_MARK there. */
++export const LOGIN_MARK = '(login required)'
++
++/** A failed helper answer says "the sign-in of that tool is lost": only the script's fixed mark at the very end
++ *  counts (the helper's own words never do; the script keeps that mark off the end of any other failure). */
++export const helperSaysLogin = (text: unknown): boolean =>
++  typeof text === 'string' && text.trimEnd().toLowerCase().endsWith(LOGIN_MARK)
++
+ /** Why a helper call failed, from Codex's error text and / or the script's answer (its fixed English marks). */
+ export function collabFailKind(text: string): CollabFailKind {
+   const t = String(text ?? '')
+@@ -675,7 +684,7 @@ export function collabFailKind(text: string): CollabFailKind {
+   if (/collab not allowed|outside the room folder/i.test(t)) return 'notAllowed'
+   if (/one call at a time/i.test(t)) return 'busy'
+   if (/prompt is (required|too long)|prompt contains|cwd must be/i.test(t)) return 'input'
+-  if (/login required|not logged in|please run \/login|invalid api key|authentication|unauthorized|로그인/i.test(t)) return 'login'
++  if (helperSaysLogin(t)) return 'login'
+   if (/usage limit|rate limit|hit your limit|limit reached|quota|too many requests|사용량/i.test(t)) return 'usage'
+   if (/timed out|timeout|deadline/i.test(t)) return 'timeout'
+   if (/cancel/i.test(t)) return 'cancelled'
+@@ -687,21 +696,24 @@ export const collabOffLine = (helper: Helper = 'claude'): string =>
+   `이 방은 ${HELPER_NAME[helper]} 를 도우미로 고르지 않았어요. 방 설정 → AI 협업에서 켜면 직접 부를 수 있어요.${helper === 'claude' ? ' 한 번만이라면 /claude-review 를 쓰세요.' : ''}`
+ export const COLLAB_OFF_LINE = collabOffLine('claude')
+ 
++/** same as config/error-explain.default.json notices.loginLost (used when the caller gives none) */
++const LOGIN_LINE = '로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요.'
++
+ const FAIL_LINE: Record<CollabFailKind, (who: string) => string> = {
+   off: (who) => `이 방은 ${who} 를 도우미로 고르지 않았어요. 방 설정 → AI 협업에서 켜면 직접 부를 수 있어요.`,
+   limit: (who) => `이번 턴의 도우미 호출 한도에 닿아 ${who} 에게 보내지 않았어요. 더 필요하면 다음 메시지에서 이어서 요청해 주세요.`,
+   notAllowed: (who) => `이 방(폴더)에서는 ${who} 를 부를 수 없게 되어 요청을 보내지 않았어요. 방 설정 → AI 협업을 확인해 주세요.`,
+   busy: (who) => `도우미가 이미 일하는 중이라 ${who} 에게 보낸 겹친 요청은 받지 않았어요.`,
+   input: (who) => `요청 형식이 맞지 않아 ${who} 에게 보내지 않았어요. (글이 비었거나 너무 길어요)`,
+-  login: (who) =>
+-    who === 'Claude'
+-      ? 'Claude Code 로그인이 필요해요. 터미널에서 claude 를 실행해 로그인한 뒤 다시 보내 주세요.'
+-      : `${who} 로그인이 필요해요. 터미널에서 한 번 실행해 로그인한 뒤 다시 보내 주세요.`,
++  // the room's one sentence for a lost sign-in (config/error-explain.default.json notices.loginLost; collabFailLine)
++  login: (who) => `${who} ${LOGIN_LINE}`,
+   usage: (who) => `${who} 사용량 한도에 닿았어요. 한도가 풀린 뒤 다시 요청해 주세요.`,
+   timeout: (who) => `${who} 가 정해진 시간 안에 끝내지 못했어요. 일을 더 작게 나눠 맡겨 보세요.`,
+   cancelled: (who) => `${who} 요청을 멈췄어요.`,
+   connect: (who) => `${who} 에 연결하지 못했어요. ${who} 설치 상태를 확인해 주세요.`
+ }
+ 
+-/** One Korean line for the progress log. The app never retries by itself. */
+-export const collabFailLine = (kind: CollabFailKind, helper: Helper = 'claude'): string => FAIL_LINE[kind](HELPER_NAME[helper])
++/** One Korean line for the progress log. The app never retries by itself. loginLine = the room's sentence for a lost
++ *  sign-in (../claudeCode/runAuth.ts loginLostText; this default when not given). */
++export const collabFailLine = (kind: CollabFailKind, helper: Helper = 'claude', loginLine?: string): string =>
++  kind === 'login' && loginLine ? `${HELPER_NAME[helper]} ${loginLine.replace(/\s+/g, ' ').trim()}` : FAIL_LINE[kind](HELPER_NAME[helper])
+diff --git a/src/main/codex/runner.ts b/src/main/codex/runner.ts
+index 2a1bb13..0b16ddc 100644
+--- a/src/main/codex/runner.ts
++++ b/src/main/codex/runner.ts
+@@ -55,6 +55,7 @@ import { hideConsoleFor } from './hideConsole'
+ import { codexWinHint, winSandboxConfigFor } from './winSandbox'
+ import { withLead } from './winSandboxCore'
+ import { codexUnityLead } from '../claudeCode/unity'
++import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
+ 
+ const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
+ const UNSAFE_RE = /danger|bypass|yolo|full[-_]?access/i
+@@ -233,13 +234,18 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
+       // ask_claude / ask_antigravity (방 도우미, ./collabCore.ts). A tool-level error (isError) may arrive as status
+       // 'failed' with the script's text in result.content instead of error.message: both are read.
+       const answer = collabResultText(item.result)
++      // how that tool's run ended, for the settings sign-in state (only the script's fixed end mark means a lost
++      // sign-in, never the helper's answer or Codex's own message)
++      const helperStarted = run.startedAt + (e?.at ?? 0)
+       if (collabCallFailed(item.status, item.error?.message, answer, HELPER_TOOL[helper])) {
+         const kind = collabFailKind(`${item.error?.message ?? ''}\n${answer}`)
+         // a helper the room did not choose: Codex refuses the call itself (approval policy never)
+         const off = kind === 'off' && !run.helpers?.includes(helper)
+-        logEnd(run, e, 'error', { result: off ? collabOffLine(helper) : collabFailLine(kind, helper) })
++        if (!run.stopping) reportRun(helper, helperStarted, false, kind === 'login')
++        logEnd(run, e, 'error', { result: off ? collabOffLine(helper) : collabFailLine(kind, helper, loginLostText()) })
+         return
+       }
++      if (!run.stopping) reportRun(helper, helperStarted, true)
+       logEnd(run, e, 'ok')
+       // the helper's original answer stays visible in the room; it is never parsed as an action. Only in a run the
+       // app itself set up with helpers.
+@@ -303,6 +309,13 @@ function fail(run: Run, message: string, source = 'Codex'): void {
+   send({ roomId: run.roomId, type: 'result', ok: false, error })
+ }
+ 
++/** turn.failed / error event: Codex's own message decides whether the sign-in is lost (./runAuth.ts); then one
++ *  sentence instead of it. (An item 'error' is a notice in the middle of a turn: never looked at here.) */
++function failTurn(run: Run, message: string): void {
++  if (!run.stopping && loginLost('codex', message)) run.loginLost = true
++  fail(run, run.loginLost && !run.stopping ? loginLostText() : message)
++}
++
+ function handleEvent(run: Run, ev: ThreadEvent): void {
+   switch (ev.type) {
+     case 'thread.started': {
+@@ -345,10 +358,10 @@ function handleEvent(run: Run, ev: ThreadEvent): void {
+     }
+     case 'turn.failed':
+       flushDelta(run)
+-      return fail(run, ev.error?.message ?? '')
++      return failTurn(run, ev.error?.message ?? '')
+     case 'error':
+       flushDelta(run)
+-      return fail(run, ev.message ?? '')
++      return failTurn(run, ev.message ?? '')
+     default:
+       return
+   }
+@@ -448,6 +461,7 @@ export async function driveCodex(
+       ? ''
+       : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
+     const input = codexInput(withLead(text, lead), att)
++    run.cliRan = true
+     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
+     for await (const ev of events) handleEvent(run, ev)
+     if (!run.sawResult && !run.stopping) fail(run, '답변 없이 끝났어요.')
+@@ -456,7 +470,9 @@ export async function driveCodex(
+     if (run.stopping) {
+       if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
+     } else if (!run.error) {
+-      const msg = errorText(e)
++      // the whole exception (it carries Codex's stderr), not only the lines shown
++      if (loginLost('codex', (e as Error)?.message ?? String(e))) run.loginLost = true
++      const msg = run.loginLost ? loginLostText() : errorText(e)
+       run.ok = false
+       run.error = msg
+       run.failedAt = run.failedAt ?? Date.now()
+diff --git a/src/main/events.ts b/src/main/events.ts
+index f1076da..5aa5264 100644
+--- a/src/main/events.ts
++++ b/src/main/events.ts
+@@ -38,6 +38,9 @@ export interface HubEventMap {
+   'cc:team-end': { teamId: string; name: string; reason: 'done' | 'paused' | 'stopped' }
+   /** cc -> usage: Claude Code rate_limit_event (utilization raw as sent; resetsAt epoch seconds) */
+   'limits:claude-hint': { rateLimitType?: string; utilization?: number; resetsAt?: number; status?: string }
++  /** cc -> cliSetup: how one run of a CLI ended, for the settings sign-in state (see src/main/cliSetup/authCore.ts).
++   *  login = the tool itself said the sign-in is lost. startedAt = ms when that run STARTED. No error text. */
++  'cli:run-outcome': { tool: CcEngine; ok: boolean; login: boolean; startedAt: number }
+   /** cc/watch (자동 실행 보기): news about a Claude Code run started OUTSIDE the app, only for folders with 소식 받기 on.
+    *  folderKey = folder name under ~/.claude/projects, name = last part of the work folder path. Never carries
+    *  conversation or file content. started = a new session file, finished = a running session ended,
+diff --git a/src/renderer/ClaudeCode/ErrorRetry.tsx b/src/renderer/ClaudeCode/ErrorRetry.tsx
+index c655f56..910736b 100644
+--- a/src/renderer/ClaudeCode/ErrorRetry.tsx
++++ b/src/renderer/ClaudeCode/ErrorRetry.tsx
+@@ -11,8 +11,9 @@ import { MessageItem } from './Messages'
+ import { RecentUpdateHint } from './ToolUpdate'
+ 
+ const REFRESH_MS = 60_000
++// main's own login notice (config/error-explain.default.json notices.loginLost: "로그인이 풀렸어요…") plus raw CLI words
+ const LOGIN_LOST =
+-  /refresh token|sign in again|not logged in|log ?in required|please log in|unauthori[sz]ed|authentication failed|token has expired/i
++  /로그인이 풀렸|refresh token|sign in again|not logged in|log ?in required|please log in|unauthori[sz]ed|authentication failed|token has expired/i
+ let cached: CcErrorExplain[] = []
+ let cachedAt = 0
+ let loading: Promise<void> | null = null
+diff --git a/src/renderer/Settings/SettingsPanel.tsx b/src/renderer/Settings/SettingsPanel.tsx
+index d0e1507..648b468 100644
+--- a/src/renderer/Settings/SettingsPanel.tsx
++++ b/src/renderer/Settings/SettingsPanel.tsx
+@@ -563,7 +563,7 @@ function CliLines({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.
+   const t = info.text
+   const s = info.tools[tool]
+   const agyOn = tool === 'antigravity' && info.agy.enabled && info.agy.termsAccepted
+-  const showMsg = (s.status === 'open' || s.status === 'failed') && !!s.message
++  const showMsg = (s.status === 'open' || s.status === 'failed' || (s.status === 'loginNeeded' && s.reason === 'expired')) && !!s.message
+   const err = cli.errors[tool] && !(showMsg && cli.errors[tool] === s.message) ? cli.errors[tool] : ''
+   if (!showMsg && !agyOn && !err) return null
+   return (
+diff --git a/src/shared/ipc/cc.ts b/src/shared/ipc/cc.ts
+index eae780b..fc6d63e 100644
+--- a/src/shared/ipc/cc.ts
++++ b/src/shared/ipc/cc.ts
+@@ -996,7 +996,8 @@ export type CcCliStatus = 'checking' | 'missing' | 'loginNeeded' | 'loginUnknown
+ /** skipped = install asked but already there (no window) / notFound = the install window closed without the program /
+  *  badPath = the settings path has no file ([경로 고치기]) / otherInstall = another install method found (no window) /
+  *  otherUnknown = could not check for another install (no window) / spawn = window could not open /
+- *  needInstall = login asked but no program / lookup = the lookup itself failed / off | terms = Antigravity status off */
++ *  needInstall = login asked but no program / lookup = the lookup itself failed / off | terms = Antigravity status off /
++ *  expired = loginNeeded because a recent run lost its sign-in */
+ export type CcCliReason =
+   | 'skipped'
+   | 'notFound'
+@@ -1008,6 +1009,7 @@ export type CcCliReason =
+   | 'lookup'
+   | 'off'
+   | 'terms'
++  | 'expired'
+ export interface CcCliSetupState {
+   tool: CcCliTool
+   status: CcCliStatus
