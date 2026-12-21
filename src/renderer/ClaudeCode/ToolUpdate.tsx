@@ -91,7 +91,8 @@ function NewsCard({ n, onChange, open }: { n: ToolNews; onChange: (v: ToolUpdVie
               {raw ? '요약 보기' : '원문 보기'}
             </button>
           )}
-          {!n.summary && n.notes && (
+          {/* an Antigravity news made before `agy changelog` was read has no notes yet: main reads them on this click */}
+          {!n.summary && (n.notes || n.tool === 'antigravity') && (
             <button className="cx-btn" disabled={busy} title="작은 모델(haiku)로 쉬운 한국어 요약을 만들어요 (Claude 사용량을 조금 써요)" onClick={() => void redo()}>
               {busy ? '요약하는 중…' : '쉬운 말로 요약'}
             </button>
@@ -341,7 +342,7 @@ function SdkUpgradeRow({
 export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): React.JSX.Element {
   const { v, setV, load, alive, loadErr } = useToolView()
   const [busy, setBusy] = useState<'' | 'check' | 'install' | 'rollback' | 'settings'>('')
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; tool?: ToolUpdId } | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const cancel = useCallback(() => setConfirm(null), [])
 
@@ -353,16 +354,16 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
     return () => window.clearTimeout(t)
   }, [v, anyRunning, busy, load])
 
-  const call = async (kind: 'check' | 'install' | 'rollback' | 'settings', fn: () => Promise<ToolUpdView>, okText?: string): Promise<void> => {
+  const call = async (kind: 'check' | 'install' | 'rollback' | 'settings', fn: () => Promise<ToolUpdView>, okText?: string, tool?: ToolUpdId): Promise<void> => {
     setBusy(kind)
     setMsg(null)
     try {
       const r = await fn()
       if (!alive.current) return
       setV(r)
-      if (okText) setMsg({ ok: true, text: okText })
+      if (okText) setMsg({ ok: true, text: okText, tool })
     } catch (e) {
-      if (alive.current) setMsg({ ok: false, text: errMsg(e) })
+      if (alive.current) setMsg({ ok: false, text: errMsg(e), tool })
     } finally {
       if (alive.current) setBusy('')
     }
@@ -428,6 +429,7 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
               {t.updateAvailable && t.failedToday && t.canInstall && (
                 <div className="cx-warn">오늘 업데이트가 실패해서 오늘은 다시 시도하지 않아요. [지금 업데이트]로 직접 해 볼 수 있어요.</div>
               )}
+              {msg?.tool === t.id && <div className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</div>}
               {line && <div className={t.lastResult?.ok ? 'cc-mcp-notice' : 'cx-warn'}>{line}</div>}
               {t.rollbackNote && <div className="hc-note">{t.rollbackNote}</div>}
               {t.sdkWarn && <div className="cx-warn">{t.sdkWarn}</div>}
@@ -448,7 +450,7 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
           </div>
         )
       })}
-      {msg && <div className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</div>}
+      {msg && !msg.tool && <div className={msg.ok ? 'cc-mcp-notice' : 'cx-warn'}>{msg.text}</div>}
 
       <h4 className="tu-h">최근 업데이트 소식</h4>
       <label className="cc-unity-toggle">
@@ -473,8 +475,8 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
           onRun={() => {
             const { kind, tool } = confirm
             setConfirm(null)
-            if (kind === 'install') void call('install', () => window.hub.invoke('cc:toolUpdInstall', { tool: tool.id }))
-            else void call('rollback', () => window.hub.invoke('cc:toolUpdRollback', { tool: tool.id }), `${tool.label} 를 ${tool.rollbackTo} 로 되돌렸어요.`)
+            if (kind === 'install') void call('install', () => window.hub.invoke('cc:toolUpdInstall', { tool: tool.id }), undefined, tool.id)
+            else void call('rollback', () => window.hub.invoke('cc:toolUpdRollback', { tool: tool.id }), `${tool.label} 를 ${tool.rollbackTo} 로 되돌렸어요.`, tool.id)
           }}
         />
       )}

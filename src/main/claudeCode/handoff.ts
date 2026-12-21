@@ -82,9 +82,22 @@ function claudeLimitOk(): boolean {
  * installed) or failed / timed out. Used by the handoff summary and by the approval card's "쉬운 말로 풀어 줘".
  */
 export async function askSmallModel(prompt: string, timeoutMs: number, model = 'haiku'): Promise<string | null> {
-  if (!claudeLimitOk() || !(await isInstalled('claude'))) return null
+  return (await askSmallModelWhy(prompt, timeoutMs, model)).text
+}
+
+/** why askSmallModelWhy gave no answer ('' = answered) */
+export type SmallAskWhy = '' | 'limit' | 'notInstalled' | 'busy' | 'noExe' | 'timeout' | 'empty' | 'error'
+
+/** Same as askSmallModel, but also says why there was no answer (error = short text of the failure, if any). */
+export async function askSmallModelWhy(
+  prompt: string,
+  timeoutMs: number,
+  model = 'haiku'
+): Promise<{ text: string | null; why: SmallAskWhy; error: string }> {
+  if (!claudeLimitOk()) return { text: null, why: 'limit', error: '' }
+  if (!(await isInstalled('claude'))) return { text: null, why: 'notInstalled', error: '' }
   // Claude Code is being replaced (./toolUpdate.ts): skip, the caller has its fallback
-  if (!beginSmallAsk()) return null
+  if (!beginSmallAsk()) return { text: null, why: 'busy', error: '' }
   try {
     return await askSmallModelNow(prompt, timeoutMs, model)
   } finally {
@@ -92,9 +105,13 @@ export async function askSmallModel(prompt: string, timeoutMs: number, model = '
   }
 }
 
-async function askSmallModelNow(prompt: string, timeoutMs: number, model: string): Promise<string | null> {
+async function askSmallModelNow(
+  prompt: string,
+  timeoutMs: number,
+  model: string
+): Promise<{ text: string | null; why: SmallAskWhy; error: string }> {
   const exe = await exePath()
-  if (!exe) return null
+  if (!exe) return { text: null, why: 'noExe', error: '' }
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), timeoutMs)
   const options: Options = {
@@ -113,15 +130,19 @@ async function askSmallModelNow(prompt: string, timeoutMs: number, model: string
   assertSafeOptions(options)
   try {
     let out = ''
+    let resultError = ''
     for await (const m of query({ prompt, options })) {
       if (m.type === 'result') {
         const r = m as unknown as { subtype: string; is_error?: boolean; result?: string }
         if (r.subtype === 'success' && !r.is_error && r.result?.trim()) out = r.result.trim()
+        else resultError = `${r.subtype}${r.result ? `: ${r.result}` : ''}`.slice(0, 120)
       }
     }
-    return out || null
-  } catch {
-    return null
+    if (out) return { text: out, why: '', error: '' }
+    return abort.signal.aborted ? { text: null, why: 'timeout', error: '' } : { text: null, why: resultError ? 'error' : 'empty', error: resultError }
+  } catch (e) {
+    if (abort.signal.aborted) return { text: null, why: 'timeout', error: '' }
+    return { text: null, why: 'error', error: String((e as Error)?.message ?? e).slice(0, 120) }
   } finally {
     clearTimeout(timer)
   }

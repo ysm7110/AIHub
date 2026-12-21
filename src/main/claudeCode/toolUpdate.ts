@@ -37,7 +37,7 @@ import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { getMainWindow, showMainWindow } from '../windows/mainWindow'
 import { getStatus as getClaudeStatus, resetExeCache } from './exe'
-import { askSmallModel } from './handoff'
+import { askSmallModelWhy, type SmallAskWhy } from './handoff'
 import { catalogAfterCliChange } from './models'
 import { whereAll } from './proc'
 import { activeReviewCount } from './review'
@@ -75,6 +75,8 @@ import {
   type ToolState,
   changedVersion,
   changelogSection,
+  agyChangelogSection,
+  manualBusyText,
   channelOf,
   cleanSummary,
   countNpmCodex,
@@ -395,7 +397,12 @@ async function fetchNotes(tool: ToolId, from: string, to: string, c: ToolUpdateC
         error: parts.length ? '' : 'GitHub 에서 릴리스 내역을 받지 못했어요.'
       }
     }
-    return { notes: '', url: '', versions: [to], error: '' }
+    // Antigravity: `<agy.exe> changelog` (fixed argument, no shell, time limit, output capped)
+    const sp = await agySpawn()
+    if (!sp) return { notes: '', url: '', versions: [to], error: '' }
+    const r = await runProc(sp.command, [...sp.prefix, 'changelog'], 30_000)
+    const s = r.code === 0 ? agyChangelogSection(r.stdout.slice(0, 2_000_000), from, to, 60_000) : { versions: [], text: '' }
+    return { notes: s.text, url: '', versions: s.versions.length ? s.versions : [to], error: '' }
   } catch (e) {
     return { notes: '', url: '', versions: [], error: `변경 내역을 받지 못했어요: ${String((e as Error)?.message ?? e).slice(0, 150)}` }
   }
@@ -826,8 +833,23 @@ async function summarize(n: NewsItem, c: ToolUpdateConfig): Promise<{ summary: s
   if (!n.notes.trim()) return { summary: '', note: '' }
   if (!c.summarize) return { summary: '', note: '요약이 꺼져 있어 원문을 보여줘요.' }
   const prompt = summaryPrompt(c.summaryPrompt, TOOL_LABEL[n.tool], n.from, n.to, capText(n.notes, c.summaryMaxInputChars), c.aihubFeatures)
-  const out = await askSmallModel(prompt, c.summaryTimeoutSec * 1000, c.summaryModel).catch(() => null)
-  return out ? { summary: cleanSummary(out), note: '' } : { summary: '', note: '요약을 만들지 못해 원문을 보여줘요 (Claude Code 가 없거나 사용량 한도 근처일 수 있어요).' }
+  const r = await askSmallModelWhy(prompt, c.summaryTimeoutSec * 1000, c.summaryModel).catch((e) => ({
+    text: null,
+    why: 'error' as SmallAskWhy,
+    error: String((e as Error)?.message ?? e).slice(0, 120)
+  }))
+  if (r.text) return { summary: cleanSummary(r.text), note: '' }
+  return { summary: '', note: `요약을 만들지 못해 원문을 보여줘요 (${SUMMARY_WHY[r.why] ?? '알 수 없는 이유'}${r.why === 'error' && r.error ? `: ${r.error}` : ''}). [쉬운 말로 요약]으로 다시 해 볼 수 있어요.` }
+}
+
+const SUMMARY_WHY: Record<string, string> = {
+  limit: 'Claude 사용량이 한도 근처예요',
+  notInstalled: 'Claude Code 를 찾지 못했어요',
+  noExe: 'Claude Code 실행 파일을 찾지 못했어요',
+  busy: 'Claude Code 를 업데이트하는 중이라 건너뛰었어요',
+  timeout: '시간이 오래 걸려 멈췄어요',
+  empty: '작은 모델이 빈 답을 줬어요',
+  error: '작은 모델 호출 오류'
 }
 
 /** one news item: notes -> summary -> saved -> one toast. Queued (one at a time), never throws. */
@@ -851,7 +873,7 @@ function queueNews(tool: ToolId, from: string, to: string, byApp: boolean): void
         versions: notes.versions,
         byApp
       }
-      if (tool === 'antigravity') item.summaryNote = ''
+      if (tool === 'antigravity' && !notes.notes) item.summaryNote = ''
       else {
         const s = await summarize(item, c)
         item.summary = s.summary
@@ -1168,7 +1190,11 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
   }
   const why = await lockFor(tool)
   if (why) {
-    if (manual) throw new Error(`${why} 끝난 뒤 다시 눌러 주세요.`)
+    if (manual) {
+      let rooms = 0
+      for (const r of runs.values()) if (r.engine === 'claude' || r.engine === 'codex') rooms++
+      throw new Error(manualBusyText(why, rooms, cfg().tools[tool].auto && !autoBlockedNote(tool, cfg())))
+    }
     waiting[tool] = why
     return
   }
@@ -1458,13 +1484,34 @@ export function registerToolUpdateIpc(): void {
     if (!NEWS_ID_RE.test(id)) throw new Error('잘못된 소식')
     const n = readState().news.find((x) => x.id === id)
     if (!n) throw new Error('소식을 찾지 못했어요.')
-    if (!n.notes.trim()) throw new Error('요약할 변경 내역이 없어요.')
     if (summarizing.has(id)) throw new Error('이미 요약하는 중이에요.')
     summarizing.add(id)
     try {
       const c = cfg()
-      const s = await summarize(n, { ...c, summarize: true })
-      if (!s.summary) throw new Error(s.note || '요약을 만들지 못했어요.')
+      let notes = n.notes
+      // an Antigravity news made before `agy changelog` was read: fill the notes now
+      if (!notes.trim() && n.tool === 'antigravity') {
+        const f = await fetchNotes('antigravity', n.from, n.to, c)
+        notes = f.notes
+        if (notes) {
+          writeState((st) => {
+            const x = st.news.find((y) => y.id === id)
+            if (x) {
+              x.notes = notes
+              x.versions = f.versions
+            }
+          })
+        }
+      }
+      if (!notes.trim()) throw new Error('요약할 변경 내역이 없어요.')
+      const s = await summarize({ ...n, notes }, { ...c, summarize: true })
+      if (!s.summary) {
+        writeState((st) => {
+          const x = st.news.find((y) => y.id === id)
+          if (x) x.summaryNote = s.note
+        })
+        throw new Error(s.note || '요약을 만들지 못했어요.')
+      }
       writeState((st) => {
         const x = st.news.find((y) => y.id === id)
         if (x) {

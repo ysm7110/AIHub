@@ -21,3 +21,10 @@
 - 원인: 카드의 지금 버전은 하루 한 번 확인 때만 저장되고, 화면을 열 때 다시 읽는 refreshCurrent 가 claude·codex 만 봤음.
 - 고침: refreshCurrent 에 Antigravity 추가(켜져 있을 때만, 로컬 --version 만).
 - 확인: 시험 프로필에서 상태를 1.5.25 로 두고 화면만 열어 5초 안에 "지금 1.6.1 · 최신", 마지막 확인 시각은 그대로.
+
+## 추가(15:00): Claude 업데이트 무반응 · 요약 실패 · Antigravity 변경 내역 없음
+- 무반응: 설치는 시작도 안 됨(방이 돌면 거절). 거절 문구가 카드 목록 아래에 떠 안 보였음 → 결과·오류를 그 도구 카드 안 버튼 근처로, 방 수를 넣은 구체 문구.
+- 요약 실패: 개발 폴더에서 같은 옵션으로 haiku 직접 호출은 정상, 한도도 72%. 원인을 삼키던 askSmallModel 옆에 askSmallModelWhy 추가, 실패 이유를 summaryNote 에 남김. (그때의 진짜 원인은 미확인)
+- Antigravity 변경 내역: `agy changelog` 출력에서 from 초과~to 이하 버전만 잘라 notes 로(agyChangelogSection), 요약 흐름 탐. 옛 소식은 [쉬운 말로 요약]을 누르면 그때 채움(버튼 조건도 고침).
+- 확인: 실제 changelog 로 자르기(1.5.26~1.6.1), 시험 프로필 실제 앱에서 카드 안 문구, Codex·Antigravity 요약(haiku) 성공.
+- 못 본 것: Claude [지금 업데이트] 실제 설치(실제 claude.exe 가 바뀌어 누르지 않음).

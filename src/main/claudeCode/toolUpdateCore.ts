@@ -151,6 +151,36 @@ export function changelogSection(md: string, from: string, to: string, maxChars:
   return { versions, text: capText(out.join('\n').trim(), maxChars) }
 }
 
+/** `agy changelog` output ("1.6.1:" line, then "· ..." items, then older versions) -> the sections above `from`
+ *  up to and including `to` (no valid `from`: only `to`). '' text = not found. */
+export function agyChangelogSection(out: string, from: string, to: string, maxChars: number): { versions: string[]; text: string } {
+  const lines = out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/)
+  const keep: string[] = []
+  const versions: string[] = []
+  let take = false
+  for (const line of lines) {
+    const h = /^\s*v?(\d+\.\d+\.\d+)\s*:\s*$/.exec(line)
+    if (h) {
+      const v = h[1]
+      take = compareVersions(v, to) <= 0 && (isVersion(from) ? compareVersions(v, from) > 0 : compareVersions(v, to) === 0)
+      if (take) {
+        versions.push(v)
+        if (keep.length) keep.push('')
+        keep.push(`## ${v}`)
+      }
+    } else if (take) keep.push(line.trimEnd())
+  }
+  return { versions, text: capText(keep.join('\n').trim(), maxChars) }
+}
+
+/** the message of a manual [지금 업데이트] that can not start now: says how many rooms and what happens next */
+export function manualBusyText(why: string, rooms: number, autoOn: boolean): string {
+  if (rooms > 0 && why.startsWith('AI 가 방에서')) {
+    return `Claude·Codex 방 ${rooms}개가 일하는 중이라 지금은 못 올려요. 끝나면 다시 눌러 주세요.${autoOn ? ' 자동 업데이트가 켜져 있으면 다 끝난 뒤 앱이 올려요.' : ''}`
+  }
+  return `${why} 끝난 뒤 다시 눌러 주세요.`
+}
+
 /** newest "## x.y.z" heading of CHANGELOG.md (fallback for "latest" when npm is missing) */
 export function newestInChangelog(md: string): string {
   const m = /^##\s+\[?v?(\d+\.\d+\.\d+)\]?/m.exec(md)
