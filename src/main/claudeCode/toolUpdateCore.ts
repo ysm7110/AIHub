@@ -22,6 +22,28 @@ export function versionIn(stdout: string): string {
   return m ? m[1] : ''
 }
 
+/** Antigravity's own update manifest (the address the official install script uses). Fixed in code, https only. */
+export const AGY_MANIFEST_URLS = {
+  x64: 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json',
+  arm64: 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_arm64.json'
+} as const
+
+/** the manifest address for this PC's CPU ('' = a CPU Antigravity has no Windows build for) */
+export function agyManifestUrl(arch: string): string {
+  return arch === 'x64' ? AGY_MANIFEST_URLS.x64 : arch === 'arm64' ? AGY_MANIFEST_URLS.arm64 : ''
+}
+
+/** manifest JSON -> its "version" only, and only a plain 1.2.3 ('' = unreadable / odd shape). Nothing else is used. */
+export function parseAgyManifest(text: string): string {
+  try {
+    const j = JSON.parse(text) as unknown
+    const v = isObj(j) ? str(j.version, 40) : ''
+    return /^\d+\.\d+\.\d+$/.test(v) ? v : ''
+  } catch {
+    return ''
+  }
+}
+
 /** `npm view <pkg> version` -> "0.174.0" ('' = unreadable) */
 export function parseNpmVersion(stdout: string): string {
   const line = stdout

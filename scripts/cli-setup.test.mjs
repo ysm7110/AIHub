@@ -240,6 +240,26 @@ test('로그인 창: 설치·인터넷 없이, main 이 찾은 실행 파일을 
   }
 })
 
+test('로그인 창: 옛 agy(login 없음)는 먼저 공식 update, claude·codex 는 안 함', () => {
+  assert.equal(CLI_SPECS.claude.updateIfNoLogin, null)
+  assert.equal(CLI_SPECS.codex.updateIfNoLogin, null)
+  assert.deepEqual([...CLI_SPECS.antigravity.updateIfNoLogin], ['update'])
+  for (const tool of ['claude', 'codex']) assert.ok(!windowScript(tool, 'login').includes('--help'))
+  const s = windowScript('antigravity', 'login')
+  const iHelp = s.indexOf('& $exe @pre --help')
+  const iUpd = s.indexOf('& $exe @pre update')
+  const iLogin = s.lastIndexOf('& $exe @pre login')
+  assert.ok(s.indexOf('--version') < iHelp && iHelp < iUpd && iUpd < iLogin)
+  assert.ok(s.includes(String.raw`if ($help -notmatch '(?m)^\s+login\s') {`))
+  // a failed update (exit code, or still no login) stops before the old agy is asked to sign in
+  const iFail = s.indexOf('Update failed (exit code')
+  assert.ok(iUpd < iFail && iFail < iLogin && s.indexOf('return', iFail) < iLogin)
+  // the pattern finds `login` in the real 1.6.1 help and not in the 1.5.25 help
+  const re = /^\s+login\s/m
+  assert.ok(re.test('Available subcommands:\n  install   Configure\n  login           Sign in to your account\n'))
+  assert.ok(!re.test('Available subcommands:\n  install   Configure\n  update          Update CLI\n'))
+})
+
 test('EncodedCommand 는 UTF-16LE base64', () => {
   assert.equal(encodePs('A'), 'QQA=')
   assert.equal(decode(encodePs('irm x | iex')), 'irm x | iex')

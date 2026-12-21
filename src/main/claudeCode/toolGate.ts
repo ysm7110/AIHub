@@ -3,8 +3,8 @@
 // minute an install takes). Also counts the app's short small-model questions (./handoff.ts askSmallModel) so the
 // updater knows claude.exe is in use. No imports: runner / review / handoff can all use it without a loop.
 
-type Tool = 'claude' | 'codex'
-const LABEL: Record<Tool, string> = { claude: 'Claude Code', codex: 'Codex' }
+type Tool = 'claude' | 'codex' | 'antigravity'
+const LABEL: Record<Tool, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
 
 let updating: Tool | null = null
 let smallAsks = 0
@@ -26,7 +26,10 @@ export const toolUpdating = (): Tool | null => updating
 
 /** '' = fine to start; otherwise the Korean message shown instead of starting (runner, review). */
 export function toolStartBlock(engine: string): string {
-  if (!updating || (engine !== 'claude' && engine !== 'codex')) return ''
+  if (!updating) return ''
+  // Antigravity is replaced on its own: only Antigravity starts wait (Claude / Codex are not touched by it)
+  if (updating === 'antigravity') return engine === 'antigravity' ? `${LABEL.antigravity} 를 업데이트하는 중이에요. 보통 1~2분 안에 끝나요. 끝난 뒤에 보내 주세요.` : ''
+  if (engine !== 'claude' && engine !== 'codex') return ''
   return `${LABEL[updating]} 를 업데이트하는 중이에요. 보통 1~2분 안에 끝나요. 끝난 뒤에 보내 주세요.`
 }
 

@@ -82,7 +82,7 @@ function NewsCard({ n, onChange, open }: { n: ToolNews; onChange: (v: ToolUpdVie
           </div>
         )}
         {n.summaryNote && <div className="hc-note">{n.summaryNote}</div>}
-        {n.tool === 'antigravity' && <div className="hc-note">Antigravity 가 스스로 업데이트했어요. 변경 내역은 Google 안내를 확인해 주세요.</div>}
+        {n.tool === 'antigravity' && <div className="hc-note">Antigravity 가 업데이트됐어요. 변경 내역은 Google 안내를 확인해 주세요.</div>}
         {showRaw && n.notes && <pre className="cc-mcp-out hc-notes">{n.notes}</pre>}
         {err && <div className="cx-warn">{err}</div>}
         <div className="tu-news-actions">
@@ -120,7 +120,6 @@ function statusText(t: ToolUpdTool): string {
   if (t.disabled) return '설정에서 꺼져 있어요'
   if (!t.found) return t.current ? `지금 ${t.current} (이번엔 못 찾음)` : '이 PC 에 없거나 아직 확인하지 않았어요'
   if (!t.current) return '버전을 읽지 못했어요'
-  if (t.id === 'antigravity') return `지금 ${t.current}`
   return `지금 ${t.current}${t.updateAvailable ? ` · 새 버전 ${t.latest} 있음` : t.latest ? ' · 최신' : ''}`
 }
 
@@ -417,7 +416,9 @@ export function ToolUpdateSection({ onLeave }: { onLeave?: () => void } = {}): R
                 </div>
               )}
               {t.autoNote && t.auto && !t.canInstall && <div className="hc-note">{t.autoNote}</div>}
-              {t.id === 'antigravity' && !t.disabled && <div className="hc-note">{t.installNote}</div>}
+              {t.id === 'antigravity' && !t.disabled && (
+                <div className="hc-note">{t.canInstall ? '새 버전이 있어도 앱이 저절로 올리지 않아요. [지금 업데이트]를 눌러야 올려요.' : t.installNote}</div>
+              )}
               <div className="hc-note">마지막 확인: {when(t.lastCheckAt)}</div>
               {t.running === 'install' && <div className="cc-mcp-notice">업데이트하는 중이에요… 끝날 때까지 새 작업은 잠시 기다려요.</div>}
               {t.running === 'rollback' && <div className="cc-mcp-notice">되돌리는 중이에요… 끝날 때까지 새 작업은 잠시 기다려요.</div>}

@@ -24,6 +24,7 @@ import { AGY_READ_ONLY_SETTINGS, assertSafeAgyFlags } from '../antigravity/flags
 import { add, list, remove } from './mcp'
 import { checkMcpEngine } from './mcpCore'
 import { getCatalog } from './models'
+import { toolStartBlock } from './toolGate'
 import {
   SUBAGENT_NAME,
   helpersFor,
@@ -213,6 +214,8 @@ const AGY_LOGIN_RE = /authentication required|not (?:logged|signed) in|login req
 export async function testAgy(): Promise<CcSubagentStatus> {
   if (!agyAllowed()) throw new Error('먼저 설정 화면에서 Antigravity 를 켜 주세요.')
   if (agyTesting) throw new Error('이미 시험 중이에요.')
+  const updBlock = toolStartBlock('antigravity') // ./toolUpdate.ts is replacing agy
+  if (updBlock) throw new Error(updBlock)
   const sp = await agySpawn()
   if (!sp) throw new Error('agy 를 찾지 못했어요.')
   const flags = ['--output-format', 'json', '--settings', AGY_READ_ONLY_SETTINGS]

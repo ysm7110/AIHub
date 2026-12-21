@@ -75,6 +75,9 @@ export interface CliSpec {
   wingetPrefix: string
   /** browser hint in the window (ASCII) */
   loginHint: string
+  /** official self-update sub command, run first when `--help` lists no `login` sub command (an older build
+   *  without it). null = never. */
+  updateIfNoLogin: readonly string[] | null
 }
 
 const freeze = <T extends object>(o: T): Readonly<T> => Object.freeze(o)
@@ -92,7 +95,8 @@ export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
     statusArgs: freeze(['auth', 'status']),
     npmPackage: String.raw`@anthropic-ai\claude-code`,
     wingetPrefix: 'Anthropic.ClaudeCode',
-    loginHint: 'AI Hub: sign in to Claude in the browser. When it is done, close this window.'
+    loginHint: 'AI Hub: sign in to Claude in the browser. When it is done, close this window.',
+    updateIfNoLogin: null
   } as const),
   codex: freeze({
     tool: 'codex',
@@ -106,7 +110,8 @@ export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
     statusArgs: freeze(['login', 'status']),
     npmPackage: String.raw`@openai\codex`,
     wingetPrefix: 'OpenAI.Codex',
-    loginHint: 'AI Hub: sign in to ChatGPT in the browser. When it is done, close this window.'
+    loginHint: 'AI Hub: sign in to ChatGPT in the browser. When it is done, close this window.',
+    updateIfNoLogin: null
   } as const),
   antigravity: freeze({
     tool: 'antigravity',
@@ -122,7 +127,10 @@ export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
     statusArgs: freeze(['login', '--status']),
     npmPackage: null,
     wingetPrefix: 'Google.Antigravity',
-    loginHint: 'AI Hub: sign in with Google in the browser. When it is done, close this window.'
+    loginHint: 'AI Hub: sign in with Google in the browser. When it is done, close this window.',
+    // agy 1.5.25 (checked 2026-12-21) has no `login` ("unexpected argument") but has `update` (non-interactive,
+    // 1.5.25 -> 1.6.1 in place); 1.6.1 lists "  login   Sign in to your account" in --help.
+    updateIfNoLogin: freeze(['update'])
   } as const)
 })
 
@@ -266,6 +274,25 @@ export function windowScript(tool: CliTool, mode: CliMode): string {
     `if ($LASTEXITCODE -ne 0) {`,
     ...stop(`'${s.cmd} --version failed (exit code ' + $LASTEXITCODE + ').'`),
     `}`,
+    ...(s.updateIfNoLogin
+      ? [
+          `$help = (& $exe @pre --help 2>&1 | Out-String)`,
+          `if ($help -notmatch '(?m)^\\s+${s.loginArgs[0]}\\s') {`,
+          `  Write-Host 'AI Hub: this ${s.cmd} is too old to sign in. Updating it first...'`,
+          `  $global:LASTEXITCODE = 0`,
+          `  try { & $exe @pre ${s.updateIfNoLogin.join(' ')} } catch {`,
+          ...stop(`'Update failed: ' + $_.Exception.Message`).map((l) => `  ${l}`),
+          `  }`,
+          `  $code = $LASTEXITCODE`,
+          `  $help = (& $exe @pre --help 2>&1 | Out-String)`,
+          `  if ($code -ne 0 -or $help -notmatch '(?m)^\\s+${s.loginArgs[0]}\\s') {`,
+          `    Write-Host ('Update failed (exit code ' + $code + '). Stop Antigravity rooms in AI Hub, check the internet, and try again.') -ForegroundColor Red`,
+          `    ${done}`,
+          `    return`,
+          `  }`,
+          `}`
+        ]
+      : []),
     `Write-Host '${s.loginHint}'`,
     `& $exe @pre ${s.loginArgs.join(' ')}`,
     done

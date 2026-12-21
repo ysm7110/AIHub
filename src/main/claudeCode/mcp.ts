@@ -34,6 +34,7 @@ import { getMainWindow } from '../windows/mainWindow'
 import { codexExePath } from '../codex/exe'
 import { exePath } from './exe'
 import * as rooms from './rooms'
+import { toolStartBlock } from './toolGate'
 import {
   AGY_LIST_ARGS,
   MCP_NAME_RE,
@@ -331,6 +332,8 @@ function emit(ev: CcMcpEvent): void {
 async function spawnOf(engine: JobEngine): Promise<{ command: string; prefix: string[] }> {
   if (engine !== 'antigravity') return { command: await exeOf(engine), prefix: [] }
   if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
+  const updBlock = toolStartBlock('antigravity') // ./toolUpdate.ts is replacing agy
+  if (updBlock) throw new Error(updBlock)
   const sp = await agySpawn()
   if (!sp) throw new Error('Antigravity(agy)를 찾지 못했어요. 설정에서 경로를 확인해 주세요.')
   return sp

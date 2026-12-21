@@ -9,7 +9,9 @@
 //    one), SDK lag warning (node_modules package.json of the SDKs vs the CLI), cc:toolUpdRecent for the error card.
 //  - Codex: only an npm global install (exe inside `npm root -g`, no path typed in settings) is installed:
 //    `node <npm-cli.js> i -g @openai/codex@latest`. Anything else: "새 버전 있음" only (toast once per version).
-//  - Antigravity: updates itself. Only while agyAllowed(): its version is recorded, a change becomes news.
+//  - Antigravity (only while agyAllowed()): newest version from its own update manifest (fixed https address, only the
+//    plain version is read); [지금 업데이트] runs `<agy.exe> update` (full path, no shell). Not automatic: auto = news
+//    when the version changes. No rollback.
 //  - startDelaySec after app start, then every intervalHours. An install runs only when nothing of the app uses
 //    the tool (runs, reviews, small-model questions) and, for Codex, no codex.exe runs on the PC (Windows keeps a
 //    running exe locked). Otherwise it waits (retryBusyMin, sooner when a run ends). A failed install is not tried
@@ -29,7 +31,7 @@ import { app, dialog } from 'electron'
 import defaults from '../../../config/tool-update.default.json'
 import type { CcRoom, ToolNews, ToolSdkPlan, ToolSdkUpgrade, ToolUpdId, ToolUpdTool, ToolUpdView } from '../../shared/ipc'
 import { notifyDone } from '../activity/notify'
-import { agyAllowed, getAgyStatus, resetAgyCache } from '../antigravity/exe'
+import { agyAllowed, agySpawn, getAgyStatus, resetAgyCache } from '../antigravity/exe'
 import { configuredExePath as codexConfigured, getCodexStatus, resetCodexExeCache } from '../codex/exe'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
@@ -97,6 +99,8 @@ import {
   toolBusyReason,
   toolInstallFlow,
   versionIn,
+  agyManifestUrl,
+  parseAgyManifest,
   type InstallTool,
   type NewsItem,
   type ToolId,
@@ -265,6 +269,18 @@ const CODEX_IMAGES = ['codex.exe', 'codex-code-mode-host.exe', 'codex-command-ru
 
 /** `npm root -g` now ('' = unknown). Not kept between checks: the npm folder may be changed while the app runs, and
  *  the install goes to wherever npm points at that moment. */
+/** agy programs running now (-1 = could not ask) */
+async function agyProcesses(): Promise<number> {
+  const r = await runProc('tasklist.exe', ['/FO', 'CSV', '/NH'], 15_000)
+  return r.code === 0 ? countTasks(r.stdout, 'agy.exe') : -1
+}
+
+/** what the app runs for agy (the real program: a .cmd shim is resolved by antigravity/exe.ts, never run by itself) */
+async function agyCommand(): Promise<string> {
+  const sp = await agySpawn()
+  return sp && isAbsolute(sp.command) ? sp.command : ''
+}
+
 async function npmGlobalRoot(): Promise<string> {
   const root = await npm(['root', '-g'], 30_000)
   return root.code === 0 ? root.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '' : ''
@@ -330,6 +346,16 @@ async function fetchText(url: string, accept: string, max = 4 * 1024 * 1024): Pr
   return t.length > max ? t.slice(0, max) : t
 }
 
+/** Antigravity's newest version: its update manifest (fixed https address; only "version" is used) */
+async function agyLatest(): Promise<string> {
+  const url = agyManifestUrl(process.arch)
+  if (!url) return ''
+  const r = await fetch(url, { headers: { 'User-Agent': 'ai-hub-desktop', Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(30_000) })
+  if (!r.ok) throw new Error(`HTTP ${r.status}`)
+  const t = await r.text()
+  return parseAgyManifest(t.slice(0, 64 * 1024))
+}
+
 let changelogCache: { at: number; text: string } | null = null
 async function claudeChangelog(c: ToolUpdateConfig): Promise<string> {
   if (changelogCache && Date.now() - changelogCache.at < 3_600_000) return changelogCache.text
@@ -385,6 +411,8 @@ const installable: Record<InstallTool, { ok: boolean; note: string; exe: string;
   claude: { ok: false, note: '', exe: '', native: false },
   codex: { ok: false, note: '', exe: '', native: false }
 }
+/** where agy.exe was found by the last check / panel look ('' = not found or Antigravity off) */
+let agyExe = ''
 /** SDK lag found by publish dates (only when the SDK has no claudeCodeVersion) */
 const sdkDateLag: Record<InstallTool, string> = { claude: '', codex: '' }
 let checking = false
@@ -396,7 +424,13 @@ const summarizing = new Set<string>()
 
 const anyRunning = (): boolean => checking || TOOL_IDS.some((t) => running[t])
 
-function busyFor(tool: InstallTool, processes: number): string {
+function busyFor(tool: InstallTool | 'antigravity', processes: number): string {
+  if (tool === 'antigravity') {
+    // runs of Antigravity rooms + any agy program on the PC (helper / terminal; Windows keeps a running exe locked)
+    let a = 0
+    for (const r of runs.values()) if (r.engine === 'antigravity') a++
+    return toolBusyReason({ runs: a, reviews: 0, smallAsks: 0, processes })
+  }
   let n = 0
   for (const r of runs.values()) if (r.engine === 'claude' || r.engine === 'codex') n++
   return toolBusyReason({ runs: n, reviews: activeReviewCount(), smallAsks: smallAskCount(), processes: tool === 'codex' ? processes : 0 })
@@ -717,10 +751,10 @@ function view(): ToolUpdView {
   const tools: ToolUpdTool[] = TOOL_IDS.map((id) => {
     const t = st.tools[id]
     const agyOff = id === 'antigravity' && !agyAllowed()
-    const inst = id === 'antigravity' ? null : installable[id]
-    const avail = id !== 'antigravity' && isNewer(t.latest, t.current)
+    const inst = id === 'antigravity' ? { ok: !agyOff && !!agyExe, note: '' } : installable[id]
+    const avail = !agyOff && isNewer(t.latest, t.current)
     const rb = id === 'antigravity' ? { to: '', note: '', command: '' } : rollbackInfo(id, t)
-    const latestCmd = inst?.ok ? installCmd(id as InstallTool, t.latest, inst.native, false) : null
+    const latestCmd = id === 'antigravity' ? (inst?.ok ? { show: 'agy update' } : null) : inst?.ok ? installCmd(id as InstallTool, t.latest, (inst as { native: boolean }).native, false) : null
     let targetNote = ''
     if (avail && c.tools[id].auto) {
       if (t.targetWhy === 'tooNew') targetNote = `나온 지 얼마 안 된 버전이라 ${waitText(t.latestAt ? t.latestAt + c.tools[id].minAgeDays * 86_400_000 - now : t.waitMs)} 자동으로 설치해요.`
@@ -734,9 +768,9 @@ function view(): ToolUpdView {
       disabled: agyOff,
       auto: c.tools[id].auto,
       canInstall: !!inst?.ok,
-      installNote: id === 'antigravity' ? 'Antigravity 는 스스로 업데이트해요. 앱은 버전이 바뀐 것만 알려줘요.' : inst?.note ?? '',
+      installNote: inst?.note ?? '',
       current: t.current,
-      latest: id === 'antigravity' ? '' : t.latest,
+      latest: t.latest,
       updateAvailable: avail,
       lastCheckAt: t.lastCheckAt,
       checkError: t.checkError,
@@ -942,6 +976,14 @@ function primeInstallable(): Promise<void> {
         /* the next check sets it */
       }
     }
+    if (agyAllowed() && !agyExe && !running.antigravity) {
+      try {
+        const cur = await readCurrent('antigravity')
+        if (!running.antigravity && cur.found) agyExe = await agyCommand()
+      } catch {
+        /* the next check sets it */
+      }
+    }
   })()
   return primed
 }
@@ -990,10 +1032,28 @@ async function checkTool(tool: ToolId, c: ToolUpdateConfig): Promise<boolean> {
     const cur = await readCurrent(tool)
     found[tool] = cur.found
     if (tool === 'antigravity') {
-      writeState((s) => {
-        Object.assign(s.tools.antigravity, { lastCheckAt: Date.now(), checkError: '', ...(cur.current ? { current: cur.current } : {}) })
-      })
+      agyExe = cur.found ? await agyCommand() : ''
+      let latest = ''
+      let error = ''
+      if (cur.found) {
+        try {
+          latest = await agyLatest()
+          if (!latest) error = '최신 버전을 확인하지 못했어요 (응답을 읽지 못했어요).'
+        } catch (e) {
+          error = `최신 버전을 확인하지 못했어요 (인터넷 연결을 확인해 주세요): ${String((e as Error)?.message ?? e).slice(0, 80)}`
+        }
+      }
+      const st = writeState((s) => {
+        Object.assign(s.tools.antigravity, { lastCheckAt: Date.now(), checkError: error, ...(cur.current ? { current: cur.current } : {}), ...(latest ? { latest } : {}) })
+      }).tools.antigravity
       if (c.tools.antigravity.auto) noteVersion('antigravity', cur.current)
+      // told once per version (the app does not install Antigravity by itself)
+      if (cur.found && isNewer(st.latest, st.current) && st.toldLatest !== st.latest) {
+        writeState((s) => {
+          s.tools.antigravity.toldLatest = st.latest
+        })
+        toast('tool-new:antigravity', `Antigravity 새 버전 ${st.latest} 있음 (지금 ${st.current})`, () => openNews(''))
+      }
       return false
     }
     if (!cur.found) {
@@ -1139,6 +1199,54 @@ async function install(tool: InstallTool, manual: boolean): Promise<void> {
     // the next run looks the exe up again (path / version)
     if (tool === 'claude') resetExeCache()
     else resetCodexExeCache()
+  }
+}
+
+/** Antigravity [지금 업데이트] (manual only): `<agy.exe> update`, full path, no shell, nothing else as an argument.
+ *  Refused while an Antigravity run / any agy program is running; new Antigravity starts wait (./toolGate.ts). */
+async function installAgy(): Promise<void> {
+  // running.antigravity = 'install' is set (and cleared) by the caller
+  if (!agyAllowed()) throw new Error('설정에서 Antigravity 가 꺼져 있어요.')
+  const cur = await readCurrent('antigravity')
+  found.antigravity = cur.found
+  const command = cur.found ? await agyCommand() : ''
+  agyExe = command
+  if (!command) throw new Error('Antigravity 를 이 PC 에서 실행할 수 있는 형태로 찾지 못했어요. 설정에서 agy.exe 경로를 확인해 주세요.')
+  const before = readState().tools.antigravity
+  // already new enough (updated outside the app, e.g. in a terminal): just follow it
+  if (isVersion(cur.current) && !isNewer(before.latest, cur.current)) {
+    writeState((s) => {
+      s.tools.antigravity.current = cur.current
+    })
+    return
+  }
+  if (!isNewer(before.latest, cur.current || before.current)) throw new Error('올릴 새 버전이 없어요. [지금 확인]을 먼저 눌러 주세요.')
+  const procs = await agyProcesses()
+  // no await between the busy check and the lock
+  const why = tryToolLock('antigravity', () => busyFor('antigravity', procs))
+  if (why) throw new Error(`${why} 끝난 뒤 다시 눌러 주세요.`)
+  const c = cfg()
+  const from = cur.current || before.current
+  try {
+    const sp = await agySpawn()
+    if (!sp || !isAbsolute(sp.command)) throw new Error('Antigravity 실행 파일을 찾지 못했어요.')
+    const r = await toolInstallFlow(
+      { install: () => runProc(sp.command, [...sp.prefix, 'update'], c.installTimeoutSec * 1000), readVersionFresh: async () => (await readCurrent('antigravity')).current, now: () => Date.now(), manual: true },
+      from,
+      'Antigravity'
+    )
+    writeState((s) => {
+      const t = s.tools.antigravity
+      t.lastResult = r
+      t.failedDay = r.ok ? '' : localDay(Date.now())
+      if (r.to) t.current = r.to
+      if (r.ok) t.lastSeen = r.to
+    })
+    if (r.ok) queueNews('antigravity', r.from, r.to, true)
+    else toast('tool-fail:antigravity', 'Antigravity 업데이트 실패 · [도구]의 점검·업데이트에서 확인', () => openNews(''))
+  } finally {
+    releaseToolLock()
+    resetAgyCache()
   }
 }
 
@@ -1299,11 +1407,14 @@ export function registerToolUpdateIpc(): void {
   })
   handle('cc:toolUpdInstall', async (req) => {
     const tool = checkTool_(req?.tool)
-    if (tool === 'antigravity') throw new Error('Antigravity 는 스스로 업데이트해요.')
     if (anyRunning()) throw new Error('이미 확인하거나 업데이트하는 중이에요.')
+    // taken before the first await: a second click (or a check) meanwhile sees "running"
+    if (tool === 'antigravity') running.antigravity = 'install'
     try {
-      await install(tool, true)
+      if (tool === 'antigravity') await installAgy()
+      else await install(tool, true)
     } finally {
+      if (tool === 'antigravity') running.antigravity = ''
       schedule()
     }
     return view()
