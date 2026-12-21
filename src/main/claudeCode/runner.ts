@@ -46,7 +46,7 @@ import { hubEvents } from '../events'
 import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
 import { promptText, type PreparedAttachments } from './attachments'
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
-import { beginChanges, isReverting } from './changes'
+import { beginChanges, isReverting, noteToolResult, noteToolUse } from './changes'
 import { exePath } from './exe'
 import { diffFor, explainFor, reasonFor, toolNoteHint } from './explainRules'
 import { clearInterrupted, settleInterrupted } from './interrupted'
@@ -736,6 +736,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
         for (const b of (m.message.content ?? []) as Block[]) {
           if (b.type !== 'tool_use' || !b.id || !b.name) continue
           const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
+          noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
           changed = toolUse(run.board, Date.now() - run.startedAt, m.parent_tool_use_id, b.id, b.name, input) || changed
         }
         if (changed) boardChanged(run)
@@ -780,6 +781,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
           run.live = ''
           const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
           const summary = summarizeToolInput(b.name, input).summary
+          noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
           closeThink(run)
           const le =
             run.toolEntries.get(b.id) ??
@@ -815,6 +817,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
       let boardHit = false
       for (const b of results) {
         if (!b.tool_use_id) continue
+        noteToolResult(run, b.tool_use_id, !!b.is_error)
         boardHit =
           toolResult(run.board, Date.now() - run.startedAt, parent, b.tool_use_id, !!b.is_error, structured, resultText(b.content)) ||
           boardHit

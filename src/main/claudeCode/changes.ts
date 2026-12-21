@@ -8,6 +8,11 @@
 //     was before the first of those runs that changed it (so a file the user made in between is never deleted)
 // cc:revertUndo puts the last revert of a room back once (cc_revert_undo).
 // Only files inside the room's work folder are ever written or deleted (safeTarget).
+// HEAD moved during a run (`git pull`, checkout, merge … outside the app or by the AI; 0026, rule in ./changesCore.ts):
+//   - excluded paths (only that move brought them) are left out of the list, its totals, diff, review and revert
+//   - mixed paths (the AI changed them on top of it) stay; their diff starts at the end HEAD; never reverted
+//   - unknown (could not judge): the list stays whole and every revert of the run is refused
+// Files the AI wrote with its edit tools in git-ignored places are only named to the reviewer (runExtras).
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
@@ -25,6 +30,16 @@ import { getMainWindow } from '../windows/mainWindow'
 import * as g from './git'
 import * as rooms from './rooms'
 import type { Run } from './runCore'
+import {
+  HEAD_UNREADABLE,
+  NO_HEAD,
+  planRevert,
+  readRunMove,
+  withoutPaths,
+  writtenPath,
+  type PlanRow,
+  type RunMove
+} from './changesCore'
 
 /** snapshots kept per room (older ones: refs deleted, row removed; their diffs can't be opened anymore) */
 const KEEP_PER_ROOM = 50
@@ -40,6 +55,12 @@ interface Row {
   created_at: number
   /** 1 = snapshots live in the private git folder of this work folder */
   shadow?: number
+  /** 0026 (see the migration): HEAD at start / end, judgement, excluded + mixed paths (JSON string[]) */
+  start_head?: string | null
+  head_check?: string | null
+  end_head?: string | null
+  excluded?: string | null
+  mixed?: string | null
 }
 
 const empty = (state: CcRunChanges['state'], error?: string): CcRunChanges => ({
@@ -89,17 +110,117 @@ export async function beginChanges(run: Run, cwd: string): Promise<void> {
       const folder = normalize(cwd)
       repo = await g.ensureShadow(folder, shadowDir(folder))
     }
+    // HEAD at the start (moves after `since` are read from the reflog at the end). Unreadable = the run is 'unknown'.
+    const since = Date.now()
+    const head = repo.gitDir ? NO_HEAD : await g.headState(repo).catch(() => HEAD_UNREADABLE)
     const start = await g.snapshotTree(repo)
     getDb()
       .prepare(
-        'INSERT OR REPLACE INTO cc_run_changes (run_id, room_id, repo, start_tree, end_tree, created_at, shadow) VALUES (?, ?, ?, ?, NULL, ?, ?)'
+        'INSERT OR REPLACE INTO cc_run_changes (run_id, room_id, repo, start_tree, end_tree, created_at, shadow, start_head) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)'
       )
-      .run(run.runId, run.roomId, repo.top, start, Date.now(), repo.gitDir ? 1 : 0)
+      // created_at = since: recoverChanges reads the reflog from here, so a move during the snapshot is not missed
+      .run(run.runId, run.roomId, repo.top, start, since, repo.gitDir ? 1 : 0, head)
     await g.keepRef(repo, g.refName(run.runId, 'start'), start)
     run.snap = { top: repo.top, start, gitDir: repo.gitDir }
+    begun.set(run, { cwd: normalize(cwd), head, since })
   } catch (e) {
     run.changes = e instanceof g.GitMissingError ? empty('nogitbin') : empty('error', errText(e))
   }
+}
+
+// ---------- what else the review needs to know about a run (memory only, read by ./review.ts) ----------
+
+export interface RunExtras {
+  /** paths left out because HEAD's move (pull / checkout / merge …) brought them */
+  pulled: number
+  /** paths the AI changed on top of what HEAD's move brought (their diff starts at the end HEAD) */
+  mixed: number
+  /** HEAD moved and what it brought could not be judged: the list may hold changes that are not the AI's */
+  unsure: boolean
+  /** files the AI wrote with its edit tools in git-ignored places inside the work folder ('/' separated, relative
+   *  to the work folder). Never part of the change list or a revert. */
+  ignoredWrites: string[]
+}
+
+const begun = new WeakMap<Run, { cwd: string; head: string; since: number }>()
+const extras = new WeakMap<Run, RunExtras>()
+/** tool_use id -> path of a write tool call not answered yet / paths written successfully */
+const writes = new WeakMap<Run, { pending: Map<string, string>; done: Set<string> }>()
+const MAX_WRITES = 500
+const MAX_IGNORED = 50
+
+export const runExtras = (run: Run): RunExtras => extras.get(run) ?? { pulled: 0, mixed: 0, unsure: false, ignoredWrites: [] }
+
+const writesOf = (run: Run): { pending: Map<string, string>; done: Set<string> } => {
+  let w = writes.get(run)
+  if (!w) writes.set(run, (w = { pending: new Map(), done: new Set() }))
+  return w
+}
+
+/** Claude: the runner saw a tool call (main conversation or a sub-agent). Never throws. */
+export function noteToolUse(run: Run, id: string, name: string, input: Record<string, unknown>): void {
+  const p = writtenPath(name, input)
+  if (!p || !id) return
+  const w = writesOf(run)
+  if (w.pending.size < MAX_WRITES * 2) w.pending.set(id, p)
+}
+
+/** Claude: the tool call's result came. Only a write that did not fail counts. Never throws. */
+export function noteToolResult(run: Run, id: string, isError: boolean): void {
+  const w = writes.get(run)
+  const p = w?.pending.get(id)
+  if (!w || p === undefined) return
+  w.pending.delete(id)
+  if (!isError && w.done.size < MAX_WRITES) w.done.add(p)
+}
+
+/** Codex: files of a finished file change (absolute or relative to the work folder). Never throws. */
+export function noteWrites(run: Run, paths: unknown[]): void {
+  const w = writesOf(run)
+  for (const p of paths) {
+    if (w.done.size >= MAX_WRITES) return
+    if (typeof p === 'string' && p && p.length <= MAX_PATH && !p.includes('\0')) w.done.add(p)
+  }
+}
+
+/** Files the AI wrote (edit tools) that git ignores, relative to the work folder. */
+async function ignoredWritesOf(run: Run, repo: g.Repo, cwd: string): Promise<string[]> {
+  const done = writes.get(run)?.done
+  if (!done?.size) return []
+  return g.ignoredWrites(repo, cwd, done, MAX_IGNORED)
+}
+
+/** cc_run_changes columns written together with end_tree (one UPDATE: never an end without its judgement) */
+function saveEnd(runId: string, end: string, m: g.HeadMoveResult): void {
+  const moved = m.check === 'moved'
+  getDb()
+    .prepare('UPDATE cc_run_changes SET end_tree = ?, head_check = ?, end_head = ?, excluded = ?, mixed = ? WHERE run_id = ?')
+    .run(end, m.check, moved ? (m.endHead ?? null) : null, moved ? JSON.stringify(m.excluded) : null, moved ? JSON.stringify(m.mixed) : null, runId)
+}
+
+/**
+ * The change list of a run from its trees and how HEAD's move is read (unknown / legacy: the whole list). Line counts
+ * of mixed paths are taken from the same base as their diff (runDiff): the last incoming move's result, unless that
+ * diff is empty.
+ */
+async function listOf(
+  repo: g.Repo,
+  start: string,
+  end: string,
+  mv: RunMove,
+  base: string | null | undefined
+): Promise<CcRunChanges & { all: number }> {
+  const all = end === start ? [] : await g.diffFiles(repo, start, end)
+  let files = withoutPaths(all, mv.excluded).files
+  if (mv.mixed.size && g.isSha(base)) {
+    const fromBase = new Map((await g.diffFiles(repo, base, end).catch(() => [] as CcFileChange[])).map((f) => [f.path, f]))
+    files = files.map((f) => {
+      const b = mv.mixed.has(f.path) ? fromBase.get(f.path) : undefined
+      return b ? { ...f, add: b.add, del: b.del, binary: b.binary } : f
+    })
+  }
+  const kept = withoutPaths(files, [])
+  return { state: 'ok', ...kept, files: kept.files.slice(0, CC_CHANGES_MAX_FILES), all: all.length }
 }
 
 /** Run end (before the log is saved). Fills run.changes; never throws. */
@@ -113,17 +234,20 @@ export async function endChanges(run: Run): Promise<void> {
       await g.dropRefs(repo, [g.refName(run.runId, 'start')]).catch(() => undefined)
       return
     }
+    const b = begun.get(run)
     const end = await g.snapshotTree(repo)
-    getDb().prepare('UPDATE cc_run_changes SET end_tree = ? WHERE run_id = ?').run(end, run.runId)
+    // no start record (cannot happen with a snapshot): cannot judge
+    const m = b ? await g.headMovePaths(repo, b.head, snap.start, end, b.since) : { check: 'unknown' as const, excluded: [], mixed: [] }
+    saveEnd(run.runId, end, m)
     await g.keepRef(repo, g.refName(run.runId, 'end'), end)
-    const all = end === snap.start ? [] : await g.diffFiles(repo, snap.start, end)
-    run.changes = {
-      state: 'ok',
-      files: all.slice(0, CC_CHANGES_MAX_FILES),
-      total: all.length,
-      add: all.reduce((s, f) => s + f.add, 0),
-      del: all.reduce((s, f) => s + f.del, 0)
-    }
+    const mv = readRunMove({ start_head: b?.head ?? HEAD_UNREADABLE, head_check: m.check, excluded: JSON.stringify(m.excluded), mixed: JSON.stringify(m.mixed) })
+    const { all, ...changes } = await listOf(repo, snap.start, end, mv, m.endHead)
+    run.changes = changes
+    // a failed ignore check still names the files (./git.ts ignoredWrites); anything else: the paths as written
+    const ignoredWrites = b
+      ? await ignoredWritesOf(run, repo, b.cwd).catch(() => [] as string[])
+      : []
+    extras.set(run, { pulled: all - changes.total, mixed: mv.mixed.size, unsure: mv.state === 'unknown', ignoredWrites })
   } catch (e) {
     run.changes = e instanceof g.GitMissingError ? empty('nogitbin') : empty('error', errText(e))
   }
@@ -134,7 +258,8 @@ export async function endChanges(run: Run): Promise<void> {
  * A run that was cut off by the app closing (./interrupted.ts), handled at the next start: its start snapshot was
  * saved, the end snapshot never was. The folder as it is now becomes the end snapshot, so the run's files can be
  * seen and reverted like any other run's. (Whatever changed in the folder between the cut and this moment is
- * counted in.) fallback = what to report when the run never got a start snapshot. Never throws.
+ * counted in; HEAD as it is now stands for the run's end.) fallback = what to report when the run never got a start
+ * snapshot. Never throws.
  */
 export async function recoverChanges(roomId: string, runId: string, fallback?: CcRunChanges): Promise<CcRunChanges> {
   let r: Row | undefined
@@ -147,19 +272,16 @@ export async function recoverChanges(roomId: string, runId: string, fallback?: C
   const repo = repoOf(r)
   try {
     let end = r.end_tree
+    let row: Row = r
     if (!g.isSha(end)) {
       end = await g.snapshotTree(repo)
-      getDb().prepare('UPDATE cc_run_changes SET end_tree = ? WHERE run_id = ?').run(end, runId)
+      const m = await g.headMovePaths(repo, r.start_head, r.start_tree, end, r.created_at)
+      saveEnd(runId, end, m)
       await g.keepRef(repo, g.refName(runId, 'end'), end)
+      row = { ...r, end_tree: end, head_check: m.check, end_head: m.endHead ?? null, excluded: JSON.stringify(m.excluded), mixed: JSON.stringify(m.mixed) }
     }
-    const all = end === r.start_tree ? [] : await g.diffFiles(repo, r.start_tree, end)
-    return {
-      state: 'ok',
-      files: all.slice(0, CC_CHANGES_MAX_FILES),
-      total: all.length,
-      add: all.reduce((s, f) => s + f.add, 0),
-      del: all.reduce((s, f) => s + f.del, 0)
-    }
+    const { all: _all, ...changes } = await listOf(repo, r.start_tree, end, readRunMove(row), row.end_head)
+    return changes
   } catch (e) {
     return e instanceof g.GitMissingError ? empty('nogitbin') : empty('error', errText(e))
   }
@@ -231,12 +353,35 @@ export async function runDiff(
 ): Promise<{ ok: boolean; text: string; truncated?: boolean; binary?: boolean; error?: string }> {
   try {
     const r = rowOf(roomId, runId)
-    const d = await g.diffText(repoOf(r), r.start_tree, r.end_tree!, path, CC_DIFF_MAX_BYTES)
+    const mv = readRunMove(r)
+    if (mv.excluded.has(path)) throw new Error(PULLED_FILE)
+    const repo = repoOf(r)
+    let d: { text: string; truncated: boolean } | null = null
+    let note = false
+    if (mv.mixed.has(path)) {
+      // only what the AI changed on top of the last incoming move's result; empty / unreadable: the whole change
+      // from the start, marked as holding someone else's change too
+      if (g.isSha(r.end_head)) d = await g.diffText(repo, r.end_head, r.end_tree!, path, CC_DIFF_MAX_BYTES).catch(() => null)
+      if (!d || !d.text.trim()) {
+        d = null
+        note = true
+      }
+    }
+    d ??= await g.diffText(repo, r.start_tree, r.end_tree!, path, CC_DIFF_MAX_BYTES)
     const binary = /^Binary files /m.test(d.text) && !/^@@/m.test(d.text)
-    return { ok: true, text: d.text, truncated: d.truncated, binary }
+    return { ok: true, text: note ? withNote(d.text, MIXED_DIFF_NOTE) : d.text, truncated: d.truncated, binary }
   } catch (e) {
     return { ok: false, text: '', error: e instanceof g.GitMissingError ? GIT_MISSING : errText(e) }
   }
+}
+
+/** A '\\ ' note line right after the first hunk header (shown by the diff view and read by the reviewer). */
+function withNote(text: string, note: string): string {
+  const lines = text.split('\n')
+  const at = lines.findIndex((l) => l.startsWith('@@'))
+  if (at < 0) return `\\ ${note}\n${text}`
+  lines.splice(at + 1, 0, `\\ ${note}`)
+  return lines.join('\n')
 }
 
 /** true = abs is a path strictly inside root (path.relative ignores case on Windows) */
@@ -388,6 +533,14 @@ export interface RevertDeps {
 }
 
 const BUSY = '실행 중에는 되돌릴 수 없어요. 끝나거나 중지한 뒤 해 주세요.'
+const MIXED_DIFF_NOTE = '주의: 팀원 변경이 섞여 있어요. 이 내용에는 작업 중 내려받은 변경도 들어 있어요.'
+const PULLED_FILE = '작업 중 다른 곳에서 내려받은 변경이라 이번 작업에서 뺀 파일이에요.'
+const MIXED_FILE =
+  '파일은 작업 중 내려받은 팀원 변경과 겹쳐서(이 답변이나 그 뒤 답변에서) 자동으로 되돌리지 않아요. (되돌리면 팀원 변경도 사라져요) 필요하면 직접 고쳐 주세요.'
+const UNSURE_THIS =
+  '이 답변 동안 git 의 현재 커밋이 바뀌었는데(pull · checkout 등) 어떤 변경이 AI 작업인지 가려내지 못해서 되돌리기를 막았어요. 팀원 변경까지 되돌릴 수 있어서예요. git 으로 직접 확인해 주세요.'
+const UNSURE_LATER =
+  '그 뒤 실행 중 하나에서 git 의 현재 커밋이 바뀌었는데(pull · checkout 등) 어떤 변경이 AI 작업인지 가려내지 못해서 여기까지 되돌리기를 막았어요. 답변마다 따로 되돌려 주세요.'
 const NOTE =
   '\n\n작업 폴더의 파일만 바꾸고, git 기록(index · HEAD · stash)은 건드리지 않아요.\n되돌린 바로 뒤에는 [되돌리기 취소]로 한 번 돌려놓을 수 있어요.'
 
@@ -447,31 +600,54 @@ export async function revert(
         g.isSha(x.start_tree)
     )
     rows.unshift(r)
-
-    const plans = new Map<string, Plan>()
-    let own: CcFileChange[] = []
+    // a run whose HEAD moved and could not be judged may hold someone else's changes: nothing of it is reverted.
+    // Paths any of these runs has as excluded / mixed are never reverted (./changesCore.ts planRevert).
+    const moves = rows.map((row) => readRunMove(row))
+    if (moves[0].state === 'unknown') return { ok: false, ...none, error: UNSURE_THIS }
+    const planRows: PlanRow<CcFileChange>[] = []
     for (const [i, row] of rows.entries()) {
-      const files = await g.diffFiles(repo, row.start_tree, row.end_tree!)
-      if (i === 0) own = files
-      const done = revertedOf(roomId, row.run_id)
-      for (const f of files) {
-        if (done.has(f.path)) continue
-        const p = plans.get(f.path)
-        if (p) {
-          p.last = { row, f }
-          p.runs.push(row.run_id)
-        } else if (through || i === 0) plans.set(f.path, { path: f.path, first: { row, f }, last: { row, f }, runs: [row.run_id] })
-      }
+      planRows.push({
+        id: row.run_id,
+        files: await g.diffFiles(repo, row.start_tree, row.end_tree!),
+        move: moves[i],
+        done: revertedOf(roomId, row.run_id),
+        unsurePaths: i > 0 && moves[i].state === 'unknown' ? await g.diffNames(repo, row.start_tree, row.end_tree!) : undefined
+      })
+    }
+    const planned = planRevert(planRows, through)
+    if (planned.error) return { ok: false, ...none, error: planned.error === 'this' ? UNSURE_THIS : UNSURE_LATER }
+    const own = planned.own
+    const mixedSkipped = planned.skipped
+    const blockedOf = (p: string): boolean => mixedSkipped.has(p)
+    const plans = new Map<string, Plan>()
+    for (const [k, p] of planned.plans) {
+      plans.set(k, {
+        path: p.path,
+        first: { row: rows[p.first.i], f: p.first.f },
+        last: { row: rows[p.last.i], f: p.last.f },
+        runs: p.runs
+      })
     }
     if (paths && !through) {
       const known = new Set(own.map((f) => f.path))
       const bad = paths.find((p) => !known.has(p))
       if (bad) return { ok: false, ...none, error: `이 실행에서 바뀐 파일이 아니에요: ${bad}` }
+      const mixed = paths.find((p) => blockedOf(p))
+      if (mixed) return { ok: false, ...none, error: `'${mixed}' ${MIXED_FILE}` }
       const want = new Set(paths)
       for (const k of [...plans.keys()]) if (!want.has(k)) plans.delete(k)
+      mixedSkipped.clear()
     }
     const targets = [...plans.values()]
-    if (!targets.length) return { ok: false, ...none, error: '되돌릴 파일이 없어요. (이미 되돌렸어요)' }
+    const mixedNote = mixedSkipped.size ? ` (팀원 변경과 겹친 파일 ${mixedSkipped.size}개는 되돌리지 않았어요)` : ''
+    if (!targets.length)
+      return {
+        ok: false,
+        ...none,
+        error: mixedSkipped.size
+          ? `되돌릴 파일이 없어요. 팀원 변경과 겹친 파일 ${mixedSkipped.size}개는 자동으로 되돌리지 않아요.`
+          : '되돌릴 파일이 없어요. (이미 되돌렸어요)'
+      }
 
     // the folder as it is now: kept for [되돌리기 취소], and used to see what changed after the runs ended
     const pre = await g.snapshotTree(repo)
@@ -500,7 +676,9 @@ export async function revert(
         ? `'${targets[0].path}' 파일`
         : `이 답변에서 바뀐 파일 ${targets.length}개`
     const obj = !through && one ? `${what}을` : `${what}를`
-    const counts = `내용 복원 ${targets.length - nDel}개 · 새로 생긴 파일 삭제 ${nDel}개`
+    const counts =
+      `내용 복원 ${targets.length - nDel}개 · 새로 생긴 파일 삭제 ${nDel}개` +
+      (mixedSkipped.size ? `\n팀원 변경과 겹친 파일 ${mixedSkipped.size}개는 되돌리지 않아요:\n${list([...mixedSkipped], 5)}` : '')
     const plan = targets.map((p) => `${p.path}  (${gone(p) ? '새로 생긴 파일 → 삭제' : '실행 전 내용으로 복원'})`)
     const warn: string[] = []
     if (!through && laterToo.length)
@@ -563,7 +741,8 @@ export async function revert(
             : reverted.length === 1
               ? `↩ '${reverted[0]}' 파일을 ${when(r.created_at)} 답변 전 상태로 되돌렸어요.`
               : `↩ 파일 ${reverted.length}개를 ${when(r.created_at)} 답변 전 상태로 되돌렸어요.`) +
-          (skipped.length ? ` (${skipped.length}개는 건너뜀)` : '')
+          (skipped.length ? ` (${skipped.length}개는 건너뜀)` : '') +
+          mixedNote
         await saveUndo(roomId, r, pre, reverted, marks, text)
       } catch {
         /* room deleted */

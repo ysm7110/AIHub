@@ -67,6 +67,7 @@ import {
   codexMcpNames,
   codexReviewArgs,
   failReason,
+  fillCount,
   mergeReviewConfig,
   parseClaudeJson,
   parseReview,
@@ -462,11 +463,13 @@ function runTexts(msgs: CcMessage[]): { request: string; answer: string } {
   return { request: req.join('\n\n'), answer: ans.join('\n\n') }
 }
 
-async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: ReviewConfig): Promise<void> {
+async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: ReviewConfig, extra: changes.RunExtras): Promise<void> {
   const roomId = run.roomId
   const reviewer = reviewerOf(room.engine)
   const name = REVIEWER_NAME[reviewer]
   const ch = run.changes!
+  /** what the reviewer looks at: the run's own changed files + files it wrote in git-ignored places */
+  const nFiles = ch.total + extra.ignoredWrites.length
   const toolBlock = toolStartBlock(reviewer) // ./toolUpdate.ts is replacing a CLI
   if (toolBlock) {
     line(roomId, `🔍 ${name} 업데이트 중이라 이번 작업은 자동 검토를 건너뛰었어요.`)
@@ -481,7 +484,7 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
     line(roomId, `🔍 다른 방의 검토가 이미 ${MAX_RUNNING}개 실행 중이라 이번 작업은 자동 검토를 건너뛰었어요.`)
     return
   }
-  const a: Active = { live: { reviewer, runId: run.runId, startedAt: Date.now(), files: ch.total }, kill: null, cancelled: null }
+  const a: Active = { live: { reviewer, runId: run.runId, startedAt: Date.now(), files: nFiles }, kill: null, cancelled: null }
   active.set(roomId, a) // reserved before the first await
   setLive(roomId, a.live)
   const done = (): void => {
@@ -538,7 +541,11 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
       add: ch.add,
       del: ch.del,
       diff: diff.text,
-      workerName: room.engine === 'codex' ? 'Codex' : 'Claude Code'
+      workerName: room.engine === 'codex' ? 'Codex' : 'Claude Code',
+      untracked: extra.ignoredWrites,
+      pulled: extra.pulled,
+      mixed: extra.mixed,
+      unsure: extra.unsure
     })
     const r = await runReviewer(a, reviewer, exe, room.cwd, prompt, cfg)
     const durationMs = Date.now() - a.live.startedAt
@@ -558,7 +565,7 @@ async function startReview(run: Run, room: CcRoom, msgs: CcMessage[], cfg: Revie
       ...parsed,
       durationMs,
       runId: run.runId,
-      files: ch.total,
+      files: nFiles,
       request: request.replace(/\s+/g, ' ').trim().slice(0, 120)
     }
     const head =
@@ -583,6 +590,10 @@ function onRunEnded(run: Run): void {
   const room = rooms.getRoom(run.roomId)
   if (!room) return
   const cfg = reviewConfig()
+  const extra = changes.runExtras(run)
+  // paths a pull / checkout during the run brought were left out of the change list: say so once (grey line)
+  if (extra.pulled > 0 && run.changes?.state === 'ok') line(run.roomId, fillCount(cfg.pulledLine, extra.pulled))
+  if (extra.unsure && run.changes?.state === 'ok') line(run.roomId, cfg.unsureLine)
   // this run's messages: from its first user message on (the run just ended, nothing later exists yet)
   const msgs = run.userMsgId ? rooms.messagesAfter(run.roomId, run.userMsgId - 1) : []
   const first = msgs.find((m) => m.id === run.userMsgId)
@@ -600,10 +611,11 @@ function onRunEnded(run: Run): void {
     compareRoom: !!room.compareGroupId,
     reviewFix: !!first?.reviewFix,
     changesState: run.changes?.state,
-    changedFiles: run.changes?.total ?? 0
+    changedFiles: run.changes?.total ?? 0,
+    untrackedWrites: extra.ignoredWrites.length
   })
   if (skip) return
-  void startReview(run, room, msgs, cfg).catch(() => undefined)
+  void startReview(run, room, msgs, cfg, extra).catch(() => undefined)
 }
 
 // ---------- 계획 검토 (a Claude plan card is open) ----------

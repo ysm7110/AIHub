@@ -1,0 +1,10 @@
+다시 생각
+
+1. **`changes.ts` · `git.ts` — 시작 HEAD 판별 실패 시 보호가 풀림.** `headCommit().catch(() => null)`이 실패와 최초 커밋 전을 구분하지 못한다. `headMovePaths()`는 `same`, `readRunMove()`는 `legacy`로 처리해 되돌리기를 허용한다.
+2. **`changes.ts` — 여러 답변 되돌리기에서 팀원 변경 유실 가능.** 첫 실행에서 A→B, 다음 실행에서 pull로 B→C(`excluded`), 마지막 실행에서 C→D라면 `through`가 D→A로 복원해 C까지 지운다. 뒤 실행의 `excluded`도 이전 복원 계획을 차단해야 한다.
+3. **`changes.ts` — mixed 검토 내용 누락.** pull 이후 AI가 수정하고 커밋하면 `end_head`와 `end_tree`가 같아 diff가 비어 버린다. 추가·삭제 줄 수도 여전히 시작 스냅샷 기준이다.
+4. **`changesCore.ts` · `git.ts` — HEAD 왕복 이동 누락.** checkout 후 `reset --soft`로 원래 HEAD에 돌아오면 작업 파일은 바뀌어 있어도 `same`으로 판정한다. `movesSince()`도 시작 SHA가 다시 등장하면 그 이전 이동을 놓친다.
+5. **`changesCore.ts` — 판독 실패를 정상 처리.** `parseRawDiff()`가 깨진 레코드를 건너뛰므로 해당 경로가 보호 대상에서 빠질 수 있다. 파일 모드도 무시해 실행 권한 변경을 잘못 제외할 수 있다.
+6. **`git.ts` — 실제 경로의 `.git` 검사 누락.** 작업 폴더 안의 junction이 같은 폴더의 `.git`을 가리키면 `realpath` 경계 검사를 통과한다. `check-ignore` 실패 시 검토 목록에도 들어간다.
+
+**해결 확인** — 이메일 의존 제거, 단일 UPDATE 저장, Codex 편집 수집, 신규 Git 판별 호출의 출력 잘림 차단은 반영됐다. 기존 `diffNames()`의 잘림 차단 여부는 제시된 diff만으로 확인할 수 없다.

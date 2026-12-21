@@ -40,6 +40,18 @@ export interface ReviewConfig {
   maxPlanChars: number
   /** 계획 검토 [이 의견으로 고칠 점 보내기]: text put into the plan card's 고칠 점 box; {reviewer} / {items} */
   planApplyTemplate: string
+  /** prompt heading of the files the AI wrote in git-ignored places (the reviewer reads them itself) */
+  untrackedTitle: string
+  /** prompt note when paths HEAD's move brought were left out; {n} = how many */
+  pulledNote: string
+  /** grey line in the room when paths were left out; {n} = how many */
+  pulledLine: string
+  /** prompt note: files the AI changed on top of pulled changes (diff from the pulled state); {n} = how many */
+  mixedNote: string
+  /** prompt note: HEAD moved and what it brought could not be told apart */
+  unsureNote: string
+  /** grey line in the room for the same */
+  unsureLine: string
 }
 
 export const REVIEW_DEFAULTS: ReviewConfig = {
@@ -61,8 +73,17 @@ export const REVIEW_DEFAULTS: ReviewConfig = {
     '너는 다른 AI 가 세운 코딩 계획을 실행 전에 검토하는 검토자야. 파일을 고치거나 명령을 실행하지 말고, 필요하면 작업 폴더의 파일을 읽기만 해.\n확인할 것: 사용자의 요청을 빠짐없이 해내는 계획인지, 빠뜨린 단계·잘못 짚은 파일·깨질 수 있는 곳, 보안 문제, 지우면 안 되는 것을 지우려는지, 더 간단하고 안전한 방법이 있는지.\n사소한 글자 모양·말투 지적은 하지 마.',
   maxPlanChars: 12000,
   planApplyTemplate:
-    '다른 AI({reviewer})가 이 계획을 검토하고 아래 의견을 줬어요. 맞는 의견은 계획에 반영하고, 맞지 않는 것은 왜 괜찮은지 짧게 적은 뒤 고친 계획을 다시 보여 주세요.\n\n{items}'
+    '다른 AI({reviewer})가 이 계획을 검토하고 아래 의견을 줬어요. 맞는 의견은 계획에 반영하고, 맞지 않는 것은 왜 괜찮은지 짧게 적은 뒤 고친 계획을 다시 보여 주세요.\n\n{items}',
+  untrackedTitle: 'git이 추적하지 않는 곳에 AI가 쓴 파일 (변경 내용이 위에 없어요. 작업 폴더 기준 경로이니 직접 읽어 보세요)',
+  pulledNote: '작업 중에 다른 곳에서 내려받은 변경(git pull 등) {n}개는 이 AI 의 작업이 아니라서 목록에서 뺐어요. 그 파일들은 검토하지 마세요.',
+  pulledLine: '작업 중 다른 곳에서 내려받은 변경 {n}개는 이번 작업에서 뺐어요.',
+  mixedNote: '그중 {n}개 파일은 내려받은 변경 위에 이 AI 가 또 고친 파일이에요. 그 파일의 변경 내용은 내려받은 상태를 기준으로 AI 가 고친 부분만 실었어요.',
+  unsureNote: '주의: 작업 중에 git 의 현재 커밋이 바뀌었는데(pull · checkout 등) 어떤 변경이 이 AI 의 것인지 가려내지 못했어요. 아래 목록에는 다른 사람의 변경이 섞였을 수 있으니, 요청과 관계없어 보이는 변경은 이 AI 의 잘못으로 단정하지 마세요.',
+  unsureLine: '작업 중 git 의 현재 커밋이 바뀌었는데(pull 등) 어떤 변경이 AI 작업인지 가려내지 못했어요. 바뀐 파일 목록에 다른 변경이 섞였을 수 있어서, 이 답변은 되돌리기를 막아 뒀어요.'
 }
+
+/** "{n}" in a text -> n */
+export const fillCount = (tpl: string, n: number): string => tpl.replace(/\{n\}/g, String(n))
 
 /** same pattern as the aihub-agents script: never starts with '-', no spaces */
 export const REVIEW_FOCUS_MAX = 500
@@ -100,6 +121,12 @@ export function mergeReviewConfig(...layers: unknown[]): ReviewConfig {
     o.planInstructions = text(l.planInstructions, 4000, o.planInstructions)
     o.maxPlanChars = int(l.maxPlanChars, 1000, 50000, o.maxPlanChars)
     o.planApplyTemplate = text(l.planApplyTemplate, 2000, o.planApplyTemplate)
+    o.untrackedTitle = text(l.untrackedTitle, 300, o.untrackedTitle)
+    o.pulledNote = text(l.pulledNote, 500, o.pulledNote)
+    o.pulledLine = text(l.pulledLine, 300, o.pulledLine)
+    o.mixedNote = text(l.mixedNote, 500, o.mixedNote)
+    o.unsureNote = text(l.unsureNote, 500, o.unsureNote)
+    o.unsureLine = text(l.unsureLine, 300, o.unsureLine)
   }
   return o
 }
@@ -125,9 +152,11 @@ export interface ReviewTrigger {
   compareRoom: boolean
   /** the run's first user message came from [반영해 줘] */
   reviewFix: boolean
-  /** change tracking of the run: state + number of changed files */
+  /** change tracking of the run: state + number of changed files (paths a pull brought during the run already left out) */
   changesState: string | undefined
   changedFiles: number
+  /** files the AI wrote with its edit tools in git-ignored places (absent = 0) */
+  untrackedWrites?: number
 }
 
 /** null = review; otherwise the reason it is skipped (for tests / logs, never shown) */
@@ -143,7 +172,8 @@ export function skipReason(t: ReviewTrigger): string | null {
   if (t.scheduled ? !t.includeScheduled : !t.human) return 'no-person'
   // compare-group rooms: only when the room itself says 'on'
   if (t.compareRoom && mode !== 'on') return 'compare'
-  if (t.changesState !== 'ok' || t.changedFiles <= 0) return 'no-changes'
+  // nothing the AI changed (a pull's files are not counted): no review, no tokens spent
+  if (t.changesState !== 'ok' || (t.changedFiles <= 0 && !((t.untrackedWrites ?? 0) > 0))) return 'no-changes'
   return null
 }
 
@@ -251,18 +281,34 @@ export interface PromptInput {
   del: number
   diff: string
   workerName: string
+  /** files the AI wrote in git-ignored places, relative to the work folder (absent / [] = none) */
+  untracked?: string[]
+  /** paths a pull during the run brought, left out of files / total (absent / 0 = none) */
+  pulled?: number
+  /** files of the list the AI changed on top of a pull (their diff starts at the pulled state) */
+  mixed?: number
+  /** HEAD moved during the run and could not be judged: the list may hold other people's changes */
+  unsure?: boolean
 }
 
 export function buildReviewPrompt(cfg: ReviewConfig, p: PromptInput): string {
   const list = p.files.slice(0, 200).map(fileLine).join('\n')
+  const untracked = (p.untracked ?? []).slice(0, 100)
+  const tracked = p.total > 0
   return [
     cfg.instructions,
     cfg.focus ? `특히 이것도 확인해: ${cfg.focus}` : '',
     cfg.format,
     `## 사용자의 요청 (${p.workerName} 에게 보낸 것)\n${clip(p.request, cfg.maxRequestChars) || '(글 없음)'}`,
     `## ${p.workerName} 의 최종 답변\n${clip(p.answer, cfg.maxAnswerChars) || '(답변 글 없음)'}`,
-    `## 바뀐 파일 (${p.total}개, +${p.add} −${p.del})\n${list}${p.total > p.files.length ? `\n- … 외 ${p.total - p.files.length}개` : ''}`,
-    `## 변경 내용\n${p.diff || '(내용을 읽지 못했어요. 작업 폴더에서 위 파일들을 직접 읽어 보세요.)'}`,
+    tracked
+      ? `## 바뀐 파일 (${p.total}개, +${p.add} −${p.del})\n${list}${p.total > p.files.length ? `\n- … 외 ${p.total - p.files.length}개` : ''}`
+      : '',
+    tracked ? `## 변경 내용\n${p.diff || '(내용을 읽지 못했어요. 작업 폴더에서 위 파일들을 직접 읽어 보세요.)'}` : '',
+    untracked.length ? `## ${cfg.untrackedTitle}\n${untracked.map((x) => `- ${x}`).join('\n')}` : '',
+    p.unsure ? cfg.unsureNote : '',
+    (p.pulled ?? 0) > 0 ? fillCount(cfg.pulledNote, p.pulled!) : '',
+    (p.mixed ?? 0) > 0 ? fillCount(cfg.mixedNote, p.mixed!) : '',
     '다시 한 번: 파일을 고치거나 명령을 실행하지 말고, 위 형식으로만 짧게 답하세요.'
   ]
     .filter(Boolean)

@@ -54,6 +54,7 @@ import { hideConsoleFor } from './hideConsole'
 import { codexWinHint, winSandboxConfigFor } from './winSandbox'
 import { withLead } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
+import { noteWrites } from '../claudeCode/changes'
 import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
 import { helperMetaOf, helperStart } from '../claudeCode/runAuthCore'
 
@@ -192,6 +193,7 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
       const target = names.length > 3 ? `${names.slice(0, 3).join(', ')} 외 ${names.length - 3}개` : names.join(', ')
       const e = entryFor(run, item, 'file_change', oneLine(target, 120))
       if (!done) return
+      if (item.status !== 'failed') noteWrites(run, changes.map((c) => c.path)) // git-ignored files for the review (../claudeCode/changes.ts)
       const result = changes
         .slice(0, 50)
         .map((c) => `${KIND_LABEL[c.kind] ?? c.kind}: ${c.path}`)
