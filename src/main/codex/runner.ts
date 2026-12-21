@@ -37,9 +37,8 @@ import {
   HELPER_TOOL,
   ROOM_SERVER,
   codexConfigProblem,
-  collabCallFailed,
   collabConfig,
-  collabFailKind,
+  collabOutcome,
   collabFailLine,
   collabLead,
   collabOffLine,
@@ -55,6 +54,8 @@ import { hideConsoleFor } from './hideConsole'
 import { codexWinHint, winSandboxConfigFor } from './winSandbox'
 import { withLead } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
+import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
+import { helperMetaOf, helperStart } from '../claudeCode/runAuthCore'
 
 const SAFE_SANDBOX = new Set(['read-only', 'workspace-write'])
 const UNSAFE_RE = /danger|bypass|yolo|full[-_]?access/i
@@ -222,6 +223,8 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
       return
     }
     case 'mcp_tool_call': {
+      // first sight of a call = its tool is starting (kept apart from the progress log, which may be full)
+      if (!(run.helperStarts ??= new Map()).has(item.id)) run.helperStarts.set(item.id, Date.now())
       const e = entryFor(run, item, 'mcp', oneLine(`${item.server}.${item.tool}`, 100))
       if (!done && item.status === 'in_progress') return
       const helper = item.server === ROOM_SERVER ? helperOfTool(item.tool) : null
@@ -233,13 +236,20 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
       // ask_claude / ask_antigravity (방 도우미, ./collabCore.ts). A tool-level error (isError) may arrive as status
       // 'failed' with the script's text in result.content instead of error.message: both are read.
       const answer = collabResultText(item.result)
-      if (collabCallFailed(item.status, item.error?.message, answer, HELPER_TOOL[helper])) {
-        const kind = collabFailKind(`${item.error?.message ?? ''}\n${answer}`)
+      // how that tool's run ended, for the settings sign-in state: the script says it beside the text (MCP _meta),
+      // never read from the helper's answer or Codex's own message
+      const meta = helperMetaOf(item.result)
+      const helperStarted = helperStart(meta, run.helperStarts.get(item.id), run.cliStartedAt ?? run.startedAt, Date.now())
+      const out = collabOutcome(item.status, item.error?.message, answer, HELPER_TOOL[helper], meta)
+      if (out.failed) {
+        const kind = out.kind
         // a helper the room did not choose: Codex refuses the call itself (approval policy never)
         const off = kind === 'off' && !run.helpers?.includes(helper)
-        logEnd(run, e, 'error', { result: off ? collabOffLine(helper) : collabFailLine(kind, helper) })
+        if (!run.stopping) reportRun(helper, helperStarted, false, out.login)
+        logEnd(run, e, 'error', { result: off ? collabOffLine(helper) : collabFailLine(kind, helper, loginLostText()) })
         return
       }
+      if (!run.stopping) reportRun(helper, helperStarted, meta ? meta.ok : true)
       logEnd(run, e, 'ok')
       // the helper's original answer stays visible in the room; it is never parsed as an action. Only in a run the
       // app itself set up with helpers.
@@ -303,6 +313,27 @@ function fail(run: Run, message: string, source = 'Codex'): void {
   send({ roomId: run.roomId, type: 'result', ok: false, error })
 }
 
+/** turn.failed / error event: kept for the end check (judgeLogin) and judged now too (./runAuth.ts); then one
+ *  sentence instead of it. (An item 'error' is a notice in the middle of a turn: never looked at here.) */
+function failTurn(run: Run, message: string): void {
+  if (message) (run.toolErrors ??= []).push(message.slice(-20_000))
+  if (!run.stopping && loginLost('codex', run.toolErrors ?? [])) run.loginLost = true
+  fail(run, run.loginLost && !run.stopping ? loginLostText() : message)
+}
+
+/**
+ * End of a failed run: every error Codex sent (events + the end exception) decides once. A sign-in loss found only
+ * now (e.g. an 'error' event came first and only the end exception names token_revoked) gets one more error line
+ * with the sentence, so the room and settings say the same.
+ */
+function judgeLogin(run: Run): void {
+  if (run.stopping || run.ok || run.loginLost || !run.cliRan) return
+  if (!loginLost('codex', run.toolErrors ?? [])) return
+  run.loginLost = true
+  persist(run.roomId, 'error', `Codex 오류: ${loginLostText()}`)
+  send({ roomId: run.roomId, type: 'result', ok: false, error: loginLostText() })
+}
+
 function handleEvent(run: Run, ev: ThreadEvent): void {
   switch (ev.type) {
     case 'thread.started': {
@@ -345,10 +376,10 @@ function handleEvent(run: Run, ev: ThreadEvent): void {
     }
     case 'turn.failed':
       flushDelta(run)
-      return fail(run, ev.error?.message ?? '')
+      return failTurn(run, ev.error?.message ?? '')
     case 'error':
       flushDelta(run)
-      return fail(run, ev.message ?? '')
+      return failTurn(run, ev.message ?? '')
     default:
       return
   }
@@ -448,15 +479,21 @@ export async function driveCodex(
       ? ''
       : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
     const input = codexInput(withLead(text, lead), att)
+    run.cliRan = true
+    run.cliStartedAt = Date.now()
     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })
     for await (const ev of events) handleEvent(run, ev)
     if (!run.sawResult && !run.stopping) fail(run, '답변 없이 끝났어요.')
   } catch (e) {
     flushDelta(run)
+    // the whole exception (it carries Codex's stderr), kept even when an error event already made the card
+    const raw = (e as Error)?.message || String(e)
+    if (raw && !run.stopping) (run.toolErrors ??= []).push(raw.slice(-50_000))
     if (run.stopping) {
       if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
     } else if (!run.error) {
-      const msg = errorText(e)
+      if (loginLost('codex', run.toolErrors ?? [])) run.loginLost = true
+      const msg = run.loginLost ? loginLostText() : errorText(e)
       run.ok = false
       run.error = msg
       run.failedAt = run.failedAt ?? Date.now()
@@ -473,6 +510,7 @@ export async function driveCodex(
       }
     }
   } finally {
+    judgeLogin(run)
     flushDelta(run)
     if (run.live.trim()) {
       persist(run.roomId, 'assistant', run.live)

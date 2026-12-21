@@ -22,6 +22,7 @@ import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
 import { idLabel, modelErrorHint } from './models'
 import * as rooms from './rooms'
+import { reportRun } from './runAuth'
 import { beatMark, endMark } from './runMarks'
 
 const DELTA_FLUSH_MS = 50
@@ -109,6 +110,19 @@ export interface Run {
   heldError?: string
   /** last result was a success (for the activity area) */
   ok?: boolean
+  // ---- 로그인 상태 (./runAuth.ts, ../cliSetup/authCore.ts) ----
+  /** the driver really started the room's CLI (not a dev fake, not stopped before it): only then does endRun report
+   *  how this run of that CLI ended ('cli:run-outcome') */
+  cliRan?: boolean
+  /** ms right before the room's CLI was really started (not when the run began: a run may wait for a review, a
+   *  snapshot or a helper setup first). The sign-in state counts only the newest-started tool run. */
+  cliStartedAt?: number
+  /** 방 도우미 calls: tool_use / item id -> ms when the call was let through (its tool starts right after) */
+  helperStarts?: Map<string, number>
+  /** Codex: every error message Codex itself sent in this run (events + the end exception), judged once at the end */
+  toolErrors?: string[]
+  /** the CLI itself said the sign-in is lost (its error field / error output, never the answer text) */
+  loginLost?: boolean
   // ---- progress log (진행 로그) ----
   runId: string
   startedAt: number
@@ -606,6 +620,8 @@ export async function endRun(run: Run): Promise<void> {
   endMark(run)
   runs.delete(run.roomId)
   send({ roomId: run.roomId, type: 'run-end' })
+  // settings > 서비스 sign-in state: how this run of the room's CLI ended (a run the person stopped says nothing)
+  if (run.cliRan && !run.stopping) reportRun(run.engine, run.cliStartedAt ?? run.startedAt, !!run.ok, !!run.loginLost)
   hubEvents.emit('cc:run-end', {
     roomId: run.roomId,
     engine: run.engine,

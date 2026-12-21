@@ -11,8 +11,9 @@ import { MessageItem } from './Messages'
 import { RecentUpdateHint } from './ToolUpdate'
 
 const REFRESH_MS = 60_000
+// main's own login notice (config/error-explain.default.json notices.loginLost: "로그인이 풀렸어요…") plus raw CLI words
 const LOGIN_LOST =
-  /refresh token|sign in again|not logged in|log ?in required|please log in|unauthori[sz]ed|authentication failed|token has expired/i
+  /로그인이 풀렸|refresh token|sign in again|not logged in|log ?in required|please log in|unauthori[sz]ed|authentication failed|token has expired/i
 let cached: CcErrorExplain[] = []
 let cachedAt = 0
 let loading: Promise<void> | null = null

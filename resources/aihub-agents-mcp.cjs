@@ -327,7 +327,8 @@ const codexSandboxMode = (opts) => (opts.allowEdits ? 'workspace-write' : 'read-
  *  reserved name a config file defines is switched off for the helper run. */
 function codexArgs(opts, cwd, lastFile, reserved, winSandbox, cache) {
   const a = ['exec', '--sandbox', codexSandboxMode(opts)]
-  a.push('-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never')
+  // events as JSON lines: Codex's own errors come apart from the AI's messages (sign-in check, codexJsonEvents)
+  a.push('-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '--experimental-json')
   if (Array.isArray(winSandbox) && winSandbox.length === 2 && winSandbox[0] === '-c' && winSandbox[1] === 'windows.sandbox="unelevated"') {
     a.push('-c', 'windows.sandbox="unelevated"')
   }
@@ -394,17 +395,66 @@ function assertSafe(args, promptIndex) {
   })
 }
 
+/** ok only for an explicit success (subtype 'success', not is_error); error = the failed result's result / error /
+ *  errors joined. Must equal claudeJsonResult in src/main/claudeCode/runAuthCore.ts. */
 function parseClaudeJson(stdout) {
   const t = String(stdout || '').trim()
   const start = t.indexOf('{')
   if (start < 0) return null
+  let j
   try {
-    const j = JSON.parse(t.slice(start))
-    if (!j || typeof j !== 'object') return null
-    return { ok: j.is_error !== true && j.subtype !== 'error', text: typeof j.result === 'string' ? j.result : '' }
+    j = JSON.parse(t.slice(start))
   } catch {
     return null
   }
+  if (!j || typeof j !== 'object') return null
+  const ok = j.subtype === 'success' && j.is_error !== true
+  const text = typeof j.result === 'string' ? j.result : ''
+  if (ok) return { ok, text, error: '' }
+  const parts = []
+  const add = (v) => {
+    if (typeof v === 'string' && v) parts.push(v)
+    else if (Array.isArray(v)) v.forEach(add)
+    else if (v && typeof v === 'object') {
+      try {
+        parts.push(JSON.stringify(v))
+      } catch {
+        /* not kept */
+      }
+    }
+  }
+  add(j.result)
+  add(j.error)
+  add(j.errors)
+  return { ok, text, error: parts.join('\n').slice(0, 200000) }
+}
+
+/** `codex exec --experimental-json` stdout -> the final answer and Codex's OWN error messages ('error' event,
+ *  turn.failed). The AI's messages and command outputs never land in errors. Must equal codexJsonEvents in
+ *  src/main/claudeCode/runAuthCore.ts. */
+function codexJsonEvents(stdout) {
+  const out = { answer: '', errors: [], completed: false }
+  if (typeof stdout !== 'string' || !stdout) return out
+  for (const line of stdout.split(/\r?\n/)) {
+    const t = line.trim()
+    if (!t.startsWith('{')) continue
+    let ev
+    try {
+      ev = JSON.parse(t)
+    } catch {
+      continue
+    }
+    if (!ev || typeof ev !== 'object') continue
+    if (ev.type === 'error' && typeof ev.message === 'string') out.errors.push(ev.message)
+    else if (ev.type === 'turn.failed') {
+      if (ev.error && typeof ev.error.message === 'string') out.errors.push(ev.error.message)
+    } else if (ev.type === 'turn.completed') out.completed = true
+    else if (ev.type === 'item.completed') {
+      const it = ev.item
+      if (it && it.type === 'agent_message' && typeof it.text === 'string' && it.text.trim()) out.answer = it.text
+    }
+  }
+  return out
 }
 
 function parseAgyStream(stdout) {
@@ -488,7 +538,7 @@ const COLLAB_TEXT = {
   outside: 'cwd 는 이 방의 작업 폴더이거나 그 안의 폴더여야 해요. cwd 를 빼고 다시 요청하세요. (cwd outside the room folder)',
   busy: '도우미가 이미 일하는 중이에요. 끝난 뒤 한 번에 하나씩 요청하세요. (one call at a time)',
   limit: (max) => `이번 턴의 도우미 호출 한도(${max}번)에 닿았어요. 더 부르지 말고 지금까지의 결과와 남은 일을 사용자에게 보고하세요. (collab call limit reached)`,
-  login: 'Claude Code 로그인이 필요해요. 다시 부르지 말고 사용자에게 Claude Code 로그인을 부탁하세요. (login required)',
+  login: `Claude Code 로그인이 풀렸어요. 다시 부르지 말고 사용자에게 AI Hub 설정 > 서비스에서 [로그인 창 열기]를 눌러 달라고 하세요. (login required)`,
   usage: 'Claude 사용량 한도에 닿았어요. 다시 부르지 말고 사용자에게 알리세요. (usage limit)',
   /** put before the answer when 수정 맡기기 was lowered for one call */
   readOnly: {
@@ -624,11 +674,87 @@ function collabCwd(base, target) {
   return t
 }
 
-/** Why a collab Claude run failed, from what Claude Code printed: 'login' | 'usage' | '' (anything else). */
-function claudeFailKind(text) {
+// ---------- a lost sign-in (same rule as src/main/cliSetup/authCore.ts) ----------
+
+/** a failed answer ends with exactly this when the tool said its sign-in is lost; AI Hub main reads only this mark
+ *  (must equal LOGIN_MARK in src/main/codex/collabCore.ts) */
+const LOGIN_MARK = '(login required)'
+/** key of the result's _meta (must equal HELPER_META_KEY in src/main/claudeCode/runAuthCore.ts) */
+const HELPER_META_KEY = 'aihub/helper'
+const AUTH_TOOLS = ['claude', 'codex', 'antigravity']
+const AUTH_MAX_WORDS = 30
+const AUTH_MAX_WORD_LEN = 80
+const AUTH_MAX_TEXT = 200000
+
+/** The words per tool from the runtime file (AI Hub writes config/cli-setup.default.json "authWords" there), cleaned
+ *  like parseAuthWords in authCore.ts. Anything odd = no words for that tool (never a lost sign-in). */
+function authWordsOf(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const out = {}
+  for (const t of AUTH_TOOLS) {
+    const list = Array.isArray(src[t]) ? src[t] : []
+    out[t] = list
+      .filter((w) => typeof w === 'string')
+      .map((w) => w.trim().toLowerCase())
+      .filter((w) => w.length > 0 && w.length <= AUTH_MAX_WORD_LEN)
+      .slice(0, AUTH_MAX_WORDS)
+  }
+  return out
+}
+
+/** A plan limit in the same error output wins over sign-in words (signing in again never lifts a limit). Must equal
+ *  LIMIT_RE in src/main/claudeCode/runAuthCore.ts. */
+const LIMIT_RE = /usage limit|rate[ _-]?limit|quota|limit reached|limit exceeded|hit your .*limit|out of extra usage|too many requests|\b429\b|한도/i
+function isLimitText(pieces) {
+  const list = Array.isArray(pieces) ? pieces : [pieces]
+  return list.some((p) => typeof p === 'string' && p.length > 0 && LIMIT_RE.test(p.slice(-AUTH_MAX_TEXT)))
+}
+
+/** THE rule (same as loginOverLimit + isLoginError in the app): sign-in words there and no plan limit */
+function loginFailure(tool, pieces, words) {
+  return !isLimitText(pieces) && isLoginError(tool, pieces, words)
+}
+
+/** Same as isLoginError in authCore.ts: one of the tool's words is in its error output (case ignored, plain text). */
+function isLoginError(tool, text, words) {
+  const list = words && words[tool]
+  if (!list || !list.length) return false
+  const pieces = Array.isArray(text) ? text : [text]
+  for (const p of pieces) {
+    if (typeof p !== 'string' || !p) continue
+    const low = p.slice(-AUTH_MAX_TEXT).toLowerCase()
+    if (list.some((w) => low.includes(w))) return true
+  }
+  return false
+}
+
+/** Codex's own error lines of a `codex exec` stderr (the rest is the AI's transcript and command outputs, never
+ *  looked at). Must equal codexErrorLines in src/main/claudeCode/reviewCore.ts. */
+const CODEX_ERROR_LINE = /^\s*(?:\[[^\]\n]{1,40}\]\s*)?(?:(?:error|stream error|fatal)\s*:|\S+\s+ERROR\s+[\w:-]+:)/i
+function codexErrorLines(stderr) {
+  if (typeof stderr !== 'string' || !stderr) return ''
+  return stderr
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .split(/\r?\n/)
+    .filter((l) => CODEX_ERROR_LINE.test(l))
+    .join('\n')
+}
+
+/** what the calling AI reads for a lost sign-in (fixed text, nothing the tool printed about the account) */
+const loginText = (name) =>
+  `${name} 로그인이 풀렸어요. 다시 부르지 말고 사용자에게 AI Hub 설정 > 서비스에서 [로그인 창 열기]를 눌러 달라고 하세요. ${LOGIN_MARK}`
+
+/** any other failure never ends with the mark (a tool's last line could happen to say it) */
+function withoutLoginMark(text) {
   const t = String(text || '')
-  if (/not logged in|please run \/login|invalid api key|authentication[_ ]error|unauthorized|oauth token/i.test(t)) return 'login'
-  if (/usage limit|rate limit|hit your limit|limit reached|quota|too many requests|\b429\b/i.test(t)) return 'usage'
+  return t.trimEnd().toLowerCase().endsWith(LOGIN_MARK) ? `${t}\n(failed)` : t
+}
+
+/** Why a collab Claude run failed, from Claude Code's error output: 'login' | 'usage' | '' (anything else). */
+function claudeFailKind(text, words) {
+  // a limit first (the same rule as loginFailure)
+  if (isLimitText(text)) return 'usage'
+  if (isLoginError('claude', text, words)) return 'login'
   return ''
 }
 
@@ -701,6 +827,7 @@ function main() {
     }
   }
   const runtime = () => readJson('subagents.runtime.json') || {}
+  const authWords = () => authWordsOf(runtime().authWords)
   const options = () => {
     const rt = runtime()
     const o = mergeOptions(rt.defaults, readJson('subagents.json'))
@@ -719,7 +846,10 @@ function main() {
   const write = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`)
   const reply = (id, result) => write({ jsonrpc: '2.0', id, result })
   const replyError = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } })
-  const toolText = (id, text, isError) => reply(id, { content: [{ type: 'text', text }], isError: !!isError })
+  /** meta = how the helper's tool run ended, beside the text (MCP _meta, read by AI Hub as runAuthCore.ts
+   *  helperMetaOf): never mixed into the answer */
+  const toolText = (id, text, isError, meta) =>
+    reply(id, { content: [{ type: 'text', text }], isError: !!isError, ...(meta ? { _meta: { [HELPER_META_KEY]: meta } } : {}) })
 
   /** Run one child; resolves { code, stdout, stderr, timedOut, cancelled }. */
   function runChild(id, command, args, { cwd, stdin, timeoutMs }) {
@@ -801,13 +931,17 @@ function main() {
     assertSafe(args, -1)
     const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 })
     const j = parseClaudeJson(r.stdout)
-    if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
+    // a success = exit code 0 AND an explicit success result
+    if (j && j.ok && r.code === 0 && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
+    // the failed result's own error parts, stderr and a plain-text stdout: Claude Code's error output, not an answer
+    const errOut = [j && !j.ok ? j.error : '', r.stderr, j ? '' : r.stdout]
+    if (!r.timedOut && !r.cancelled && loginFailure('claude', errOut, authWords())) return [COLLAB_TEXT.login, true, true]
     if (collab && !r.timedOut && !r.cancelled) {
       // fixed texts only: what Claude Code printed about the account is not passed on
-      const kind = claudeFailKind(`${j ? j.text : ''}\n${r.stderr}\n${j ? '' : r.stdout}`)
+      const kind = claudeFailKind(errOut.join('\n'), authWords())
       if (kind) return [COLLAB_TEXT[kind], true]
     }
-    if (j && !j.ok && j.text) return [`Claude Code 오류: ${tail(j.text, 600)}`, true]
+    if (j && !j.ok && (j.error || j.text)) return [`Claude Code 오류: ${tail(j.error || j.text, 600)}`, true]
     return [failText('Claude Code', r, opts), true]
   }
 
@@ -836,8 +970,12 @@ function main() {
       } catch {
         /* not written */
       }
-      if (r.code === 0 && !r.timedOut && !r.cancelled) return [cut(last || r.stdout, opts.maxAnswerChars) || '(빈 답변)', false]
-      return [failText('Codex', r, opts), true]
+      const ev = codexJsonEvents(r.stdout)
+      if (r.code === 0 && !r.timedOut && !r.cancelled) return [cut(last || ev.answer, opts.maxAnswerChars) || '(빈 답변)', false]
+      // only Codex's own errors (its 'error' / turn.failed events, error lines of stderr), never the AI's messages
+      const errOut = [...ev.errors, codexErrorLines(r.stderr)]
+      if (!r.timedOut && !r.cancelled && loginFailure('codex', errOut, authWords())) return [loginText('Codex'), true, true]
+      return [failText('Codex', { ...r, stdout: ev.errors.join('\n') }, opts), true]
     } finally {
       fs.rm(lastFile, { force: true }, () => {})
     }
@@ -856,10 +994,11 @@ function main() {
     const r = await runChild(id, sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 })
     const j = parseAgyStream(r.stdout)
     if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
-    if (j && !j.ok) {
-      const t = /authentication required/i.test(j.text) ? 'Antigravity 로그인이 필요해요. 터미널에서 agy 를 한 번 실행해 로그인해 주세요.' : j.text
-      return [`Antigravity 오류: ${tail(t, 600)}`, true]
+    // the result's error and agy's stderr (the answer is only in the JSON lines of stdout, never looked at)
+    if (!r.timedOut && !r.cancelled && loginFailure('antigravity', [j && !j.ok ? j.text : '', r.stderr], authWords())) {
+      return [loginText('Antigravity'), true, true]
     }
+    if (j && !j.ok) return [`Antigravity 오류: ${tail(j.text, 600)}`, true]
     return [failText('Antigravity', r, opts), true]
   }
 
@@ -902,8 +1041,9 @@ function main() {
       collabCalls++ // counted from here on, whether the run succeeds or fails
     }
     running.set(id, () => {}) // reserve before the first await
+    const startedAt = Date.now()
     try {
-      const [text, isError] =
+      const [text, isError, login] =
         name === 'ask_codex'
           ? await askCodex(id, input, opts)
           : name === 'ask_claude'
@@ -911,7 +1051,12 @@ function main() {
             : name === 'ask_antigravity'
               ? await askAgy(id, input, opts)
               : ['이 도우미는 쓸 수 없어요. (not available)', true]
-      toolText(id, isError ? `${mark}${text}` : note ? `${note}\n\n${text}` : text, isError)
+      // the sign-in mark only at the end of a real lost sign-in (AI Hub main reads nothing else)
+      toolText(id, isError ? `${mark}${login ? text : withoutLoginMark(text)}` : note ? `${note}\n\n${text}` : text, isError, {
+        ok: !isError,
+        login: !!isError && !!login,
+        startedAt
+      })
     } catch {
       toolText(id, `${mark}도우미를 실행하지 못했어요. (internal error)`, true)
     } finally {
@@ -1010,6 +1155,16 @@ module.exports = {
   failMark,
   HELPER_TOOL,
   claudeFailKind,
+  isLoginError,
+  isLimitText,
+  loginFailure,
+  codexJsonEvents,
+  HELPER_META_KEY,
+  authWordsOf,
+  codexErrorLines,
+  withoutLoginMark,
+  loginText,
+  LOGIN_MARK,
   COLLAB_ENV_STRIP,
   COLLAB_FAIL_MARK,
   COLLAB_TEXT,

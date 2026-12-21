@@ -1,6 +1,12 @@
 {
   "_help": "Claude Code·Codex·Antigravity 설치·로그인 문구(설정 > 서비스의 세 줄, 탭의 '찾지 못했어요' 화면). %APPDATA%\\ai-hub\\cli-setup.user.json 에 { \"text\": { \"키\": \"글\" } } 로 적으면 그 키만 바뀌어요(500자 이내). 설치 주소·명령은 코드에 고정돼 있어 바꿀 수 없어요. 이 파일은 앱 업데이트 때 덮어써져요.",
+  "_authWords": "방에서 실행한 도구가 낸 오류 글에 이 낱말(대소문자 무시, 글자 그대로)이 들어 있으면 로그인이 풀린 것으로 봐요. 통신 장애에도 나올 수 있는 낱말(401 단독 등)은 넣지 않아요.",
   "_text": "{name} 은 프로그램 이름(name.* 키), {error} 는 실제 오류 글(err.* 키 등)로, {max}·{code} 는 숫자로 바뀌어요. status.* 는 줄에 보이는 상태 낱말(6글자 이내)이에요.",
+  "authWords": {
+    "claude": ["please run /login", "oauth token has expired"],
+    "codex": ["token_revoked", "refresh token was revoked", "please log out and sign in again"],
+    "antigravity": ["authentication required", "not signed in"]
+  },
   "text": {
     "name.claude": "Claude Code",
     "name.codex": "Codex",
@@ -41,6 +47,7 @@
     "state.skipped": "이미 설치되어 있어 설치 창을 열지 않았어요.",
     "state.skippedLogin": "이미 설치되어 있어 설치 창을 열지 않았어요. 로그인이 필요하면 [로그인 창 열기]를 눌러 주세요.",
     "state.loginNeeded": "로그인이 필요해요. [로그인 창 열기]를 눌러 주세요.",
+    "state.loginExpired": "최근 실행에서 로그인이 풀렸어요.",
     "state.loginUnknown": "로그인 상태를 확인하지 못했어요. 방에서 로그인 오류가 나면 [로그인 창 열기]를 눌러 주세요.",
     "state.off": "Antigravity 가 꺼져 있어요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",
     "state.offTerms": "약관을 먼저 확인해 주세요. [설치하고 켜기]를 누르면 약관을 보여 드려요.",

@@ -2,6 +2,7 @@
 // e.g. `node scripts/...` with Node's type stripping). The runner side is ./review.ts.
 import type { CcEngine, CcReviewInfo, CcReviewMode, CcReviewer } from '../../shared/ipc'
 import { WIN_SANDBOX_MODE } from '../codex/winSandboxCore'
+import { claudeJsonResult } from './runAuthCore'
 
 /** the one Windows sandbox value a review may pass to Codex (a fixed text, never built from input) */
 const WIN_SANDBOX_CLI = `windows.sandbox="${WIN_SANDBOX_MODE}"`
@@ -434,12 +435,21 @@ export function claudeOnceAuthError(stdout: string): string {
   }
 }
 
-export type OnceResult = { ok: true; text: string } | { ok: false; reason: string }
+/** login = the tool said its sign-in is lost (../cliSetup/authCore.ts words; the settings screen is told too) */
+export type OnceResult = { ok: true; text: string } | { ok: false; reason: string; login?: boolean }
+
+/** The sign-in check of a review run (../claudeCode/runAuth.ts): test = the shared words check, line = the room's
+ *  one sentence for it. Absent = no sign-in check (nothing is called a lost sign-in). */
+export interface LoginCheck {
+  test: (pieces: string[]) => boolean
+  line: string
+}
 
 /** Do not echo stderr, account details or raw error JSON into the room. */
 export function claudeOnceResult(
   r: { code: number | null; stdout: string; stderr: string; timedOut: boolean },
-  timeoutMin: number
+  timeoutMin: number,
+  login?: LoginCheck
 ): OnceResult {
   const failed = (reason: string): OnceResult => ({ ok: false, reason })
   if (r.timedOut) return failed(`Claude 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`)
@@ -459,8 +469,8 @@ export function claudeOnceResult(
   const out = `${detail}\n${r.stderr}`
   if (/usage limit|rate[ _-]?limit|quota|limit reached|hit your .*limit|out of extra usage|\b429\b|한도/i.test(out))
     return failed('Claude 사용 한도에 도달해 검토를 멈췄어요.')
-  if (/not logged in|\/login|\b401\b|unauthori[sz]ed|invalid api key|authentication|refresh token|sign in again/i.test(out))
-    return failed('Claude Code 로그인을 확인해 주세요.')
+  // the failed result's own error parts + Claude Code's stderr (a success answer never gets here)
+  if (login?.test([detail, r.stderr])) return { ok: false, reason: `Claude Code ${login.line}`, login: true }
   if (/ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|connection (error|failed)|network|fetch failed|timed? ?out|unreachable|\b50[234]\b/i.test(out))
     return failed('Claude 서버에 연결하지 못했어요. 인터넷 연결과 서비스 상태를 확인해 주세요.')
   if (/\b403\b|denied|permission|forbidden|refusal|refused|거절/i.test(out)) return failed(denied)
@@ -522,7 +532,8 @@ export function codexReviewArgs(
   /** Windows sandbox switch: only the fixed pair of ../codex/winSandboxCore.ts winSandboxCliArgs is taken (else nothing) */
   winSandbox: readonly string[] = []
 ): string[] {
-  const a = ['exec', '--sandbox', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never']
+  // events as JSON lines: Codex's own errors come apart from the AI's messages (./runAuthCore.ts codexJsonEvents)
+  const a = ['exec', '--sandbox', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '--experimental-json']
   if (winSandbox.length === 2 && winSandbox[0] === '-c' && winSandbox[1] === WIN_SANDBOX_CLI) a.push('-c', WIN_SANDBOX_CLI)
   for (const n of mcpOff) if (/^[A-Za-z0-9_-]{1,64}$/.test(n)) a.push('-c', `mcp_servers.${n}.enabled=false`)
   if (model && REVIEW_MODEL_RE.test(model)) a.push('-m', model)
@@ -538,30 +549,39 @@ export function assertReviewArgs(args: string[]): void {
   }
 }
 
-/** Claude `-p --output-format json` stdout -> { ok, text } (null = not JSON) */
-export function parseClaudeJson(stdout: string): { ok: boolean; text: string } | null {
-  const t = String(stdout ?? '').trim()
-  const start = t.indexOf('{')
-  if (start < 0) return null
-  try {
-    const j = JSON.parse(t.slice(start)) as Record<string, unknown>
-    if (!j || typeof j !== 'object') return null
-    return { ok: j.is_error !== true && j.subtype !== 'error', text: typeof j.result === 'string' ? j.result : '' }
-  } catch {
-    return null
-  }
-}
+/** Claude `-p --output-format json` stdout -> { ok, text, error } (null = not JSON). ok only for an explicit success
+ *  (subtype 'success' and not is_error); error = a failed result's result / error / errors (./runAuthCore.ts). */
+export const parseClaudeJson = (stdout: string): { ok: boolean; text: string; error: string } | null => claudeJsonResult(stdout)
 
-/** Short plain-Korean reason of a failed review run (shown as a small grey line). */
-export function failReason(reviewer: CcReviewer, r: { timedOut?: boolean; code?: number | null; out?: string }, timeoutMin: number): string {
+/**
+ * The lines of a `codex exec` stderr that are Codex's own errors ("ERROR: …", "Error: …", "stream error: …", a log
+ * line at level ERROR). Its stderr also carries the AI's messages and command outputs (the progress transcript), which
+ * must never decide anything: only these lines go to the sign-in check. Must equal codexErrorLines in
+ * resources/aihub-agents-mcp.cjs.
+ */
+export function codexErrorLines(stderr: unknown): string {
+  if (typeof stderr !== 'string' || !stderr) return ''
+  return stderr
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .split(/\r?\n/)
+    .filter((l) => CODEX_ERROR_LINE.test(l))
+    .join('\n')
+}
+const CODEX_ERROR_LINE = /^\s*(?:\[[^\]\n]{1,40}\]\s*)?(?:(?:error|stream error|fatal)\s*:|\S+\s+ERROR\s+[\w:-]+:)/i
+
+/** Short plain-Korean reason of a failed review run (shown as a small grey line). loginLine = the tool said its sign-in
+ *  is lost (decided by the caller from the tool's error output only): the room's one sentence for it. */
+export function failReason(
+  reviewer: CcReviewer,
+  r: { timedOut?: boolean; code?: number | null; out?: string },
+  timeoutMin: number,
+  loginLine?: string
+): string {
   const name = REVIEWER_NAME[reviewer]
   if (r.timedOut) return `${name} 검토가 ${timeoutMin}분 안에 끝나지 않아 멈췄어요.`
   const out = String(r.out ?? '')
-  if (/not logged in|please run \/login|codex login|401|unauthori[sz]ed|invalid api key|authentication|log ?in required|refresh token|sign in again/i.test(out)) {
-    return reviewer === 'codex'
-      ? 'Codex 로그인이 필요해서 검토를 못 했어요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행해 주세요.'
-      : 'Claude 로그인이 필요해서 검토를 못 했어요. 터미널에서 claude 를 실행해 로그인해 주세요.'
-  }
+  if (loginLine) return `${name} ${loginLine}`
   if (/usage limit|rate limit|quota|limit reached|429/i.test(out)) return `${name} 사용 한도에 걸려 검토를 못 했어요.`
   const last = out
     // eslint-disable-next-line no-control-regex

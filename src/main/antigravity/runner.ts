@@ -30,6 +30,7 @@ import {
   type Run
 } from '../claudeCode/runCore'
 import { agyAllowed, type AgySpawn } from './exe'
+import { loginLost, loginLostText } from '../claudeCode/runAuth'
 
 /** Windows command lines are limited to 32767 chars; leave room for the exe path and flags. */
 export const AGY_MAX_PROMPT = 24_000
@@ -37,8 +38,6 @@ const MAX_ADD_DIRS = 10
 const MAX_NOTICES = 30
 /** conversation ids we pass back with --conversation (never something that looks like a flag) */
 const CONV_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
-const LOGIN_HELP =
-  'Antigravity 로그인이 필요해요. PowerShell 에서 agy 를 한 번 실행해 브라우저로 로그인한 뒤 다시 보내 주세요.'
 
 // ---------- safety guard ----------
 
@@ -219,7 +218,9 @@ function onResult(run: Run, st: AgyState, r: Record<string, unknown>): void {
     (err && typeof err === 'object' ? str((err as Record<string, unknown>).message) || str(err) : str(err)) ||
     (status === 'WAITING' ? '승인이 필요한 작업에서 멈췄어요. (앱에서는 승인할 수 없어 자동으로 거절돼요)' : '') ||
     `실행이 ${status || '알 수 없는 상태'}(으)로 끝났어요.`
-  fail(run, /authentication required/i.test(msg) ? LOGIN_HELP : msg)
+  // a lost sign-in: the result's error and agy's error output (never the answer: it is in the JSON lines, not there)
+  if (loginLost('antigravity', [msg, run.stderr])) run.loginLost = true
+  fail(run, run.loginLost ? loginLostText() : msg)
 }
 
 function onLine(run: Run, st: AgyState, line: string): void {
@@ -336,6 +337,7 @@ export async function driveAgy(
     // last line of defence: never start agy while Antigravity is off (or the run was stopped meanwhile)
     if (run.stopping) throw new Error('중지했어요.')
     if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
+    run.cliRan = true
     cp = spawn(exe.command, [...exe.prefix, '-p', prompt, ...flags], {
       cwd: room.cwd,
       env: childEnv(h ? { room: run.roomId, run: run.runId, data: h.paths.data } : null),
@@ -372,7 +374,10 @@ export async function driveAgy(
     }
     if (!run.sawResult) {
       const tail = run.stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join('\n')
-      if (/authentication required|not (?:logged|signed) in|login required/i.test(run.stderr)) fail(run, LOGIN_HELP)
+      if (loginLost('antigravity', run.stderr)) {
+        run.loginLost = true
+        fail(run, loginLostText())
+      }
       else if (exit.code !== 0) fail(run, `agy 가 종료 코드 ${exit.code} 로 끝났어요.${tail ? `\n${tail}` : ''}`)
       else fail(run, `답변 없이 끝났어요.${tail ? `\n${tail}` : ''}`)
     }
@@ -381,7 +386,9 @@ export async function driveAgy(
     if (run.stopping) {
       if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
     } else if (!run.error) {
-      const msg = ((e as Error)?.message || String(e)).slice(0, 2000)
+      const raw = (e as Error)?.message || String(e)
+      if (loginLost('antigravity', [raw, run.stderr])) run.loginLost = true
+      const msg = run.loginLost ? loginLostText() : raw.slice(0, 2000)
       run.ok = false
       run.error = msg
       run.failedAt = run.failedAt ?? Date.now()

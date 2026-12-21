@@ -2,9 +2,7 @@
 // become inline cards); Codex rooms are handed to ../codex/runner.ts, Antigravity rooms to
 // ../antigravity/runner.ts. Shared run state: ./runCore.ts
 import { randomUUID } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { app } from 'electron'
+import { statSync } from 'node:fs'
 import {
   query,
   type CanUseTool,
@@ -33,6 +31,8 @@ import {
   USER_SERVER,
   claudeMcpProblem,
   helperCardDetail,
+  helperOfTool,
+  helperSaysLogin,
   helperToolDecision,
   roomMcpServers,
   roomToolNames
@@ -54,8 +54,9 @@ import { getCatalog, settingLabel, supportedEffort } from './models'
 import { devFakeKind, driveFake } from './devFake'
 import { firstSwitchTo, modelSwitchOf, modelSwitchText } from './modelSwitchCore'
 import { ccNameOfId } from '../../shared/ccModels'
-import noticeDefaults from '../../../config/error-explain.default.json'
 import { richHint } from './richHint'
+import { loginLost, loginLostText, noticeText, reportRun } from './runAuth'
+import { helperStart } from './runAuthCore'
 import * as rooms from './rooms'
 import { beginMark } from './runMarks'
 import { evaluateRules, ruleLabel, suggestRule, type RuleHit } from './rules'
@@ -92,6 +93,8 @@ import { toolStartBlock } from './toolGate'
 import { postHelperImages } from '../codex/genImages'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
+/** stderr kept per Claude run (the error card shows its last lines; the sign-in check reads all of it) */
+const STDERR_KEEP = 16_000
 /** 'read' rooms: only these run (auto-allowed); everything else is denied. */
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'WebSearch', 'WebFetch', 'TodoWrite'])
 /** 'read' rooms: also hide write-capable tools from the model entirely (covers user allow-rules). */
@@ -449,6 +452,8 @@ function makeCanUseTool(run: Run): CanUseTool {
     }
     if (helperCall) {
       if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+      // the helper's tool starts right after this: its start time for the settings sign-in state (./runAuth.ts)
+      if (opts.toolUseID) (run.helperStarts ??= new Map()).set(opts.toolUseID, Date.now())
       return allow()
     }
     const mustAsk = hit?.action === 'ask' || helperCall
@@ -601,22 +606,6 @@ function finishCompact(run: Run): void {
 /** per run: fallback models already announced in the chat (memory only, gone with the run) */
 const switchSeen = new WeakMap<Run, Set<string>>()
 
-/** A notice line of config/error-explain.default.json "notices" (error-explain.user.json wins; "" there = no line). */
-function noticeText(key: string): string {
-  try {
-    const p = join(app.getPath('userData'), 'error-explain.user.json')
-    const st = statSync(p)
-    if (st.isFile() && st.size <= 512 * 1024) {
-      const u = (JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as { notices?: Record<string, unknown> }).notices?.[key]
-      if (typeof u === 'string') return u
-    }
-  } catch {
-    /* no user file / broken JSON: the default line */
-  }
-  const d = (noticeDefaults as { notices?: Record<string, unknown> }).notices?.[key]
-  return typeof d === 'string' ? d : ''
-}
-
 /**
  * The CLI moved the main conversation to another model after a refusal: one system line at this point of the
  * chat, once per run and model (rules: ./modelSwitchCore.ts). Only the line: the room's model setting, lastModel
@@ -762,6 +751,10 @@ function handleMessage(run: Run, m: SDKMessage): void {
           setRunContext(run, used)
         }
       }
+      // the CLI's own error kind of this message: a lost sign-in (./runAuth.ts). Its text is then the CLI's own error
+      // report (never an answer): judged with the same words, and never kept to be shown or saved as an answer.
+      const apiError = (m as { error?: unknown }).error
+      if (apiError === 'authentication_failed') run.loginLost = true
       for (const b of (m.message.content ?? []) as Block[]) {
         if (b.type === 'text' && b.text?.trim()) {
           flushDelta(run)
@@ -773,8 +766,11 @@ function handleMessage(run: Run, m: SDKMessage): void {
             run.livePrefix = ''
           }
           // an API error the CLI reports as an answer comes again as the result's error: keep it for the error card
-          if (text.trim() && (m as { error?: unknown }).error) run.heldError = [run.heldError, text.trim()].filter(Boolean).join('\n')
-          else if (text.trim()) {
+          if (text.trim() && apiError) {
+            if (!run.loginLost && loginLost('claude', text)) run.loginLost = true
+            // a sign-in error report is dropped: the error card says the one sentence instead (also when stopped)
+            if (!run.loginLost) run.heldError = [run.heldError, text.trim()].filter(Boolean).join('\n')
+          } else if (text.trim()) {
             // a real answer after it (the CLI tried again and it worked): the error report is no longer news
             run.heldError = undefined
             persist(roomId, 'assistant', text)
@@ -842,6 +838,15 @@ function handleMessage(run: Run, m: SDKMessage): void {
         } catch {
           /* room deleted */
         }
+        // 방 도우미 (Codex / Antigravity run by the helper script): how that tool's run ended, for the settings sign-in
+        // state. Only the script's fixed end mark counts as a lost sign-in, never the helper's answer.
+        // (is_error is set by the script, not by the helper's answer; an answer never ends a failed result: the script
+        // keeps the mark off the end of every other failure)
+        const helper = msg.tool.name.startsWith(ROOM_TOOL_PREFIX) ? helperOfTool(msg.tool.name.slice(ROOM_TOOL_PREFIX.length)) : null
+        if (helper && !run.stopping) {
+          const started = helperStart(null, run.helperStarts?.get(b.tool_use_id), run.cliStartedAt ?? run.startedAt, Date.now())
+          reportRun(helper, started, !b.is_error, !!b.is_error && helperSaysLogin(resultText(b.content)))
+        }
         // 서로 도우미: a picture Codex drew for Claude is shown here as a card (path read from the answer)
         // only Codex can draw; only pictures made during this run count (not paths of older / other conversations)
         if (!b.is_error && msg.tool.name === `${ROOM_TOOL_PREFIX}ask_codex`) {
@@ -891,15 +896,20 @@ function handleMessage(run: Run, m: SDKMessage): void {
       }
       if (typeof r.total_cost_usd === 'number') run.costUsd = Math.max(run.costUsd ?? 0, r.total_cost_usd)
       let error: string | undefined
-      const held = run.heldError
+      // a lost sign-in: the message's error field, the result's errors or the CLI's stderr (never the answer text).
+      // Decided before the held text is used, so a sign-in error report is never saved as an answer.
+      if (!ok && (run.loginLost || loginLost('claude', [...(r.errors ?? []), run.stderr]))) run.loginLost = true
+      const held = run.loginLost ? undefined : run.heldError
       run.heldError = undefined
       // nothing was written after it and the run ended fine, or was stopped: the held text is shown as the answer it was
       if (held && (ok || run.stopping)) persist(roomId, 'assistant', held)
       if (!ok) {
         error = run.stopping
           ? '중지했어요.'
-          : (r.errors?.filter(Boolean).join('\n') || r.result || `오류 (${r.subtype})`).slice(0, 2000)
-        if (held && !run.stopping && !error.includes(held.slice(0, 200))) error = `${held}\n${error}`.slice(0, 2000)
+          : run.loginLost
+            ? loginLostText()
+            : (r.errors?.filter(Boolean).join('\n') || r.result || `오류 (${r.subtype})`).slice(0, 2000)
+        if (held && !run.stopping && !run.loginLost && !error.includes(held.slice(0, 200))) error = `${held}\n${error}`.slice(0, 2000)
         persist(roomId, run.stopping ? 'system' : 'error', error)
         run.error = error
         run.failedAt = run.failedAt ?? Date.now()
@@ -987,8 +997,9 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
       `mcp__${USER_SERVER}`,
       ...(helpers ? [] : [`mcp__${ROOM_SERVER}`])
     ],
+    // kept whole (up to this size) so a sign-in error is found even when many lines follow it (./runAuth.ts)
     stderr: (d: string) => {
-      run.stderr = (run.stderr + d).slice(-2000)
+      run.stderr = (run.stderr + d).slice(-STDERR_KEEP)
     }
   }
   const model = requestedModel(room)
@@ -1010,11 +1021,14 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
 
   try {
     // streaming input: the first message was pushed by startRun, messages sent during the run follow
+    run.cliRan = true
+    run.cliStartedAt = Date.now()
     run.q = query({ prompt: run.input as InputQueue, options })
     for await (const m of run.q) handleMessage(run, m)
   } catch (e) {
     flushDelta(run)
-    const held = run.heldError
+    if (!run.stopping && !run.loginLost && loginLost('claude', [(e as Error)?.message, run.stderr])) run.loginLost = true
+    const held = run.loginLost ? undefined : run.heldError
     run.heldError = undefined
     if (run.stopping) {
       if (held) persist(run.roomId, 'assistant', held)
@@ -1024,7 +1038,11 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
       // the same failure, not a second one
     } else {
       const tail = run.stderr.trim().split(/\r?\n/).slice(-3).join('\n')
-      const msg = `${held ? `${held}\n` : ''}${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
+      // a lost sign-in: the error field seen earlier, the exception or the whole stderr collected (not only its end)
+      if (run.loginLost || loginLost('claude', [(e as Error)?.message, run.stderr])) run.loginLost = true
+      const msg = run.loginLost
+        ? loginLostText()
+        : `${held ? `${held}\n` : ''}${(e as Error).message || String(e)}${tail ? `\n${tail}` : ''}`.slice(0, 2000)
       run.ok = false
       run.error = msg
       run.failedAt = run.failedAt ?? Date.now()
@@ -1041,8 +1059,9 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
       }
     }
   } finally {
-    // the run ended with no result after it: the held text is still an answer the person should see
-    if (run.heldError) persist(run.roomId, 'assistant', run.heldError)
+    // the run ended with no result after it: the held text is still an answer the person should see (never a
+    // sign-in error report)
+    if (run.heldError && !run.loginLost) persist(run.roomId, 'assistant', run.heldError)
     run.heldError = undefined
     closeInput(run)
     if (run.ctxJob) await run.ctxJob.catch(() => undefined)

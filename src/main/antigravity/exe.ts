@@ -21,6 +21,7 @@ import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { AGY_MODEL_RE, AGY_OFF_MSG, type CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
 import { cachedLookup, fileKind, runQuick, whereAll, whereLookup } from '../claudeCode/proc'
+import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
 
 /** What to spawn: command (always an .exe) + leading args (e.g. the .js script for node.exe). */
 export interface AgySpawn {
@@ -251,10 +252,17 @@ export async function listAgyModels(): Promise<{ models: string[]; error?: strin
   if (modelCache && Date.now() - modelCache.at < MODEL_TTL_MS) return { models: modelCache.models }
   const spawn = await agySpawn()
   if (!spawn) return { models: [], error: 'agy 를 찾지 못했어요.' }
+  const startedAt = Date.now()
   const r = await run(spawn, ['models'], 20_000)
   if (!r.ok) {
     const msg = (r.err || r.out).trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 200)
-    return { models: [], error: /auth/i.test(msg) ? '로그인이 필요해요. 터미널에서 agy 를 한 번 실행해 로그인해 주세요.' : msg || '모델 목록을 읽지 못했어요.' }
+    // the same sign-in check as the rooms (../claudeCode/runAuth.ts) on agy's whole output (a list, no AI answer).
+    // Only a lost sign-in is reported: a listed model does not prove the sign-in still works on Google's side.
+    if (loginLost('antigravity', [r.err, r.out])) {
+      reportRun('antigravity', startedAt, false, true)
+      return { models: [], error: loginLostText() }
+    }
+    return { models: [], error: msg || '모델 목록을 읽지 못했어요.' }
   }
   const found = new Set<string>()
   const add = (v: unknown): void => {

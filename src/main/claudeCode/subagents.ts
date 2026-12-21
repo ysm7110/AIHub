@@ -16,6 +16,9 @@ import { CcChannels, type CcMcpEngine, type CcMcpResult, type CcSubagentStatus, 
 import type { Helper } from '../codex/collabCore'
 import { ccFindModel } from '../../shared/ccModels'
 import subagentDefaults from '../../../config/subagents.default.json'
+import cliDefaults from '../../../config/cli-setup.default.json'
+import { parseAuthWords } from '../cliSetup/authCore'
+import { loginLost, loginLostText, reportRun } from './runAuth'
 import { handle } from '../ipc/handle'
 import { codexExePath } from '../codex/exe'
 import { exePath } from './exe'
@@ -38,6 +41,9 @@ import {
   withToolTimeout,
   type SubagentPaths
 } from './subagentsCore'
+
+/** config/cli-setup.default.json "authWords", cleaned the way the app reads them (for the helper script) */
+const helperAuthWords = parseAuthWords((cliDefaults as { authWords?: unknown }).authWords)
 
 const SCRIPT = 'aihub-agents-mcp.cjs'
 const RUNTIME_FILE = 'subagents.runtime.json'
@@ -92,7 +98,8 @@ async function writeRuntime(): Promise<{ claudeExe: string | null; codexExe: str
     wantAgy ? agySpawn().catch(() => null) : Promise.resolve(null)
   ])
   const agyOk = wantAgy && agyAllowed() ? agy : null
-  const data = { version: 1, claudeExe, codexExe, agy: agyOk, defaults: subagentDefaults }
+  // authWords: the helper script judges a lost sign-in with the same words as the app (../cliSetup/authCore.ts)
+  const data = { version: 1, claudeExe, codexExe, agy: agyOk, defaults: subagentDefaults, authWords: helperAuthWords }
   writeAtomic(join(app.getPath('userData'), RUNTIME_FILE), `${JSON.stringify(data, null, 2)}\n`)
   return { claudeExe, codexExe, agy: !!agyOk }
 }
@@ -207,7 +214,6 @@ export async function setModel(helper: unknown, model: unknown, effort?: unknown
 /** last test this app session (login can change outside the app, so it is never stored) */
 let agyTest: { at: number; ok: boolean; text: string } | null = null
 let agyTesting = false
-const AGY_LOGIN_RE = /authentication required|not (?:logged|signed) in|login required|sign in/i
 
 /** One tiny read-only `agy -p` with the same pinned read-only settings as the helper. Never throws for a failed
  *  run: the result goes into status().antigravity.test. */
@@ -221,6 +227,7 @@ export async function testAgy(): Promise<CcSubagentStatus> {
   const flags = ['--output-format', 'json', '--settings', AGY_READ_ONLY_SETTINGS]
   assertSafeAgyFlags(flags)
   agyTesting = true
+  const startedAt = Date.now()
   try {
     const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1' }
     delete env.CLAUDECODE
@@ -235,20 +242,28 @@ export async function testAgy(): Promise<CcSubagentStatus> {
       )
     })
     let success = false
+    let jsonError = ''
+    let isJson = false
     try {
-      const j = JSON.parse(r.stdout.trim()) as { status?: unknown }
+      const j = JSON.parse(r.stdout.trim()) as { status?: unknown; error?: unknown }
+      isJson = true
       success = j.status === 'SUCCESS'
+      const err = j.error
+      jsonError = typeof err === 'string' ? err : err && typeof err === 'object' ? String((err as { message?: unknown }).message ?? '') : ''
     } catch {
       /* not JSON: failed below */
     }
     const errText = `${r.stderr}\n${r.stdout}`
+    // sign-in check (./runAuth.ts): agy's error output and the result's error, never its answer (the JSON's response)
+    const login = !success && loginLost('antigravity', [r.stderr, jsonError, isJson ? '' : r.stdout])
+    reportRun('antigravity', startedAt, success, login)
     agyTest = success
       ? { at: Date.now(), ok: true, text: '시험 성공: Antigravity 가 답했어요.' }
       : {
           at: Date.now(),
           ok: false,
-          text: AGY_LOGIN_RE.test(errText)
-            ? '로그인이 필요해요. PowerShell 에서 agy 를 한 번 실행해 브라우저로 로그인한 뒤 다시 시험해 주세요.'
+          text: login
+            ? loginLostText()
             : `시험 실패: ${errText.trim().split(/\r?\n/).filter(Boolean).slice(0, 2).join(' ').slice(0, 200) || (r.failed ? '실행이 실패했어요.' : '답이 없었어요.')}`
         }
   } finally {

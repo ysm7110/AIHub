@@ -32,7 +32,12 @@ function spawn(exe, args, opts) {
   })
   return child
 }
-globalThis.mockReview = { runs, spawn, setAfterRun: fn => { afterRun = fn } }
+// 로그인 판정: 실제 낱말(config/cli-setup.default.json authWords)과 같은 함수(authCore.ts)
+const { isLoginError, parseAuthWords } = await import('../src/main/cliSetup/authCore.ts')
+const { readFileSync } = await import('node:fs')
+const words = parseAuthWords(JSON.parse(readFileSync(new URL('../config/cli-setup.default.json', import.meta.url), 'utf8')).authWords)
+const outcomes = []
+globalThis.mockReview = { runs, spawn, setAfterRun: fn => { afterRun = fn }, outcomes, loginLost: (tool, p) => isLoginError(tool, p, words) }
 const mock = `
   export const { runs, spawn, setAfterRun } = globalThis.mockReview
   export const execFile = (...args) => args.at(-1)(new Error('simulated stop'))
@@ -41,11 +46,15 @@ const mock = `
   export const handle = () => {}, settings = null, codexExePath = null, codexPathDirs = null
   export const codexWinHint = null, winSandboxArgsFor = null, emitRoom = null, persist = null, send = null
   export const mergeHelperText = () => ({})
+  const M = globalThis.mockReview
+  export const loginLost = (tool, p) => M.loginLost(tool, p)
+  export const loginLostText = () => '로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요.'
+  export const reportRun = (...a) => M.outcomes.push(a)
   export default {}
 `
 const hooks = registerHooks({
   resolve(id, ctx, next) {
-    if (['./reviewCore', '../codex/winSandboxCore', './toolGate'].includes(id)) return next(id + '.ts', ctx)
+    if (['./reviewCore', '../codex/winSandboxCore', './toolGate', './runAuthCore'].includes(id)) return next(id + '.ts', ctx)
     if (ctx.parentURL?.endsWith('/review.ts') && (!id.startsWith('node:') || id === 'node:child_process'))
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(mock) }
     return next(id, ctx)
@@ -64,12 +73,22 @@ for (const bad of [{ loggedIn: false }, { authMethod: 'apiKey' }, { apiKeySource
 assert.ok(core.claudeOnceAuthError('broken'))
 assert.ok(!core.claudeOnceArgs('--unexpected').includes('--model'))
 assert.deepEqual(core.claudeOnceArgs('sonnet').slice(-2), ['--model', 'sonnet'])
-for (const [stderr, expected] of [['ECONNREFUSED', /연결/], ['not logged in', /로그인/],
-  ['rate_limit_error', /한도/], ['permission denied', /거절/], ['unknown option', /업데이트/], ['no detail', /완료하지/]]) {
-  const r = core.claudeOnceResult({ code: 1, stdout: '', stderr: stderr + ' PRIVATE', timedOut: false }, 3)
+const check = { test: p => isLoginError('claude', p, words), line: '로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요.' }
+for (const [stderr, expected] of [['ECONNREFUSED', /연결/], ['API Error: 401 · Please run /login', /로그인이 풀렸어요/],
+  ['rate_limit_error', /한도/], ['permission denied', /거절/], ['unknown option', /업데이트/], ['no detail', /완료하지/],
+  // 넓은 낱말(401·unauthorized·not logged in)만으로는 로그인이라 하지 않음
+  ['HTTP 401 unauthorized', /완료하지/]]) {
+  const r = core.claudeOnceResult({ code: 1, stdout: '', stderr: stderr + ' PRIVATE', timedOut: false }, 3, check)
   assert.match(r.reason, expected)
   assert.doesNotMatch(r.reason, /PRIVATE/)
+  assert.equal(!!r.login, /로그인이 풀렸어요/.test(r.reason))
 }
+// 한도 글이 로그인 낱말과 함께 있어도 한도가 먼저 (판정 순서 그대로)
+assert.match(core.claudeOnceResult({ code: 1, stdout: '', stderr: 'usage limit reached. Please run /login', timedOut: false }, 3, check).reason, /한도/)
+// 판정 함수가 없으면 로그인이라 하지 않음
+assert.equal(core.claudeOnceResult({ code: 1, stdout: '', stderr: 'Please run /login', timedOut: false }, 3).login, undefined)
+// 실패한 결과 JSON 의 result 글(도구가 낸 오류)로도 찾음
+assert.equal(core.claudeOnceResult({ code: 1, stdout: JSON.stringify({ subtype: 'success', is_error: true, result: 'OAuth token has expired' }), stderr: '', timedOut: false }, 3, check).login, true)
 assert.match(core.claudeOnceResult({ timedOut: true }, 3).reason, /3분/)
 
 const run = { engine: 'codex', roomId: 'r', human: true, permission: 'read', abort: new AbortController(), claudeReviewOnce: true }
@@ -87,6 +106,10 @@ delete process.env[key]
 const first = once()
 assert.match((await once()).reason, /이미 검토/)
 assert.deepEqual(await first, { ok: true, text: reply.result })
+// 설정 화면 로그인 상태: 성공한 실행 한 번 = claude ok (오류 글 없음, 시작 시각)
+assert.equal(outcomes.length, 1)
+assert.deepEqual(outcomes[0].filter((_, i) => i !== 1), ['claude', true, false])
+assert.equal(typeof outcomes[0][1], 'number')
 afterRun(run) // No auto-review, including no lookup of changed files or messages.
 assert.equal(calls.length, 2)
 const [status, prompt] = calls
@@ -114,6 +137,8 @@ assert.match((await once()).reason, /거절/)
 assert.equal(calls.length, 5) // no retry
 onPrompt = () => run.abort.abort()
 assert.match((await once()).reason, /멈췄/)
+// 멈춘 검토는 알리지 않음 (거절 = 실패지만 로그인과 상관없음)
+assert.deepEqual(outcomes.slice(1).map(o => [o[0], o[2], o[3]]), [['claude', false, false]])
 assert.equal(review.activeReviewCount(), 0)
 assert.equal(calls.length, 7)
 console.log('OK: Claude single review permissions, isolation, subscription, result, errors, cancellation, deduplication')

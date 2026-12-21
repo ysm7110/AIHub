@@ -45,6 +45,8 @@ import * as midrun from './midrun'
 import * as rooms from './rooms'
 import { mergeHelperText } from './subagentsCore'
 import { emitRoom, persist, runs, send, setAfterRun, type Run } from './runCore'
+import { loginLost, loginLostText, reportRun } from './runAuth'
+import { codexJsonEvents } from './runAuthCore'
 import {
   REVIEWER_NAME,
   REVIEW_EFFORTS,
@@ -61,6 +63,7 @@ import {
   planFixText,
   planSkipReason,
   claudeReviewArgs,
+  codexErrorLines,
   codexMcpNames,
   codexReviewArgs,
   failReason,
@@ -297,11 +300,20 @@ async function runReviewer(
   if (reviewer === 'claude') {
     const args = claudeReviewArgs(model)
     assertReviewArgs(args)
+    const startedAt = Date.now()
     const r = await runChild(a, exe, args, cwd, prompt, timeoutMs, env)
     const j = parseClaudeJson(r.stdout)
-    if (j && j.ok && !r.timedOut && j.text.trim()) return { ok: true, text: j.text }
-    if (!r.timedOut && j && j.ok) return { ok: false, reason: 'Claude 가 빈 답을 보냈어요.' }
-    return { ok: false, reason: failReason('claude', { timedOut: r.timedOut, code: r.code, out: `${j?.text ?? ''}\n${r.stderr}\n${j ? '' : r.stdout}` }, cfg.timeoutMin) }
+    // a success = exit code 0 AND an explicit success result (error_during_execution etc. is a failure)
+    const answered = !!j && j.ok && r.code === 0 && !r.timedOut
+    // sign-in (./runAuth.ts): the failed result's result / error / errors, stderr, a plain-text stdout; never an answer
+    const login = !answered && !r.timedOut && loginLost('claude', [j && !j.ok ? j.error : '', r.stderr, j ? '' : r.stdout])
+    if (!a.cancelled) reportRun('claude', startedAt, answered, login)
+    if (answered && j && j.text.trim()) return { ok: true, text: j.text }
+    if (answered) return { ok: false, reason: 'Claude 가 빈 답을 보냈어요.' }
+    return {
+      ok: false,
+      reason: failReason('claude', { timedOut: r.timedOut, code: r.code, out: `${j?.error ?? ''}\n${r.stderr}\n${j ? '' : r.stdout}` }, cfg.timeoutMin, login ? loginLostText() : undefined)
+    }
   }
   const mcp = codexMcpNames(codexConfigToml())
   if (mcp.unsafe) {
@@ -315,7 +327,14 @@ async function runReviewer(
   assertReviewArgs(args.filter((_, i) => args[i - 1] !== '-C' && args[i - 1] !== '-o'))
   try {
     // 한글 깨짐 안내 (Windows read-only): how to read files so that Korean is not garbled
+    const startedAt = Date.now()
     const r = await runChild(a, exe, args, cwd, withLead(prompt, codexWinHint('read-only')), timeoutMs, env)
+    const worked = r.code === 0 && !r.timedOut
+    // sign-in (./runAuth.ts): only Codex's own errors (its 'error' / turn.failed events, error lines of stderr),
+    // never the AI's messages or command outputs
+    const ev = codexJsonEvents(r.stdout)
+    const login = !worked && !r.timedOut && loginLost('codex', [...ev.errors, codexErrorLines(r.stderr)])
+    if (!a.cancelled) reportRun('codex', startedAt, worked, login)
     let last = ''
     try {
       last = readFileSync(lastFile, 'utf8')
@@ -323,10 +342,13 @@ async function runReviewer(
       /* not written */
     }
     if (r.code === 0 && !r.timedOut) {
-      const text = (last || r.stdout).trim()
+      const text = (last || ev.answer).trim()
       return text ? { ok: true, text } : { ok: false, reason: 'Codex 가 빈 답을 보냈어요.' }
     }
-    return { ok: false, reason: failReason('codex', { timedOut: r.timedOut, code: r.code, out: `${r.stderr}\n${r.stdout}` }, cfg.timeoutMin) }
+    return {
+      ok: false,
+      reason: failReason('codex', { timedOut: r.timedOut, code: r.code, out: `${r.stderr}\n${ev.errors.join('\n')}` }, cfg.timeoutMin, login ? loginLostText() : undefined)
+    }
   } finally {
     rm(lastFile, { force: true }, () => undefined)
   }
@@ -369,8 +391,12 @@ export async function reviewClaudeOnce(roomId: string, request: string, signal: 
     if (a.cancelled) return stopped
     const why = claudeOnceAuthError(auth.stdout)
     if (auth.timedOut || auth.code !== 0 || why) return failed(why || 'Claude Code 로그인을 확인하지 못했어요.')
+    const startedAt = Date.now()
     const result = await runChild(a, exe, args, cwd, request, cfg.timeoutMin * 60_000, env)
-    return a.cancelled ? stopped : claudeOnceResult(result, cfg.timeoutMin)
+    if (a.cancelled) return stopped
+    const once = claudeOnceResult(result, cfg.timeoutMin, { test: (p) => loginLost('claude', p), line: loginLostText() })
+    reportRun('claude', startedAt, once.ok, !once.ok && !!once.login)
+    return once
   } catch {
     return a.cancelled ? stopped : failed('Claude 검토를 시작하지 못했어요. Claude Code 설치 상태를 확인해 주세요.')
   } finally {

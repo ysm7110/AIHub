@@ -7,12 +7,14 @@
     "text: 오류 글 아래에 보여 줄 한 줄 (160자까지).",
     "위에서부터 차례로 보고 처음 맞는 것 하나만 보여 줘요. 하나도 안 맞으면 아무것도 덧붙이지 않아요.",
     "notices: 오류는 아니지만 실행 중에 대화에 한 줄로 알려 주는 글이에요. modelSwitch = Claude 가 안전 점검 때문에 다른 모델로 바꿔 이어 갈 때. {to} = 바뀐 모델 이름, {from} = 원래 모델 이름.",
+    "loginLost = 실행한 도구가 '로그인이 풀렸다'고 알렸을 때 오류 칸에 쓰는 한 문장(빈 글이면 기본 문장). 로그인 판정 낱말은 cli-setup.default.json 의 authWords 한 곳에서 정해요(설정 > 서비스와 같은 판정).",
     "알림 글을 바꾸려면 error-explain.user.json 에 { \"notices\": { \"modelSwitch\": \"내 문구\" } } 로 적으세요. 빈 글(\"\")로 두면 그 알림을 쓰지 않아요.",
     "내 설명을 더하려면 %APPDATA%\\ai-hub\\error-explain.user.json 에 { \"errors\": [ ... ] } 모양으로 적으세요.",
     "같은 id 를 쓰면 기본 설명을 바꾸고, \"hidden\": true 를 넣으면 그 설명이 빠져요. 새 id 는 기본 설명보다 먼저 맞춰 봐요."
   ],
   "notices": {
-    "modelSwitch": "안전 점검 때문에 이번 답은 원래 모델({from}) 대신 다른 모델({to})로 바꿔서 이어 가요. 방 설정은 바꾸지 않았어요."
+    "modelSwitch": "안전 점검 때문에 이번 답은 원래 모델({from}) 대신 다른 모델({to})로 바꿔서 이어 가요. 방 설정은 바꾸지 않았어요.",
+    "loginLost": "로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요."
   },
   "errors": [
     {
@@ -22,20 +24,6 @@
         "한도", "quota", "too many requests", " 429"
       ],
       "text": "요금제 사용 한도에 닿았어요. 한도가 초기화된 뒤 다시 보내거나, 다른 AI 로 이어가 보세요."
-    },
-    {
-      "id": "codex-login-lost",
-      "match": ["codex 오류*refresh token", "codex 오류*sign in again"],
-      "text": "Codex 로그인이 끊겼어요. ChatGPT 비밀번호를 추가하거나 바꾼 뒤에 끊길 수 있어요. 터미널에서 codex.cmd logout, codex.cmd login 을 차례로 실행한 뒤 다시 시도해 주세요."
-    },
-    {
-      "id": "login",
-      "match": [
-        "not logged in", "please run /login", "run `claude login`", "codex login", "please log in", "login required", "authentication_error",
-        "authentication failed", "invalid api key", "invalid_api_key", "oauth token", "token has expired", "unauthorized", "refresh token", "sign in again",
-        "로그인이 필요", "로그인해"
-      ],
-      "text": "로그인이 풀렸거나 아직 로그인하지 않았어요. 터미널에서 Claude 는 claude, Codex 는 codex.cmd login 을 실행해 로그인한 뒤 다시 보내 보세요."
     },
     {
       "id": "cli-missing",

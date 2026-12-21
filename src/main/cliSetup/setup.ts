@@ -16,7 +16,7 @@
 // Also registered here (main window top frame only, like cc:cliSetup): cc:setExePath, cc:setAgyEnabled,
 // cc:agyAcceptTerms. A settings path saved while a request is judging throws that judgement away (pathChanges).
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -33,12 +33,26 @@ import {
 } from '../../shared/ipc'
 import agyDefaults from '../../../config/antigravity.default.json'
 import cliDefaults from '../../../config/cli-setup.default.json'
+import { hubEvents } from '../events'
 import { settings } from '../storage/settings'
 import { getMainWindow } from '../windows/mainWindow'
 import { agyAllowed, agySpawn, configuredAgyPath, probeAgyStatus, resetAgyCache } from '../antigravity/exe'
 import { configuredExePath as configuredCodexPath, probeCodexStatus, resetCodexExeCache } from '../codex/exe'
 import { configuredExePath as configuredClaudePath, probeStatus as probeClaudeStatus, resetExeCache as resetClaudeCache } from '../claudeCode/exe'
 import { fileKind, runQuick, safeStatus } from '../claudeCode/proc'
+import {
+  applyLoginWindow,
+  applyOutcome,
+  expiredChanged,
+  isExpired,
+  isLoginError,
+  mergeExpired,
+  parseAuthState,
+  parseAuthWords,
+  parseOutcome,
+  serializeAuthState,
+  type AuthState
+} from './authCore'
 import {
   CLI_ARG_ENV,
   CLI_EXE_ENV,
@@ -62,6 +76,7 @@ import {
   judgeFresh,
   launcherArgs,
   launcherFailed,
+  loginWindowOk,
   lookOutcome,
   mergeAgyConfig,
   mergeCliText,
@@ -108,6 +123,49 @@ export function agyConfig(): AgyConfig {
 /** status words, buttons, lines (config/cli-setup.default.json + cli-setup.user.json) */
 export function cliText(): Record<string, string> {
   return mergeCliText(cliDefaults, readUserJson('cli-setup.user.json'))
+}
+
+// ---------- "a recent run lost its sign-in" (pure rules: ./authCore.ts) ----------
+
+const AUTH_FILE = 'cli-login-state.json'
+const authWords = parseAuthWords((cliDefaults as { authWords?: unknown }).authWords)
+let authState: AuthState | null = null
+
+/** For the runners: is this tool error output a lost sign-in? (the words come from config/cli-setup.default.json) */
+export function loginErrorIn(tool: CliTool, text: unknown): boolean {
+  return isLoginError(tool, text, authWords)
+}
+
+function loadAuth(): AuthState {
+  if (!authState) authState = parseAuthState(readUserJson(AUTH_FILE))
+  return authState
+}
+
+/** the new mark is kept in memory and written next to the settings (PC only, never the backup/git; no account, no error text) */
+function saveAuth(next: AuthState): void {
+  authState = next
+  try {
+    const p = join(app.getPath('userData'), AUTH_FILE)
+    writeFileSync(`${p}.tmp`, serializeAuthState(next), 'utf8')
+    renameSync(`${p}.tmp`, p)
+  } catch {
+    /* kept in memory for this run */
+  }
+}
+
+/** the official check's status with the mark put on it */
+const withMark = (tool: CliTool, r: { status: CliStatus; reason?: CliReason }): { status: CliStatus; reason?: CliReason } =>
+  mergeExpired(r, isExpired(loadAuth(), tool))
+
+/** 'cli:run-outcome' from a runner: remember it, and read the row again when what it shows changed */
+function onRunOutcome(v: unknown): void {
+  const o = parseOutcome(v)
+  if (!o || (o.tool === 'antigravity' && gateNow('antigravity'))) return
+  const before = loadAuth()
+  const after = applyOutcome(before, o)
+  if (after === before) return
+  saveAuth(after)
+  if (expiredChanged(before, after, o.tool) && states[o.tool].at !== 0) void refreshTool(o.tool)
 }
 
 /** one text by key, {vars} filled (the key itself when the file lacks it) */
@@ -357,8 +415,10 @@ async function otherInstall(tool: CliTool): Promise<{ other: CliOther; error: st
 
 // ---------- the window ----------
 
-async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error = ''): Promise<void> {
+async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error = '', signedIn = false): Promise<void> {
   try {
+    // the sign-in command ended with 0 in the window: the only thing (besides a newer successful run) that clears the mark
+    if (signedIn) saveAuth(applyLoginWindow(loadAuth(), tool, Date.now()))
     setState(tool, 'checking', mode)
     const allowed = !gateNow(tool)
     const l = allowed ? await look(tool, mode === 'install') : { look: 'missing' as const, badPath: false, error: '' }
@@ -368,7 +428,8 @@ async function onExit(tool: CliTool, mode: CliMode, launchFailed: boolean, error
       setState(tool, c.status, null, c.reason)
     } else if (r.kind === 'found') {
       // closing the window is never a sign-in by itself: ask the program again
-      setState(tool, foundStatus(tool, await loginOf(tool, l)), mode)
+      const m = withMark(tool, { status: foundStatus(tool, await loginOf(tool, l)) })
+      setState(tool, m.status, mode, m.reason)
     } else setState(tool, 'failed', mode, r.reason, r.reason === 'lookup' ? l.error : error)
   } catch (e) {
     setState(tool, 'failed', mode, 'lookup', errText(e))
@@ -402,14 +463,14 @@ function openWindow(tool: CliTool, mode: CliMode, l: Look, stamp: string): { err
     return { error: setState(tool, 'failed', mode, 'spawn', errText(e)).message }
   }
   let ended = false
-  const end = (failed: boolean, error = ''): void => {
+  const end = (failed: boolean, error = '', signedIn = false): void => {
     if (ended) return
     ended = true
-    void onExit(tool, mode, failed, error)
+    void onExit(tool, mode, failed, error, signedIn)
   }
   p.once('error', (e) => end(true, errText(e)))
-  // only 0 is a normal close of the window (3 = Start-Process failed, 4 = waiting failed, null = killed)
-  p.once('exit', (code, signal) => end(launcherFailed(code), launcherFailed(code) ? say('err.exitCode', { code: String(code ?? signal ?? '?') }) : ''))
+  // 0 and the sign-in success code are a normal close of the window (3 = Start-Process failed, 4 = waiting failed, null = killed)
+  p.once('exit', (code, signal) => end(launcherFailed(code), launcherFailed(code) ? say('err.exitCode', { code: String(code ?? signal ?? '?') }) : '', loginWindowOk(code)))
   setState(tool, 'open', mode)
   return { error: '' }
 }
@@ -459,7 +520,8 @@ export async function startCliSetup(req: unknown): Promise<{ ok: boolean; error?
     }
     const { l, plan, error } = j.value
     if (plan.kind === 'skip') {
-      const s = setState(tool, foundStatus(tool, await loginOf(tool, l)), null, 'skipped')
+      const m = withMark(tool, { status: foundStatus(tool, await loginOf(tool, l)), reason: 'skipped' })
+      const s = setState(tool, m.status, null, m.reason)
       return { ok: true, state: s }
     }
     if (plan.kind === 'fail' || plan.kind === 'checkOther') {
@@ -495,7 +557,7 @@ async function refreshTool(tool: CliTool): Promise<void> {
     const l = await look(tool)
     const login = l.look === 'found' ? await loginOf(tool, l) : null
     if (gen[tool] !== g0 || lock.holder() === tool) return // a request started meanwhile: its result stands
-    const c = checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: l.look, badPath: l.badPath, login })
+    const c = withMark(tool, checkedStatus({ tool, enabled: agyAllowed(), termsAccepted: termsAccepted(), look: l.look, badPath: l.badPath, login }))
     setState(tool, c.status, null, c.reason, c.reason === 'lookup' ? l.error : '')
   } catch (e) {
     if (gen[tool] === g0 && lock.holder() !== tool) setState(tool, 'failed', null, 'lookup', errText(e))
@@ -546,6 +608,7 @@ function exePathTool(v: unknown): CliTool {
 }
 
 export function registerCliSetupIpc(deps: CliSetupDeps): void {
+  hubEvents.on('cli:run-outcome', onRunOutcome)
   handleMain(CcChannels.cliSetup, (req) => startCliSetup(req))
   handleMain(CcChannels.cliSetupInfo, (req) => cliSetupInfo(req))
   handleMain(CcChannels.setExePath, async (req) => {

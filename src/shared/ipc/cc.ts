@@ -996,7 +996,8 @@ export type CcCliStatus = 'checking' | 'missing' | 'loginNeeded' | 'loginUnknown
 /** skipped = install asked but already there (no window) / notFound = the install window closed without the program /
  *  badPath = the settings path has no file ([경로 고치기]) / otherInstall = another install method found (no window) /
  *  otherUnknown = could not check for another install (no window) / spawn = window could not open /
- *  needInstall = login asked but no program / lookup = the lookup itself failed / off | terms = Antigravity status off */
+ *  needInstall = login asked but no program / lookup = the lookup itself failed / off | terms = Antigravity status off /
+ *  expired = loginNeeded because a recent run lost its sign-in */
 export type CcCliReason =
   | 'skipped'
   | 'notFound'
@@ -1008,6 +1009,7 @@ export type CcCliReason =
   | 'lookup'
   | 'off'
   | 'terms'
+  | 'expired'
 export interface CcCliSetupState {
   tool: CcCliTool
   status: CcCliStatus

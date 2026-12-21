@@ -12,6 +12,7 @@ import {
   DROPPED_ENV,
   DROPPED_ENV_PREFIXES,
   LAUNCH_FAILED_CODE,
+  LOGIN_OK_CODE,
   LOCKED_TEXT_KEYS,
   MAX_PATH_DIRS,
   PATH_READ_SCRIPT,
@@ -34,6 +35,7 @@ import {
   judgeFresh,
   launcherArgs,
   launcherFailed,
+  loginWindowOk,
   lookOutcome,
   mergeAgyConfig,
   mergeCliText,
@@ -114,7 +116,7 @@ test('띄우개 인자: 고정 틀, 큰따옴표·렌더러 값 없음', () => {
       assert.match(a[4], /Join-Path \$env:SystemRoot 'System32\\WindowsPowerShell\\v1\.0\\powershell\.exe'/)
       assert.match(a[4], /-ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','/)
       assert.match(a[4], new RegExp(`catch \\{ exit ${LAUNCH_FAILED_CODE} \\}`))
-      assert.ok(a[4].includes(`try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`))
+      assert.ok(a[4].includes(`try { $null = $p.Handle; $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`))
       assert.ok(a[4].includes(`if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`))
       assert.ok(!/-Wait\b/.test(a[4]))
       assert.equal(innerOf(a), windowScript(tool, mode))
@@ -237,6 +239,27 @@ test('로그인 창: 설치·인터넷 없이, main 이 찾은 실행 파일을 
     assert.match(s, /\$exe = \[Environment\]::GetEnvironmentVariable\('AIHUB_CLI_EXE'\)/)
     assert.ok(s.indexOf('Test-Path') < s.indexOf('--version') && s.indexOf('--version') < s.lastIndexOf(CLI_SPECS[tool].loginArgs.join(' ')))
     for (const bad of FORBIDDEN) assert.ok(!bad.test(s), `${tool} ${bad}`)
+  }
+})
+
+test('로그인 창: 로그인 명령 종료 코드 0 일 때만 바로 성공 코드(Enter 대기 없음), 띄우개가 그 코드를 전함', () => {
+  assert.ok(LOGIN_OK_CODE > WAIT_FAILED_CODE && ![0, 1, LAUNCH_FAILED_CODE, WAIT_FAILED_CODE, DOWNLOAD_FAILED_CODE].includes(LOGIN_OK_CODE))
+  for (const tool of CLI_TOOLS) {
+    for (const mode of ['install', 'login']) {
+      const s = windowScript(tool, mode)
+      const iLogin = s.lastIndexOf(`& $exe @pre ${CLI_SPECS[tool].loginArgs.join(' ')}`)
+      const iCode = s.indexOf('$loginCode = $LASTEXITCODE', iLogin)
+      const iIf = s.indexOf('if ($loginCode -eq 0) {', iCode)
+      assert.ok(!s.includes('Read-Host'), 'Enter 를 기다리지 않아요(성공 시각 = 창 끝난 시각)')
+      const iEnter = iIf
+      const iExit = s.indexOf(`exit ${LOGIN_OK_CODE}`, iEnter)
+      assert.ok(iLogin > 0 && iCode > iLogin && iIf > iCode && iEnter >= iIf && iExit > iEnter, `${tool} ${mode}`)
+      assert.equal(s.split(`exit ${LOGIN_OK_CODE}`).length, 2, '성공 코드로 끝나는 곳은 한 곳')
+      assert.ok(s.indexOf('catch { $loginCode = 1 }') > iLogin)
+    }
+    const a = launcherArgs(tool, 'login')[4]
+    assert.ok(a.includes(`if ($c -eq ${LOGIN_OK_CODE}) { exit ${LOGIN_OK_CODE} }`))
+    assert.ok(a.trimEnd().endsWith('exit 0'))
   }
 })
 
@@ -369,6 +392,9 @@ test('환경 변수: 정해진 이름을 대소문자 상관없이 지우고 실
 
 test('띄우개 종료 코드: 0 만 정상 종료', () => {
   assert.equal(launcherFailed(0), false)
+  assert.equal(launcherFailed(LOGIN_OK_CODE), false)
+  assert.equal(loginWindowOk(LOGIN_OK_CODE), true)
+  for (const c of [0, 1, 3, 4, -1, null]) assert.equal(loginWindowOk(c), false, String(c))
   for (const c of [1, LAUNCH_FAILED_CODE, WAIT_FAILED_CODE, -1, null]) assert.equal(launcherFailed(c), true, String(c))
 })
 
@@ -596,12 +622,12 @@ test('사용자 PATH 읽기: 정해진 스크립트, 출력 해석(이상하면 
 test('상태 문구 키는 모두 설정 파일에 있어요', () => {
   const text = mergeCliText(cliDefaults, null)
   const keys = []
-  const reasons = ['skipped', 'notFound', 'badPath', 'otherInstall', 'otherUnknown', 'spawn', 'needInstall', 'lookup', 'off', 'terms']
+  const reasons = ['skipped', 'notFound', 'badPath', 'otherInstall', 'otherUnknown', 'spawn', 'needInstall', 'lookup', 'off', 'terms', 'expired']
   for (const status of ['checking', 'missing', 'loginNeeded', 'loginUnknown', 'open', 'ready', 'failed', 'off']) {
     keys.push(`status.${status}`)
     for (const mode of [null, 'install', 'login']) {
       keys.push(stateTextKey(status, mode))
-      for (const r of reasons) if (status === 'failed' ? !['skipped', 'off', 'terms'].includes(r) : true) keys.push(stateTextKey(status, mode, r))
+      for (const r of reasons) if (status === 'failed' ? !['skipped', 'off', 'terms', 'expired'].includes(r) : true) keys.push(stateTextKey(status, mode, r))
     }
   }
   for (const t of CLI_TOOLS) keys.push(`name.${t}`)

@@ -453,7 +453,9 @@ try {
     assert.equal(kind(helper.COLLAB_TEXT.notAllowed), 'notAllowed')
     assert.equal(kind(helper.COLLAB_TEXT.outside), 'notAllowed')
     assert.equal(kind(helper.COLLAB_TEXT.busy), 'busy')
-    assert.equal(kind(helper.COLLAB_TEXT.login), 'login')
+    // 로그인은 글이 아니라 스크립트가 따로 붙인 _meta 로만 (collabOutcome)
+    assert.notEqual(kind(helper.COLLAB_TEXT.login), 'login')
+    assert.equal(core.collabOutcome('completed', undefined, `${core.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.login}`, 'ask_claude', { ok: false, login: true }).kind, 'login')
     assert.equal(kind(helper.COLLAB_TEXT.usage), 'usage')
     assert.equal(kind('prompt is required.'), 'input')
     assert.equal(kind('Claude Code 가 10분 안에 끝나지 않아 멈췄어요. (timed out; split the task into smaller parts)'), 'timeout')
@@ -660,14 +662,18 @@ try {
     assert.equal(Object.keys(env).length, 21) // 원본은 건드리지 않음
   })
 
-  await test('스크립트: Claude 실패 글 분류', () => {
-    assert.equal(helper.claudeFailKind('Invalid API key · Please run /login'), 'login')
-    assert.equal(helper.claudeFailKind('Not logged in'), 'login')
-    assert.equal(helper.claudeFailKind('Claude AI usage limit reached|1700000000'), 'usage')
-    assert.equal(helper.claudeFailKind("You've hit your limit"), 'usage')
-    assert.equal(helper.claudeFailKind('API Error: 429 too many requests'), 'usage')
-    assert.equal(helper.claudeFailKind('something else'), '')
-    assert.equal(helper.claudeFailKind(''), '')
+  await test('스크립트: Claude 실패 글 분류 (로그인은 앱과 같은 낱말: config/cli-setup.default.json authWords)', () => {
+    const words = helper.authWordsOf(JSON.parse(readFileSync(join(root, 'config', 'cli-setup.default.json'), 'utf8')).authWords)
+    assert.equal(helper.claudeFailKind('Invalid API key · Please run /login', words), 'login')
+    assert.equal(helper.claudeFailKind('OAuth token has expired', words), 'login')
+    // 넓은 낱말만으로는 로그인이라 하지 않음
+    assert.equal(helper.claudeFailKind('Not logged in', words), '')
+    assert.equal(helper.claudeFailKind('Please run /login', undefined), '') // 낱말이 없으면(옛 runtime 파일) 판정 안 함
+    assert.equal(helper.claudeFailKind('Claude AI usage limit reached|1700000000', words), 'usage')
+    assert.equal(helper.claudeFailKind("You've hit your limit", words), 'usage')
+    assert.equal(helper.claudeFailKind('API Error: 429 too many requests', words), 'usage')
+    assert.equal(helper.claudeFailKind('something else', words), '')
+    assert.equal(helper.claudeFailKind('', words), '')
   })
 
   // ---------- MCP 스크립트 (실제 프로세스, 가짜 claude) ----------

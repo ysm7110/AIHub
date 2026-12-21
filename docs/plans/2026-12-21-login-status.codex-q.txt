@@ -1,0 +1,16 @@
+설계 의견을 부탁해요. 한국어로, "추천 방식 1개 + 이유 / 버릴 방식과 이유 / 빠지기 쉬운 경우" 순서로 짧게. 코드는 안 고쳐도 돼요.
+
+사용자: 개발자가 아닌 한 사람, Windows, Electron 앱 AI Hub. 앱 안에서 Claude Code(claude.exe, Agent SDK), Codex CLI, Antigravity CLI(agy) 를 실행해 여러 방(대화)을 동시에 돌림. 팀원 몇 명도 설치본으로 씀.
+
+문제: 설정 화면의 도구 목록에 각 도구 상태가 "준비됨 / 로그인 필요 / 확인 못 함 / 없음" 으로 뜸. 오늘 Codex 는 서버 쪽에서 로그인이 취소(refresh token revoked, 401 token_revoked "Please log out and sign in again")된 상태였는데 화면은 "준비됨" 이었음. 사용자는 실제로 써 보기 전엔 모름.
+
+지금 판정 방식(사실):
+- 공식 상태 명령만 실행해 종료 코드/한 줄만 읽음. 로그인 파일은 앱이 직접 읽지 않는다는 원칙이 있음(토큰을 앱이 만지지 않기 위해).
+  - claude: `claude auth status` → JSON loggedIn (loginExpiresAt 도 있음)
+  - codex: `codex login status` → exit 0 "Logged in using ChatGPT" / exit 1 "Not logged in"
+  - agy: `agy login --status` → exit 0 "Signed in as ..." / 1 "not signed in"
+- 이 PC 에서 확인: 세 명령 모두 로컬 저장 정보만 보고 서버 확인을 안 함. Codex 는 토큰이 취소된 상태에서도 exit 0. `codex doctor --json` 의 auth.credentials 도 "auth is configured"(파일 존재만). 서버까지 확인하는 공짜/가벼운 공식 명령은 못 찾음.
+- 앱 여러 곳(검토 reviewCore.ts, 협업 collabCore.ts, antigravity runner.ts 등)에 실행 출력에서 "not logged in|401|unauthorized|refresh token|sign in again" 같은 글자를 보고 "로그인이 필요해요" 문구를 띄우는 코드가 따로따로 있음. 이 결과는 설정 화면 상태에 연결돼 있지 않음.
+- 제약: 사이트 약관 존중(낮은 빈도, 대량 자동화 금지), 사용량을 쓰는 확인은 최소화, 승인 없이 실행하는 옵션 금지, 설정·문구는 JSON 에. 화면에 새 버튼·칸을 늘리는 건 피하고 싶음(작은 화면 1280×672).
+
+물을 것: 이 "준비됨인데 실제론 로그인 만료" 문제를 어떻게 다루는 게 좋을까? 세 도구 공통으로.

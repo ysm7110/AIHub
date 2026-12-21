@@ -563,7 +563,7 @@ function CliLines({ tool, cli }: { tool: CcCliTool; cli: CliSetup }): React.JSX.
   const t = info.text
   const s = info.tools[tool]
   const agyOn = tool === 'antigravity' && info.agy.enabled && info.agy.termsAccepted
-  const showMsg = (s.status === 'open' || s.status === 'failed') && !!s.message
+  const showMsg = (s.status === 'open' || s.status === 'failed' || (s.status === 'loginNeeded' && s.reason === 'expired')) && !!s.message
   const err = cli.errors[tool] && !(showMsg && cli.errors[tool] === s.message) ? cli.errors[tool] : ''
   if (!showMsg && !agyOn && !err) return null
   return (

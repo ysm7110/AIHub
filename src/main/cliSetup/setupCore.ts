@@ -42,6 +42,8 @@ export type CliReason =
   | 'lookup'
   | 'off'
   | 'terms'
+  /** a recent run said the sign-in was lost (./authCore.ts) */
+  | 'expired'
 /** one lookup of the program: error = the lookup itself failed (NOT the same as "not installed") */
 export type CliLook = 'found' | 'missing' | 'error'
 /** official status command: in / out / could not tell (never guessed as "out") */
@@ -138,6 +140,9 @@ export const CLI_SPECS: Readonly<Record<CliTool, Readonly<CliSpec>>> = freeze({
 export const LAUNCH_FAILED_CODE = 3
 /** launcher exit code: waiting for the window failed (not a normal close) */
 export const WAIT_FAILED_CODE = 4
+/** launcher exit code: the sign-in command inside the window ended with 0 (the window then ends at once) (a window
+ *  closed with X, a failed sign-in or any other end is never this code) */
+export const LOGIN_OK_CODE = 17
 /** install child exit code: the download failed (nothing was run) */
 export const DOWNLOAD_FAILED_CODE = 2
 /** env names the login window reads the found exe from (values set by main from its own lookup, never parsed) */
@@ -294,7 +299,16 @@ export function windowScript(tool: CliTool, mode: CliMode): string {
         ]
       : []),
     `Write-Host '${s.loginHint}'`,
-    `& $exe @pre ${s.loginArgs.join(' ')}`,
+    `$global:LASTEXITCODE = 1`,
+    `$loginCode = 1`,
+    `try { & $exe @pre ${s.loginArgs.join(' ')}; $loginCode = $LASTEXITCODE } catch { $loginCode = 1 }`,
+    // only a sign-in command that ended with 0 reaches the exit code the launcher passes on (X = never)
+    `if ($loginCode -eq 0) {`,
+    // no waiting for Enter: the window ends right when the sign-in command succeeded, so the time main sees the code
+    // is (about) the time of the success and a run that started while a window sat open is never cleared by it
+    `  Write-Host 'Signed in. Closing this window.'`,
+    `  exit ${LOGIN_OK_CODE}`,
+    `}`,
     done
   ]
   return [...(mode === 'install' ? install : login), ...tail].join('\r\n')
@@ -317,7 +331,9 @@ export function launcherArgs(tool: CliTool, mode: CliMode): string[] {
     `$ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'`,
     `try { $p = Start-Process -FilePath $ps -ArgumentList '-NoLogo','-NoProfile','-NoExit','-EncodedCommand','${b64}' -PassThru -ErrorAction Stop } catch { exit ${LAUNCH_FAILED_CODE} }`,
     `if (-not $p) { exit ${LAUNCH_FAILED_CODE} }`,
-    `try { $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`,
+    `try { $null = $p.Handle; $p.WaitForExit() } catch { exit ${WAIT_FAILED_CODE} }`,
+    `$c = 0; try { $c = [int]$p.ExitCode } catch { $c = 0 }`,
+    `if ($c -eq ${LOGIN_OK_CODE}) { exit ${LOGIN_OK_CODE} }`,
     `exit 0`
   ].join('; ')
   return ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', launcher]
@@ -325,7 +341,12 @@ export function launcherArgs(tool: CliTool, mode: CliMode): string[] {
 
 /** launcher ended: only exit code 0 is a normal close of the window; anything else (3, 4, null = killed) failed */
 export function launcherFailed(code: number | null): boolean {
-  return code !== 0
+  return code !== 0 && code !== LOGIN_OK_CODE
+}
+
+/** launcher ended with the sign-in success code (the only thing that clears "login lost" from a window) */
+export function loginWindowOk(code: number | null): boolean {
+  return code === LOGIN_OK_CODE
 }
 
 /** a name removed from every child env (DROPPED_ENV / DROPPED_ENV_PREFIXES, any letter case) */
@@ -597,7 +618,7 @@ export function stateTextKey(status: CliStatus, mode: CliMode | null, reason?: C
     case 'ready':
       return reason === 'skipped' ? 'state.skipped' : 'state.ready'
     case 'loginNeeded':
-      return reason === 'skipped' ? 'state.skippedLogin' : 'state.loginNeeded'
+      return reason === 'skipped' ? 'state.skippedLogin' : reason === 'expired' ? 'state.loginExpired' : 'state.loginNeeded'
     case 'loginUnknown':
       return reason === 'skipped' ? 'state.skippedLogin' : 'state.loginUnknown'
     case 'off':

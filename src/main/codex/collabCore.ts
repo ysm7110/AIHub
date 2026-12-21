@@ -667,6 +667,34 @@ export function collabCallFailed(status: unknown, errorMessage: unknown, answer:
 
 export type CollabFailKind = 'off' | 'limit' | 'notAllowed' | 'busy' | 'input' | 'login' | 'usage' | 'timeout' | 'cancelled' | 'connect'
 
+/** resources/aihub-agents-mcp.cjs ends a failed answer with exactly this when the tool it ran said the sign-in is
+ *  lost (judged there with the same words as ../cliSetup/authCore.ts). Must equal LOGIN_MARK there. */
+export const LOGIN_MARK = '(login required)'
+
+/** A FAILED helper result (is_error set by the script, never by the answer) says "the sign-in of that tool is lost":
+ *  only the script's fixed mark at the very end counts. For Claude rooms, which cannot see the result's _meta; Codex
+ *  rooms use collabOutcome with the script's _meta instead. The script keeps that mark off the end of other failures. */
+export const helperSaysLogin = (text: unknown): boolean =>
+  typeof text === 'string' && text.trimEnd().toLowerCase().endsWith(LOGIN_MARK)
+
+/**
+ * How a helper call ended (Codex rooms). meta = what the script put beside its text (../claudeCode/runAuthCore.ts
+ * helperMetaOf): when there, it alone says ok / lost sign-in, so an answer that merely starts with "[ask_x 실패]" or
+ * ends with the mark is still an answer. Without it (Codex refused the call itself, an old script) the call failed
+ * only by status / Codex's error / the fail mark, and never counts as a lost sign-in.
+ */
+export function collabOutcome(
+  status: unknown,
+  errorMessage: unknown,
+  answer: string,
+  tool: string,
+  meta: { ok: boolean; login: boolean } | null
+): { failed: boolean; login: boolean; kind: CollabFailKind } {
+  const failed = meta ? !meta.ok || status === 'failed' || !!errorMessage : collabCallFailed(status, errorMessage, answer, tool)
+  const login = failed && !!meta && meta.login
+  return { failed, login, kind: login ? 'login' : collabFailKind(`${typeof errorMessage === 'string' ? errorMessage : ''}\n${answer}`) }
+}
+
 /** Why a helper call failed, from Codex's error text and / or the script's answer (its fixed English marks). */
 export function collabFailKind(text: string): CollabFailKind {
   const t = String(text ?? '')
@@ -675,7 +703,7 @@ export function collabFailKind(text: string): CollabFailKind {
   if (/collab not allowed|outside the room folder/i.test(t)) return 'notAllowed'
   if (/one call at a time/i.test(t)) return 'busy'
   if (/prompt is (required|too long)|prompt contains|cwd must be/i.test(t)) return 'input'
-  if (/login required|not logged in|please run \/login|invalid api key|authentication|unauthorized|로그인/i.test(t)) return 'login'
+  // a lost sign-in is never read from the text: collabOutcome takes it from the script's _meta
   if (/usage limit|rate limit|hit your limit|limit reached|quota|too many requests|사용량/i.test(t)) return 'usage'
   if (/timed out|timeout|deadline/i.test(t)) return 'timeout'
   if (/cancel/i.test(t)) return 'cancelled'
@@ -687,21 +715,24 @@ export const collabOffLine = (helper: Helper = 'claude'): string =>
   `이 방은 ${HELPER_NAME[helper]} 를 도우미로 고르지 않았어요. 방 설정 → AI 협업에서 켜면 직접 부를 수 있어요.${helper === 'claude' ? ' 한 번만이라면 /claude-review 를 쓰세요.' : ''}`
 export const COLLAB_OFF_LINE = collabOffLine('claude')
 
+/** same as config/error-explain.default.json notices.loginLost (used when the caller gives none) */
+const LOGIN_LINE = '로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요.'
+
 const FAIL_LINE: Record<CollabFailKind, (who: string) => string> = {
   off: (who) => `이 방은 ${who} 를 도우미로 고르지 않았어요. 방 설정 → AI 협업에서 켜면 직접 부를 수 있어요.`,
   limit: (who) => `이번 턴의 도우미 호출 한도에 닿아 ${who} 에게 보내지 않았어요. 더 필요하면 다음 메시지에서 이어서 요청해 주세요.`,
   notAllowed: (who) => `이 방(폴더)에서는 ${who} 를 부를 수 없게 되어 요청을 보내지 않았어요. 방 설정 → AI 협업을 확인해 주세요.`,
   busy: (who) => `도우미가 이미 일하는 중이라 ${who} 에게 보낸 겹친 요청은 받지 않았어요.`,
   input: (who) => `요청 형식이 맞지 않아 ${who} 에게 보내지 않았어요. (글이 비었거나 너무 길어요)`,
-  login: (who) =>
-    who === 'Claude'
-      ? 'Claude Code 로그인이 필요해요. 터미널에서 claude 를 실행해 로그인한 뒤 다시 보내 주세요.'
-      : `${who} 로그인이 필요해요. 터미널에서 한 번 실행해 로그인한 뒤 다시 보내 주세요.`,
+  // the room's one sentence for a lost sign-in (config/error-explain.default.json notices.loginLost; collabFailLine)
+  login: (who) => `${who} ${LOGIN_LINE}`,
   usage: (who) => `${who} 사용량 한도에 닿았어요. 한도가 풀린 뒤 다시 요청해 주세요.`,
   timeout: (who) => `${who} 가 정해진 시간 안에 끝내지 못했어요. 일을 더 작게 나눠 맡겨 보세요.`,
   cancelled: (who) => `${who} 요청을 멈췄어요.`,
   connect: (who) => `${who} 에 연결하지 못했어요. ${who} 설치 상태를 확인해 주세요.`
 }
 
-/** One Korean line for the progress log. The app never retries by itself. */
-export const collabFailLine = (kind: CollabFailKind, helper: Helper = 'claude'): string => FAIL_LINE[kind](HELPER_NAME[helper])
+/** One Korean line for the progress log. The app never retries by itself. loginLine = the room's sentence for a lost
+ *  sign-in (../claudeCode/runAuth.ts loginLostText; this default when not given). */
+export const collabFailLine = (kind: CollabFailKind, helper: Helper = 'claude', loginLine?: string): string =>
+  kind === 'login' && loginLine ? `${HELPER_NAME[helper]} ${loginLine.replace(/\s+/g, ' ').trim()}` : FAIL_LINE[kind](HELPER_NAME[helper])
