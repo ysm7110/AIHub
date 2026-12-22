@@ -37,6 +37,27 @@ test('토큰: 진짜 모양만 잡고, 정규식 소스·자리 표시 글자는
   const hit = scanSecrets(`x ${real}`)[0]
   assert.ok(!hit.preview.includes('aB3dE5gH7'), '값 전체를 보여 주지 않는다')
 })
+test('개인 열쇠: 진짜 내용이 이어질 때만 잡고, 열쇠를 읽는 코드는 잡지 않는다', () => {
+  const B = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'
+  const key = (type, body, nl = '\n') => ['-----BEGIN ' + type + 'PRIVATE KEY-----', body, '-----END ' + type + 'PRIVATE KEY-----'].join(nl)
+  for (const type of ['', 'RSA ', 'EC ', 'OPENSSH ', 'DSA ', 'ENCRYPTED ']) assert.equal(scanSecrets(key(type, B)).length, 1, type)
+  assert.equal(scanSecrets(key('', B, '\r\n')).length, 1, 'CRLF')
+  assert.equal(scanSecrets(JSON.stringify({ k: key('', B) })).length, 1, 'JSON 속 \\n')
+  assert.equal(scanSecrets(JSON.stringify(JSON.stringify({ k: key('', B) }))).length, 1, '두 번 감싼 JSON')
+  assert.equal(scanSecrets("'-----BEGIN PRIVATE KEY-----\\n' +\n  '" + B + "\\n'").length, 1, '줄마다 이어 붙인 소스')
+  assert.equal(scanSecrets(key('RSA ', 'Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D\n\n' + B)).length, 1, '암호 걸린 열쇠')
+  assert.equal(scanSecrets('-----BEGIN PRIVATE KEY-----\n' + B).length, 1, '끝이 잘린 열쇠')
+  // Claude SDK 0.3.354 bridge.mjs: 열쇠를 읽는 정규식 + 한참 뒤의 다른 -----END
+  const reader = 'var a=/^-----BEGIN PRIVATE KEY-----([\\s\\S]*?)-----END PRIVATE KEY-----/m;function closesAfterServerError(){};x="-----END "'
+  assert.equal(scanSecrets(reader).length, 0)
+  assert.equal(scanSecrets(reader + key('', B)).length, 1, '읽는 코드 뒤에 진짜 열쇠가 있으면 잡는다')
+  // 이상한 글자가 길게 이어져도 금방 끝난다
+  const H = '-----BEGIN PRIVATE KEY-----'
+  const t0 = Date.now()
+  for (const junk of ['a: ', '\\', '\\n', ' ', '+', '"\n', H]) scanSecrets(H + junk.repeat(50000) + '(')
+  scanSecrets((H + '\n'.repeat(600)).repeat(2000)) // 머리글마다 줄바꿈이 길게 이어지는 파일
+  assert.ok(Date.now() - t0 < 5000, '느려지지 않는다')
+})
 test('looksReal: 명백한 자리 표시만 가짜(느슨)', () => {
   assert.equal(looksReal('ghp_' + 'a'.repeat(36)), false)
   assert.equal(looksReal('ghp_' + 'ab'.repeat(18)), false)

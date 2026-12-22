@@ -74,13 +74,26 @@ const TOKEN_RES = [
   { kind: 'Slack 토큰', re: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{20,}/g },
   { kind: 'AWS 키', re: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
   { kind: 'Google 키', re: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g },
-  { kind: '개인 열쇠 파일', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]{20,}?-----END/g }
+  { kind: '개인 열쇠 파일', re: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/g } // 머리글만 찾고, 진짜인지는 keyFollows 가 본다
 ]
 
 /** 명백한 자리 표시(xxxxxxxx, 0000, ****, 같은 글자 반복)만 가짜로 본다. 진짜 키를 놓치지 않게 느슨하게 둔다. */
 export function looksReal(token) {
   const body = token.replace(/^[A-Za-z_-]*?[-_]/, '').replace(/[-_]/g, '')
   return new Set(body).size >= 5
+}
+
+/**
+ * 머리글 바로 뒤에 열쇠 글자(base64 16글자 이상)가 이어지나. 열쇠를 '읽는 코드'(머리글 뒤가 정규식 글자)는 아니다.
+ * 사이에 와도 되는 것: 줄바꿈·빈칸, 소스 속 \n·\r 글자, 따옴표·+·쉼표(이어 붙인 소스), 암호 걸린 열쇠의 'Proc-Type: …' 줄.
+ * 끝(END)이 잘려도 잡는다. 뒤 600글자만 봐서 이상한 파일에서도 느려지지 않는다.
+ */
+function keyFollows(text, at) {
+  const body = text
+    .slice(at, at + 600)
+    .replace(/\\+[nr]/g, '\n')
+    .replace(/^[\s"'`+,]*[A-Za-z-]+: [^\n]*/gm, '')
+  return /^[\s"'`+,\\]*[A-Za-z0-9+/]{16}/.test(body)
 }
 
 /** 진짜 같은 토큰을 찾는다. 값은 앞 6글자와 길이만 돌려준다. */
@@ -90,7 +103,7 @@ export function scanSecrets(text) {
     re.lastIndex = 0
     let m
     while ((m = re.exec(text))) {
-      if (kind === '개인 열쇠 파일' || looksReal(m[0])) hits.push({ kind, preview: `${m[0].slice(0, 6)}… (${m[0].length}글자)` })
+      if (kind === '개인 열쇠 파일' ? keyFollows(text, re.lastIndex) : looksReal(m[0])) hits.push({ kind, preview: `${m[0].slice(0, 6)}… (${m[0].length}글자)` })
       if (hits.length > 50) return hits
     }
   }

@@ -1,0 +1,77 @@
+작은 수정의 코드 검토 부탁(취향 지적 제외). 답은 "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+사용자: 개발자가 아닌 한 사람. 이 코드는 팀원용 설치 파일을 공개하기 전에 토큰·개인 열쇠가 섞였는지 보는 검사기다.
+상황: 새 Claude SDK 의 bridge.mjs 에 PEM 을 읽는 정규식 /^-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/m 이 들어 있어 검사에 걸렸다. 아래 diff 는 그 뒤 수정이다.
+물을 것: 진짜 열쇠를 놓치는 경우, 잘못 잡는 경우, 느려지는 입력. 파일은 못 읽으니 diff 만 보고 답해 주세요. 실행하지 마세요.
+diff --git a/scripts/release-check.test.mjs b/scripts/release-check.test.mjs
+index e78ffc7..0e84fad 100644
+--- a/scripts/release-check.test.mjs
++++ b/scripts/release-check.test.mjs
+@@ -37,6 +37,26 @@ test('토큰: 진짜 모양만 잡고, 정규식 소스·자리 표시 글자는
+   const hit = scanSecrets(`x ${real}`)[0]
+   assert.ok(!hit.preview.includes('aB3dE5gH7'), '값 전체를 보여 주지 않는다')
+ })
++test('개인 열쇠: 진짜 내용이 이어질 때만 잡고, 열쇠를 읽는 코드는 잡지 않는다', () => {
++  const B = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'
++  const key = (type, body, nl = '\n') => ['-----BEGIN ' + type + 'PRIVATE KEY-----', body, '-----END ' + type + 'PRIVATE KEY-----'].join(nl)
++  for (const type of ['', 'RSA ', 'EC ', 'OPENSSH ', 'DSA ', 'ENCRYPTED ']) assert.equal(scanSecrets(key(type, B)).length, 1, type)
++  assert.equal(scanSecrets(key('', B, '\r\n')).length, 1, 'CRLF')
++  assert.equal(scanSecrets(JSON.stringify({ k: key('', B) })).length, 1, 'JSON 속 \\n')
++  assert.equal(scanSecrets(JSON.stringify(JSON.stringify({ k: key('', B) }))).length, 1, '두 번 감싼 JSON')
++  assert.equal(scanSecrets("'-----BEGIN PRIVATE KEY-----\\n' +\n  '" + B + "\\n'").length, 1, '줄마다 이어 붙인 소스')
++  assert.equal(scanSecrets(key('RSA ', 'Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D\n\n' + B)).length, 1, '암호 걸린 열쇠')
++  assert.equal(scanSecrets('-----BEGIN PRIVATE KEY-----\n' + B).length, 1, '끝이 잘린 열쇠')
++  // Claude SDK 0.3.354 bridge.mjs: 열쇠를 읽는 정규식 + 한참 뒤의 다른 -----END
++  const reader = 'var a=/^-----BEGIN PRIVATE KEY-----([\\s\\S]*?)-----END PRIVATE KEY-----/m;function closesAfterServerError(){};x="-----END "'
++  assert.equal(scanSecrets(reader).length, 0)
++  assert.equal(scanSecrets(reader + key('', B)).length, 1, '읽는 코드 뒤에 진짜 열쇠가 있으면 잡는다')
++  // 이상한 글자가 길게 이어져도 금방 끝난다
++  const H = '-----BEGIN PRIVATE KEY-----'
++  const t0 = Date.now()
++  for (const junk of ['a: ', '\\', '\\n', ' ', '+', '"\n', H]) scanSecrets(H + junk.repeat(50000) + '(')
++  assert.ok(Date.now() - t0 < 5000, '느려지지 않는다')
++})
+ test('looksReal: 명백한 자리 표시만 가짜(느슨)', () => {
+   assert.equal(looksReal('ghp_' + 'a'.repeat(36)), false)
+   assert.equal(looksReal('ghp_' + 'ab'.repeat(18)), false)
+diff --git a/scripts/releaseCheckCore.mjs b/scripts/releaseCheckCore.mjs
+index 46c97e8..cd26266 100644
+--- a/scripts/releaseCheckCore.mjs
++++ b/scripts/releaseCheckCore.mjs
+@@ -74,7 +74,7 @@ const TOKEN_RES = [
+   { kind: 'Slack 토큰', re: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{20,}/g },
+   { kind: 'AWS 키', re: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
+   { kind: 'Google 키', re: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g },
+-  { kind: '개인 열쇠 파일', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]{20,}?-----END/g }
++  { kind: '개인 열쇠 파일', re: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/g } // 머리글만 찾고, 진짜인지는 keyFollows 가 본다
+ ]
+ 
+ /** 명백한 자리 표시(xxxxxxxx, 0000, ****, 같은 글자 반복)만 가짜로 본다. 진짜 키를 놓치지 않게 느슨하게 둔다. */
+@@ -83,6 +83,19 @@ export function looksReal(token) {
+   return new Set(body).size >= 5
+ }
+ 
++/**
++ * 머리글 바로 뒤에 열쇠 글자(base64 16글자 이상)가 이어지나. 열쇠를 '읽는 코드'(머리글 뒤가 정규식 글자)는 아니다.
++ * 사이에 와도 되는 것: 줄바꿈·빈칸, 소스 속 \n·\r 글자, 따옴표·+·쉼표(이어 붙인 소스), 암호 걸린 열쇠의 'Proc-Type: …' 줄.
++ * 끝(END)이 잘려도 잡는다. 뒤 600글자만 봐서 이상한 파일에서도 느려지지 않는다.
++ */
++function keyFollows(text, at) {
++  const body = text
++    .slice(at, at + 600)
++    .replace(/\\+[nr]/g, '\n')
++    .replace(/^[\s"'`+,]*[A-Za-z-]+: [^\n]*/gm, '')
++  return /^[\s"'`+,\\]*[A-Za-z0-9+/]{16}/.test(body)
++}
++
+ /** 진짜 같은 토큰을 찾는다. 값은 앞 6글자와 길이만 돌려준다. */
+ export function scanSecrets(text) {
+   const hits = []
+@@ -90,7 +103,7 @@ export function scanSecrets(text) {
+     re.lastIndex = 0
+     let m
+     while ((m = re.exec(text))) {
+-      if (kind === '개인 열쇠 파일' || looksReal(m[0])) hits.push({ kind, preview: `${m[0].slice(0, 6)}… (${m[0].length}글자)` })
++      if (kind === '개인 열쇠 파일' ? keyFollows(text, re.lastIndex) : looksReal(m[0])) hits.push({ kind, preview: `${m[0].slice(0, 6)}… (${m[0].length}글자)` })
+       if (hits.length > 50) return hits
+     }
+   }
