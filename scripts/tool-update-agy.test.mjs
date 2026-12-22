@@ -1,6 +1,16 @@
 // Antigravity 최신 버전 확인(manifest) 풀이 시험 (앱 없이): node scripts/tool-update-agy.test.mjs
 import assert from 'node:assert/strict'
-import { agyManifestUrl, isNewer, parseAgyManifest } from '../src/main/claudeCode/toolUpdateCore.ts'
+import { registerHooks } from 'node:module'
+
+// 소스 안의 './unityUpdateCore' 같은 줄에는 확장자가 없어 Node 가 못 찾는다: .ts 를 붙여 준다 (changes-core.test.mjs 와 같은 방식)
+const hooks = registerHooks({
+  resolve(id, ctx, next) {
+    if (/^\.\.?\//.test(id) && !/\.[cm]?[jt]s$/.test(id) && ctx.parentURL?.endsWith('.ts')) return next(id + '.ts', ctx)
+    return next(id, ctx)
+  }
+})
+const { agyChangelogSection, agyManifestUrl, isNewer, manualBusyText, parseAgyManifest } = await import('../src/main/claudeCode/toolUpdateCore.ts')
+hooks.deregister()
 
 assert.equal(parseAgyManifest('{"version":"1.6.1","url":"https://x/y.exe","sha512":"abc"}'), '1.6.1')
 assert.equal(parseAgyManifest('{"version":" 1.6.1 "}'), '1.6.1')
@@ -18,7 +28,6 @@ assert.equal(isNewer('', '1.5.25'), false)
 console.log('tool-update-agy ok')
 
 // agy changelog 자르기
-import { agyChangelogSection, manualBusyText } from '../src/main/claudeCode/toolUpdateCore.ts'
 const log = '1.6.1:\n· 새 기능 A\n· 고침 B\n\n1.6.0:\n· C\n\n1.5.25:\n· D\n\n1.5.24:\n· E\n'
 let r = agyChangelogSection(log, '1.5.25', '1.6.1', 10000)
 assert.deepEqual(r.versions, ['1.6.1', '1.6.0'])
