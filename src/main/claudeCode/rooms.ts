@@ -402,6 +402,11 @@ export function getRoom(id: string): CcRoom | null {
   return r ? toRoom(r, isRunning(r.id)) : null
 }
 
+/** true = some room (AI 회의 participants included) works in exactly this folder */
+export function isRoomFolder(cwd: string): boolean {
+  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? LIMIT 1').get(cwd)
+}
+
 /** teamId: AI 회의 participant room (hidden from the engine tabs) */
 export function createRoom(input: CcRoomInput, teamId: string | null = null): CcRoom {
   const id = randomUUID()

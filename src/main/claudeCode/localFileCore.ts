@@ -33,11 +33,14 @@ export const isOpenablePicture = (ext: string, head: Buffer): boolean => {
 /** Documents and source code: shown in Notepad, which only displays text (never the program registered for the type). */
 const TEXT_EXT = new Set(
   (
-    '.md .markdown .txt .log .json .jsonl .yml .yaml .toml .ini .xml .csv .css .html .js .mjs .cjs .ts .tsx .jsx .cs .py .sql ' +
+    '.md .markdown .txt .log .json .jsonl .yml .yaml .toml .ini .xml .csv .css .html .htm .js .mjs .cjs .ts .tsx .jsx .cs .py .sql ' +
     '.shader .hlsl .cginc .compute .uss .uxml .asmdef .asmref .sln .csproj .c .cpp .h .hpp .java .kt .go .rs .lua .sh'
   ).split(' ')
 )
 export const TEXT_MAX_BYTES = 20 * 1024 * 1024
+
+/** A web page by name: may open in the browser, but only from inside the room's own folder (./localFile.ts). */
+export const isWebPage = (ext: string): boolean => /^\.html?$/i.test(ext)
 
 /** "Unicode" text of Windows programs (UTF-16, marked by its first two bytes): NUL bytes are normal in it */
 const isUtf16 = (b: Buffer): boolean => b.length >= 2 && ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff))

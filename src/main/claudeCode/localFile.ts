@@ -1,5 +1,6 @@
 // [cc] A clicked link in an answer that points at a file on this PC (cc:openLocalFile). The path comes from text an
-// AI wrote, so nothing is ever run: a real picture opens in the photo viewer, a document or source file is shown in
+// AI wrote, so no program is ever run: a real picture opens in the photo viewer, a web page (.html) inside the folder
+// of the room it was clicked in opens in the browser (its scripts run there, hence only that folder), a document or source file is shown in
 // Notepad (fixed program, text only), anything else is only shown in Explorer (the person decides there). Network
 // paths are refused. Checks: ./localFileCore.ts
 import { spawn } from 'node:child_process'
@@ -8,7 +9,9 @@ import { extname, join } from 'node:path'
 import { shell } from 'electron'
 import { CcChannels } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
-import { cleanLocalPath, isOpenablePicture, isReadableText } from './localFileCore'
+import { isInside } from './folderCommands'
+import { cleanLocalPath, isOpenablePicture, isReadableText, isWebPage } from './localFileCore'
+import { isRoomFolder } from './rooms'
 
 const HEAD_BYTES = 4096
 
@@ -23,6 +26,16 @@ function notepad(path: string): Promise<boolean> {
       resolve(true)
     })
   })
+}
+
+/** `real` (links resolved) lies in `cwd`, and `cwd` really is the work folder of a room (not just the caller's word) */
+async function inRoomFolder(cwd: unknown, real: string): Promise<boolean> {
+  if (typeof cwd !== 'string' || !cwd || !isRoomFolder(cwd)) return false
+  try {
+    return isInside(await realpath(cwd), real)
+  } catch {
+    return false
+  }
 }
 
 export function registerLocalFileIpc(): void {
@@ -57,6 +70,8 @@ export function registerLocalFileIpc(): void {
       /* a folder, or not readable: only shown in Explorer */
     }
     if (kind === 'picture' && !(await shell.openPath(real))) return { ok: true, how: 'open' }
+    if (kind === 'text' && isWebPage(extname(real)) && (await inRoomFolder(req?.cwd, real)) && !(await shell.openPath(real)))
+      return { ok: true, how: 'web' }
     if (kind === 'text' && (await notepad(real))) return { ok: true, how: 'text' }
     shell.showItemInFolder(real)
     return { ok: true, how: 'folder' }

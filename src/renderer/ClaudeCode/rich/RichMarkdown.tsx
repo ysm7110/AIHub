@@ -3,7 +3,7 @@
 //  - raw HTML is never parsed (no rehype-raw): it is shown as plain text
 //  - links never navigate the app: a click opens http/https/mailto in the default browser via views:openLink (main re-checks);
 //    unsafe / relative URLs become plain text through rehype-harden
-//  - links to a file on this PC (C:/..., or docs/a.md from the room's folder) become a button: main opens pictures, shows text in Notepad, other files in Explorer
+//  - links to a file on this PC (C:/..., or docs/a.md from the room's folder) become a button: main opens pictures and the room folder's .html pages, shows text in Notepad, other files in Explorer
 //  - images are never loaded (replaced by a text placeholder before rendering; harden + CSP img-src block the rest)
 //  - mermaid runs with securityLevel 'strict'; shiki uses its JavaScript engine (no eval / WebAssembly)
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -56,12 +56,19 @@ function blockImages() {
   return (tree: HastNode): void => walk(tree)
 }
 
+const OPENED = {
+  open: '그림을 열었어요.',
+  web: '브라우저로 열었어요.',
+  text: '메모장으로 열었어요.',
+  folder: '폴더에서 위치를 보여 줬어요.'
+}
+
 const fileLinkProps = (path: string): Record<string, unknown> => ({
   className: ['cc-file-link'],
   dataFile: path,
   role: 'button',
   tabIndex: 0,
-  title: `${path}\n(그림은 사진 앱, 문서·코드는 메모장으로 열어요. 다른 파일은 폴더에서 위치만 보여 줘요)`
+  title: `${path}\n(그림은 사진 앱, 이 방 폴더의 html 은 브라우저, 문서·코드는 메모장으로 열어요. 다른 파일은 폴더에서 위치만 보여 줘요)`
 })
 
 /** inline code that is nothing but an absolute Windows path to a file ("`C:\a\토끼 (최종).gif`"): that path, else
@@ -317,15 +324,16 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
     const file = link?.dataset.file
     if (!link || !file) return false
     const say = sayUnder(link, box)
-    const path = resolveInFolder(file, link.closest<HTMLElement>('[data-cwd]')?.dataset.cwd)
+    const cwd = link.closest<HTMLElement>('[data-cwd]')?.dataset.cwd
+    const path = resolveInFolder(file, cwd)
     if (!path) {
       say('어느 폴더의 파일인지 알 수 없어 열지 못했어요.', true)
       return true
     }
-    window.hub.invoke('cc:openLocalFile', { path }).then(
+    window.hub.invoke('cc:openLocalFile', { path, cwd }).then(
       (r) => {
         if (!r.ok) say(r.error ?? '파일을 열지 못했어요.', true)
-        else say(r.how === 'folder' ? '폴더에서 위치를 보여 줬어요.' : r.how === 'text' ? '메모장으로 열었어요.' : '그림을 열었어요.', false)
+        else say(OPENED[r.how ?? 'open'], false)
       },
       (e) =>
         say(

@@ -1,7 +1,8 @@
 // 답변 속 파일 링크 시험 (앱 없이): node scripts/file-links.test.mjs
 import assert from 'node:assert/strict'
 import { fixWindowsLinks, localPathOf, relativePathOf, resolveInFolder } from '../src/renderer/ClaudeCode/rich/winLinks.ts'
-import { cleanLocalPath } from '../src/main/claudeCode/localFileCore.ts'
+import { cleanLocalPath, isReadableText, isWebPage } from '../src/main/claudeCode/localFileCore.ts'
+import { isInside } from '../src/main/claudeCode/folderCommands.ts'
 
 // Codex: "/C:/..." (실제로 눌리지 않던 모양)
 assert.equal(localPathOf('/C:/Users/me/sidey%EA%B0%99%EC%9D%80%20방/초안.md'), 'C:/Users/me/sidey같은 방/초안.md')
@@ -21,4 +22,9 @@ assert.equal(cleanLocalPath(resolveInFolder('./docs/a.md:42', 'C:\\work\\')), 'C
 assert.equal(resolveInFolder('C:/a.md', undefined), 'C:/a.md')
 assert.equal(resolveInFolder('a.md', undefined), null)
 assert.equal(cleanLocalPath(resolveInFolder('a.md', '\\\\server\\share')), null)
+// html 만 브라우저 대상, 방 폴더 안쪽만
+for (const yes of ['.html', '.HTM']) assert.ok(isWebPage(yes) && isReadableText(yes, 10, Buffer.from('<html>')))
+for (const no of ['.hta', '.mht', '.xhtml', '.svg', '.js', '']) assert.ok(!isWebPage(no), no)
+assert.ok(isInside('C:\\work', 'C:\\work\\관전-1.html'))
+for (const no of ['C:\\work2\\a.html', 'C:\\a.html', 'D:\\work\\a.html']) assert.ok(!isInside('C:\\work', no), no)
 console.log('ok - 파일 링크')
