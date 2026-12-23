@@ -239,7 +239,7 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
           : '회의 주제나 질문을 적어 주세요'
 
   return (
-    <div className={`cc-chat team-chat${wide ? ' wide' : ''}`}>
+    <div className={`cc-chat team-chat${wide ? ' wide' : ''}`} data-cwd={team.cwd}>
       <div className="cc-head">
         <button
           className="cc-icon"

@@ -207,6 +207,7 @@
   position: absolute;
   left: 0;
   z-index: 5;
+  pointer-events: none; /* it covers the next line: a link there must still be clickable */
   max-width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--border);

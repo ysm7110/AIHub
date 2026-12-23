@@ -370,6 +370,7 @@ export function ChatView({
   return (
     <div
       className={`cc-chat${wide ? ' wide' : ''}`}
+      data-cwd={room.cwd} // short file links in answers (docs/a.md) start here: rich/RichMarkdown.tsx
       hidden={covered}
       onDragEnter={onDragOver}
       onDragOver={onDragOver}

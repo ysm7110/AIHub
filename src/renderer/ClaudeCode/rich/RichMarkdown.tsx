@@ -3,7 +3,7 @@
 //  - raw HTML is never parsed (no rehype-raw): it is shown as plain text
 //  - links never navigate the app: a click opens http/https/mailto in the default browser via views:openLink (main re-checks);
 //    unsafe / relative URLs become plain text through rehype-harden
-//  - links to a file on this PC (C:/...) become a button: main opens pictures, shows text in Notepad, other files in Explorer
+//  - links to a file on this PC (C:/..., or docs/a.md from the room's folder) become a button: main opens pictures, shows text in Notepad, other files in Explorer
 //  - images are never loaded (replaced by a text placeholder before rendering; harden + CSP img-src block the rest)
 //  - mermaid runs with securityLevel 'strict'; shiki uses its JavaScript engine (no eval / WebAssembly)
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -23,7 +23,7 @@ import { ChartBlocks, CHART_PALETTE, chartRenderer } from './Charts'
 import { findChartBlocks } from './chartsCore'
 import { escapeLooseDollars, lazyCode, lazyMermaid, useMathPlugin } from './plugins'
 import { richPortal } from './portal'
-import { fixWindowsLinks } from './winLinks'
+import { fixWindowsLinks, localPathOf, relativePathOf, resolveInFolder } from './winLinks'
 import './rich.css'
 
 /** Tailwind prefix of Streamdown's classes (see rich.css): keeps them apart from the app's own class names. */
@@ -56,18 +56,6 @@ function blockImages() {
   return (tree: HastNode): void => walk(tree)
 }
 
-/** "C:/a/b.png" or "file:///C:/a/b.png" (also %-encoded) -> the path; null = not a file on a drive of this PC. */
-function localPathOf(href: unknown): string | null {
-  if (typeof href !== 'string') return null
-  let p = href.replace(/^file:\/\/\//i, '')
-  try {
-    p = decodeURIComponent(p)
-  } catch {
-    /* a bare % in a file name */
-  }
-  return /^[A-Za-z]:[\\/]/.test(p) ? p : null
-}
-
 const fileLinkProps = (path: string): Record<string, unknown> => ({
   className: ['cc-file-link'],
   dataFile: path,
@@ -92,7 +80,8 @@ function inlineCodePath(node: HastNode): string | null {
 function localLinks() {
   const walk = (node: HastNode): void => {
     node.children?.forEach((c, i, list) => {
-      const path = c.type === 'element' && c.tagName === 'a' ? localPathOf(c.properties?.href) : null
+      const href = c.type === 'element' && c.tagName === 'a' ? c.properties?.href : null
+      const path = localPathOf(href) ?? relativePathOf(href)
       const codePath = path ? null : inlineCodePath(c)
       if (path) {
         c.tagName = 'span'
@@ -138,29 +127,25 @@ const looksLikeUrl = (t: string): boolean => /^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-
  * itself never navigates. If the visible text is an address that points somewhere else than the real target
  * (a classic phishing trick in generated text), ask first and show both.
  */
-function openLink(href: string | undefined, shown: string): void {
-  if (!href) return
+async function openLink(href: string, shown: string): Promise<boolean> {
   if (looksLikeUrl(shown) && hostOf(shown) && hostOf(shown) !== hostOf(href)) {
     const ok = window.confirm(`표시된 주소와 실제로 열리는 주소가 달라요.\n\n표시: ${shown.trim()}\n실제: ${href}\n\n그래도 열까요?`)
-    if (!ok) return
+    if (!ok) return true // the person's own choice, not a failure
   }
-  void window.hub.invoke('views:openLink', { url: href })
+  return window.hub.invoke('views:openLink', { url: href }).then(
+    (r) => r.ok,
+    () => false
+  )
 }
 
-// Links never navigate the app window: a click hands the address to the default browser.
+// Links never navigate the app window: the box around the answer (openWeb) hands the address to the default browser.
 const COMPONENTS: Components = {
   a: ({ href, children }) => (
     <a
       href={href}
       title={href ? `${href}\n(누르면 기본 브라우저에서 열려요 · 우클릭으로 복사)` : undefined}
-      onClick={(e) => {
-        e.preventDefault()
-        openLink(href, e.currentTarget.textContent ?? '')
-      }}
-      onAuxClick={(e) => {
-        e.preventDefault()
-        if (e.button === 1) openLink(href, e.currentTarget.textContent ?? '')
-      }}
+      onClick={(e) => e.preventDefault()}
+      onAuxClick={(e) => e.preventDefault()}
       draggable={false}
     >
       {children}
@@ -313,12 +298,30 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
     const t = setTimeout(() => setFileNote(null), fileNote.bad ? 8000 : 3000)
     return () => clearTimeout(t)
   }, [fileNote])
+  const sayUnder = (link: HTMLElement, box: HTMLElement) => {
+    const top = link.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 4
+    return (text: string, bad: boolean): void => setFileNote({ text, bad, top })
+  }
+  /** a web link; one that cannot be opened says so instead of doing nothing */
+  const openWeb = (target: EventTarget, box: HTMLElement): void => {
+    const link = (target as HTMLElement).closest?.<HTMLElement>('a[href]')
+    const href = link?.getAttribute('href')
+    if (!link || !href || href.startsWith('#')) return
+    const say = sayUnder(link, box)
+    void openLink(href, link.textContent ?? '').then((ok) => {
+      if (!ok) say(`열 수 없는 주소예요: ${href.slice(0, 200)}`, true)
+    })
+  }
   const openFile = (target: EventTarget, box: HTMLElement): boolean => {
     const link = (target as HTMLElement).closest?.<HTMLElement>('[data-file]')
-    const path = link?.dataset.file
-    if (!link || !path) return false
-    const top = link.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 4
-    const say = (text: string, bad: boolean): void => setFileNote({ text, bad, top })
+    const file = link?.dataset.file
+    if (!link || !file) return false
+    const say = sayUnder(link, box)
+    const path = resolveInFolder(file, link.closest<HTMLElement>('[data-cwd]')?.dataset.cwd)
+    if (!path) {
+      say('어느 폴더의 파일인지 알 수 없어 열지 못했어요.', true)
+      return true
+    }
     window.hub.invoke('cc:openLocalFile', { path }).then(
       (r) => {
         if (!r.ok) say(r.error ?? '파일을 열지 못했어요.', true)
@@ -338,7 +341,12 @@ export const RichMarkdown = memo(function RichMarkdown({ text, streaming }: Prop
   return (
     <div
       className="cc-rich"
-      onClick={(e) => openFile(e.target, e.currentTarget)}
+      onClick={(e) => {
+        if (!openFile(e.target, e.currentTarget)) openWeb(e.target, e.currentTarget)
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) openWeb(e.target, e.currentTarget)
+      }}
       onKeyDown={(e) => {
         if ((e.key === 'Enter' || e.key === ' ') && openFile(e.target, e.currentTarget)) e.preventDefault()
       }}
