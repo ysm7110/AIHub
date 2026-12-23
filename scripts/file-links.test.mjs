@@ -1,5 +1,6 @@
 // 답변 속 파일 링크 시험 (앱 없이): node scripts/file-links.test.mjs
 import assert from 'node:assert/strict'
+import { join, resolve } from 'node:path'
 import { fixWindowsLinks, localPathOf, relativePathOf, resolveInFolder } from '../src/renderer/ClaudeCode/rich/winLinks.ts'
 import { cleanLocalPath, isReadableText, isWebPage } from '../src/main/claudeCode/localFileCore.ts'
 import { isInside } from '../src/main/claudeCode/folderCommands.ts'
@@ -25,6 +26,9 @@ assert.equal(cleanLocalPath(resolveInFolder('a.md', '\\\\server\\share')), null)
 // html 만 브라우저 대상, 방 폴더 안쪽만
 for (const yes of ['.html', '.HTM']) assert.ok(isWebPage(yes) && isReadableText(yes, 10, Buffer.from('<html>')))
 for (const no of ['.hta', '.mht', '.xhtml', '.svg', '.js', '']) assert.ok(!isWebPage(no), no)
-assert.ok(isInside('C:\\work', 'C:\\work\\관전-1.html'))
-for (const no of ['C:\\work2\\a.html', 'C:\\a.html', 'D:\\work\\a.html']) assert.ok(!isInside('C:\\work', no), no)
+// (GitHub 검사는 Linux 라 그 PC 의 경로 모양으로)
+const work = resolve('/work')
+assert.ok(isInside(work, join(work, '관전-1.html')))
+for (const no of [resolve('/work2/a.html'), resolve('/a.html'), work]) assert.ok(!isInside(work, no), no)
+if (process.platform === 'win32') assert.ok(!isInside('C:\\work', 'D:\\work\\a.html'))
 console.log('ok - 파일 링크')
