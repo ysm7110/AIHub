@@ -8,10 +8,11 @@ import { detectCwd, editorStatus, findExe, holdUnity, pipelineOf, unityEnv, unit
 import { realFolder } from '../../claudeCode/roomHelpers'
 import { projectKey } from '../gateCore'
 import type { ExtProgram } from '../hub'
-import { UNITY_TOOLS, busyText, parseChange, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
+import { unityCheck, unityPrepare } from './unityCheck'
+import { UNITY_TOOLS, busyText, parseChange, parseMade, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
 import { UnityLink } from './unityLink'
 
-export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange }
+export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, prepare: unityPrepare, check: unityCheck(defaults.cards) }
 
 /** cause and what to do, one line each */
 const say = (t: UnityTrouble | 'again'): string => defaults.problems[t].join('\n')

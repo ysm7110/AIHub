@@ -95,9 +95,12 @@ const TEXT: Record<ExtRefuse, string> = {
 /** refusals the AI must not try to get around */
 const FINAL = new Set<ExtRefuse>(['off', 'blocked', 'read-only', 'denied', 'unknown-tool'])
 
+/** the reason alone, for a change that got part of the way */
+export const refusalDetail = (why: ExtRefuse, detail = ''): string => detail || TEXT[why]
+
 /** What the AI is told. detail = the exact reason when there is one. */
 export const refuseText = (why: ExtRefuse, detail = ''): string =>
-  `${NOT_RUN_MARK} ${detail || TEXT[why]}${FINAL.has(why) ? ' 다른 방법으로 돌아가지 말고 사용자에게 알려 주세요.' : ''}`
+  `${NOT_RUN_MARK} ${refusalDetail(why, detail)}${FINAL.has(why) ? ' 다른 방법으로 돌아가지 말고 사용자에게 알려 주세요.' : ''}`
 
 export interface CallState {
   /** the run goes on and is not being stopped */

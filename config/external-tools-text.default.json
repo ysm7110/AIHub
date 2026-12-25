@@ -86,6 +86,34 @@
     "gameobject_set_transform": [
       "Unity 물체 위치 바꾸기",
       "Unity 물체 위치 바꾸는 중"
+    ],
+    "asset_find": [
+      "Unity 프로젝트 파일 찾기",
+      "Unity 프로젝트 파일 찾는 중"
+    ],
+    "prefab_instantiate": [
+      "Unity 프리팹 놓기",
+      "Unity 프리팹 놓는 중"
+    ],
+    "prefab_unpack": [
+      "Unity 프리팹 연결 풀기",
+      "Unity 프리팹 연결 푸는 중"
+    ],
+    "gameobject_set_parent": [
+      "Unity 물체 부모 바꾸기",
+      "Unity 물체 부모 바꾸는 중"
+    ],
+    "gameobject_set_active": [
+      "Unity 물체 켜기·끄기",
+      "Unity 물체 켜고 끄는 중"
+    ],
+    "prefab_create": [
+      "Unity 프리팹 저장하기",
+      "Unity 프리팹 저장하는 중"
+    ],
+    "model_place": [
+      "Unity 모델 놓기",
+      "Unity 모델 놓는 중"
     ]
   }
 }

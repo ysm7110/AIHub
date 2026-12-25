@@ -15,7 +15,8 @@ export type ExtField = {
 } & (
   | { type: 'string'; max: number; oneOf?: readonly string[]; test?: (s: string) => string | null }
   | { type: 'integer'; min: number; max: number }
-  | { type: 'boolean' }
+  /** words = what the card says for [true, false] */
+  | { type: 'boolean'; words?: readonly [string, string] }
   /** [x, y, z] */
   | { type: 'vec3'; limit: number }
 )
@@ -31,6 +32,25 @@ export interface ExtToolDef {
   refs?: readonly string[]
   /** without this field the change lands in the active scene: then only one scene may be open */
   needsOneSceneWithout?: string
+  /** the change always lands in the active scene: only one scene may be open */
+  needsOneScene?: boolean
+  /** filled in when the AI leaves them out: the card and the call then say them */
+  fill?: ExtArgs
+  /** values the server knows and we never send (the AI is not told about them), with what the server must say it does
+   *  then (its default; null = it names none) */
+  withheld?: Readonly<Record<string, false | null>>
+  /** the server calls it destructive; offered all the same because what it could destroy is refused by our own checks
+   *  (./unityCheck.ts) */
+  destructive?: boolean
+  /** needs a closer look before the card: the program's normal editing mode, and the first of `refs` with everything in it */
+  closer?: boolean
+  /** its answer must name this very object (one of `refs`) */
+  about?: string
+  /** a tool of AI Hub itself: the program has none of this name, it is done with these tools of the program (all of them
+   *  must be there as we know them) */
+  uses?: readonly string[]
+  /** its answer must name the new file of this field */
+  makes?: string
   /** arguments the SERVER calls required (its schema must say exactly this) */
   serverRequired: readonly string[]
 }
@@ -74,6 +94,7 @@ export function checkArgs(def: ExtToolDef, raw: unknown): { ok: true; args: ExtA
   }
   for (const [k, f] of Object.entries(def.fields)) if (f.required && !own(args, k)) return { ok: false, why: `${k} 이(가) 필요해요` }
   if (def.anyOf && !def.anyOf.some((k) => own(args, k))) return { ok: false, why: `${def.anyOf.join(', ')} 중 하나는 있어야 해요` }
+  for (const [k, v] of Object.entries(def.fill ?? {})) if (!own(args, k)) args[k] = v
   return { ok: true, args: Object.freeze(args) }
 }
 
@@ -99,7 +120,7 @@ export function cardValues(def: ExtToolDef, args: ExtArgs, word: (field: string,
   return Object.entries(def.fields).flatMap(([k, f]) => {
     if (!own(args, k)) return []
     const v = args[k]
-    const value = Array.isArray(v) ? `X ${v[0]} · Y ${v[1]} · Z ${v[2]}` : typeof v === 'boolean' ? (v ? '예' : '아니요') : word(k, String(v))
+    const value = Array.isArray(v) ? `X ${v[0]} · Y ${v[1]} · Z ${v[2]}` : typeof v === 'boolean' ? ((f.type === 'boolean' && f.words) || ['예', '아니요'])[v ? 0 : 1] : word(k, String(v))
     return [{ label: f.label, value }]
   })
 }
@@ -131,7 +152,8 @@ function sameField(f: ExtField, p: unknown): boolean {
  *  - null: the tool is missing or its input is not what we know (another key, type, narrower limits or word list, a rule
  *    we do not know, another or broken required list): not offered
  *  - 'read' / 'change': the stricter of our class and the server's marks. A tool of ours the server does not call
- *    read-only counts as a change; a change the server calls destructive is not offered at all (stage 2).
+ *    read-only counts as a change; a change the server calls destructive is not offered, unless we know it
+ *    (ExtToolDef.destructive).
  */
 export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
   if (!isObj(tool) || tool.name !== def.name || !isObj(tool.inputSchema)) return null
@@ -140,12 +162,13 @@ export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
   if (s.properties !== undefined && !isObj(s.properties)) return null
   const props = isObj(s.properties) ? s.properties : {}
   const keys = Object.keys(def.fields)
-  if (Object.keys(props).length !== keys.length) return null
+  const withheld = Object.entries(def.withheld ?? {})
+  if (Object.keys(props).length !== keys.length + withheld.length || !withheld.every(([k, d]) => isObj(props[k]) && (props[k].default ?? null) === d)) return null
   if (!keys.every((k) => own(props, k) && sameField(def.fields[k], props[k]))) return null
   if (s.required !== undefined && !Array.isArray(s.required)) return null
   const req: unknown[] = s.required ?? []
   if (req.length !== def.serverRequired.length || !def.serverRequired.every((k) => req.includes(k))) return null
   const a = isObj(tool.annotations) ? tool.annotations : {}
-  if (a.destructiveHint === true) return null
+  if (a.destructiveHint === true && !def.destructive) return null
   return def.kind === 'read' && a.readOnlyHint === true ? 'read' : 'change'
 }

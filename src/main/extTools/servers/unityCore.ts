@@ -1,9 +1,9 @@
 // [cc/ext] Unity: the tools AI Hub offers, which values they take, and how the editor's answers are read (pure).
-// Everything else of `unity mcp` (193 tools: C# execution, jobs, prefabs, files, settings, packages …) is not offered,
+// Everything else of `unity mcp` (193 tools: C# execution, jobs, deleting, files, settings, packages …) is not offered,
 // whatever the approval says. Offering another tool = a new entry here (code), never a config file.
 import type { CcUnityEditorState } from '../../../shared/ipc'
 import type { ExtRefuse } from '../gateCore'
-import { HIDDEN_RE, type ExtToolDef } from './toolCore'
+import { HIDDEN_RE, type ExtArgs, type ExtToolDef } from './toolCore'
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -24,6 +24,23 @@ const readHandle = (s: string): string | null => (/^-?\d{1,20}$/.test(s) ? null 
 /** a scene that is not open is refused by Unity itself (tried) */
 const scenePath = (s: string): string | null =>
   !/\.unity$/i.test(s) || /[\\:*?"<>|]/.test(s) || s.startsWith('/') || s.split('/').some((p) => !p || p === '..' || p === '.') ? '열린 장면의 경로여야 해요 (예: Assets/Scenes/Main.unity)' : null
+/**
+ * "Assets/Folder/Name.ext" of the project, in the one spelling we accept (the disk itself: ./unityCheck.ts). Names Windows
+ * reads as something else, and names Unity skips (.x, x~), are refused.
+ */
+export function assetPathProblem(s: string): string | null {
+  const parts = s.split('/')
+  if (parts[0] !== 'Assets' || parts.length < 2) return 'Assets/ 로 시작하는 프로젝트 안 경로여야 해요 (예: Assets/Prefabs/Robot.prefab)'
+  const bad = parts.some((p) => !p.trim() || p.startsWith('.') || /[\\:*?"<>|]|[ .~]$/.test(p) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(p))
+  return bad ? '프로젝트 안 경로가 올바르지 않아요 (예: Assets/Prefabs/Robot.prefab)' : null
+}
+const folderPath = (s: string): string | null => (s === 'Assets' ? null : assetPathProblem(s))
+const MODEL_RE = /[^/]\.(?:fbx|obj|blend|dae|3ds|dxf|ma|mb|max|c4d|skp)$/i
+/** Unity's own tool takes only .prefab files (tried with an FBX, 6000.3 / package 1.2.0): told here instead of a useless card */
+const NO_MODEL = '모델 파일(FBX 등)은 model_place 로 놓으세요.'
+const modelPath = (s: string): string | null => assetPathProblem(s) ?? (MODEL_RE.test(s) ? null : '모델 파일(FBX, OBJ 등)이어야 해요. 프리팹은 prefab_instantiate 로 놓으세요.')
+const newPrefab = (s: string): string | null => assetPathProblem(s) ?? (/[^/]\.prefab$/i.test(s) ? null : '.prefab 으로 끝나야 해요')
+const prefabPath = (s: string): string | null => (!assetPathProblem(s) && MODEL_RE.test(s) ? NO_MODEL : newPrefab(s))
 const objectName = (s: string): string | null => (/[/\\]/.test(s) || !s.trim() ? '이름에 / 나 \\ 는 쓸 수 없어요' : null)
 
 export const PRIMITIVES = ['cube', 'sphere', 'capsule', 'cylinder', 'plane', 'quad'] as const
@@ -117,8 +134,141 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     anyOf: ['position', 'rotation', 'scale'],
     refs: ['target'],
     serverRequired: ['target']
+  },
+  {
+    name: 'asset_find',
+    kind: 'read',
+    desc: 'Find project assets by type, name part and / or label. Models and prefabs are type GameObject. null = nothing found.',
+    fields: {
+      name: { type: 'string', max: 200, label: '이름', desc: 'Part of the name.' },
+      type: { type: 'string', max: 200, label: '종류', desc: 'Type name, e.g. GameObject, Material.' },
+      label: { type: 'string', max: 100, label: '라벨', desc: 'Asset label.' },
+      'search-in': { type: 'string', max: 300, test: folderPath, label: '폴더', desc: 'Folder, e.g. Assets/Models.' },
+      limit: { type: 'integer', min: 1, max: 100, label: '개수', desc: 'Most results (default 30).' }
+    },
+    anyOf: ['name', 'type', 'label'],
+    fill: { limit: 30 },
+    serverRequired: []
+  },
+  {
+    name: 'prefab_instantiate',
+    kind: 'change',
+    desc: 'Place a .prefab file into the active scene (only one scene may be open). For model files (FBX …) use model_place. The user approves every call.',
+    fields: {
+      prefab: { type: 'string', max: 300, test: prefabPath, required: true, label: '프리팹', desc: 'e.g. Assets/Prefabs/Robot.prefab' },
+      name: { type: 'string', max: 100, test: objectName, label: '놓을 이름', desc: 'Name of the new object.' }
+    },
+    withheld: { 'scene-path': null },
+    needsOneScene: true,
+    closer: true,
+    serverRequired: ['prefab']
+  },
+  {
+    name: 'prefab_unpack',
+    kind: 'change',
+    desc: 'Cut a placed prefab or model in the active scene from its file, so its parts can be moved to other parents. The file stays as it is. The user approves every call.',
+    fields: {
+      instance: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId of its top object.' },
+      completely: { type: 'boolean', label: '안쪽 프리팹까지', desc: 'Also the prefabs and models inside it (default false). true is needed to take the parts of a model apart.' }
+    },
+    refs: ['instance'],
+    fill: { completely: false },
+    destructive: true,
+    closer: true,
+    about: 'instance',
+    serverRequired: ['instance']
+  },
+  {
+    name: 'gameobject_set_parent',
+    kind: 'change',
+    desc: 'Move a GameObject of the active scene under another one, or to the top level without parent. The user approves every call.',
+    fields: {
+      target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId.' },
+      parent: { type: 'string', max: 500, test: sceneHandle, label: '넣을 곳(부모)', desc: 'hierarchyPath or globalId. Omit for the top level.' },
+      'world-position-stays': { type: 'boolean', words: ['그대로', '새 부모 기준으로 바뀜'], label: '보이는 위치', desc: 'Keep where it is in the world (default true).' }
+    },
+    refs: ['target', 'parent'],
+    fill: { 'world-position-stays': true },
+    closer: true,
+    about: 'target',
+    serverRequired: ['target']
+  },
+  {
+    name: 'gameobject_set_active',
+    kind: 'change',
+    desc: 'Switch a GameObject of the active scene on or off. The user approves every call.',
+    fields: {
+      target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId.' },
+      active: { type: 'boolean', words: ['켜기', '끄기'], required: true, label: '켜기·끄기', desc: 'true = on.' }
+    },
+    refs: ['target'],
+    closer: true,
+    about: 'target',
+    serverRequired: ['target', 'active']
+  },
+  {
+    name: 'prefab_create',
+    kind: 'change',
+    desc: 'Save a GameObject of the active scene as a NEW .prefab file (an existing file is never replaced). The user approves every call.',
+    fields: {
+      source: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId.' },
+      path: { type: 'string', max: 200, test: newPrefab, required: true, label: '새 파일', desc: 'e.g. Assets/Prefabs/Robot.prefab' }
+    },
+    refs: ['source'],
+    destructive: true,
+    closer: true,
+    makes: 'path',
+    serverRequired: ['source', 'path']
+  },
+  {
+    name: 'model_place',
+    kind: 'change',
+    desc: 'Place a model file (FBX, OBJ …) of the project into the active scene. Makes one small .prefab next to it that only points to the model (used again next time). To take its parts apart: prefab_unpack with completely true. The user approves every call.',
+    fields: {
+      model: { type: 'string', max: 300, test: modelPath, required: true, label: '모델', desc: 'e.g. Assets/Models/Robot.fbx' },
+      name: { type: 'string', max: 100, test: objectName, label: '놓을 이름', desc: 'Name of the new object (default: the name of the file).' }
+    },
+    uses: ['asset_write_text', 'prefab_instantiate'],
+    needsOneScene: true,
+    closer: true,
+    serverRequired: []
   }
 ]
+
+/** Tools of the program that only the app itself uses, inside one of the above. The AI is never shown them and a call of
+ *  them is refused as unknown. asset_write_text imports only the file it writes (no asset_refresh, so no compile starts)
+ *  and does not replace a file without `confirm`, which is never sent. */
+const INNER_TOOLS: ExtToolDef[] = [
+  {
+    name: 'asset_write_text',
+    kind: 'change',
+    desc: '',
+    fields: { path: { type: 'string', max: 400, label: '', desc: '' }, contents: { type: 'string', max: 2000, label: '', desc: '' } },
+    withheld: { confirm: false, 'dry-run': false },
+    destructive: true,
+    serverRequired: ['path', 'contents']
+  }
+]
+/** what `unity mcp` is asked for and compared with */
+export const SERVER_TOOLS: ExtToolDef[] = [...UNITY_TOOLS.filter((t) => !t.uses), ...INNER_TOOLS]
+
+/** The whole content of the file model_place makes: a prefab that is nothing but the model. Only a guid gets into it. */
+export function modelPrefab(guid: string): string {
+  if (!/^[0-9a-f]{32}$/.test(guid)) throw new Error('not a guid')
+  const none = ['Modifications', 'RemovedComponents', 'RemovedGameObjects', 'AddedGameObjects', 'AddedComponents'].map((k) => `    m_${k}: []\n`).join('')
+  return `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1001 &1000000000000000001\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  serializedVersion: 2\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n${none}  m_SourcePrefab: {fileID: 100100000, guid: ${guid}, type: 3}\n`
+}
+
+/** The answer of asset_write_text: 'made' = this file is there and Unity reads it as a prefab, 'odd' = there but not that,
+ *  'no' = refused, nothing written, null = not known. */
+export function parseMade(a: { text: string; isError: boolean }, path: string): 'made' | 'odd' | 'no' | null {
+  if (a.isError) return REFUSED_RE.test(a.text) ? 'no' : null
+  const j = json(a.text)
+  if (!isObj(j) || typeof j.assetPath !== 'string' || j.assetPath.toLowerCase() !== path.toLowerCase()) return null
+  return j.type === 'GameObject' ? 'made' : 'odd'
+}
+/** the editor answered that it refused the request */
+const REFUSED_RE = /^Error: Pipeline server returned 4(?!08)\d\d\b/
 
 const SHAPE_KO: Record<string, string> = { cube: '정육면체', sphere: '공', capsule: '캡슐', cylinder: '원기둥', plane: '평면', quad: '사각판' }
 /** card value in Korean, where a fixed word stands behind it */
@@ -211,6 +361,8 @@ export interface OpenScenes {
   name: string
   path: string
   count: number
+  /** the paths of the other loaded ones ('' = never saved) */
+  others: string[]
 }
 
 /** scene_list_open -> the open scenes. null = the answer could not be read, or no scene is active. */
@@ -228,7 +380,8 @@ export function parseScenes(text: string): OpenScenes | null {
     key: JSON.stringify(list.map((s) => [s.name, s.path, s.isActive === true, s.isDirty === true])),
     name,
     path,
-    count: list.length
+    count: list.length,
+    others: list.filter((s) => s !== active[0] && s.isLoaded !== false).map((s) => s.path as string)
   }
 }
 
@@ -273,7 +426,50 @@ export interface PinnedObject {
   id: string
   path: string
   key: string
+  /** only when a closer look was asked for (ExtToolDef.closer), for the first object */
+  inside?: Inside
 }
+export interface Inside {
+  /** GameObjects in it, without itself */
+  count: number
+  /** component type names in it and on it */
+  components: string[]
+  /** linkOf() of itself and of the object above it (null = it is at the top) */
+  link: string
+  above: string | null
+}
+
+/** Which placed prefab / model an object belongs to: '0' = none, the same number = the same one, '' = not known (a scene
+ *  that was never saved) */
+export const linkOf = (global: string): string => (SCENE_ID_RE.test(global) ? (global.split('-').pop() as string) : '')
+export const parentPath = (path: string): string => path.slice(0, path.lastIndexOf('/'))
+
+/** scene_get_hierarchy of one object with everything in it. text = the same as long as nothing in it is another one,
+ *  moved, renamed, switched or got other components */
+export function parseInside(answer: string): { count: number; components: string[]; text: string } | null {
+  const j = json(answer)
+  if (!isObj(j) || !Array.isArray(j.roots) || j.roots.length !== 1) return null
+  const names = new Set<string>()
+  let count = -1
+  const open: unknown[] = [j.roots[0]]
+  while (open.length) {
+    const o = open.pop()
+    if (!isObj(o) || !Array.isArray(o.children) || !Array.isArray(o.components) || o.childCount) return null
+    for (const c of o.components) {
+      if (typeof c !== 'string') return null
+      names.add(c)
+    }
+    count++
+    open.push(...o.children)
+  }
+  return { count, components: [...names].sort(), text: JSON.stringify(j.roots) }
+}
+
+/** Unity's own components that run no project code. Everything else may be a script. */
+const PLAIN = new Set(
+  'Transform RectTransform MeshFilter MeshRenderer SkinnedMeshRenderer SpriteRenderer LineRenderer TrailRenderer ParticleSystem ParticleSystemRenderer LODGroup Light Camera AudioSource AudioListener ReflectionProbe Animator Animation Rigidbody Rigidbody2D BoxCollider SphereCollider CapsuleCollider MeshCollider TerrainCollider BoxCollider2D CircleCollider2D PolygonCollider2D Terrain Canvas CanvasGroup CanvasRenderer'.split(' ')
+)
+export const mayRunCode = (components: readonly string[]): boolean => components.some((c) => !PLAIN.has(c))
 
 /** Is a handle a globalId (else: a hierarchy path)? */
 export const isGlobalId = (handle: string): boolean => SCENE_ID_RE.test(handle)
@@ -293,15 +489,25 @@ export function pinObject(handle: string, found: { id: string; global: string; p
 }
 /**
  * The answer of a change. Only the shapes Unity really gives count (seen on 6000.3): done = the object it changed, as JSON;
- * not done = an error that says the editor refused the request. Everything else = null: what happened is not known.
+ * not done = an error that says the editor refused the request. sent = the tool and the values as sent: some answers must
+ * name this very object or file. Everything else = null: what happened is not known.
  */
-export function parseChange(a: { text: string; isError: boolean }): { done: true; id: string } | { done: false } | null {
-  if (a.isError) return /^Error: Pipeline server returned 4(?!08)\d\d\b/.test(a.text) ? { done: false } : null
+export function parseChange(a: { text: string; isError: boolean }, sent?: { def: ExtToolDef; args: ExtArgs }): { done: true; id: string } | { done: false } | null {
+  if (a.isError) return REFUSED_RE.test(a.text) ? { done: false } : null
   const j = json(a.text)
+  if (sent?.def.makes) {
+    // a new file: the answer names the file; the object it was made of stands for the scene
+    const file = sent.args[sent.def.makes]
+    const from = sent.args[sent.def.refs?.[0] ?? '']
+    if (!isObj(j) || j.type !== 'GameObject' || typeof j.assetPath !== 'string' || typeof j.guid !== 'string' || !/^[0-9a-f]{32}$/i.test(j.guid)) return null
+    return typeof file === 'string' && typeof from === 'string' && j.assetPath.toLowerCase() === file.toLowerCase() ? { done: true, id: from } : null
+  }
   if (!isObj(j) || typeof j.instanceId !== 'string' || !ID_RE.test(j.instanceId) || typeof j.globalId !== 'string' || typeof j.hierarchyPath !== 'string') return null
+  if (sent?.def.about && j.instanceId !== sent.args[sent.def.about]) return null
   return j.type === 'GameObject' && !j.assetPath ? { done: true, id: j.instanceId } : null
 }
 
+export const PREFAB_MODE = 'Unity 에 프리팹 편집 화면이 열려 있어 바꾸지 않았어요. 사용자에게 그 화면을 닫고(장면으로 돌아가기) 다시 말해 달라고 하세요.'
 export const NO_OBJECT = '그 물체를 장면에서 찾지 못했어요. 먼저 조회해서 지금 있는 물체인지 확인하세요.'
 
 // ---------- calls around the gate ----------

@@ -2,7 +2,7 @@
 // 판정·표·값 검사·잠금·실행 직전 재검사·규칙 순서, 그리고 창구 + 파이프 + 전달 프로그램을 이은 흐름(가짜 Unity)
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,7 @@ const hooks = registerHooks({
 const gate = await import('../src/main/extTools/gateCore.ts')
 const tool = await import('../src/main/extTools/servers/toolCore.ts')
 const unity = await import('../src/main/extTools/servers/unityCore.ts')
+const { unityCheck, unityPrepare } = await import('../src/main/extTools/servers/unityCheck.ts')
 const srv = await import('../src/main/extTools/serverCore.ts')
 const wire = await import('../src/main/extTools/wire.ts')
 const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS } = await import('../src/main/extTools/hub.ts')
@@ -77,9 +78,9 @@ await test('거절 사유: 그 순간의 상태로', () => {
 })
 
 // ---------- 값 검사 ----------
-await test('도구 8개: 보기 6, 바꾸기 2, C# 실행·지우기·저장은 없음', () => {
-  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform'])
-  assert.equal(unity.UNITY_TOOLS.length, 8)
+await test('도구 15개: 보기 7, 바꾸기 8, C# 실행·지우기·저장은 없음', () => {
+  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place'])
+  assert.equal(unity.UNITY_TOOLS.length, 15)
   assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|delete|remove|save|package|job|script/i.test(t.name)))
 })
 const check = (name, args) => tool.checkArgs(def(name), args)
@@ -125,12 +126,12 @@ await test('카드 값: 한국어 이름표와 고정한 값', () => {
   ])
 })
 /** 서버가 주는 도구 모양(우리가 아는 그대로) */
-const serverTool = (d, annotations = { readOnlyHint: d.kind === 'read', destructiveHint: false }) => {
+const serverTool = (d, annotations = { readOnlyHint: d.kind === 'read', destructiveHint: !!d.destructive }) => {
   const s = tool.inputSchema(d)
-  return { name: d.name, inputSchema: { type: 'object', properties: s.properties, ...(d.serverRequired.length ? { required: [...d.serverRequired] } : {}) }, annotations }
+  return { name: d.name, inputSchema: { type: 'object', properties: { ...s.properties, ...Object.fromEntries(Object.entries(d.withheld ?? {}).map(([k, v]) => [k, v === null ? { type: 'string' } : { type: 'boolean', default: v }])) }, ...(d.serverRequired.length ? { required: [...d.serverRequired] } : {}) }, annotations }
 }
 await test('서버 표시: 더 엄한 쪽, 모양이 다르면 뺌', () => {
-  for (const d of unity.UNITY_TOOLS) assert.equal(tool.serverVerdict(d, serverTool(d)), d.kind, d.name)
+  for (const d of unity.SERVER_TOOLS) assert.equal(tool.serverVerdict(d, serverTool(d)), d.kind, d.name)
   assert.equal(tool.serverVerdict(def('console_get'), serverTool(def('console_get'), {})), 'change')
   assert.equal(tool.serverVerdict(def('gameobject_create'), serverTool(def('gameobject_create'), { readOnlyHint: true })), 'change')
   assert.equal(tool.serverVerdict(def('gameobject_create'), serverTool(def('gameobject_create'), { destructiveHint: true })), null)
@@ -333,7 +334,7 @@ await test('작업실 문구: 외부 도구 승인 기다림', () => {
 // ---------- 창구 흐름(가짜 프로그램) ----------
 const SESSION = { runId: 'run1', roomId: 'room1', serverId: 'unity', ai: 'Claude', project: gate.projectKey(root), target: root, ceiling: 'ask' }
 const signal = () => new AbortController().signal
-const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange }
+const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, made: unity.parseMade, prepare: unityPrepare, check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards) }
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
 const DONE = doneText('5')
@@ -416,10 +417,10 @@ await test('승인을 기다리는 동안 바뀐 것은 모두 실행 직전에 
 await test('읽기만 방: 목록에 없고 불러도 거절, 카드도 없음', async () => {
   const w = world({ state: live({}, { permission: 'read' }) })
   assert.ok(!w.hub.list(SESSION).some((t) => t.name.startsWith('gameobject_create') || t.name === 'gameobject_set_transform'))
-  assert.equal(w.hub.list(SESSION).length, 6)
+  assert.equal(w.hub.list(SESSION).length, 7)
   const r = await w.hub.call(SESSION, ...CREATE, signal())
   assert.deepEqual([r.reason, w.cards.length, w.calls.length], ['read-only', 0, 0])
-  assert.equal(world().hub.list(SESSION).length, 8)
+  assert.equal(world().hub.list(SESSION).length, 15)
   assert.equal(world({ state: live({}, { on: false }) }).hub.list(SESSION).length, 0)
 })
 await test('모르는 도구·틀린 값·모양이 다른 도구는 프로그램에 닿지 않음', async () => {
@@ -511,7 +512,7 @@ await test('전달 프로그램: 목록·보기·바꾸기, 취소하면 카드�
   const ticket = tickets.issue(SESSION, Date.now())
   const a = relay(envOf(pipe, ticket))
   assert.equal((await a.rpc('initialize', {})).serverInfo.name, 'aihub-tools')
-  assert.equal((await a.rpc('tools/list')).tools.length, 8)
+  assert.equal((await a.rpc('tools/list')).tools.length, 15)
   assert.equal((await a.rpc('tools/call', { name: 'editor_status', arguments: {} })).content[0].text, '한글 답')
   assert.equal((await a.rpc('tools/call', { name: CREATE[0], arguments: CREATE[1] })).isError, false)
   const b = relay(envOf(pipe, ticket)) // 써 버린 표
@@ -597,7 +598,7 @@ const FAKE = `
 const fs = require('fs')
 // 시험이 파일을 쓰는 도중에 읽으면 다시 읽음
 const world = () => { for (let i = 0; ; i++) try { return JSON.parse(fs.readFileSync('world.json', 'utf8')) } catch (e) { if (i > 1000) throw e } }
-const TOOLS = ${JSON.stringify(unity.UNITY_TOOLS.map((d) => serverTool(d)))}
+const TOOLS = ${JSON.stringify(unity.SERVER_TOOLS.map((d) => serverTool(d)))}
 let buf = ''
 process.stdin.on('end', () => process.exit(0))
 process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); if (m.id !== undefined) void answer(m) } })
@@ -619,17 +620,46 @@ async function answer(m) {
   if (w.bad === name) return say({ nothing: true })
   if (w.die === name) process.exit(3)
   const scene = (n) => w.scenes[n]
-  const node = (o) => ({ name: o.path.split('/').pop(), instanceId: o.id, hierarchyPath: o.path, children: [] })
+  const under = (o) => w.objects.filter((x) => x.path.slice(0, x.path.lastIndexOf('/')) === o.path && x.scene === o.scene)
+  const node = (o) => ({ name: o.path.split('/').pop(), instanceId: o.id, hierarchyPath: o.path, ...(a['include-components'] ? { components: o.comps ?? ['Transform'] } : {}), children: a.depth === 0 ? [] : under(o).map(node) })
   const tree = (n, roots) => ({ sceneName: scene(n).name, scenePath: scene(n).path, isActive: n === w.active, roots: roots.map(node) })
   if (name === 'editor_status') return text(w.status)
   if (name === 'scene_list_open') return text(w.scenes.map((s, n) => ({ ...s, isActive: n === w.active })))
-  if (name === 'gameobject_find') { const f = w.objects.filter((o) => o.path === a['hierarchy-path']); return text(f.length ? f.map((o) => ({ globalId: o.global, instanceId: o.id, hierarchyPath: o.path })) : 'null') }
+  if (name === 'gameobject_find') { const f = a.type ? [...(w.stage ?? []), ...w.objects] : w.objects.filter((o) => o.path === a['hierarchy-path']); return text(f.length ? f.map((o) => ({ globalId: o.global, instanceId: o.id, hierarchyPath: o.path })) : 'null') }
   if (name === 'scene_get_hierarchy') {
-    if (!a.root) return text(tree(w.active, w.objects.filter((o) => o.scene === w.active && o.path.lastIndexOf('/') === 0)))
+    const n = a.path ? w.scenes.findIndex((s) => s.path === a.path) : w.active
+    if (!a.root) return text(tree(n, w.objects.filter((o) => o.scene === n && o.path.lastIndexOf('/') === 0)))
     const o = w.objects.find((o) => o.id === a.root || o.global === a.root)
     return o ? text(tree(o.scene, [o])) : text('Not Found', true)
   }
-  if (name.startsWith('gameobject_') && (w.error || w.raw)) return w.raw ? say(w.raw) : text(w.error, true)
+  const id = (o) => ({ globalId: o.global, assetPath: null, guid: null, fileId: null, instanceId: o.id, hierarchyPath: o.path, type: 'GameObject' })
+  if (name === 'asset_write_text') {
+    if (w.writeSay) return text(w.writeSay.text, w.writeSay.isError)
+    if (fs.existsSync(a.path)) return text('Error: Pipeline server returned 400 Bad Request: exists', true)
+    fs.writeFileSync(a.path, a.contents)
+    fs.writeFileSync(a.path + '.meta', 'guid: ' + 'e'.repeat(32) + '\\n')
+    return text({ globalId: 'x', assetPath: a.path, guid: 'e'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type: 'GameObject' })
+  }
+  if (/^(gameobject|prefab)_/.test(name) && (w.error || w.raw)) return w.raw ? say(w.raw) : text(w.error, true)
+  if (name === 'prefab_instantiate') {
+    const o = { id: String(-1000 - w.objects.length), path: '/' + (a.name ?? 'P'), scene: w.active, global: '${gidText}' + (1000 + w.objects.length) + '-88' }
+    save({ status: { ...w.status, sceneDirty: true }, objects: [...w.objects, o] })
+    return text(id(o))
+  }
+  if (name === 'prefab_create') return text({ globalId: 'x', assetPath: a.path, guid: 'd'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type: 'GameObject' })
+  if (name === 'prefab_unpack') {
+    const o = w.objects.find((x) => x.id === a.instance)
+    const link = o.global.split('-').pop()
+    save({ objects: w.objects.map((x) => (x.global.endsWith('-' + link) ? { ...x, global: x.global.replace(/-\\d+$/, '-0') } : x)) })
+    return text(id(o))
+  }
+  if (name === 'gameobject_set_parent') {
+    const o = w.objects.find((x) => x.id === a.target)
+    const to = (w.objects.find((x) => x.id === a.parent)?.path ?? '') + '/' + o.path.split('/').pop()
+    const objects = w.objects.map((x) => (x.path === o.path || x.path.startsWith(o.path + '/') ? { ...x, path: to + x.path.slice(o.path.length) } : x))
+    save({ status: { ...w.status, sceneDirty: true }, objects })
+    return text(id(objects.find((x) => x.id === o.id)))
+  }
   if (name.startsWith('gameobject_')) {
     const up = w.objects.find((o) => o.id === a.parent)
     const o = name === 'gameobject_create' ? { id: String(-1000 - w.objects.length), path: (up?.path ?? '') + '/' + a.name, scene: w.active, global: '${gidText}' + (1000 + w.objects.length) + '-0' } : w.objects.find((x) => x.id === a.target)
@@ -1516,6 +1546,606 @@ await test('[1B F3] 전달 프로그램: 기다리는 호출 32개·목록 8개�
   s.write('{"t":"list"}\n'.repeat(200))
   await waitFor(() => ended, '끊음')
   p.dispose()
+})
+
+// ---------- 묶음 1가: 모델 배치와 프리팹 (2026-12-26) ----------
+/** 프리팹·모델(연결 번호 77)이 놓인 장면. 부품이 한 단계 더 안에 있음 */
+const LINK = (n, link = 77) => `${gidText}${n}-${link}`
+const PLACED = () => [
+  obj('10', '/Root'),
+  { ...obj('20', '/Robot', 0, LINK(20)), comps: ['Transform'] },
+  { ...obj('21', '/Robot/Body', 0, LINK(21)), comps: ['Transform', 'MeshFilter', 'MeshRenderer'] },
+  { ...obj('22', '/Robot/Body/Hand', 0, LINK(22)), comps: ['Transform', 'SkinnedMeshRenderer'] }
+]
+const YAML = '%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &1\nGameObject:\n'
+const asset = (e, path, text = YAML, guid = 'a'.repeat(32)) => {
+  const file = join(e.dir, ...path.split('/'))
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, text)
+  if (guid) writeFileSync(`${file}.meta`, `fileFormatVersion: 2\nguid: ${guid}\nPrefabImporter:\n`)
+  return file
+}
+/** 요청 하나: 이유(없으면 ok/ERR), 카드 수, 실제로 보낸 수 */
+const ask1 = async (e, name, args, over = {}) => {
+  const before = e.calls(name).length
+  const k = desk(e, over)
+  const r = await k.hub.call({ ...SESSION, target: e.dir }, name, args, signal())
+  return { r, k, text: r.text, got: [r.reason ?? (r.isError ? 'ERR' : 'ok'), k.cards.length, e.calls(name).length - before] }
+}
+const line = (k, label) => k.cards[0].values.find((v) => v.label === label)?.value
+
+await test('[1가] 값: 에셋 경로 모양, 모델은 사용자에게 부탁하라고, 기본값은 카드와 보내는 값에', () => {
+  const p = (prefab) => check('prefab_instantiate', { prefab })
+  assert.equal(p('Assets/Prefabs/로봇 1.prefab').ok, true)
+  for (const bad of ['Assets/../x.prefab', '../Assets/x.prefab', '/Assets/x.prefab', 'C:/x.prefab', 'Assets\\x.prefab', 'Packages/a/x.prefab', 'assets/x.prefab', 'Assets//x.prefab', 'Assets/.x/a.prefab', 'Assets/x~/a.prefab', 'Assets/con/a.prefab', 'Assets/a /b.prefab', 'Assets/x.prefab:y', 'Assets/x.prefab:Child', 'Assets/x.asset', 'Assets/.prefab', 'a'.repeat(32), '-1234']) assert.equal(p(bad).ok, false, bad)
+  assert.match(p('Assets/M/hero.FBX').why, /model_place/)
+  assert.equal(check('prefab_create', { source: '/A', path: 'Assets/a.fbx' }).ok, false)
+  assert.equal(check('prefab_create', { source: 'Assets/a.fbx', path: 'Assets/a.prefab' }).ok, false)
+  assert.deepEqual({ ...check('gameobject_set_parent', { target: '/A' }).args }, { target: '/A', 'world-position-stays': true })
+  assert.equal(check('gameobject_set_parent', { target: '/A', parent: '' }).ok, false)
+  assert.equal(check('prefab_instantiate', { prefab: 'Assets/a.prefab', 'scene-path': 'Assets/S.unity' }).ok, false)
+  assert.ok(!('scene-path' in tool.inputSchema(def('prefab_instantiate')).properties))
+  assert.equal(check('asset_find', {}).ok, false)
+  assert.equal(check('asset_find', { 'search-in': 'Assets' }).ok, false)
+  assert.deepEqual({ ...check('asset_find', { name: 'a' }).args }, { name: 'a', limit: 30 })
+  assert.equal(check('asset_find', { name: 'a', limit: 200 }).ok, false)
+})
+await test('[1가] 서버 표시: 아는 위험 표시만 받아들이고, 안 주는 값이 없어지거나 새 값이 생기면 뺌', () => {
+  const v = (name, change) => {
+    const t = serverTool(def(name))
+    change(t)
+    return tool.serverVerdict(def(name), t)
+  }
+  assert.equal(v('prefab_create', () => undefined), 'change')
+  assert.equal(v('gameobject_set_parent', (t) => (t.annotations = { destructiveHint: true })), null)
+  assert.equal(v('prefab_instantiate', (t) => delete t.inputSchema.properties['scene-path']), null)
+  assert.equal(v('prefab_instantiate', (t) => (t.inputSchema.properties.x = { type: 'string' })), null)
+  assert.equal(v('prefab_instantiate', (t) => t.inputSchema.required.push('scene-path')), null)
+  // 안 주는 값을 비웠을 때 서버가 하는 일이 달라졌으면 뺌
+  assert.equal(v('prefab_instantiate', (t) => (t.inputSchema.properties['scene-path'].default = 'Assets/X.unity')), null)
+  const inner = (change) => {
+    const d = unity.SERVER_TOOLS.find((x) => x.name === 'asset_write_text')
+    const t = serverTool(d)
+    change(t.inputSchema.properties)
+    return tool.serverVerdict(d, t)
+  }
+  assert.equal(inner(() => undefined), 'change')
+  assert.equal(inner((p) => (p.confirm.default = true)), null)
+  assert.equal(inner((p) => delete p.confirm.default), null)
+  assert.equal(inner((p) => (p['dry-run'].default = true)), null)
+})
+await test('[1가] 답: 그 물체·그 파일이 아니면 성공으로 치지 않음', () => {
+  const at = (name, args) => ({ def: def(name), args })
+  const yes = { text: doneText('5'), isError: false }
+  assert.deepEqual(unity.parseChange(yes, at('gameobject_set_active', { target: '5' })), { done: true, id: '5' })
+  assert.equal(unity.parseChange(yes, at('gameobject_set_active', { target: '6' })), null)
+  assert.equal(unity.parseChange(yes, at('prefab_unpack', { instance: '6' })), null)
+  const file = (assetPath, guid = 'b'.repeat(32)) => unity.parseChange({ text: JSON.stringify({ globalId: 'x', assetPath, guid, fileId: 1, instanceId: null, hierarchyPath: null, type: 'GameObject' }), isError: false }, at('prefab_create', { source: '7', path: 'Assets/A.prefab' }))
+  assert.deepEqual(file('Assets/A.prefab'), { done: true, id: '7' })
+  assert.equal(file('Assets/B.prefab'), null)
+  assert.equal(file('Assets/A.prefab', null), null)
+  assert.equal(unity.parseChange(yes, at('prefab_create', { source: '5', path: 'Assets/A.prefab' })), null)
+})
+await test('[1가] 놓기 → 풀기 → 부품 빼기 → 끄기 → 새 프리팹 (카드의 글과 보낸 값)', async () => {
+  const e = editor({ objects: PLACED() })
+  asset(e, 'Assets/P.prefab')
+  let x = await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab', name: '하나' })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.equal(line(x.k, '주의'), undefined)
+  assert.match(line(x.k, '되돌리기'), /^Unity 에서 Ctrl\+Z 로 되돌릴 수 있어요/)
+  assert.deepEqual((await ask1(e, 'gameobject_set_parent', { target: '/Robot/Body' })).got, ['target', 0, 0]) // 아직 연결된 부품
+  assert.deepEqual((await ask1(e, 'prefab_unpack', { instance: '/Robot/Body' })).got, ['target', 0, 0]) // 맨 위 물체로
+  assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Robot/Body', path: 'Assets/B.prefab' })).got, ['target', 0, 0])
+  assert.deepEqual((await ask1(e, 'prefab_unpack', { instance: '/Root' })).got, ['target', 0, 0]) // 풀 것이 없음
+  x = await ask1(e, 'prefab_unpack', { instance: '/Robot' })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.equal(line(x.k, '안의 물체'), '2개도 함께')
+  assert.match(line(x.k, '되돌리기'), /되돌릴 수 없어요/)
+  assert.match(e.calls('prefab_unpack').at(-1), /"instance":"20","completely":false/)
+  x = await ask1(e, 'gameobject_set_parent', { target: '/Robot/Body' })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.deepEqual([line(x.k, '넣을 곳(부모)'), line(x.k, '보이는 위치')], ['없음 (맨 위로 빼기)', '그대로'])
+  assert.match(e.calls('gameobject_set_parent').at(-1), /"target":"21","world-position-stays":true/)
+  x = await ask1(e, 'gameobject_set_parent', { target: '/Body', parent: '/Root', 'world-position-stays': false })
+  assert.deepEqual([x.got[0], line(x.k, '넣을 곳(부모)'), line(x.k, '보이는 위치')], ['ok', '/Root', '새 부모 기준으로 바뀜'])
+  x = await ask1(e, 'gameobject_set_active', { target: '/Root/Body', active: false })
+  assert.deepEqual([x.got[0], line(x.k, '켜기·끄기'), line(x.k, '주의')], ['ok', '끄기', undefined])
+  x = await ask1(e, 'prefab_create', { source: '/Root/Body', path: 'Assets/New/Sub/B.prefab' })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.match(line(x.k, '프로젝트 파일'), /새 폴더\(Assets\/New\)와 새 파일/)
+  e.link.dispose()
+})
+await test('[1가] 자기 자신·자기 안으로 넣기는 카드 없이 거절, 이름만 비슷한 것은 됨', async () => {
+  const e = editor({ objects: [obj('10', '/A'), obj('11', '/A/B'), obj('12', '/A2')] })
+  for (const parent of ['/A', '/A/B', gid(11)]) assert.deepEqual((await ask1(e, 'gameobject_set_parent', { target: '/A', parent })).got, ['target', 0, 0], parent)
+  assert.deepEqual((await ask1(e, 'gameobject_set_parent', { target: '/A', parent: '/A2' })).got, ['ok', 1, 1])
+  e.link.dispose()
+})
+await test('[1가] 스크립트가 있거나 모르면 카드에 적음 (놓기·켜기)', async () => {
+  const texts = { none: YAML, some: `${YAML}--- !u!114 &2\nMonoBehaviour:\n`, unsure: `${YAML}--- !u!1001 &3\nPrefabInstance:\n`, binary: '\u0000\u0001' }
+  for (const [name, text] of Object.entries(texts)) {
+    const e = editor()
+    asset(e, 'Assets/P.prefab', text)
+    const x = await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab' })
+    assert.equal(x.got[0], 'ok')
+    assert.equal(/프로젝트 코드가 돌 수 있어요/.test(line(x.k, '주의') ?? ''), name !== 'none', name)
+    e.link.dispose()
+  }
+  const e = editor({ objects: [{ ...obj('10', '/A'), comps: ['Transform', 'Light'] }, { ...obj('11', '/A/B'), comps: ['Transform', 'Door'] }, { ...obj('12', '/C'), comps: ['Transform', 'Light'] }] })
+  const on = async (target, active) => line((await ask1(e, 'gameobject_set_active', { target, active })).k, '주의')
+  assert.match(await on('/A', true), /프로젝트 코드/) // 안의 물체에 든 것도
+  assert.equal(await on('/A', false), undefined)
+  assert.equal(await on('/C', true), undefined)
+  e.link.dispose()
+})
+await test('[1가] 링크로 Assets 밖: 놓기도 만들기도 거절', async () => {
+  const e = editor()
+  const out = realpathSync(mkdtempSync(join(tmpdir(), 'ext-out-')))
+  projects.push(out)
+  asset(e, 'Assets/P.prefab')
+  writeFileSync(join(out, 'P.prefab'), YAML)
+  writeFileSync(join(out, 'P.prefab.meta'), `guid: ${'a'.repeat(32)}\n`)
+  symlinkSync(out, join(e.dir, 'Assets', 'Link'), 'junction')
+  assert.deepEqual((await ask1(e, 'prefab_instantiate', { prefab: 'Assets/Link/P.prefab' })).got, ['target', 0, 0])
+  for (const path of ['Assets/Link/N.prefab', 'Assets/Link/Sub/N.prefab']) {
+    const x = await ask1(e, 'prefab_create', { source: '/Root', path })
+    // 링크 뒤의 없는 폴더까지 가기 전에 링크에서 걸림
+    assert.deepEqual(x.got, ['target', 0, 0], path)
+    assert.match(x.r.text, /Assets 폴더 밖/)
+  }
+  // 갈 곳이 없어진 링크도 '없는 폴더'가 아님
+  rmSync(out, { recursive: true, force: true })
+  assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Root', path: 'Assets/Link/N.prefab' })).got, ['target', 0, 0])
+  // Assets 안을 가리키는 링크는 됨
+  mkdirSync(join(e.dir, 'Assets', 'Real'))
+  symlinkSync(join(e.dir, 'Assets', 'Real'), join(e.dir, 'Assets', 'In'), 'junction')
+  assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Root', path: 'Assets/In/N.prefab' })).got, ['ok', 1, 1])
+  rmdirSync(join(e.dir, 'Assets', 'Link'))
+  rmdirSync(join(e.dir, 'Assets', 'In'))
+  e.link.dispose()
+})
+await test('[1가] 이미 있는 파일·.meta 만 있는 경로·대소문자만 다른 경로에는 만들지 않음', async () => {
+  const e = editor()
+  asset(e, 'Assets/P.prefab')
+  writeFileSync(join(e.dir, 'Assets', 'M.prefab.meta'), 'guid: x')
+  writeFileSync(join(e.dir, 'Assets', 'file'), '')
+  const paths = ['Assets/P.prefab', 'Assets/M.prefab', 'Assets/file/x.prefab', ...(process.platform === 'win32' ? ['Assets/p.PREFAB'] : [])]
+  for (const path of paths) assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Root', path })).got, ['target', 0, 0], path)
+  assert.equal(readFileSync(join(e.dir, 'Assets', 'P.prefab'), 'utf8'), YAML)
+  assert.deepEqual((await ask1(e, 'prefab_instantiate', { prefab: 'Assets/None.prefab' })).got, ['target', 0, 0])
+  asset(e, 'Assets/NoMeta.prefab', YAML, '')
+  assert.deepEqual((await ask1(e, 'prefab_instantiate', { prefab: 'Assets/NoMeta.prefab' })).got, ['target', 0, 0])
+  e.link.dispose()
+})
+await test('[1가] 카드가 떠 있는 동안 바뀌면 실행하지 않음 (파일·안의 물체·프리팹 편집 화면)', async () => {
+  const PLACE = ['prefab_instantiate', { prefab: 'Assets/P.prefab' }]
+  const MAKE = ['prefab_create', { source: '/Robot', path: 'Assets/N.prefab' }]
+  const deeper = (change) => (e) => e.set({ objects: PLACED().flatMap(change) })
+  const cases = {
+    '프리팹 내용이 바뀜': [PLACE, (e) => asset(e, 'Assets/P.prefab', `${YAML}--- !u!114 &2\n`)],
+    '크기가 같은 다른 내용': [PLACE, (e) => asset(e, 'Assets/P.prefab', YAML.replace('&1', '&2'))],
+    '같은 경로에 다른 에셋': [PLACE, (e) => asset(e, 'Assets/P.prefab', YAML, 'c'.repeat(32))],
+    '프리팹이 없어짐': [PLACE, (e) => rmSync(join(e.dir, 'Assets', 'P.prefab'))],
+    '새 파일 자리에 파일이 생김': [MAKE, (e) => asset(e, 'Assets/N.prefab')],
+    '새 파일 자리에 .meta 가 생김': [MAKE, (e) => writeFileSync(join(e.dir, 'Assets', 'N.prefab.meta'), '')],
+    '안쪽 부품이 지워짐': [MAKE, deeper((o) => (o.id === '22' ? [] : [o]))],
+    '안쪽 부품에 스크립트가 붙음': [['gameobject_set_active', { target: '/Robot', active: true }], deeper((o) => [o.id === '22' ? { ...o, comps: ['Transform', 'Door'] } : o])],
+    '연결이 풀림': [['prefab_unpack', { instance: '/Robot' }], deeper((o) => [{ ...o, global: gid(+o.id) }])],
+    '새 부모가 다른 물체가 됨': [['gameobject_set_parent', { target: '/Robot', parent: '/Root' }], deeper((o) => [o.id === '10' ? { ...o, id: '99' } : o])]
+  }
+  for (const [name, [args, change]] of Object.entries(cases)) {
+    const e = editor({ objects: PLACED() })
+    asset(e, 'Assets/P.prefab')
+    const { got } = await ask1(e, ...args, { answer: async () => (change(e), { ok: true }) })
+    assert.deepEqual(got, ['changed-meanwhile', 1, 0], name)
+    e.link.dispose()
+  }
+  const e = editor()
+  asset(e, 'Assets/P.prefab')
+  const { got } = await ask1(e, ...PLACE, { answer: async () => (e.set({ stage: [obj('900', '/P', -1)] }), { ok: true }) })
+  assert.deepEqual(got, ['editor-busy', 1, 0])
+  e.link.dispose()
+})
+await test('[1가] 프리팹 편집 화면이면 카드 없이 거절, 장면 여러 개는 알아보고, 놓기는 장면 하나일 때만', async () => {
+  const two = { scenes: [{ name: 'S', path: 'Assets/S.unity' }, { name: 'T', path: 'Assets/T.unity' }], objects: [obj('10', '/A'), obj('11', '/B'), obj('30', '/T1', 1)] }
+  const MOVE2 = ['gameobject_set_parent', { target: '/A', parent: '/B' }]
+  const run = async (over, args) => {
+    const e = editor(over)
+    asset(e, 'Assets/P.prefab')
+    const x = await ask1(e, ...args)
+    e.link.dispose()
+    return x
+  }
+  const x = await run({ objects: [obj('10', '/A'), obj('11', '/B')], stage: [obj('900', '/P', -1)] }, MOVE2)
+  assert.deepEqual(x.got, ['editor-busy', 0, 0])
+  assert.match(x.r.text, /프리팹 편집 화면/)
+  assert.deepEqual((await run(two, MOVE2)).got, ['ok', 1, 1])
+  assert.deepEqual((await run({ ...two, stage: [obj('900', '/P', -1)] }, MOVE2)).got, ['editor-busy', 0, 0])
+  assert.deepEqual((await run(two, ['gameobject_set_active', { target: '/T1', active: false }])).got, ['target', 0, 0]) // 활성 장면이 아님
+  assert.deepEqual((await run({ ...two, scenes: [two.scenes[0], { name: '', path: '' }] }, MOVE2)).got, ['target', 0, 0])
+  assert.deepEqual((await run(two, ['prefab_instantiate', { prefab: 'Assets/P.prefab' }])).got, ['target', 0, 0])
+})
+await test('[1가] 이상한 답은 확인 필요, 거절 답은 실패', async () => {
+  const at = async (over, args) => {
+    const e = editor({ objects: PLACED(), ...over })
+    asset(e, 'Assets/P.prefab')
+    const x = await ask1(e, ...args)
+    e.link.dispose()
+    return x.k.records[0].outcome
+  }
+  const say = (o) => ({ raw: { content: [{ type: 'text', text: JSON.stringify(o) }] } })
+  assert.equal(await at(say(JSON.parse(doneText('21', '/Robot/Body'))), ['prefab_unpack', { instance: '/Robot' }]), 'unsure') // 다른 물체를 풀었다고 함
+  assert.equal(await at(say({ type: 'GameObject', assetPath: 'Assets/N 1.prefab', guid: 'a'.repeat(32) }), ['prefab_create', { source: '/Robot', path: 'Assets/N.prefab' }]), 'unsure')
+  assert.equal(await at({ error: 'Error: Pipeline server returned 400 Bad Request: no' }, ['prefab_instantiate', { prefab: 'Assets/P.prefab' }]), 'fail')
+})
+await test('[1가] 읽기만 방: 찾기만 늘고 다섯 가지 바꾸기는 목록에도 없고 불러도 거절', async () => {
+  const e = editor({ objects: PLACED() })
+  asset(e, 'Assets/P.prefab')
+  const k = desk(e, { state: live({}, { permission: 'read' }) })
+  await e.link.ensure()
+  const list = k.hub.list(SESSION).map((t) => t.name)
+  assert.ok(list.includes('asset_find'))
+  const calls = { prefab_instantiate: { prefab: 'Assets/P.prefab' }, prefab_unpack: { instance: '/Robot' }, gameobject_set_parent: { target: '/Robot' }, gameobject_set_active: { target: '/Robot', active: false }, prefab_create: { source: '/Robot', path: 'Assets/N.prefab' } }
+  for (const [name, args] of Object.entries(calls)) {
+    assert.ok(!list.includes(name))
+    assert.equal((await k.hub.call(SESSION, name, args, signal())).reason, 'read-only')
+    assert.equal(e.calls(name).length, 0)
+  }
+  assert.equal((await k.hub.call(SESSION, 'asset_find', { name: 'P' }, signal())).ok, true)
+  assert.equal(k.cards.length, 0)
+  e.link.dispose()
+})
+await test('[1가] 문구: 도구마다 카드 이름표와 진행 글이 있고, 카드에 덧붙는 줄이 다 있음', () => {
+  const card = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8'))
+  const shown = JSON.parse(readFileSync(join(root, 'config', 'external-tools-text.default.json'), 'utf8')).tools
+  for (const t of unity.UNITY_TOOLS) {
+    assert.match(card.labels[t.name] ?? '', /[가-힣]/, t.name)
+    assert.equal(shown[t.name]?.length, 2, t.name)
+  }
+  for (const v of Object.values(card.cards)) assert.match(v, /[가-힣]/)
+})
+
+// ---------- 모델 놓기: 본체가 만든 파일 하나를 거쳐서 (2026-12-26) ----------
+const GUID = 'ab12'.repeat(8)
+const model = (e, path = 'Assets/M/로봇.fbx', meta = `fileFormatVersion: 2\nguid: ${GUID}\nModelImporter:\n`) => {
+  const file = asset(e, path, 'FBX 내용', '')
+  if (meta) writeFileSync(`${file}.meta`, meta)
+  return file
+}
+const inM = (e) => readdirSync(join(e.dir, 'Assets', 'M')).filter((f) => f.endsWith('.prefab')).sort()
+const PLACE_M = ['model_place', { model: 'Assets/M/로봇.fbx' }]
+/** 요청 하나: 결과 / 카드 수 / 쓴 수 / 놓은 수 */
+const place = async (e, over = {}, args = PLACE_M[1]) => {
+  const x = await ask1(e, 'model_place', args, over)
+  return { ...x, got: [x.got[0], x.got[1], e.calls('asset_write_text').length, e.calls('prefab_instantiate').length] }
+}
+await test('[모델 놓기] 파일 내용에는 guid 만, 32자리 16진수가 아니면 만들지 않음', () => {
+  const t = unity.modelPrefab(GUID)
+  assert.match(t, new RegExp(`m_SourcePrefab: \\{fileID: 100100000, guid: ${GUID}, type: 3\\}\\n$`))
+  assert.equal(t.match(/^---/gm).length, 1)
+  for (const bad of ['', 'x', GUID + '0', GUID.slice(1) + '\n', GUID.toUpperCase(), `${GUID}, type: 3}\n--- !u!114 &2`]) assert.throws(() => unity.modelPrefab(bad))
+  assert.equal(check('model_place', { model: 'Assets/M/a.fbx', path: 'Assets/x.prefab' }).ok, false)
+  for (const bad of ['Assets/a.prefab', 'Assets/../a.fbx', 'C:/a.fbx', 'Assets/.fbx', 'Assets/a.fbx\n', 'Assets/a.cs']) assert.equal(check('model_place', { model: bad }).ok, false, bad)
+  assert.equal(check('model_place', { model: 'Assets/M/a.fbx', name: 'a/b' }).ok, false)
+})
+await test('[모델 놓기] 안에서만 쓰는 도구: AI 목록에 없고 불러도 모르는 도구, 모양이 다르면 모델 놓기도 뺌', async () => {
+  const e = editor()
+  model(e)
+  const k = desk(e)
+  await e.link.ensure()
+  assert.ok(k.hub.list(SESSION).some((t) => t.name === 'model_place'))
+  assert.ok(!k.hub.list(SESSION).some((t) => /asset_write|refresh/.test(t.name)))
+  assert.equal((await k.hub.call(SESSION, 'asset_write_text', { path: 'Assets/a.txt', contents: 'x' }, signal())).reason, 'unknown-tool')
+  assert.equal(desk(e, { state: live({}, { permission: 'read' }) }).hub.list(SESSION).some((t) => t.name === 'model_place'), false)
+  e.link.dispose()
+  const f = editor({ twice: 'asset_write_text' })
+  await f.link.ensure()
+  assert.deepEqual([f.link.verdict('model_place'), f.link.verdict('prefab_instantiate')], [null, 'change'])
+  f.link.dispose()
+})
+await test('[모델 놓기] 승인 전에는 파일이 없고, 승인하면 파일 → 놓기, 두 번째는 그 파일을 다시 씀', async () => {
+  const e = editor()
+  const src = model(e)
+  let x = await place(e, { answer: async () => (assert.deepEqual(inM(e), []), { ok: false, why: 'denied' }) })
+  assert.deepEqual([x.got, inM(e)], [['denied', 1, 0, 0], []])
+  x = await place(e, { answer: async () => (assert.deepEqual(inM(e), []), { ok: true }) })
+  assert.deepEqual([x.got, inM(e)], [['ok', 1, 1, 1], ['로봇_배치.prefab']])
+  assert.deepEqual([line(x.k, '모델'), line(x.k, '쓸 파일')], ['Assets/M/로봇.fbx', 'Assets/M/로봇_배치.prefab'])
+  assert.match(line(x.k, '프로젝트 파일'), /새로 생겨요/)
+  assert.match(line(x.k, '되돌리기'), /만든 파일은 남아요/)
+  assert.equal(readFileSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab'), 'utf8'), unity.modelPrefab(GUID))
+  assert.match(e.calls('prefab_instantiate')[0], /"prefab":"Assets\/M\/로봇_배치.prefab","name":"로봇"/)
+  assert.ok(!e.calls('asset_write_text')[0].includes('confirm') && !e.calls().some((l) => l.startsWith('asset_refresh')))
+  x = await place(e, {}, { ...PLACE_M[1], name: '둘째' })
+  assert.deepEqual([x.got, inM(e).length], [['ok', 1, 1, 2], 1])
+  assert.match(line(x.k, '프로젝트 파일'), /다시 써요/)
+  assert.equal(readFileSync(src, 'utf8'), 'FBX 내용')
+  assert.deepEqual(x.k.records.map((r) => [r.tool, r.outcome]), [['model_place', 'ok']])
+  e.link.dispose()
+})
+await test('[모델 놓기] 다른 내용의 파일·.meta 만 있는 이름은 건드리지 않고 다음 이름', async () => {
+  const e = editor()
+  model(e)
+  asset(e, 'Assets/M/로봇_배치.prefab', '남의 것')
+  writeFileSync(join(e.dir, 'Assets', 'M', '로봇_배치 2.prefab.meta'), '')
+  assert.deepEqual((await place(e)).got, ['ok', 1, 1, 1])
+  assert.deepEqual(inM(e), ['로봇_배치 3.prefab', '로봇_배치.prefab'])
+  assert.equal(readFileSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab'), 'utf8'), '남의 것')
+  e.link.dispose()
+})
+await test('[모델 놓기] 카드 없이 거절: 없는 모델, 가짜 guid, 모델이 아닌 것, Assets 밖 링크, 편집 화면, 장면 여러 개', async () => {
+  const out = realpathSync(mkdtempSync(join(tmpdir(), 'ext-out-')))
+  projects.push(out)
+  writeFileSync(join(out, '로봇.fbx'), 'x')
+  writeFileSync(join(out, '로봇.fbx.meta'), `guid: ${GUID}\nModelImporter:\n`)
+  const cases = {
+    없음: [{}, () => undefined],
+    '.meta 없음': [{}, (e) => model(e, undefined, '')],
+    '가짜 guid': [{}, (e) => model(e, undefined, `guid: ${GUID}, type: 3}\nModelImporter:\n`)],
+    '짧은 guid': [{}, (e) => model(e, undefined, 'guid: ab12\nModelImporter:\n')],
+    '모델이 아님': [{}, (e) => model(e, undefined, `guid: ${GUID}\nScriptedImporter:\n`)],
+    링크: [{}, (e) => (mkdirSync(join(e.dir, 'Assets')), symlinkSync(out, join(e.dir, 'Assets', 'M'), 'junction'))],
+    '편집 화면': [{ stage: [obj('900', '/P', -1)] }, (e) => model(e)],
+    '장면 둘': [{ scenes: [{ name: 'S', path: 'Assets/S.unity' }, { name: 'T', path: 'Assets/T.unity' }] }, (e) => model(e)]
+  }
+  for (const [name, [over, make]] of Object.entries(cases)) {
+    const e = editor(over)
+    make(e)
+    const { got } = await place(e)
+    assert.deepEqual([got[1], got[2], got[3]], [0, 0, 0], name)
+    assert.ok(['target', 'editor-busy'].includes(got[0]), `${name} ${got[0]}`)
+    if (name === '링크') rmdirSync(join(e.dir, 'Assets', 'M'))
+    e.link.dispose()
+  }
+  assert.equal(existsSync(join(out, '로봇_배치.prefab')), false)
+})
+await test('[모델 놓기] 카드가 떠 있는 동안 바뀌면 파일도 만들지 않음', async () => {
+  const ours = (e) => asset(e, 'Assets/M/로봇_배치.prefab', unity.modelPrefab(GUID))
+  const cases = {
+    '모델 내용': [() => undefined, (e) => writeFileSync(join(e.dir, 'Assets', 'M', '로봇.fbx'), '다른 내용')],
+    '가져오기 설정': [() => undefined, (e) => model(e, undefined, `fileFormatVersion: 2\nguid: ${GUID}\nModelImporter:\n  x: 1\n`)],
+    '그 이름에 남의 파일': [() => undefined, (e) => asset(e, 'Assets/M/로봇_배치.prefab', '남의 것')],
+    '다시 쓴다던 파일의 guid': [ours, (e) => asset(e, 'Assets/M/로봇_배치.prefab', unity.modelPrefab(GUID), 'c'.repeat(32))],
+    '다시 쓴다던 파일의 .meta': [ours, (e) => writeFileSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab.meta'), `guid: ${'a'.repeat(32)}\nuserData: 1\n`)],
+    '새로 만든다던 우리 파일이 그 사이 생김': [() => undefined, ours],
+    '다시 쓴다던 파일이 없어짐': [ours, (e) => (rmSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab')), rmSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab.meta')))],
+    장면: [() => undefined, (e) => e.set({ objects: [obj('10', '/Root'), obj('12', '/New')] })]
+  }
+  for (const [name, [before, change]] of Object.entries(cases)) {
+    const e = editor()
+    model(e)
+    before(e)
+    assert.deepEqual((await place(e, { answer: async () => (change(e), { ok: true }) })).got, ['changed-meanwhile', 1, 0, 0], name)
+    e.link.dispose()
+  }
+})
+await test('[모델 놓기] 파일을 만든 뒤 컴파일·재생·편집 화면·장면 변경·차단·끊김: 놓지 않고 파일이 남았다고 알림', async () => {
+  const st = (o) => (e) => e.set({ status: { ...e.world.status, ...o } })
+  const cases = {
+    컴파일: st({ compiling: true }),
+    '스크립트를 다시 읽음': st({ codeLoadCount: 4 }),
+    재생: st({ playMode: 'playing' }),
+    '편집 화면': (e) => e.set({ stage: [obj('900', '/P', -1)] }),
+    '사람이 물체를 더함': (e) => e.set({ objects: [obj('10', '/Root'), obj('12', '/New')] }),
+    '만든 파일의 .meta 가 바뀜 (모델이 아닌 guid)': (e) => writeFileSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab.meta'), 'x'),
+    '만든 파일을 사람이 고침': (e) => writeFileSync(join(e.dir, 'Assets', 'M', '로봇_배치.prefab'), '고침'),
+    차단: (_e, k) => ((k.state = live({}, { blocked: true })), k.hub.withdraw('room1')),
+    중지: (_e, k) => (k.state = live({ live: false })),
+    끊김: (e) => e.link.client.kill()
+  }
+  for (const [name, change] of Object.entries(cases)) {
+    const e = editor()
+    model(e)
+    const k = desk(e, { state: live() })
+    const call = e.link.call.bind(e.link)
+    e.link.call = async (g, t, ...rest) => {
+      const a = await call(g, t, ...rest)
+      if (t === 'asset_write_text') change(e, k)
+      return a
+    }
+    const r = await k.hub.call({ ...SESSION, target: e.dir }, ...PLACE_M, signal())
+    assert.deepEqual([r.isError, e.calls('prefab_instantiate').length, inM(e)], [true, 0, ['로봇_배치.prefab']], name)
+    assert.match(r.text, /로봇_배치\.prefab\)까지만 됐고 장면에는 아직 놓지 않았어요/, name)
+    assert.ok(!r.text.includes('실행하지 않음]'), name)
+    assert.equal(k.records[0].outcome, 'fail', name)
+    e.link.dispose()
+  }
+})
+await test('[모델 놓기] 이상한 답: 쓰기를 거절하면 끝, 쓰기나 놓기를 모르면 확인 필요, 놓기만 거절하면 파일이 남았다고', async () => {
+  const at = async (over) => {
+    const e = editor(over)
+    model(e)
+    const x = await place(e)
+    e.link.dispose()
+    return [x.k.records[0].outcome, x.got[3], x.text]
+  }
+  const NO = 'Error: Pipeline server returned 400 Bad Request: no'
+  const [o1, n1, t1] = await at({ writeSay: { text: NO, isError: true } })
+  assert.deepEqual([o1, n1], ['fail', 0])
+  assert.match(t1, /거절했어요/)
+  for (const text of ['{"assetPath":"Assets/M/x.prefab","type":"GameObject"}', 'ok']) {
+    const [o, n, t] = await at({ writeSay: { text, isError: false } })
+    assert.deepEqual([o, n], ['unsure', 0])
+    assert.match(t, /장면에는 아무것도 놓지 않았어요/)
+  }
+  const [o3, n3, t3] = await at({ writeSay: { text: '{"assetPath":"Assets/M/로봇_배치.prefab","type":"DefaultAsset"}', isError: false } })
+  assert.deepEqual([o3, n3], ['fail', 0])
+  assert.match(t3, /프리팹으로 읽지 못해/)
+  assert.ok(!/다시 써요|준비/.test(t3))
+  const [o4, , t4] = await at({ error: NO })
+  assert.equal(o4, 'fail')
+  assert.match(t4, /아직 놓지 않았어요/)
+  assert.equal((await at({ raw: { content: [{ type: 'text', text: '{}' }] } }))[0], 'unsure')
+  assert.equal((await at({ die: 'asset_write_text' }))[0], 'unsure')
+  assert.equal((await at({ die: 'prefab_instantiate' }))[0], 'unsure')
+})
+
+// ---------- 검토 반영: 프로젝트 밖 링크, 새 폴더의 .meta, 큰 파일, 소속을 모르는 물체 (2026-12-26) ----------
+const outside = () => {
+  const d = realpathSync(mkdtempSync(join(tmpdir(), 'ext-out-')))
+  projects.push(d)
+  return d
+}
+await test('[검토 1] Assets 자체가 프로젝트 밖을 가리키면 거절, 프로젝트 폴더가 링크인 것은 됨', async () => {
+  const INTO = [['prefab_instantiate', { prefab: 'Assets/P.prefab' }], ['prefab_create', { source: '/Root', path: 'Assets/N.prefab' }], ['model_place', { model: 'Assets/M/로봇.fbx' }]]
+  const fill = (dir) => (asset({ dir }, 'Assets/P.prefab'), model({ dir }))
+  const e = editor()
+  const out = outside()
+  fill(out)
+  symlinkSync(join(out, 'Assets'), join(e.dir, 'Assets'), 'junction')
+  for (const args of INTO) {
+    const x = await ask1(e, ...args)
+    assert.deepEqual(x.got, ['target', 0, 0], args[0])
+    assert.match(x.text, /Assets 폴더 밖/)
+  }
+  rmdirSync(join(e.dir, 'Assets'))
+  e.link.dispose()
+  for (const args of INTO) {
+    const f = editor()
+    fill(f.dir)
+    const door = join(outside(), 'link')
+    symlinkSync(f.dir, door, 'junction')
+    const k = desk(f)
+    const r = await k.hub.call({ ...SESSION, target: door }, ...args, signal())
+    assert.deepEqual([r.reason, r.isError, k.cards.length], [undefined, false, 1], args[0])
+    rmdirSync(door)
+    f.link.dispose()
+  }
+})
+await test('[검토 1] .meta 가 밖을 가리키면 거절 (놓기·모델·다시 쓸 파일)', async () => {
+  const e = editor()
+  const out = outside()
+  const door = (path, text) => {
+    const meta = `${join(e.dir, ...path.split('/'))}.meta`
+    rmSync(meta)
+    writeFileSync(join(out, 'x.meta'), text)
+    symlinkSync(join(out, 'x.meta'), meta, 'file')
+  }
+  asset(e, 'Assets/P.prefab')
+  model(e)
+  // 권한이 필요 없는 폴더 링크로도 '밖'은 읽기 전에 걸림
+  const at = join(e.dir, 'Assets', 'P.prefab.meta')
+  rmSync(at)
+  symlinkSync(out, at, 'junction')
+  const y = await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab' })
+  assert.deepEqual(y.got, ['target', 0, 0])
+  assert.match(y.text, /Assets 폴더 밖/)
+  rmdirSync(at)
+  writeFileSync(at, `guid: ${'a'.repeat(32)}\n`)
+  try {
+    door('Assets/P.prefab', `guid: ${'a'.repeat(32)}\n`)
+  } catch (err) {
+    if (err.code !== 'EPERM') throw err
+    console.log('    (이 PC 는 파일 링크를 만들 권한이 없어 .meta 가 파일 링크인 시험은 건너뜀)')
+    e.link.dispose()
+    return
+  }
+  let x = await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab' })
+  assert.deepEqual(x.got, ['target', 0, 0])
+  assert.match(x.text, /Assets 폴더 밖/)
+  asset(e, 'Assets/M/로봇_배치.prefab', unity.modelPrefab(GUID))
+  door('Assets/M/로봇_배치.prefab', `guid: ${'a'.repeat(32)}\n`)
+  x = await place(e)
+  assert.equal(line(x.k, '쓸 파일'), 'Assets/M/로봇_배치 2.prefab') // 우리 것으로 치지 않음
+  door('Assets/M/로봇.fbx', `guid: ${GUID}\nModelImporter:\n`)
+  assert.equal((await place(e)).got[0], 'target')
+  e.link.dispose()
+})
+await test('[검토 2] 새로 만들 폴더의 .meta 가 이미 있으면 거절, 카드 중에 생겨도 거절', async () => {
+  const e = editor()
+  mkdirSync(join(e.dir, 'Assets', 'A'), { recursive: true })
+  writeFileSync(join(e.dir, 'Assets', 'New.meta'), 'guid: x')
+  writeFileSync(join(e.dir, 'Assets', 'A', 'B.meta'), 'guid: x')
+  for (const path of ['Assets/New/N.prefab', 'Assets/New/Sub/N.prefab', 'Assets/A/B/C/N.prefab']) {
+    const x = await ask1(e, 'prefab_create', { source: '/Root', path })
+    assert.deepEqual(x.got, ['target', 0, 0], path)
+    assert.match(x.text, /폴더의 \.meta/)
+  }
+  const late = async () => (writeFileSync(join(e.dir, 'Assets', 'Late.meta'), ''), { ok: true })
+  assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Root', path: 'Assets/Late/N.prefab' }, { answer: late })).got, ['changed-meanwhile', 1, 0])
+  assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Root', path: 'Assets/Ok/Sub/N.prefab' })).got, ['ok', 1, 1])
+  e.link.dispose()
+})
+await test('[검토 4] 큰 파일도 내용 전체를 비교: 크기와 고친 시각이 같아도 알아보고, 시각만 바뀐 것은 됨', async () => {
+  const big = Buffer.alloc(40 * 1024 * 1024, 7)
+  const WHEN = new Date(2024, 1, 1)
+  let threw = null
+  const run = async (change) => {
+    const e = editor()
+    const file = model(e)
+    writeFileSync(file, big)
+    utimesSync(file, WHEN, WHEN)
+    const answer = async () => {
+      try {
+        change(file)
+      } catch (err) {
+        threw = err
+      }
+      return { ok: true }
+    }
+    const x = await place(e, { answer })
+    e.link.dispose()
+    assert.equal(threw, null)
+    return x.got
+  }
+  const swapped = await run((file) => {
+    const s = statSync(file, { bigint: true })
+    const other = Buffer.from(big)
+    other[other.length - 1] = 8
+    writeFileSync(file, other)
+    utimesSync(file, WHEN, WHEN)
+    const now = statSync(file, { bigint: true })
+    assert.deepEqual([now.ino, now.size, now.mtimeNs], [s.ino, s.size, s.mtimeNs])
+  })
+  assert.deepEqual(swapped, ['changed-meanwhile', 1, 0, 0])
+  assert.deepEqual(await run((file) => utimesSync(file, new Date(), new Date(2020, 1, 1))), ['ok', 1, 1, 1])
+})
+await test('[검토 4] 파일을 읽는 시간은 2초 안에 넣지 않고, 읽은 뒤 바뀌면 그 상태로는 실행하지 않음', async () => {
+  const e = editor()
+  model(e)
+  const real = program.prepare
+  let now = 0
+  try {
+    program.prepare = async (...a) => ((now += 10_000), real(...a))
+    assert.deepEqual((await place(e, { clock: () => now })).got, ['ok', 1, 1, 1])
+    let times = 0
+    program.prepare = async (...a) => (await real(...a), ++times === 2 && writeFileSync(join(e.dir, 'Assets', 'M', '로봇.fbx'), '읽은 뒤 바뀜'))
+    assert.deepEqual((await place(e)).got, ['changed-meanwhile', 1, 1, 1])
+  } finally {
+    program.prepare = real
+  }
+  e.link.dispose()
+})
+await test('[검토 4] 스크립트 표시는 나눠 읽는 경계에 걸려도, 아주 큰 프리팹이어도 찾음', async () => {
+  const e = editor()
+  const CUT = 4 * 1024 * 1024
+  for (const back of [0, 1, 6, 12, 13]) {
+    const head = `${YAML}${'x'.repeat(CUT - YAML.length - back - 1)}\n`
+    assert.equal(head.length, CUT - back)
+    asset(e, 'Assets/P.prefab', `${head}--- !u!114 &2\nMonoBehaviour:\n`)
+    const x = await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab' }, { answer: async () => ({ ok: false, why: 'denied' }) })
+    assert.ok(line(x.k, '주의'), String(back))
+  }
+  e.link.dispose()
+})
+await test('[검토 6] 어느 프리팹에 속했는지 모르면 새 프리팹·부모 바꾸기·풀기 모두 거절, 맨 위 물체는 됨', async () => {
+  const none = `GlobalObjectId_V1-0-${'0'.repeat(32)}-0-0`
+  const all = PLACED().map((o) => ({ ...o, global: none }))
+  const half = (id) => PLACED().map((o) => (o.id === id ? { ...o, global: none } : o))
+  for (const [name, objects] of Object.entries({ 모두: all, 자신만: half('21'), 부모만: half('20') })) {
+    const e = editor({ objects })
+    for (const args of [['prefab_create', { source: '/Robot/Body', path: 'Assets/N.prefab' }], ['gameobject_set_parent', { target: '/Robot/Body' }], ['prefab_unpack', { instance: '/Robot/Body' }]]) {
+      const x = await ask1(e, ...args)
+      assert.deepEqual(x.got, ['target', 0, 0], `${name} ${args[0]}`)
+      assert.match(x.text, /확인하지 못해 실행하지 않았어요/)
+    }
+    e.link.dispose()
+  }
+  const e = editor({ objects: all })
+  mkdirSync(join(e.dir, 'Assets'))
+  assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Robot', path: 'Assets/N.prefab' })).got, ['ok', 1, 1])
+  assert.deepEqual((await ask1(e, 'gameobject_set_parent', { target: '/Robot', parent: '/Root' })).got, ['ok', 1, 1])
+  e.link.dispose()
 })
 
 for (const d of projects) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

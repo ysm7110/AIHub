@@ -532,7 +532,7 @@ await test('[2차 4] 실행을 준비하는 동안 수정 → 읽기 → 수정�
     ext.extRoomChanged({ ...room, permission: 'read' }, { ...room })
     go()
     await finish()
-    assert.equal(tools.length, 6)
+    assert.equal(tools.length, 7)
     assert.ok(!tools.includes(CREATE))
   }
 })

@@ -1,0 +1,19 @@
+고치면 통과
+
+### 막을 것
+
+- [높음] `unityCheck.ts:assetFile·newFile` — `Assets` 자체가 외부 폴더 링크면 외부를 정상 기준점으로 인정한다. `.meta` 링크도 검사하지 않는다. 프로젝트 실제 경로부터 검증하고 외부 링크를 거절할 것.
+- [높음] `unityCheck.ts:newFile` — 중간 폴더가 없으면 즉시 통과해 기존 폴더용 `.meta`를 놓친다. 새로 만들 모든 폴더의 `.meta`까지 확인할 것.
+- [높음·추측] `unityCheck.ts:newFile` — `prefab_create` 전송 후 Unity 처리 대기 중 같은 파일이 생기면 덮어쓸 가능성이 있다. Unity 실행 측에서 기존 파일 생성 거부를 보장할 것.
+- [높음] `unityCheck.ts:assetFile` — 32MB 초과 에셋은 크기와 수정 시각이 같으면 내용 교체를 감지하지 못한다. 전체 파일을 나눠 읽어 해시를 비교할 것.
+- [높음] `unityCheck.ts:modelSpot·unityCheck` — 재사용 프리팹은 본문만 비교하고 GUID·`.meta` 변경은 승인 기준에서 빠진다. 기존 파일의 `key`도 고정할 것.
+- [중간] `unityCheck.ts:part` — 부모의 프리팹 소속을 확인하지 못하면 일반 물체로 취급한다. `prefab_create`·`gameobject_set_parent`도 소속 불명 시 거절할 것.
+
+### 미뤄도 되는 것
+
+- [중간] `hub.ts:fileFirst·left` — 파일 생성 뒤 삭제·교체되거나 Unity가 읽지 못해도 준비됐다고 안내한다. 생성 성공과 현재 재사용 가능 여부를 구분할 것.
+- [중간] `toolCore.ts:serverVerdict` — 숨긴 `confirm` 등의 이름만 검사한다. 서버 기본값이 바뀌는 경우도 차단하도록 검사할 것.
+
+### 이상 발견 없음
+
+제공 자료 기준으로 승인·읽기 전용 우회, 본체 전용 도구 직접 호출, 모델 파일 본문에 AI 임의 문자열 삽입, 단계 사이 차단·컴파일 무시, 잠금 고착, 기존 8개 도구의 명백한 회귀는 발견하지 못했다. 실행 검증은 하지 않았다.

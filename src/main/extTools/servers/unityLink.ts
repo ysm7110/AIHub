@@ -6,11 +6,12 @@
 // once, nothing is sent again. While a run uses the project it is opened again after 1, 5 and 15 seconds, always as a NEW
 // connection with every check; else only the next request or [연결 테스트] opens it.
 // No electron here (the app's side: ./unity.ts).
+import { createHash } from 'node:crypto'
 import type { ExtLinkState } from '../../../shared/ipc'
 import { projectKey, type ExtRefuse } from '../gateCore'
 import { LinkLost, LinkSlow, NotSent, StdioClient, type McpAnswer } from './stdioClient'
 import { serverVerdict, type ExtArgs, type ExtKind } from './toolCore'
-import { NO_OBJECT, UNITY_TOOLS, isGlobalId, isOutage, parseFound, parseScenes, parseState, parseTree, passes, pinObject, troubleWhy, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
+import { NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isOutage, linkOf, parentPath, parseFound, parseInside, parseScenes, parseState, parseTree, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
 
 const IDLE_MS = 5 * 60_000
 const OPEN_MS = 15_000
@@ -67,6 +68,8 @@ export interface UnityLinkDeps {
   beatMs?: number
 }
 
+const UNREAD = '열린 장면을 확인하지 못해 바꾸지 않았어요.'
+type Found = NonNullable<ReturnType<typeof parseFound>>
 const TOOLS_CHANGED = 'notifications/tools/list_changed'
 const placeOf = (s: { name: string; path: string }): string => JSON.stringify([s.name, s.path])
 
@@ -75,7 +78,9 @@ const verdictsOf = (tools: readonly unknown[]): Map<string, ExtKind | null> => {
     const same = tools.filter((t) => (t as { name?: unknown } | null)?.name === n)
     return same.length === 1 ? same[0] : undefined // twice the same name: which one runs is not known
   }
-  return new Map(UNITY_TOOLS.map((d) => [d.name, serverVerdict(d, byName(d.name))]))
+  const out = new Map<string, ExtKind | null>(SERVER_TOOLS.map((d) => [d.name, serverVerdict(d, byName(d.name))]))
+  for (const d of UNITY_TOOLS) if (d.uses) out.set(d.name, d.uses.every((n) => out.get(n)) ? d.kind : null)
+  return out
 }
 
 type Up = { ok: true; gen: number }
@@ -370,7 +375,7 @@ export class UnityLink {
     }
     let c: StdioClient
     try {
-      const args = ['mcp', '--project-path', this.deps.project, '--tools', UNITY_TOOLS.map((t) => t.name).join(','), '--no-banner', '--non-interactive']
+      const args = ['mcp', '--project-path', this.deps.project, '--tools', SERVER_TOOLS.map((t) => t.name).join(','), '--no-banner', '--non-interactive']
       c = new StdioClient(p.exe, args, { cwd: this.deps.project, env: p.env })
     } catch {
       p.release()
@@ -504,11 +509,12 @@ export class UnityLink {
   /**
    * What the editor says right now, on the connection `gen`: the open scenes, the top objects of the active one, the
    * objects a change names (handles), and LAST the state (project, play mode, compiling), so nothing slow stands between
-   * the state and the change that follows. go = asked before every question; false stops at once.
+   * the state and the change that follows. go = asked before every question; false stops at once. closer = also: no prefab is
+   * open for editing, and the first object with everything in it.
    */
-  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true): Promise<StateNow | LinkFail> {
+  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false): Promise<StateNow | LinkFail> {
     const stop = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
-    const needs = ['editor_status', 'scene_list_open', 'scene_get_hierarchy', ...(handles.length ? ['gameobject_find'] : [])]
+    const needs = ['editor_status', 'scene_list_open', 'scene_get_hierarchy', ...(handles.length || closer ? ['gameobject_find'] : [])]
     try {
       return await this.use(gen, async (c): Promise<StateNow | LinkFail> => {
         if (needs.some((n) => this.verdicts.get(n) !== 'read')) return this.failed('toolMismatch')
@@ -525,11 +531,23 @@ export class UnityLink {
         const tree = t.isError ? null : parseTree(t.text)
         const same = !!scenes && !!tree && tree.active && tree.name === scenes.name && tree.path === scenes.path
         const targets: PinnedObject[] = []
+        // closer: every object of the open scenes, so the ones below are not asked for one by one
+        let all: Found | null = null
+        if (closer) {
+          const got = scenes && same ? await this.offStage(ask, scenes, tree.roots) : stop('target', UNREAD)
+          if ('ok' in got) return got
+          all = got.all
+        }
         for (const handle of handles) {
-          if (!scenes || !same) return stop('target', '열린 장면을 확인하지 못해 바꾸지 않았어요.')
+          if (!scenes || !same) return stop('target', UNREAD)
           let path = handle
           let id = ''
-          if (isGlobalId(handle)) {
+          if (all && isGlobalId(handle)) {
+            const o = all.find((x) => x.global.toLowerCase() === handle.toLowerCase())
+            if (!o) return stop('target', NO_OBJECT)
+            path = o.path
+            id = o.id
+          } else if (isGlobalId(handle)) {
             const r = await ask('scene_get_hierarchy', { root: handle, depth: 0, 'include-components': false })
             if (!r) return stop('cancelled')
             const own = r.isError ? null : parseTree(r.text)
@@ -537,16 +555,33 @@ export class UnityLink {
             path = own.roots[0].path
             id = own.roots[0].id
           }
-          const f = await ask('gameobject_find', { 'hierarchy-path': path })
-          if (!f) return stop('cancelled')
-          const found = f.isError ? null : parseFound(f.text)
+          let found: Found | null
+          if (all) found = all.filter((o) => o.path === path)
+          else {
+            const f = await ask('gameobject_find', { 'hierarchy-path': path })
+            if (!f) return stop('cancelled')
+            found = f.isError ? null : parseFound(f.text)
+          }
           if (!found?.length) return stop('target', NO_OBJECT)
           id ||= found[0].id
-          const r = await ask('scene_get_hierarchy', { root: id, depth: 0, 'include-components': false })
+          const whole = all && !targets.length
+          const r = await ask('scene_get_hierarchy', whole ? { root: id, 'include-components': true } : { root: id, depth: 0, 'include-components': false })
           if (!r) return stop('cancelled')
           const pin = pinObject(handle, found, id, r.isError ? null : parseTree(r.text), scenes)
           if ('problem' in pin) return stop('target', pin.problem)
-          targets.push(pin)
+          if (!all || !whole) {
+            targets.push(pin)
+            continue
+          }
+          const inside = parseInside(r.text)
+          if (!inside) return stop('target', NO_OBJECT)
+          const up = parentPath(pin.path)
+          const above = all.filter((o) => o.path === up)
+          targets.push({
+            ...pin,
+            key: JSON.stringify([pin.key, createHash('sha256').update(inside.text).digest('hex')]),
+            inside: { count: inside.count, components: inside.components, link: linkOf(found.find((o) => o.id === id)?.global ?? ''), above: !up ? null : above.length === 1 ? linkOf(above[0].global) : '' }
+          })
         }
         let state: UnityState | null
         // the tools changed around the last question: only an answer after that check counts
@@ -573,6 +608,28 @@ export class UnityLink {
     } catch (e) {
       return e instanceof LinkSlow ? this.failed('slow') : stop('not-connected')
     }
+  }
+
+  /**
+   * Is the editor in its normal mode? Neither its state nor the list of scenes tells that a prefab is open for editing (seen
+   * on 6000.3), but finding objects finds that prefab too: a top object that is in none of the open scenes. all = what it
+   * found.
+   */
+  private async offStage(ask: (name: string, args: ExtArgs) => Promise<McpAnswer | null>, scenes: OpenScenes, roots: readonly { id: string }[]): Promise<{ all: Found } | LinkFail> {
+    const no = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
+    const known = new Set(roots.map((r) => r.id))
+    for (const path of scenes.others) {
+      const o = path ? await ask('scene_get_hierarchy', { path, depth: 0, 'include-components': false }) : undefined
+      if (o === null) return no('cancelled')
+      const t = o && !o.isError ? parseTree(o.text) : null
+      if (!t || t.path !== path) return no('target', '함께 열려 있는 다른 장면을 확인하지 못해 바꾸지 않았어요. 사용자에게 장면을 하나만 열어 달라고 하세요.')
+      for (const r of t.roots) known.add(r.id)
+    }
+    const f = await ask('gameobject_find', { type: 'UnityEngine.Transform' })
+    if (!f) return no('cancelled')
+    const all = f.isError ? null : parseFound(f.text)
+    if (!all) return no('target', UNREAD)
+    return all.some((o) => !parentPath(o.path) && !known.has(o.id)) ? no('editor-busy', PREFAB_MODE) : { all }
   }
 
   /** the scene an object is in now ('' = not known) */
