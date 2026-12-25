@@ -29,7 +29,7 @@ export interface HubEventMap {
   /** cc: a card is waiting for the user. kind absent / 'tool' = tool permission (summary = short input summary);
    *  'question' / 'plan' = question card / plan card: summary is '' (their content is never put on this bus) and
    *  they can only be answered on the card in the room */
-  'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string; kind?: 'tool' | 'question' | 'plan' }
+  'cc:permission': { roomId: string; requestId: string; toolName: string; summary: string; kind?: 'tool' | 'question' | 'plan' | 'external' }
   /** cc: that permission card was answered or cancelled */
   'cc:permission-resolved': { roomId: string; requestId: string }
   /** cc: an AI 회의 meeting started speaking (activity: working dot on the team tab) */

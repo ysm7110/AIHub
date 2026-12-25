@@ -9,7 +9,7 @@ export interface ActivityApproval {
   summary: string
   /** absent / 'tool' = a tool approval (허용 / 거절 buttons). 'question' / 'plan' = Claude waits for an answer that can
    *  only be given on the card in the room: no buttons anywhere else, the notice only leads to the room. */
-  kind?: 'tool' | 'question' | 'plan'
+  kind?: 'tool' | 'question' | 'plan' | 'external'
 }
 
 /**

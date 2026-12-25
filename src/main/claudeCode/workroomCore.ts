@@ -188,7 +188,7 @@ export type WrLogIn = Pick<CcLogEntry, 'id' | 'at' | 'kind' | 'tool' | 'target' 
 export interface WrPendingIn {
   requestId: string
   /** absent = a tool approval */
-  kind?: 'tool' | 'question' | 'plan'
+  kind?: 'tool' | 'question' | 'plan' | 'external'
   /** the tool that asks (absent = not known) */
   tool?: string
   summary: string
