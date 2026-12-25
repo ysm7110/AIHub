@@ -2,7 +2,7 @@
 // 판정·표·값 검사·잠금·실행 직전 재검사·규칙 순서, 그리고 창구 + 파이프 + 전달 프로그램을 이은 흐름(가짜 Unity)
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -47,6 +47,8 @@ const test = async (name, fn) => {
 const def = (name) => unity.UNITY_TOOLS.find((t) => t.name === name)
 
 // ---------- 어떤 실행이 받나 / 권한 ----------
+// 폴더 링크 지우기: Windows 의 junction 은 rmdir, 다른 곳의 링크는 unlink
+const dropLink = (p) => (process.platform === 'win32' ? rmdirSync(p) : unlinkSync(p))
 await test('사람이 보낸 일반 Claude·Codex 방 실행만', () => {
   const ok = { engine: 'claude', human: true, appMade: false, scheduled: false, claudeReviewOnce: false, compacting: false, keepAlive: false, teamRoom: false, compareRoom: false }
   assert.equal(gate.extRunOk(ok), true)
@@ -1700,8 +1702,8 @@ await test('[1가] 링크로 Assets 밖: 놓기도 만들기도 거절', async (
   mkdirSync(join(e.dir, 'Assets', 'Real'))
   symlinkSync(join(e.dir, 'Assets', 'Real'), join(e.dir, 'Assets', 'In'), 'junction')
   assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Root', path: 'Assets/In/N.prefab' })).got, ['ok', 1, 1])
-  rmdirSync(join(e.dir, 'Assets', 'Link'))
-  rmdirSync(join(e.dir, 'Assets', 'In'))
+  dropLink(join(e.dir, 'Assets', 'Link'))
+  dropLink(join(e.dir, 'Assets', 'In'))
   e.link.dispose()
 })
 await test('[1가] 이미 있는 파일·.meta 만 있는 경로·대소문자만 다른 경로에는 만들지 않음', async () => {
@@ -1894,7 +1896,7 @@ await test('[모델 놓기] 카드 없이 거절: 없는 모델, 가짜 guid, �
     const { got } = await place(e)
     assert.deepEqual([got[1], got[2], got[3]], [0, 0, 0], name)
     assert.ok(['target', 'editor-busy'].includes(got[0]), `${name} ${got[0]}`)
-    if (name === '링크') rmdirSync(join(e.dir, 'Assets', 'M'))
+    if (name === '링크') dropLink(join(e.dir, 'Assets', 'M'))
     e.link.dispose()
   }
   assert.equal(existsSync(join(out, '로봇_배치.prefab')), false)
@@ -1998,7 +2000,7 @@ await test('[검토 1] Assets 자체가 프로젝트 밖을 가리키면 거절,
     assert.deepEqual(x.got, ['target', 0, 0], args[0])
     assert.match(x.text, /Assets 폴더 밖/)
   }
-  rmdirSync(join(e.dir, 'Assets'))
+  dropLink(join(e.dir, 'Assets'))
   e.link.dispose()
   for (const args of INTO) {
     const f = editor()
@@ -2008,7 +2010,7 @@ await test('[검토 1] Assets 자체가 프로젝트 밖을 가리키면 거절,
     const k = desk(f)
     const r = await k.hub.call({ ...SESSION, target: door }, ...args, signal())
     assert.deepEqual([r.reason, r.isError, k.cards.length], [undefined, false, 1], args[0])
-    rmdirSync(door)
+    dropLink(door)
     f.link.dispose()
   }
 })
@@ -2030,7 +2032,7 @@ await test('[검토 1] .meta 가 밖을 가리키면 거절 (놓기·모델·다
   const y = await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab' })
   assert.deepEqual(y.got, ['target', 0, 0])
   assert.match(y.text, /Assets 폴더 밖/)
-  rmdirSync(at)
+  dropLink(at)
   writeFileSync(at, `guid: ${'a'.repeat(32)}\n`)
   try {
     door('Assets/P.prefab', `guid: ${'a'.repeat(32)}\n`)
