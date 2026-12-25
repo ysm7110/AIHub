@@ -29,6 +29,7 @@ const wire = await import('../src/main/extTools/wire.ts')
 const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS } = await import('../src/main/extTools/hub.ts')
 const { ExtPipe } = await import('../src/main/extTools/pipe.ts')
 const { UnityLink } = await import('../src/main/extTools/servers/unityLink.ts')
+const { StdioClient } = await import('../src/main/extTools/servers/stdioClient.ts')
 const collab = await import('../src/main/codex/collabCore.ts')
 const wr = await import('../src/main/claudeCode/workroomCore.ts')
 hooks.deregister()
@@ -332,7 +333,7 @@ await test('작업실 문구: 외부 도구 승인 기다림', () => {
 // ---------- 창구 흐름(가짜 프로그램) ----------
 const SESSION = { runId: 'run1', roomId: 'room1', serverId: 'unity', ai: 'Claude', project: gate.projectKey(root), target: root, ceiling: 'ask' }
 const signal = () => new AbortController().signal
-const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, word: unity.unityWord, result: unity.parseChange }
+const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange }
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
 const DONE = doneText('5')
@@ -594,7 +595,8 @@ const gidText = `GlobalObjectId_V1-2-${'ab'.repeat(16)}-`
 // ---------- UnityLink + 가짜 unity mcp (프로젝트 폴더의 world.json 이 에디터의 지금 상태) ----------
 const FAKE = `
 const fs = require('fs')
-const world = () => JSON.parse(fs.readFileSync('world.json', 'utf8'))
+// 시험이 파일을 쓰는 도중에 읽으면 다시 읽음
+const world = () => { for (let i = 0; ; i++) try { return JSON.parse(fs.readFileSync('world.json', 'utf8')) } catch (e) { if (i > 1000) throw e } }
 const TOOLS = ${JSON.stringify(unity.UNITY_TOOLS.map((d) => serverTool(d)))}
 let buf = ''
 process.stdin.on('end', () => process.exit(0))
@@ -602,17 +604,20 @@ process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n'
 async function answer(m) {
   const say = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n')
   if (m.method === 'initialize') return say({ protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } })
-  if (m.method === 'tools/list') return say({ tools: TOOLS.map((t) => world().noMark === t.name ? { ...t, annotations: {} } : t) })
+  if (m.method === 'tools/list') { fs.appendFileSync('lists.txt', 'x'); if (world().slowList) await new Promise((r) => setTimeout(r, world().slowList)) }
+  if (m.method === 'tools/list') return say({ tools: world().outage ? [{ name: 'open_editor', inputSchema: { type: 'object' } }] : TOOLS.flatMap((t) => world().noMark === t.name ? { ...t, annotations: {} } : world().twice === t.name ? [t, t] : t) })
   const { name, arguments: a } = m.params
   fs.appendFileSync('calls.txt', name + ' ' + JSON.stringify(a) + '\\n')
   let w = world()
   const slow = w.slow?.[name]
   if (slow) await new Promise((r) => setTimeout(r, slow))
   w = world()
+  const save = (c) => fs.writeFileSync('world.json', JSON.stringify({ ...world(), ...c }))
   const text = (x, isError = false) => say({ content: [{ type: 'text', text: typeof x === 'string' ? x : JSON.stringify(x) }], isError })
+  if (w.notice) { save({ notice: false }); process.stdout.write('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\\n') }
+  if (w.outage) return text(w.outage, true)
   if (w.bad === name) return say({ nothing: true })
   if (w.die === name) process.exit(3)
-  const save = (c) => fs.writeFileSync('world.json', JSON.stringify({ ...world(), ...c }))
   const scene = (n) => w.scenes[n]
   const node = (o) => ({ name: o.path.split('/').pop(), instanceId: o.id, hierarchyPath: o.path, children: [] })
   const tree = (n, roots) => ({ sceneName: scene(n).name, scenePath: scene(n).path, isActive: n === w.active, roots: roots.map(node) })
@@ -639,6 +644,11 @@ const gid = (n) => `GlobalObjectId_V1-2-${'ab'.repeat(16)}-${n}-0`
 const obj = (id, path, scene = 0, global = gid(Math.abs(+id))) => ({ id, path, scene, global })
 const projects = []
 const editors = []
+const PROBLEMS = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).problems
+const SAY = (t) => PROBLEMS[t].join('\n')
+/** 스크립트를 다시 읽는 동안 / 에디터가 꺼진 뒤 unity mcp 가 실제로 하는 답 (2026-12-26, CLI 1.4.0) */
+const RELOADING = "Error: Failed to execute command 'editor status': Response error: the Editor closed the request without answering"
+const GONE = 'Error: Cannot connect to Unity Editor Pipeline server at 127.0.0.1:7801. Make sure Unity Editor is running with the Pipeline package installed.'
 /** 가짜 에디터 하나: "unity mcp …" 대신 "node mcp …" 가 프로젝트 폴더의 mcp 파일을 실행 */
 function editor(over = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ext-tools-')))
@@ -649,6 +659,12 @@ function editor(over = {}) {
     world: { status: { ...STATE, projectPath: dir }, scenes: [{ name: 'S', path: 'Assets/S.unity' }], active: 0, objects: [obj('10', '/Root'), obj('11', '/Root/Player')], ...over },
     mark: 'E1',
     held: 0,
+    /** unity status 가 말하는 것, 실행이 쓰는 중인지, 켠 때들, 화면에 보인 상태들 */
+    why: 'closed',
+    wanted: false,
+    asked: 0,
+    starts: [],
+    seen: [],
     set(change) {
       // 창구가 바꾼 것(가짜 에디터가 적은 것) 위에 사용자의 변경을 얹음
       const file = join(dir, 'world.json')
@@ -664,8 +680,15 @@ function editor(over = {}) {
     project: dir,
     real: (p) => p,
     mark: () => e.mark,
-    program: async () => (e.held++, { exe: process.execPath, env: { ...process.env }, release: () => e.held-- }),
-    changed: () => undefined,
+    program: async () => (e.starts.push(Date.now()), e.trouble ? { trouble: e.trouble } : (e.held++, { exe: process.execPath, env: { ...process.env }, release: () => e.held-- })),
+    why: async () => (e.asked++, e.why),
+    say: SAY,
+    wanted: () => e.wanted,
+    retryMs: over.retryMs ?? [40, 80, 160],
+    waitMs: over.waitMs ?? 3000,
+    stableMs: over.stableMs,
+    beatMs: over.beatMs,
+    changed: () => e.seen.push([e.link.state, e.link.problem]),
     idleMs: over.idleMs
   })
   return e
@@ -679,6 +702,8 @@ function desk(e, over = {}) {
     program: () => program,
     label: (t) => t,
     clock: over.clock,
+    busyWaitMs: over.busyWaitMs ?? 1000,
+    busyStepMs: 30,
     ask: async (_s, _t, card, sig) => (k.cards.push(card), k.answer(card, sig)),
     record: (r) => k.records.push(r),
     lockChanged: () => undefined
@@ -714,6 +739,7 @@ await test('[필수 1] 프로젝트 확인이 끝나기 전에는 동시에 온 
 })
 await test('내부 확인도 읽기 표시가 있는 도구로만', async () => {
   const e = editor({ noMark: 'editor_status' })
+  e.why = 'lost' // 에디터는 준비됨
   assert.equal((await e.link.ensure()).why, 'tool-changed')
   assert.equal(e.calls().length, 0)
   const f = editor({ noMark: 'scene_list_open' })
@@ -1033,8 +1059,465 @@ await test('[2차 F1] 장면 경로는 .unity 만', () => {
   assert.deepEqual(['Assets/S.unity', 'Assets/P.prefab', 'ProjectSettings/x.asset', '../S.unity'].map(ok), [true, false, false, false])
 })
 
+// ---------- 1B Codex 검토 (2026-12-26) ----------
+const CHANGED = 'notifications/tools/list_changed'
+await test('[1B 검토 1] 재확인: 상태 도구가 바꾸는 도구가 됐으면 부르지 않고, 재확인 오류도 연결을 버림', async () => {
+  const e = editor()
+  await e.link.ensure()
+  const before = e.calls().length
+  e.set({ noMark: 'editor_status' })
+  e.link.client.onNotice(CHANGED)
+  await waitFor(() => e.link.state !== 'connected', '버림')
+  assert.equal(e.calls().length, before)
+  e.set({ noMark: undefined })
+  await e.link.ensure()
+  e.link.client.tools = async () => { throw new Error('JSON-RPC 오류') }
+  e.link.client.onNotice(CHANGED)
+  await waitFor(() => e.link.state !== 'connected', '오류')
+  // 확인하는 동안 온 알림도 놓치지 않음
+  await e.link.ensure()
+  const c = e.link.client
+  const real = c.tools.bind(c)
+  let n = 0
+  c.tools = async (ms) => (++n === 1 && c.onNotice(CHANGED), real(ms))
+  c.onNotice(CHANGED)
+  await e.link.ensure()
+  assert.deepEqual([n, e.link.state], [2, 'connected'])
+  e.link.dispose()
+})
+await test('[1B 검토 2] 재확인 중에는 조회도 승인된 변경도 보내지 않음: 같으면 이어지고, 다르면 카드째 버림', async () => {
+  for (const same of [true, false]) {
+    const e = editor()
+    const k = desk(e, {
+      answer: async () => {
+        e.set({ slowList: 300, ...(same ? {} : { noMark: 'console_get' }) })
+        e.link.client.onNotice(CHANGED)
+        return { ok: true }
+      }
+    })
+    const one = k.hub.call(SESSION, ...CREATE, signal())
+    await waitFor(() => k.cards.length === 1, '카드')
+    const read = e.link.call(e.link.gen, 'console_get', {}, 2000).then(() => 'ok', () => 'no')
+    const before = e.calls().length
+    await sleep(150)
+    assert.equal(e.calls().length, before, '재확인 중 0건')
+    const r = await one
+    assert.deepEqual([r.ok, e.calls('gameobject_create').length, await read], same ? [true, 1, 'ok'] : [false, 0, 'no'])
+    e.link.dispose()
+  }
+  // 마지막 상태 답과 알림이 함께 와도 재확인 뒤 다시 물음, 변경은 재확인 중이면 아예 보내지 않음
+  const e = editor()
+  await e.link.ensure()
+  e.set({ slowList: 200 })
+  e.link.client.onNotice(CHANGED)
+  await assert.rejects(e.link.call(e.link.gen, 'gameobject_create', { name: 'a' }, 1000))
+  assert.equal(e.calls('gameobject_create').length, 0)
+  e.link.dispose()
+})
+await test('[1B 검토 3] 확인 필요: 그 뒤에 시작한 상태 확인이 통과하면 업데이트는 풀리고, 수정 자리 규칙은 그대로', async () => {
+  const l = new gate.Locks()
+  const who = (runId) => ({ runId, roomId: runId, roomName: runId })
+  l.claim('p', who('a'))
+  l.sending('p', 'a')
+  const old = l.mark()
+  l.settled('p', 'a', false)
+  l.runEnded('a')
+  l.looked('p', old) // 변경 전에 시작한 확인
+  assert.equal(l.open('p'), 'unsure')
+  l.looked('p', l.mark())
+  assert.equal(l.open('p'), null)
+  assert.equal(l.claim('p', who('b')).ok, true)
+  assert.equal(l.sending('p', 'b'), false) // 새 방은 여전히 스스로 새로 봐야 함
+  l.stateRead('p', 'b', l.mark())
+  assert.equal(l.sending('p', 'b'), true)
+  const e = editor()
+  const k = desk(e)
+  const lose = async (runId) => {
+    e.set({ error: RELOADING })
+    assert.match((await k.hub.call({ ...SESSION, runId }, ...CREATE, signal())).text, /확인 필요/)
+    e.set({ error: undefined })
+    k.hub.runEnded(runId)
+    assert.equal(k.hub.using(), 'unsure')
+  }
+  await lose('one')
+  assert.equal((await k.hub.call({ ...SESSION, runId: 'two' }, 'console_get', {}, signal())).ok, true)
+  assert.equal(k.hub.using(), null)
+  await lose('three')
+  e.set({ status: { ...STATE, projectPath: join(root, 'other') } }) // 검사를 통과하지 못하면 그대로
+  await k.hub.call({ ...SESSION, runId: 'four' }, 'console_get', {}, signal())
+  assert.equal(k.hub.using(), 'unsure')
+  e.set({ status: { ...STATE, projectPath: e.dir } })
+  const up = await e.link.ensure() // 연결 테스트가 하는 일
+  await k.hub.lookAfter(SESSION.project, e.link, up.gen, () => true)
+  assert.equal(k.hub.using(), null)
+  e.link.dispose()
+})
+await test('[1B 검토 4] 입력이 깨져도 프로세스가 진짜 끝나야 끝난 것이고, 살아 있으면 꺼 버림, 기다림은 상한까지', async () => {
+  const c = new StdioClient(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { cwd: root, env: { ...process.env } })
+  let over = false
+  void c.ended.then(() => (over = true))
+  await sleep(200)
+  c.child.stdin.destroy(new Error('EPIPE'))
+  await waitFor(() => over, '강제 종료')
+  assert.equal(c.child.exitCode !== null || c.child.signalCode !== null, true)
+  const e = editor()
+  await e.link.ensure()
+  const real = e.link.client
+  e.link.procs.add({ ended: new Promise(() => undefined) }) // 끝내 안 끝나는 것
+  const from = Date.now()
+  assert.equal(await e.link.rest(), false)
+  assert.ok(Date.now() - from < 8000)
+  assert.equal(real.alive, false)
+  e.link.dispose()
+})
+await test('[1B 검토 6] 붙자마자 죽기를 되풀이하면 세 번에서 멈추고, 오래 버틴 뒤에는 처음부터 셈', async () => {
+  const e = editor()
+  e.wanted = true
+  await e.link.ensure()
+  for (let i = 0; i < 3; i++) {
+    e.link.client.kill()
+    await waitFor(() => e.link.state === 'connected', '다시 붙음')
+  }
+  e.link.client.kill()
+  assert.deepEqual([e.link.state, e.link.problem], ['failed', SAY('lost')])
+  await sleep(400)
+  assert.equal(e.starts.length, 4)
+  assert.equal((await e.link.ensure()).ok, true) // 다음 요청은 됨
+  e.link.upAt -= 31_000
+  e.link.client.kill()
+  assert.equal(e.link.state, 'reconnecting')
+  e.link.dispose()
+})
+await test('[1B 검토 7] 스위치를 끄면 재시도도 기다리던 요청도 바로 멈춤, 다시 켠 뒤 요청은 됨', async () => {
+  const e = editor()
+  e.wanted = true
+  e.why = 'busy'
+  const k = desk(e)
+  await e.link.ensure()
+  e.set({ outage: RELOADING })
+  const one = k.hub.call(SESSION, 'console_get', {}, signal())
+  await waitFor(() => e.starts.length >= 3, '재시도')
+  const from = Date.now()
+  e.wanted = false
+  k.state = live({}, { on: false })
+  k.hub.withdraw(SESSION.roomId)
+  e.link.settle()
+  assert.equal((await one).reason, 'off')
+  assert.ok(Date.now() - from < 200)
+  await waitFor(() => e.link.state === 'off', '꺼짐')
+  const n = e.starts.length
+  await sleep(500)
+  assert.deepEqual([e.starts.length, e.link.state], [n, 'off'])
+  await waitFor(() => !e.held, '프로세스 정리')
+  // 그만두는 중에 온 새 요청은 새로 연결
+  e.set({ outage: undefined, slowList: 200 })
+  const ctl = new AbortController()
+  const gone = e.link.ensure(ctl.signal)
+  await sleep(80)
+  ctl.abort()
+  assert.equal((await gone).why, 'cancelled')
+  assert.equal((await e.link.ensure()).ok, true)
+  e.link.dispose()
+})
+await test('[1B 검토 8] 연결됐지만 컴파일 중이면 카드 전에 잠깐 기다림, 재생 중이면 바로 안내', async () => {
+  const e = editor()
+  const st = (o) => ({ status: { ...STATE, projectPath: e.dir, ...o } })
+  const k = desk(e)
+  e.set(st({ compiling: true }))
+  setTimeout(() => e.set(st({})), 250)
+  assert.equal((await k.hub.call(SESSION, ...CREATE, signal())).ok, true)
+  assert.equal(k.cards.length, 1)
+  e.set(st({ compiling: true }))
+  const from = Date.now()
+  const r = await k.hub.call(SESSION, ...CREATE, signal())
+  assert.deepEqual([r.reason, k.cards.length], ['editor-busy', 1])
+  assert.ok(Date.now() - from >= 900)
+  e.set(st({ playMode: 'playing' }))
+  const t = Date.now()
+  assert.match((await k.hub.call(SESSION, ...CREATE, signal())).text, /재생/)
+  assert.ok(Date.now() - t < 700)
+  e.link.dispose()
+})
+await test('[1B] 카드가 뜬 채 에디터가 알림 없이 꺼져도 카드를 거둠, 답이 늦을 뿐이면 카드는 그대로', async () => {
+  const e = editor({ beatMs: 50 })
+  const k = desk(e, { answer: untilAbort })
+  const one = k.hub.call(SESSION, ...CREATE, signal())
+  await waitFor(() => k.cards.length === 1, '카드')
+  await sleep(300)
+  assert.equal(e.link.state, 'connected')
+  e.set({ slow: { editor_status: 400 } })
+  await sleep(600)
+  assert.equal(k.cards.length === 1 && e.link.state === 'connected', true)
+  e.set({ slow: undefined, outage: GONE })
+  assert.equal((await one).reason, 'not-connected')
+  await sleep(150)
+  assert.equal(e.link.beat, undefined)
+  assert.equal(e.calls('gameobject_create').length, 0)
+  e.link.dispose()
+})
+
 for (const e of editors) e.link.dispose()
 await waitFor(() => editors.every((e) => !e.held), '모두 꺼짐')
+// ---------- 1B: 끊김 복구 · 원인 글 · 업데이트와 함께 쓰기 ----------
+await test('[1B] 원인마다 한국어 원인 한 줄 + 할 일 한 줄', () => {
+  for (const t of [...unity.TROUBLES, 'again']) {
+    assert.equal(PROBLEMS[t]?.length, 2, t)
+    for (const l of PROBLEMS[t]) assert.match(l, /[가-힣].*\.$/, t)
+  }
+  assert.deepEqual(['ready', 'closed', 'busy', 'dialog', 'safeMode', 'pipelinePending', 'error', 'unknown'].map(unity.troubleOf), ['lost', 'closed', 'busy', 'dialog', 'safeMode', 'pending', 'unknown', 'unknown'])
+})
+await test('[1B] 에디터가 답하지 못한 글만 끊김으로 봄 (에디터의 거절은 아님)', () => {
+  for (const text of [RELOADING, GONE, 'Error: No Pipeline instance found for project: C:\\x.', "Error: Failed to execute command 'editor status': Connection reset by server"]) assert.equal(unity.isOutage({ text, isError: true }), true, text)
+  assert.equal(unity.isOutage({ text: GONE, isError: false }), false) // 콘솔에 적힌 같은 글
+  assert.equal(unity.isOutage({ text: 'Error: Pipeline server returned 400 Bad Request: Not Found.', isError: true }), false)
+})
+await test('[1B] unity mcp 가 죽으면 1·5·15초 간격으로 다시 연결, 새 연결도 프로젝트 확인을 모두 거침', async () => {
+  const e = editor()
+  e.wanted = true
+  await e.link.ensure()
+  const before = e.calls('editor_status').length
+  e.link.client.kill()
+  assert.equal(e.link.state, 'reconnecting')
+  assert.equal(e.link.verdict('console_get'), undefined)
+  await waitFor(() => e.link.state === 'connected', '복구')
+  assert.deepEqual([e.link.gen, e.starts.length, e.calls('editor_status').length], [2, 2, before + 1])
+  assert.ok(e.starts[1] - e.starts[0] >= 35)
+  // 다시 붙은 것이 다른 프로젝트면 쓰지 않음
+  e.set({ status: { ...STATE, projectPath: join(root, 'other') } })
+  e.link.client.kill()
+  await waitFor(() => e.link.state === 'failed', '다른 프로젝트')
+  assert.equal(e.link.problem, SAY('wrongProject'))
+  const r = await desk(e).hub.call(SESSION, 'console_get', {}, signal())
+  assert.deepEqual([r.reason, e.calls('console_get').length], ['wrong-project', 0])
+  e.link.dispose()
+})
+await test('[1B] 세 번 해도 안 되면 failed + 원인, 그 뒤 저절로는 그만, 다음 요청 때 다시', async () => {
+  const e = editor()
+  e.wanted = true
+  await e.link.ensure()
+  e.set({ outage: GONE })
+  e.link.client.kill()
+  await waitFor(() => e.link.state === 'failed', '포기')
+  assert.deepEqual([e.starts.length, e.link.problem], [4, SAY('closed')])
+  assert.ok(e.seen.every(([s]) => s !== 'failed' || e.starts.length === 4))
+  await sleep(400)
+  assert.equal(e.starts.length, 4)
+  const k = desk(e)
+  const no = await k.hub.call(SESSION, 'console_get', {}, signal())
+  assert.equal(no.text, gate.refuseText('not-connected', SAY('closed'))) // AI 의 글 = 화면의 글
+  assert.equal(e.link.problem, SAY('closed'))
+  // Unity 창이 켜진 에디터를 보면 옛 "꺼져 있어요" 는 지움
+  e.link.seenReady()
+  assert.deepEqual([e.link.state, e.link.problem], ['off', ''])
+  e.set({ outage: undefined })
+  assert.equal((await k.hub.call(SESSION, 'console_get', {}, signal())).ok, true)
+  e.link.dispose()
+})
+await test('[1B] 쓰는 실행이 없으면 저절로 다시 연결하지 않고, 실행이 끝나면 그만둠', async () => {
+  const e = editor()
+  await e.link.ensure()
+  e.link.client.kill()
+  assert.equal(e.link.state, 'off')
+  await sleep(300)
+  assert.equal(e.starts.length, 1)
+  e.wanted = true
+  await e.link.ensure()
+  e.link.client.kill()
+  e.wanted = false
+  e.link.settle()
+  assert.equal(e.link.state, 'off')
+  await sleep(300)
+  assert.equal(e.starts.length, 2)
+  e.link.dispose()
+})
+await test('[1B] 컴파일로 잠깐 답이 없으면 고장으로 보이지 않고, 조회는 기다렸다가 이어짐', async () => {
+  const e = editor()
+  e.wanted = true
+  e.why = 'busy'
+  const k = desk(e)
+  assert.equal((await k.hub.call(SESSION, 'console_get', {}, signal())).ok, true)
+  e.set({ outage: RELOADING })
+  const one = k.hub.call(SESSION, 'console_get', {}, signal())
+  await sleep(900) // 정해 둔 세 번보다 오래
+  assert.deepEqual([e.link.state, e.link.problem], ['reconnecting', SAY('again')])
+  e.set({ outage: undefined })
+  assert.equal((await one).ok, true)
+  assert.ok(e.seen.every(([s]) => s !== 'failed'))
+  assert.equal(k.records.at(-1).outcome, 'ok')
+  e.link.dispose()
+})
+await test('[1B] 기다려도 컴파일이 안 끝나면 "컴파일 중" 으로 거절, 테스트(실행 없음)도 기다림', async () => {
+  const e = editor({ waitMs: 300 })
+  e.why = 'busy'
+  e.set({ outage: RELOADING })
+  const r = await desk(e).hub.call(SESSION, 'console_get', {}, signal())
+  assert.deepEqual([r.reason, r.text], ['editor-busy', gate.refuseText('editor-busy', SAY('busy'))])
+  assert.ok(e.starts.length > 1)
+  assert.deepEqual([e.link.state, e.link.problem], ['failed', SAY('busy')])
+  assert.equal(e.seen.filter(([s]) => s === 'failed').length, 1)
+  e.link.dispose()
+})
+await test('[1B] 카드 전에 끊기면 새 연결로 한 번 더 보고, 카드는 한 번', async () => {
+  const e = editor()
+  e.wanted = true
+  e.why = 'busy'
+  const k = desk(e)
+  await e.link.ensure()
+  e.set({ outage: RELOADING })
+  setTimeout(() => e.set({ outage: undefined }), 200)
+  const r = await k.hub.call(SESSION, ...CREATE, signal())
+  assert.deepEqual([r.ok, k.cards.length, e.calls('gameobject_create').length], [true, 1, 1])
+  e.link.dispose()
+})
+await test('[1B] 카드가 뜬 채 에디터가 꺼지면 카드를 거두고, 다시 붙어도 보내지 않음', async () => {
+  const e = editor()
+  e.wanted = true
+  const k = desk(e, { answer: untilAbort })
+  const one = k.hub.call(SESSION, ...CREATE, signal())
+  await waitFor(() => k.cards.length === 1, '카드')
+  // unity mcp 는 살아 있고, 도구 목록이 바뀌었다는 알림만 옴
+  e.set({ outage: GONE })
+  e.link.client.onNotice('notifications/tools/list_changed')
+  const r = await one
+  assert.equal(r.reason, 'not-connected')
+  assert.match(r.text, /승인을 기다리는 동안/)
+  e.set({ outage: undefined })
+  await waitFor(() => e.link.state === 'connected', '복구')
+  await sleep(200)
+  assert.deepEqual([e.calls('gameobject_create').length, k.cards.length], [0, 1])
+  e.link.dispose()
+})
+await test('[1B] 도구 모양이 다르다는 말은 에디터가 준비됐는데도 다를 때만', async () => {
+  const e = editor({ noMark: 'editor_status' })
+  e.why = 'lost'
+  assert.equal((await e.link.ensure()).text, SAY('toolMismatch'))
+  e.why = 'dialog'
+  assert.equal((await e.link.ensure()).text, SAY('dialog'))
+  e.link.dispose()
+})
+await test('[1B] 보내는 중 끊긴 변경: 확인 필요, 다시 붙어도 다시 보내지 않고 조회한 뒤에만 다음 변경', async () => {
+  const e = editor()
+  e.wanted = true
+  const k = desk(e)
+  e.set({ die: 'gameobject_create' })
+  const r = await k.hub.call(SESSION, ...CREATE, signal())
+  assert.match(r.text, /확인 필요/)
+  assert.equal(k.hub.using(), 'unsure')
+  e.set({ die: undefined })
+  await waitFor(() => e.link.state === 'connected', '복구')
+  await sleep(200)
+  assert.equal(e.calls('gameobject_create').length, 1)
+  assert.equal((await k.hub.call(SESSION, ...CREATE, signal())).ok, true)
+  assert.equal(k.hub.using(), null)
+  // unity mcp 는 살아 있고 에디터만 답하지 못해도 같음
+  e.set({ error: RELOADING })
+  assert.match((await k.hub.call(SESSION, ...CREATE, signal())).text, /확인 필요/)
+  e.link.dispose()
+})
+await test('[1B] 에디터를 껐다 켰거나 도구가 바뀌었다고 하면 다음 요청 전에 새 연결로 다시 확인', async () => {
+  const e = editor()
+  await e.link.ensure()
+  e.mark = 'E2'
+  assert.deepEqual(await e.link.ensure(), { ok: true, gen: 2 })
+  e.link.client.onNotice('notifications/tools/list_changed')
+  assert.deepEqual(await e.link.ensure(), { ok: true, gen: 2 }) // 확인해 보니 그대로 (켠 지 5초쯤 늘 한 번 옴)
+  e.set({ noMark: 'console_get' })
+  e.link.client.onNotice('notifications/tools/list_changed')
+  assert.deepEqual(await e.link.ensure(), { ok: true, gen: 3 })
+  assert.equal(e.link.verdict('console_get'), 'change')
+  e.link.dispose()
+})
+await test('[1B] 답이 너무 늦으면 원인 글로 거절하고 같은 조회를 되풀이하지 않음', async () => {
+  const e = editor()
+  const k = desk(e)
+  await e.link.ensure()
+  const real = e.link.call.bind(e.link)
+  e.link.call = (g, t, a) => real(g, t, a, 100)
+  e.set({ slow: { console_get: 1000 } })
+  const r = await k.hub.call(SESSION, 'console_get', {}, signal())
+  assert.deepEqual([r.reason, r.text, e.calls('console_get').length], ['editor-busy', gate.refuseText('editor-busy', SAY('slow')), 1])
+  e.link.dispose()
+})
+await test('[1B] 업데이트: 쉬는 연결은 끄고(프로세스가 끝난 뒤) 진행, 쓰는 중이면 끄지 않음, 들어온 요청은 안내', async () => {
+  const e = editor()
+  await e.link.ensure()
+  assert.deepEqual([e.held, e.link.inUse], [1, false])
+  await e.link.rest()
+  assert.deepEqual([e.held, e.link.state], [0, 'off'])
+  const k = desk(e, { answer: untilAbort })
+  const ctl = new AbortController()
+  const one = k.hub.call(SESSION, ...CREATE, ctl.signal)
+  await waitFor(() => k.cards.length === 1, '카드')
+  assert.deepEqual([e.link.inUse, k.hub.using(), k.hub.using('다른 프로젝트')], [true, 'request', null])
+  await e.link.rest()
+  assert.equal(e.link.state, 'connected')
+  ctl.abort()
+  await one
+  await e.link.rest()
+  e.trouble = 'updating'
+  const r = await k.hub.call(SESSION, 'console_get', {}, signal())
+  assert.equal(r.text, gate.refuseText('not-connected', SAY('updating')))
+  assert.deepEqual([e.link.state, e.link.problem], ['off', '']) // 끝나면 사라질 말이라 화면에 남기지 않음
+  e.link.dispose()
+})
+await test('[1B F2] 도구 모양: 좁은 범위·글자 목록·모르는 규칙·잘못된 required·같은 이름 둘', async () => {
+  const v = (name, f) => {
+    const t = structuredClone(serverTool(def(name)))
+    f(t.inputSchema, t.inputSchema.properties)
+    return tool.serverVerdict(def(name), t)
+  }
+  assert.equal(v('console_get', () => undefined), 'read')
+  // 서버가 제한을 말하지 않는 것은 실제 모양 (CLI 1.4.0)
+  assert.equal(v('console_get', (_s, p) => (p.tail = { type: 'integer', description: 'x', default: 100 })), 'read')
+  assert.equal(v('gameobject_create', (_s, p) => (p.primitive = { type: 'string' })), 'change')
+  assert.equal(v('gameobject_create', (_s, p) => p.primitive.enum.push('torus')), 'change')
+  const bad = {
+    '글자 목록이 줄어듦': ['gameobject_create', (_s, p) => p.primitive.enum.pop()],
+    '없던 글자 목록': ['gameobject_create', (_s, p) => (p.name.enum = ['a'])],
+    '숫자 범위가 좁음': ['console_get', (_s, p) => (p.tail.maximum = 10)],
+    '범위가 숫자가 아님': ['console_get', (_s, p) => (p.tail.minimum = '1')],
+    '모르는 규칙': ['console_get', (_s, p) => (p.level.pattern = '^x$')],
+    '전체 규칙': ['console_get', (s) => (s.anyOf = [{ required: ['tail'] }])],
+    'required 가 배열이 아님': ['console_get', (s) => (s.required = 'tail')],
+    'required 가 다름': ['gameobject_set_transform', (s) => (s.required = ['position'])],
+    '칸 수가 다름': ['gameobject_set_transform', (_s, p) => (p.position.maxItems = 2)]
+  }
+  for (const [name, [t, f]] of Object.entries(bad)) assert.equal(v(t, f), null, name)
+  const e = editor({ twice: 'console_get' })
+  assert.equal((await e.link.ensure()).ok, true)
+  assert.deepEqual([e.link.verdict('console_get'), e.link.verdict('scene_list_open')], [null, 'read'])
+  e.link.dispose()
+})
+await test('[1B F3] 전달 프로그램: 기다리는 호출 32개·목록 8개까지, 창구: 1분에 목록 60번 넘으면 끊음', async () => {
+  // 표를 받기만 하고 준비됐다고 하지 않는 창구
+  const quiet = new ExtPipe({ redeem: () => ({ runId: 'q' }), list: () => [], call: () => new Promise(() => undefined) })
+  await quiet.start()
+  const c = spawn(process.execPath, [SCRIPT], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AIHUB_EXT_PIPE: quiet.path, AIHUB_EXT_TOKEN: 'x' }, stdio: ['pipe', 'pipe', 'inherit'] })
+  let out = ''
+  c.stdout.on('data', (d) => (out += d))
+  const msgs = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  // 한 묶음으로 보내야 준비되기 전에 모두 기다림
+  const list = (id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list', params: {} })
+  const callLine = (id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'editor_status', arguments: {} } })
+  c.stdin.write([...Array(10)].map((_, i) => list(100 + i)).concat([...Array(35)].map((_, i) => callLine(i + 1))).join('\n') + '\n')
+  await waitFor(() => msgs().filter((m) => m.error).length === 2 && msgs().filter((m) => /너무 많이/.test(m.result?.content?.[0]?.text ?? '')).length >= 3, '상한')
+  c.stdin.end()
+  quiet.dispose()
+  const p = new ExtPipe({ redeem: () => ({ runId: 'p' }), list: () => [], call: async () => ({ ok: true, text: '', isError: false }) })
+  await p.start()
+  const s = connect(p.path)
+  let ended = false
+  s.on('error', () => undefined)
+  s.on('data', () => undefined)
+  s.on('close', () => (ended = true))
+  s.write('{"t":"hello","ticket":"x"}\n' + '{"t":"list"}\n'.repeat(30))
+  await sleep(200)
+  assert.equal(ended, false)
+  s.write('{"t":"list"}\n'.repeat(200))
+  await waitFor(() => ended, '끊음')
+  p.dispose()
+})
+
 for (const d of projects) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 console.log(`\n${n} tests passed`)
 process.exit(0)

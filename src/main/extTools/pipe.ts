@@ -8,6 +8,8 @@ import { refuseText, type ExtRefuse } from './gateCore'
 import { MAX_AT_ONCE, type Reply } from './hub'
 import { Lines, parseRelay, type GateMsg } from './wire'
 
+/** a CLI asks for the tool list when it starts and after a change; more than this in a minute is no CLI any more */
+const LISTS_A_MINUTE = 60
 const HELLO_MS = 10_000
 const MAX_CONNECTIONS = 64
 /** answers a relay does not read pile up only this far (a full tool list is about 6 KB, a result at most ~160 KB) */
@@ -56,6 +58,8 @@ export class ExtPipe<S extends { runId: string }> {
     const calls = new Map<number, AbortController>()
     let session: S | null = null
     let last = 0
+    let lists = 0
+    let minute = 0
     const send = (m: GateMsg): void => {
       if (sock.destroyed) return
       if (sock.writableLength > MAX_WAITING_BYTES) return void sock.destroy()
@@ -85,8 +89,13 @@ export class ExtPipe<S extends { runId: string }> {
           continue
         }
         if (m.t === 'hello') return void sock.destroy()
-        if (m.t === 'list') send({ t: 'tools', tools: this.d.list(session) })
-        else if (m.t === 'cancel') calls.get(m.id)?.abort()
+        if (m.t === 'list') {
+          const now = Math.floor(Date.now() / 60_000)
+          if (now !== minute) lists = 0
+          minute = now
+          if (++lists > LISTS_A_MINUTE) return void sock.destroy()
+          send({ t: 'tools', tools: this.d.list(session) })
+        } else if (m.t === 'cancel') calls.get(m.id)?.abort()
         else {
           if (m.id <= last) {
             refuse(m.id, 'bad-call') // the same number again

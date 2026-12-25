@@ -16,6 +16,12 @@ const LINE_MAX = 4 * 1024 * 1024
 const CALL_MAX = 250 * 1024
 const TOO_LONG = '[AI Hub: 실행하지 않음] 보낸 값이 너무 길어요.'
 const READY_MS = 8000
+/** requests of the AI that wait here at most (the gate itself works on 8 calls at once) */
+const MAX_CALLS = 32
+const MAX_LISTS = 8
+/** bytes the gate has not taken yet: past this it does not read any more */
+const MAX_WAITING_BYTES = 8 * 1024 * 1024
+const TOO_MANY = '[AI Hub: 실행하지 않음] 한꺼번에 너무 많이 요청했어요. 앞 요청이 끝난 뒤 다시 해 주세요.'
 const LOST = '[AI Hub: 실행하지 않음] AI Hub 와의 연결이 없어요. (작업이 끝났거나 앱이 닫혔어요)'
 /** a call the gate already had: a change may have been made (the relay does not know which tools change something) */
 const UNSURE = '[AI Hub: 확인 필요] 요청을 넘긴 뒤 AI Hub 와의 연결이 끊겨 결과를 받지 못했어요. 바꾸는 요청이었다면 됐을 수도 있으니 다시 보내지 말고 먼저 조회해서 확인하세요.'
@@ -78,7 +84,12 @@ function lose() {
   calls.clear()
   if (sock) sock.destroy()
 }
-const send = (m) => sock.write(`${JSON.stringify(m)}\n`)
+const send = (m) => {
+  sock.write(`${JSON.stringify(m)}\n`)
+  if (sock.writableLength > MAX_WAITING_BYTES) lose()
+}
+/** tools/list requests that are not answered yet */
+let listing = 0
 
 if (!pipe || !ticket) lose()
 else {
@@ -124,16 +135,20 @@ async function request(m) {
     case 'ping':
       return answer(m.id, {})
     case 'tools/list': {
+      if (listing >= MAX_LISTS) return out({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'too many requests' } })
+      listing++
       await opened
       const tools = lost ? [] : await new Promise((r) => {
         lists.push(r)
         send({ t: 'list' })
       })
+      listing--
       return answer(m.id, { tools })
     }
     case 'tools/call': {
       // the same request number while the first one is still open: one of them could not be told from the other
       if (asked.has(m.id)) return out({ jsonrpc: '2.0', id: m.id, error: { code: -32600, message: 'duplicate request id' } })
+      if (asked.size >= MAX_CALLS) return answer(m.id, textResult(TOO_MANY, true))
       const mine = { n: 0, cancelled: false }
       asked.set(m.id, mine)
       await opened

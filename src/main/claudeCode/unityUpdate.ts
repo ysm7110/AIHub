@@ -23,6 +23,8 @@ import { runs } from './runCore'
 import {
   config as unityConfig,
   detectCwd,
+  extRest,
+  extUsing,
   findExe,
   pipelineOf,
   releaseUpdateLock,
@@ -85,7 +87,14 @@ function unityRunCount(): number {
 
 function busyNow(): string {
   const a = unityActivity()
-  return busyReason({ unityRuns: unityRunCount(), checks: activeChecks(), helperBusy: a.helperBusy || a.updating, inflight: a.inflight })
+  return extUsing() || busyReason({ unityRuns: unityRunCount(), checks: activeChecks(), helperBusy: a.helperBusy || a.updating, inflight: a.inflight })
+}
+
+/** Takes the update lock, or says what uses Unity. An idle connection of 외부 도구 does not hold the update up: it is ended
+ *  first (while a run goes on it stays, the update waits anyway). */
+async function claimCli(): Promise<string> {
+  if (!busyNow()) await extRest()
+  return busyNow() || (tryUpdateLock() ? '' : 'Unity 명령이 실행 중이에요.')
 }
 
 // ---------- state in memory ----------
@@ -202,9 +211,8 @@ async function install(manual: boolean): Promise<void> {
     if (manual) throw new Error('Unity CLI 를 찾지 못했어요. 먼저 Unity 방의 Unity 연결 패널 ① 에서 설치해 주세요.')
     return
   }
-  const why = busyNow()
-  if (why || !tryUpdateLock()) {
-    const reason = why || 'Unity 명령이 실행 중이에요.'
+  const reason = await claimCli()
+  if (reason) {
     if (manual) throw new Error(`${reason} 끝난 뒤 다시 눌러 주세요.`)
     waiting = reason
     return
@@ -323,7 +331,7 @@ function projectBusy(root: string): string {
       /* not a project */
     }
   }
-  return activeChecks() > 0 ? 'Unity 컴파일 자동 확인이 진행 중이에요.' : ''
+  return activeChecks() > 0 ? 'Unity 컴파일 자동 확인이 진행 중이에요.' : extUsing(root)
 }
 
 export function registerUnityUpdateIpc(): void {
@@ -363,8 +371,8 @@ export function registerUnityUpdateIpc(): void {
     if (running) throw new Error('이미 확인하거나 업데이트하는 중이에요.')
     const exe = await findExe(true).catch(() => '')
     if (!exe) throw new Error('Unity CLI 를 찾지 못했어요.')
-    const why = busyNow()
-    if (why || !tryUpdateLock()) throw new Error(`${why || 'Unity 명령이 실행 중이에요.'} 끝난 뒤 다시 눌러 주세요.`)
+    const why = await claimCli()
+    if (why) throw new Error(`${why} 끝난 뒤 다시 눌러 주세요.`)
     running = 'rollback'
     try {
       const r = await rollbackFlow(flowDeps(exe, true))

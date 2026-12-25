@@ -27,6 +27,9 @@ const extWhy = (e: unknown): string => {
   return /[가-힣]/.test(why) ? why : T.failed
 }
 
+/** main's cause and what to do: one line each */
+const lines = (text: string): React.ReactNode => text.split('\n').map((l, i) => (i ? [<br key={i} />, l] : l))
+
 /** "이 방에서 Unity 쓰기" of a room: read once, then kept up to date by cc:extChanged. */
 function useExtRoom(
   room: CcRoom,
@@ -306,6 +309,11 @@ export function UnityDialog({
   useEffect(() => {
     void check()
   }, [check])
+  // the connection failed while the window is open: ①~③ say the same (and show [에디터 열기])
+  const failed = ext?.link === 'failed' ? ext.problem : ''
+  useEffect(() => {
+    if (failed) void check()
+  }, [failed, check])
 
   /** after [에디터 열기]: check again every 5 s until the editor answers (at most 2 minutes) */
   const startPoll = (): void => {
@@ -538,8 +546,11 @@ export function UnityDialog({
                   {extText.access[ext.access]} {T.next}
                 </p>
               )}
-              {ext?.cannot && <p className="cx-warn">{ext.cannot.text}</p>}
-              {ext?.problem && <p className="cx-warn">{ext.problem}</p>}
+              {ext?.cannot && <p className="cx-warn">{lines(ext.cannot.text)}</p>}
+              {/* being opened again is no error; the same words are not shown twice after a test */}
+              {ext?.problem && tested?.text !== ext.problem && (
+                <p className={ext.link === 'reconnecting' ? 'cx-hint' : 'cx-warn'}>{lines(ext.problem)}</p>
+              )}
               {ext?.lockedBy && <p className="cx-hint">{T.lockedBy.replace('{room}', () => ext.lockedBy)}</p>}
               {extError && <p className="cx-warn">{extError}</p>}
               {room.unityHint && !ext?.on && (
@@ -570,7 +581,7 @@ export function UnityDialog({
               </div>
               {tested && (
                 <div className={`cc-unity-result${tested.ok ? ' ok' : ' bad'}`} role="status">
-                  <p>{tested.text}</p>
+                  <p>{lines(tested.text)}</p>
                 </div>
               )}
               {ext?.on && <p className={ext.blocked ? 'cx-warn' : 'cx-hint'}>{ext.blocked ? T.blocked : T.blockNote}</p>}

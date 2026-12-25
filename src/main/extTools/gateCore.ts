@@ -79,9 +79,9 @@ const TEXT: Record<ExtRefuse, string> = {
   'bad-args': '보낸 값이 맞지 않아 실행하지 않았어요.',
   'bad-call': '요청 형식이 맞지 않아요.',
   'too-many': '한꺼번에 너무 많이 요청했어요. 앞 요청이 끝난 뒤 다시 해 주세요.',
-  'not-connected': '프로그램에 연결하지 못했어요.',
+  'not-connected': '프로그램과의 연결이 끊겨 실행하지 않았어요. 잠시 뒤 다시 해 주세요.',
   'wrong-project': '연결된 프로그램이 이 방의 프로젝트가 아니라 실행하지 않았어요.',
-  'tool-changed': '프로그램의 도구 모양이 AI Hub 가 아는 것과 달라 이 도구는 쓰지 않아요.',
+  'tool-changed': '프로그램의 도구 모양이 AI Hub 가 아는 것과 달라 이 도구는 쓰지 않아요. 프로그램과 AI Hub 를 새 버전으로 맞춰 달라고 사용자에게 알려 주세요.',
   'editor-busy': '프로그램이 바쁜 상태라 바꾸지 않았어요.',
   locked: '다른 방이 이 프로젝트를 고치는 중이에요.',
   denied: '사용자가 이 변경을 거절했어요.',
@@ -206,6 +206,8 @@ interface Lock extends LockHolder {
   sending: boolean
   /** a change got no answer: nothing is changed until the program's state was read again after that */
   unsure: boolean
+  /** … but somebody looked at the program after it: enough to update the program, never to change something in it */
+  looked: boolean
   since: number
 }
 
@@ -225,7 +227,7 @@ export class Locks {
       return { ok: true }
     }
     if (cur && !(cur.ended && cur.unsure && !cur.sending)) return { ok: false, by: cur }
-    this.map.set(project, { ...who, holds: 1, used: false, ended: false, sending: false, unsure: !!cur, since: cur?.since ?? 0 })
+    this.map.set(project, { ...who, holds: 1, used: false, ended: false, sending: false, unsure: !!cur, looked: !!cur?.looked, since: cur?.since ?? 0 })
     return { ok: true }
   }
   /** one request of the run is over; a claim that never got as far as a card is given back */
@@ -247,6 +249,11 @@ export class Locks {
     const cur = this.own(project, runId)
     if (cur && mark >= cur.since) cur.unsure = false
   }
+  /** a full look at the program that began at `mark` passed every check, whoever asked for it */
+  looked(project: string, mark: number): void {
+    const cur = this.map.get(project)
+    if (cur?.unsure && !cur.sending && mark >= cur.since) cur.looked = true
+  }
   /** right before a change is sent. false = not this run's project (any more), or its state is not known */
   sending(project: string, runId: string): boolean {
     const cur = this.own(project, runId)
@@ -260,6 +267,7 @@ export class Locks {
     cur.sending = false
     if (!known) {
       cur.unsure = true
+      cur.looked = false
       cur.since = ++this.seq
     }
     this.tidy(project, cur)
@@ -274,6 +282,11 @@ export class Locks {
       this.tidy(p, l)
     }
     return out
+  }
+  /** a change whose result nobody has looked at yet ('' = any project) */
+  open(project: string): 'sending' | 'unsure' | null {
+    const list = [...this.map].filter(([p]) => !project || p === project).map(([, l]) => l)
+    return list.some((l) => l.sending) ? 'sending' : list.some((l) => l.unsure && !l.looked) ? 'unsure' : null
   }
   /** who keeps others from changing the project now */
   holder(project: string): LockHolder | null {

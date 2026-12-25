@@ -21,8 +21,8 @@ const hooks = registerHooks({
 })
 const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
 const ipc = { ...(await import('../src/shared/ipc/cc.ts')), ...(await import('../src/shared/ipc/ext.ts')) }
-const [gateCore, hub, pipe, serverCore, toolCore, unityCore, collabCore, rules, summarize, board] = await Promise.all(
-  ['extTools/gateCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board'].map(real)
+const [gateCore, hub, pipe, serverCore, toolCore, unityCore, collabCore, rules, summarize, board, unityCliCore, unityUpdateCore] = await Promise.all(
+  ['extTools/gateCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/unityCore', 'claudeCode/unityUpdateCore'].map(real)
 )
 hooks.deregister()
 
@@ -109,11 +109,13 @@ shared['./runCore'] = shared.runCore = load('claudeCode/runCore', shared)
 const core = shared.runCore
 let helpers
 let ready = async () => null
+let linkDeps = null
+const settled = []
 const ext = load('extTools/index', {
   ...shared,
   './store': { getRow: () => row, guarded: () => row.on || row.blocked, setOn: (_r, _s, on, project) => Object.assign(row, { on, project }), setBlocked: (_r, _s, b) => (row.blocked = b), roomsOfProject: () => [] },
   './direct': { directServers: () => direct },
-  './servers/unity': { unityProject: (cwd) => ({ folder: cwd, key: cwd === root ? 'p' : 'other' }), unityNotReady: () => ready(), unityLinkState: () => ({ state: 'off', problem: '' }), unityProgram: { name: 'Unity', tools: unityCore.UNITY_TOOLS } },
+  './servers/unity': { unityProject: (cwd) => ({ folder: cwd, key: cwd === root ? 'p' : 'other' }), unityNotReady: () => ready(), unityLinkState: () => ({ state: 'off', problem: '' }), settleUnityLink: (k) => settled.push(k), unityLink: (_f, _k, _c, wanted) => ((linkDeps = wanted), { ensure: async () => ({ ok: false, why: 'not-connected', text: '시험' }) }), unityProgram: { name: 'Unity', tools: unityCore.UNITY_TOOLS } },
   '../claudeCode/subagents': { paths: () => ({ exe: process.execPath, script: join(root, 'resources', 'aihub-agents-mcp.cjs') }) }
 })
 const runnerModules = { ...shared, explainRules: { explainFor: () => [], diffFor: async () => null }, extTools: ext, roomHelpers: { prepareHelpers: async () => helpers, writeLive: noop } }
@@ -581,6 +583,97 @@ await test('[2차 20] 확인하는 사이 폴더를 바꿨다 되돌려도 늦�
   go()
   await late
   assert.equal(row.on, false)
+})
+
+await test('[1B E2] 설정에 aihub-tools 라는 서버가 있으면 끄고 진행하며, 이유를 방마다 한 번만 알림', async () => {
+  const told = () => messages.filter((m) => /aihub-tools 연결은 AI Hub 에서 꺼 두고/.test(m.text)).length
+  reset({ id: 'r' })
+  Object.assign(row, { on: false })
+  direct = { off: [], sure: true, taken: true, oursOff: true }
+  await during(() => undefined)
+  assert.equal(told(), 1)
+  messages.length = 0
+  await during(() => undefined)
+  assert.equal(told(), 0)
+})
+await test('[1B] CLI 업데이트: 쉬는 연결은 끄고 진행, 쓰는 중·확인 필요면 미룸, 그동안의 연결은 거절', async () => {
+  const unity = load('claudeCode/unity', { ...shared, unityCore: unityCliCore })
+  let using = ''
+  let release = unity.holdUnity('C:\\p')
+  const did = []
+  unity.bindExtSide({ using: () => using, rest: async () => (did.push('rest'), release?.(), (release = null)), ready: noop })
+  assert.equal(unity.tryUpdateLock(), false) // 켜져 있는 동안은 파일을 바꾸지 않음
+  load('claudeCode/unityUpdate', {
+    ...shared,
+    electron: { app: { once: noop } },
+    unityUpdateCore: {
+      ...unityUpdateCore,
+      installFlow: async () => {
+        did.push('install')
+        assert.equal(unity.unityUpdating('C:\\p'), true)
+        assert.equal(unity.holdUnity('C:\\p'), null)
+        return { ok: true, kind: 'update', from: '1.0.0', to: '1.0.1', at: 0, skillClients: [] }
+      }
+    },
+    unityUpdateStore: { readUpdState: () => ({ latest: '1.0.1', current: '1.0.0', lastCheckAt: Date.now() }), writeUpdState: (x) => x },
+    unityCheck: { activeChecks: () => 0 },
+    rooms: { ...shared.rooms, listRooms: () => [] },
+    runCore: { runs: new Map() },
+    unity: { ...unity, findExe: async () => 'unity.exe', config: () => ({ extraFlags: [] }), userPath: () => join(root, 'none.json') }
+  }).registerUnityUpdateIpc()
+  const install = handlers.get('cc:unityUpdInstall')
+  using = '승인을 기다리는 중이에요.'
+  await assert.rejects(install(), /승인을 기다리는 중/)
+  assert.deepEqual(did, [])
+  using = ''
+  await install()
+  assert.deepEqual(did, ['rest', 'install'])
+  assert.equal(unity.unityUpdating('C:\\p'), false)
+})
+
+await test('[1B 검토 5] 연결 패키지 설치·올리기: 쓰는 중이면 시작하지 않고, 연결이 안 끝나도 시작하지 않음', async () => {
+  let ran = 0
+  let gone = true
+  const unity = load('claudeCode/unity', {
+    ...shared,
+    electron: { app: { getPath: () => join(root, 'none') } },
+    unityCore: { ...unityCliCore, findUnityRoot: () => root, resolveUnityExe: () => 'C:\\none\\unity.exe', pipelineVersion: () => '1.0.0' },
+    env: { latestEnv: async () => ({}), mergeEnv: (a) => a },
+    'node:child_process': {}
+  })
+  unity.registerUnityIpc()
+  unity.bindExtSide({ using: () => '', rest: async () => (ran++, gone), ready: noop })
+  const act = handlers.get(ipc.CcChannels.unityAction)
+  reset()
+  for (const action of ['installPipeline', 'upgradePipeline']) {
+    ran = 0
+    unity.setProjectBusyProbe(() => '승인을 기다리는 중이에요.')
+    const r = await act({ roomId: 'r', action })
+    assert.deepEqual([r.ok, /승인을 기다리는 중/.test(r.error), ran], [false, true, 0], action)
+    unity.setProjectBusyProbe(() => '')
+    gone = false
+    const late = await act({ roomId: 'r', action })
+    assert.equal(late.ok, false)
+    assert.match(late.error, /아직 끝나지 않았어요/)
+  }
+})
+await test('[1B 검토 7] 자동 재연결은 지금 스위치·차단·폴더를 봄, 끄면 바로 멈추라고 알림', async () => {
+  for (const turn of [() => handlers.get('cc:extSetOn')({ roomId: 'r', serverId: 'unity', on: false }), () => handlers.get('cc:extSetBlocked')({ roomId: 'r', serverId: 'unity', blocked: true })]) {
+    reset()
+    linkDeps = null
+    settled.length = 0
+    await during(async (options, run) => {
+      await handlers.get('cc:extTest')({ roomId: 'r', serverId: 'unity' })
+      assert.equal(linkDeps('p'), true)
+      assert.equal(linkDeps('other'), false)
+      room.cwd = join(root, 'src')
+      assert.equal(linkDeps('p'), false)
+      room.cwd = root
+      await turn()
+      assert.equal(linkDeps('p'), false)
+      assert.deepEqual(settled, ['p'])
+    })
+  }
 })
 
 console.log(`\n${n} tests passed`)

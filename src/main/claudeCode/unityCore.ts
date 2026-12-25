@@ -156,7 +156,7 @@ function compileErrorsOf(data: unknown): { list: string[]; count: number } {
  * `unity status --format json` -> plain state. stdout only (stderr is not parsed). exitCode null = the process
  * did not finish (timeout) or could not start.
  *  0 / success:true = ready; 12 / STATUS_NO_INSTANCES = closed; 17 = busy (loading / compiling);
- *  18 = a dialog blocks the editor; STATUS_SAFE_MODE = safe mode (compile errors); STATUS_PIPELINE_LOAD_PENDING.
+ *  STATUS_NOT_READY = just starting; 18 = a dialog blocks the editor; STATUS_SAFE_MODE = safe mode (compile errors); STATUS_PIPELINE_LOAD_PENDING.
  */
 export function parseStatus(stdout: string, exitCode: number | null, timedOut = false): CcUnityEditor {
   const j = jsonOf(stdout)
@@ -182,7 +182,7 @@ export function parseStatus(stdout: string, exitCode: number | null, timedOut = 
   if (upper.includes('PIPELINE_LOAD_PENDING')) return out('pipelinePending')
   if (upper === 'STATUS_NO_INSTANCES' || upper.includes('NO_INSTANCE') || exitCode === 12) return out('closed')
   if (exitCode === 18 || upper.includes('DIALOG') || upper.includes('MODAL')) return out('dialog')
-  if (exitCode === 17 || /BUSY|COMPIL|LOADING|IMPORT/.test(upper)) return out('busy')
+  if (exitCode === 17 || /BUSY|COMPIL|LOADING|IMPORT|NOT_READY/.test(upper)) return out('busy')
   if (exitCode === 0 && (!j || j.success !== false)) return out('ready')
   if (j && j.success === true && exitCode === null && !timedOut) return out('ready')
   if (timedOut) return out('error', { message: message || '응답이 없어 시간 안에 확인하지 못했어요.' })

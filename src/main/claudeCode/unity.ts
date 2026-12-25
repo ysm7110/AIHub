@@ -277,6 +277,10 @@ function runProc(
 let updating = false
 /** unity commands from the app running right now */
 let inflight = 0
+/** `unity mcp` programs of 외부 도구, also idle ones: the CLI's file cannot be replaced while one runs */
+let held = 0
+/** the project whose package is being installed / upgraded now */
+let packageRoot = ''
 /** a panel action (install / open / setup / upgrade) is running */
 let busy = false
 
@@ -286,20 +290,51 @@ export const unityActivity = (): { helperBusy: boolean; inflight: number; updati
 
 /** Take the update lock only when nothing of the app uses the CLI (synchronous: no await between check and set). */
 export function tryUpdateLock(): boolean {
-  if (updating || busy || inflight > 0) return false
+  if (updating || busy || inflight > 0 || held > 0) return false
   updating = true
   return true
 }
 
-/** 외부 도구: `unity mcp` is running, so the CLI counts as in use (its file cannot be replaced) until the returned
- *  function is called. null = the CLI is being updated right now. */
-export function holdUnity(): (() => void) | null {
-  if (updating) return null
-  inflight++
-  let held = true
+const sameRoot = (a: string, b: string): boolean => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
+/** the CLI, or this project's package, is being replaced right now */
+export const unityUpdating = (root: string): boolean => updating || (!!packageRoot && sameRoot(packageRoot, root))
+
+/** 외부 도구: `unity mcp` is running until the returned function is called. null = an update is going on right now. */
+export function holdUnity(root: string): (() => void) | null {
+  if (unityUpdating(root)) return null
+  held++
+  let mine = true
   return () => {
-    if (held) inflight--
-    held = false
+    if (mine) held--
+    mine = false
+  }
+}
+
+/** 외부 도구 (../extTools/index.ts binds it: it imports this file). No root = every project. */
+export interface ExtSide {
+  /** a request, an open card or a change with an unknown result ('' = none) */
+  using: (root?: string) => string
+  /** ends the idle connections; true = their programs are gone (false after a few seconds) */
+  rest: (root?: string) => Promise<boolean>
+  /** the editor of this project was just seen ready */
+  ready: (root: string) => void
+}
+let ext: ExtSide = { using: () => '', rest: async () => true, ready: () => undefined }
+export const bindExtSide = (e: ExtSide): void => {
+  ext = e
+}
+export const extUsing = (root?: string): string => ext.using(root)
+export const extRest = (root?: string): Promise<boolean> => ext.rest(root)
+
+/** The project's package is changed (Unity loads the project again): an idle connection is ended first, and requests
+ *  that come meanwhile are told about the update. */
+async function withPackage(root: string, f: () => Promise<ProcResult>): Promise<ProcResult> {
+  packageRoot = root
+  try {
+    if (!(await ext.rest(root))) return { code: null, stdout: '', stderr: '', timedOut: false, startError: '이 프로젝트의 Unity 연결이 아직 끝나지 않았어요. 잠시 뒤 다시 눌러 주세요.' }
+    return await f()
+  } finally {
+    packageRoot = ''
   }
 }
 
@@ -469,6 +504,7 @@ async function status(room: CcRoom, withEditor: boolean): Promise<CcUnityStatus>
     exe && withEditor
       ? await editorStatus(exe, root)
       : { state: 'unknown', code: '', message: '', exitCode: null, compileErrors: [], compileErrorCount: 0 }
+  if (editor.state === 'ready') ext.ready(root)
   const cfg = config()
   return {
     ...det,
@@ -513,12 +549,14 @@ async function action(room: CcRoom, a: CcUnityAction): Promise<CcUnityActionResu
     if (!before) return { ok: false, output: '', error: '이 프로젝트에는 아직 연결 패키지가 없어요. ② 에서 먼저 설치해 주세요.' }
     const using = projectBusy(root)
     if (using) return { ok: false, output: '', error: `${using} 끝난 뒤에 다시 눌러 주세요. (패키지를 바꾸면 Unity 가 프로젝트를 다시 불러와요)` }
-    const r = await runUnity(exe, argsOf(a, root, room.engine), { timeoutMs: 180_000, cwd: root })
+    const r = await withPackage(root, () => runUnity(exe, argsOf(a, root, room.engine), { timeoutMs: 180_000, cwd: root }))
     return r.code === 0 ? { ok: true, output: tail(r) } : { ok: false, output: tail(r), error: failText(r) }
   }
   if (a === 'installPipeline') {
-    const r = await runUnity(exe, argsOf(a, root, room.engine), { timeoutMs: 180_000, cwd: root })
-    const ok = r.code === 0 || !!pipelineOf(root)
+    const using = projectBusy(root)
+    if (using) return { ok: false, output: '', error: `${using} 끝난 뒤에 다시 눌러 주세요. (패키지를 넣으면 Unity 가 프로젝트를 다시 불러와요)` }
+    const r = await withPackage(root, () => runUnity(exe, argsOf(a, root, room.engine), { timeoutMs: 180_000, cwd: root }))
+    const ok = !r.startError && (r.code === 0 || !!pipelineOf(root))
     return ok ? { ok, output: tail(r) } : { ok, output: tail(r), error: failText(r) }
   }
   if (a === 'openEditor') {

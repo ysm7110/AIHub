@@ -18,7 +18,7 @@ import {
 import { UNSURE_MARK } from './serverCore'
 import type { McpAnswer } from './servers/stdioClient'
 import { cardValues, checkArgs, inputSchema, type ExtArgs, type ExtKind, type ExtToolDef } from './servers/toolCore'
-import { NotSent } from './servers/stdioClient'
+import { LinkLost, LinkSlow, NotSent } from './servers/stdioClient'
 import type { LinkFail, LinkHold, StateNow } from './servers/unityLink'
 
 const READ_MS = 60_000
@@ -29,6 +29,9 @@ export const SEND_BY_MS = 6 * 60_000
 /** what was looked at right before a change is this old at most when the change is sent */
 const FRESH_MS = 2000
 export const MAX_AT_ONCE = 8
+/** an editor that only compiles or loads is looked at again this long before a change is refused (never after the card) */
+const BUSY_WAIT_MS = 40_000
+const BUSY_STEP_MS = 2000
 
 /** one run with external tools (made when the run starts, found again by its ticket) */
 export interface ExtSession {
@@ -46,12 +49,14 @@ export interface ExtSession {
 /** a program's connection as the gate needs it (./servers/unityLink.ts). gen = which connection: everything after
  *  ensure() names it, so a request never goes on over another one. */
 export interface ExtLink {
-  ensure(): Promise<{ ok: true; gen: number } | LinkFail>
+  /** aborted = the request does not wait any longer */
+  ensure(signal?: AbortSignal): Promise<{ ok: true; gen: number } | LinkFail>
   verdict(tool: string): ExtKind | null | undefined
   look(gen: number, handles: readonly string[], go: () => boolean): Promise<StateNow | LinkFail>
   /** the scene an object is in ('' = not known), told like StateNow.scene.place */
   where(gen: number, id: string): Promise<string>
-  call(gen: number, tool: string, args: ExtArgs, timeoutMs: number): Promise<McpAnswer>
+  /** go = asked right before it is sent */
+  call(gen: number, tool: string, args: ExtArgs, timeoutMs: number, go?: () => boolean): Promise<McpAnswer>
   hold(gen: number, lost: () => void): LinkHold
 }
 
@@ -60,6 +65,8 @@ export interface ExtProgram {
   name: string
   tools: readonly ExtToolDef[]
   busy: (s: StateNow['state']) => string
+  /** busy, but over by itself in a moment */
+  passing: (s: StateNow['state']) => boolean
   word: (field: string, value: string) => string
   /** the answer of a change: the object it is about, refused by the program, or null = what happened is not known */
   result: (a: McpAnswer) => { done: true; id: string } | { done: false } | null
@@ -88,17 +95,22 @@ export interface HubDeps {
   record: (r: CallRecord) => void
   lockChanged: (project: string) => void
   clock?: () => number
+  busyWaitMs?: number
+  busyStepMs?: number
 }
 
 export type Reply = { ok: true; text: string; isError: boolean } | { ok: false; reason: ExtRefuse; text: string }
 
 const UNSURE = `${UNSURE_MARK} 실행하던 중에 연결이 끊기거나 답이 늦어, 바뀌었는지 알 수 없어요. 다시 보내지 말고 먼저 조회해서 됐는지 확인하세요.`
 const ELSEWHERE = `${UNSURE_MARK} 바꾸기는 보냈지만, 결과가 승인한 장면의 물체인지 확인하지 못했어요. 다시 보내지 말고 먼저 조회해서 어디에 됐는지 확인하고 사용자에게 알려 주세요.`
+const CARD_LOST = '승인을 기다리는 동안 프로그램과의 연결이 끊겨 실행하지 않았어요. 바뀐 것은 없어요. 지금 상태를 다시 확인한 뒤 필요하면 다시 요청하세요.'
 const SLOW = 'Unity 의 답이 느려 지금 상태를 확실히 알 수 없어서 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 
 class Refused extends Error {
   readonly why: ExtRefuse
   readonly detail: string
+  /** asking again in a moment may help */
+  passing = false
   constructor(why: ExtRefuse, detail = '') {
     super(why)
     this.why = why
@@ -120,6 +132,7 @@ interface Req {
 }
 
 type Rec = Omit<CallRecord, 'ms'>
+type Base = { base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs }
 
 export class ExtHub {
   readonly locks = new Locks()
@@ -204,7 +217,7 @@ export class ExtHub {
   /** Asked again after everything that was waited for. */
   private check(r: Req, kind: ExtKind): void {
     const why = refusal(this.d.now(r.s).state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
-    if (why) throw new Refused(why)
+    if (why) throw new Refused(why, why === 'not-connected' ? CARD_LOST : '')
   }
 
   /** a step of the project lock; tells when who holds it is another one now */
@@ -240,32 +253,89 @@ export class ExtHub {
     const args = checked.args
     if (def.kind === 'change') this.claim(r)
     const link = this.d.link(r.s)
-    const up = await link.ensure()
-    if (!up.ok) throw new Refused(up.why, up.text)
-    // the server's own marks may only make it stricter
-    const kind = link.verdict(def.name)
-    if (!kind) throw new Refused('tool-changed')
-    rec.kind = kind
-    this.check(r, kind) // the connection took a moment
-    if (kind === 'change') {
-      this.claim(r)
-      return this.change(r, def, args, link, up.gen, rec)
+    const s0 = r.s.project
+    const patient = this.clock() + (this.d.busyWaitMs ?? BUSY_WAIT_MS)
+    let again = false
+    for (;;) {
+      const up = await link.ensure(r.ctl.signal)
+      if (!up.ok) {
+        this.check(r, def.kind) // switched off, blocked or stopped while it waited: that is the reason
+        throw new Refused(up.why, up.text)
+      }
+      // the server's own marks may only make it stricter
+      const kind = link.verdict(def.name)
+      if (!kind) throw new Refused('tool-changed')
+      rec.kind = kind
+      this.check(r, kind) // the connection took a moment
+      if (kind === 'change') {
+        this.claim(r)
+        let first: Base
+        try {
+          first = await this.base(r, def, args, link, up.gen)
+        } catch (e) {
+          // the connection was lost before there was a card: only looked so far, so once more over the new one
+          if (!again && e instanceof Refused && e.why === 'not-connected') {
+            again = true
+            continue
+          }
+          if (e instanceof Refused && e.passing && this.clock() < patient) {
+            await this.pause(r)
+            this.check(r, kind)
+            continue
+          }
+          throw e
+        }
+        return this.change(r, def, args, first, link, up.gen, rec)
+      }
+      rec.decision = 'auto'
+      let a: McpAnswer
+      try {
+        a = await link.call(up.gen, def.name, args, READ_MS, () => !r.ctl.signal.aborted)
+      } catch (e) {
+        this.check(r, kind)
+        // reading twice changes nothing; what was too slow would only be slow again
+        if (!again && (e instanceof NotSent || (e instanceof LinkLost && !(e instanceof LinkSlow)))) {
+          again = true
+          continue
+        }
+        rec.outcome = 'fail'
+        if (e instanceof LinkSlow) throw new Refused('editor-busy', e.message)
+        throw new Refused('not-connected')
+      }
+      rec.outcome = a.isError ? 'fail' : 'ok'
+      this.check(r, kind) // blocked or stopped meanwhile: what was read is not handed over
+      if (!a.isError && this.locks.open(s0) === 'unsure') await this.lookAfter(s0, link, up.gen, () => !r.ctl.signal.aborted)
+      this.check(r, kind)
+      return { ok: true, text: cutResult(a.text), isError: a.isError }
     }
-    rec.decision = 'auto'
-    let a: McpAnswer
-    try {
-      a = await link.call(up.gen, def.name, args, READ_MS)
-    } catch {
-      rec.outcome = 'fail'
-      throw new Refused('not-connected')
-    }
-    rec.outcome = a.isError ? 'fail' : 'ok'
-    this.check(r, kind) // blocked or stopped meanwhile: what was read is not handed over
-    return { ok: true, text: cutResult(a.text), isError: a.isError }
+  }
+
+  /** waits a moment, or until the request is withdrawn */
+  private pause(r: Req): Promise<void> {
+    return new Promise((done) => {
+      const over = (): void => {
+        clearTimeout(t)
+        r.ctl.signal.removeEventListener('abort', over)
+        done()
+      }
+      const t = setTimeout(over, this.d.busyStepMs ?? BUSY_STEP_MS)
+      r.ctl.signal.addEventListener('abort', over, { once: true })
+    })
+  }
+
+  /**
+   * A change without a known result: a complete look at the program that began after it (project, state, open scenes)
+   * lets an update go on. Who may change the project next is not touched: that still takes its own new look.
+   */
+  async lookAfter(project: string, link: ExtLink, gen: number, go: () => boolean): Promise<StateNow | LinkFail> {
+    const mark = this.locks.mark()
+    const now = await link.look(gen, [], go)
+    if (!('ok' in now) && now.scene && now.editor && now.state.ready) this.locks.looked(project, mark)
+    return now
   }
 
   /** The program's state for a change, or a refusal. */
-  private async base(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number): Promise<{ base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs }> {
+  private async base(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number): Promise<Base> {
     const { s } = r
     const refs = (def.refs ?? []).filter((k) => typeof args[k] === 'string')
     const mark = this.locks.mark()
@@ -273,7 +343,11 @@ export class ExtHub {
     this.check(r, 'change')
     if ('ok' in now) throw new Refused(now.why, now.text)
     const busy = this.d.program(s.serverId).busy(now.state)
-    if (busy) throw new Refused('editor-busy', busy)
+    if (busy) {
+      const e = new Refused('editor-busy', busy)
+      e.passing = this.d.program(s.serverId).passing(now.state)
+      throw e
+    }
     if (!now.scene) throw new Refused('editor-busy', '열린 장면을 확인하지 못해 바꾸지 않았어요. Unity 에서 장면을 연 뒤 다시 해 주세요.')
     if (!now.editor) throw new Refused('editor-busy', '어느 에디터인지 확인하지 못해 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.')
     if (!now.scene.saved && !now.scene.roots.length) throw new Refused('editor-busy', '저장하지 않은 빈 장면은 다른 장면과 구별할 수 없어 바꾸지 않아요. 장면을 먼저 저장해 달라고 사용자에게 알려 주세요.')
@@ -291,10 +365,10 @@ export class ExtHub {
     }
   }
 
-  private async change(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
+  /** first = the state the card stands for. From here on nothing is ever asked or sent again over another connection. */
+  private async change(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
     const { s } = r
     const program = this.d.program(s.serverId)
-    const first = await this.base(r, def, args, link, gen)
     const hold = link.hold(gen, () => {
       r.lost = true
       r.ctl.abort()
@@ -333,7 +407,7 @@ export class ExtHub {
   private async send(r: Req, def: ExtToolDef, args: ExtArgs, first: { base: CardBase }, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
     const { s } = r
     this.check(r, 'change') // withdrawn while waiting its turn: the program is not even asked
-    const look = async (): Promise<Awaited<ReturnType<ExtHub['base']>> | null> => {
+    const look = async (): Promise<Base | null> => {
       const from = this.clock()
       const b = await this.base(r, def, args, link, gen).catch((e: unknown) => {
         // the object the card named is gone or is another one now
@@ -377,6 +451,14 @@ export class ExtHub {
       if (this.queue.get(project) === tail) this.queue.delete(project)
     })
     return p
+  }
+
+  /** What is on its way for a project ('' = any): the program may not be ended or updated then. unsure = a change whose
+   *  result nobody has looked at yet. */
+  using(project = ''): 'request' | 'unsure' | null {
+    const mine = [...this.live].some((r) => !project || r.s.project === project)
+    const lock = this.locks.open(project)
+    return mine || lock === 'sending' ? 'request' : lock
   }
 
   runEnded(runId: string): void {

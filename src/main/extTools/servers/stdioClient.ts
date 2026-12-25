@@ -16,6 +16,8 @@ export interface McpAnswer {
 
 /** lost = the program ended or did not answer in time: what it did with the request is not known */
 export class LinkLost extends Error {}
+/** … because it did not answer in time (asking the same again would only take as long again) */
+export class LinkSlow extends LinkLost {}
 /** nothing was sent: this connection is over */
 export class NotSent extends Error {}
 
@@ -26,15 +28,31 @@ export class StdioClient {
   private waiting = new Map<number, Waiter>()
   private seq = 0
   private buf = ''
+  /** nothing is sent or answered any more (the process itself may still run: exited) */
   private gone = false
+  private exited = false
   onExit: () => void = () => undefined
+  /** the server tells something by itself (e.g. its tool list changed) */
+  onNotice: (method: string) => void = () => undefined
+  /** the process is really over (its exe file is free again), not only given up on */
+  readonly ended: Promise<void>
 
   constructor(exe: string, args: readonly string[], opts: { cwd: string; env: Record<string, string> }) {
     if (/\.(cmd|bat)$/i.test(exe)) throw new Error('a script file is not started (it would need a shell)')
     this.child = spawn(exe, [...args], { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = this.child
+    this.ended = new Promise((r) => {
+      const over = (): void => {
+        this.exited = true
+        r()
+      }
+      child.once('exit', over)
+      child.on('error', () => child.pid === undefined && over()) // it never started
+    })
     const dec = new StringDecoder('utf8')
     this.child.stdout?.on('data', (d: Buffer) => this.feed(dec.write(d)))
-    this.child.stdin?.on('error', () => this.end())
+    // a broken input is not the end of the process: that one is ended for certain
+    this.child.stdin?.on('error', () => this.kill())
     this.child.on('error', () => this.end())
     this.child.on('exit', () => this.end())
   }
@@ -79,6 +97,7 @@ export class StdioClient {
       if (typeof m.method === 'string') {
         // the server asks something: only ping is answered
         if (m.id !== undefined) this.write({ jsonrpc: '2.0', id: m.id, ...(m.method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'not supported' } }) })
+        else this.onNotice(m.method)
         continue
       }
       const w = typeof m.id === 'number' ? this.waiting.get(m.id) : undefined
@@ -98,7 +117,7 @@ export class StdioClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id)
-        reject(new LinkLost('timeout'))
+        reject(new LinkSlow('timeout'))
       }, timeoutMs)
       this.waiting.set(id, { resolve, reject, timer })
       this.write({ jsonrpc: '2.0', id, method, params })
@@ -108,6 +127,10 @@ export class StdioClient {
   async open(timeoutMs: number): Promise<unknown[]> {
     await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'ai-hub', version: '1' } }, timeoutMs)
     this.write({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    return this.tools(timeoutMs)
+  }
+
+  async tools(timeoutMs: number): Promise<unknown[]> {
     const tools: unknown[] = []
     let cursor: unknown
     for (let page = 0; page < 20; page++) {
@@ -135,14 +158,14 @@ export class StdioClient {
 
   /** Ends politely (the program sees its input close), then for certain. */
   close(): void {
-    if (this.gone) return
+    if (this.exited) return
+    if (this.gone) return this.kill()
     this.child.stdin?.end()
     setTimeout(() => this.kill(), END_MS).unref()
   }
 
   kill(): void {
-    if (this.gone) return
-    this.child.kill()
+    if (!this.exited) this.child.kill()
     this.end()
   }
 }

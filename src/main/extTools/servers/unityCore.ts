@@ -1,6 +1,8 @@
 // [cc/ext] Unity: the tools AI Hub offers, which values they take, and how the editor's answers are read (pure).
 // Everything else of `unity mcp` (193 tools: C# execution, jobs, prefabs, files, settings, packages …) is not offered,
 // whatever the approval says. Offering another tool = a new entry here (code), never a config file.
+import type { CcUnityEditorState } from '../../../shared/ipc'
+import type { ExtRefuse } from '../gateCore'
 import { HIDDEN_RE, type ExtToolDef } from './toolCore'
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -169,6 +171,33 @@ export function busyText(s: UnityState): string {
   if (s.compiling || s.reloading) return 'Unity 가 스크립트를 컴파일하는 중이라 바꾸지 않았어요. 끝난 뒤 다시 해 주세요.'
   return s.ready ? '' : 'Unity 에디터가 아직 준비되지 않아 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 }
+
+// ---------- why there is no connection ----------
+
+/** What stands in the way. The words (cause + what to do, for the AI and the screen alike): config/external-tools.default.json */
+export const TROUBLES = ['closed', 'noPackage', 'safeMode', 'dialog', 'busy', 'pending', 'wrongProject', 'noCli', 'cannotRun', 'toolMismatch', 'slow', 'updating', 'lost', 'unknown'] as const
+export type UnityTrouble = (typeof TROUBLES)[number]
+
+/** `unity status` (../../claudeCode/unity.ts editorStatus) -> the trouble. ready = it answers again by now */
+export const troubleOf = (state: CcUnityEditorState): UnityTrouble =>
+  state === 'ready' ? 'lost' : state === 'pipelinePending' ? 'pending' : state === 'error' || state === 'unknown' ? 'unknown' : state
+
+const WHY: Partial<Record<UnityTrouble, ExtRefuse>> = { wrongProject: 'wrong-project', toolMismatch: 'tool-changed', safeMode: 'editor-busy', dialog: 'editor-busy', busy: 'editor-busy', pending: 'editor-busy', slow: 'editor-busy' }
+export const troubleWhy = (t: UnityTrouble): ExtRefuse => WHY[t] ?? 'not-connected'
+
+/** ends by itself (compiling, a script reload, play mode starting, the project loading): not shown as broken */
+export const passes = (t: UnityTrouble): boolean => t === 'busy' || t === 'pending' || t === 'lost'
+
+/**
+ * Did the CLI get no answer from the editor? Seen on 6000.3 / CLI 1.4.0 while scripts reload, when play mode starts and when
+ * the editor is closed: `unity mcp` itself goes on and answers with one of these. What the editor refused says "Pipeline
+ * server returned 4xx" instead.
+ */
+export const isOutage = (a: { text: string; isError: boolean }): boolean =>
+  a.isError && /^Error: (?:Cannot connect to Unity Editor|No Pipeline instance found|Failed to execute command )/.test(a.text)
+
+/** compiling, reloading scripts or loading: over by itself. Play mode is not: a person has to stop it. */
+export const statePasses = (s: UnityState): boolean => s.playMode === 'stopped' && s.loads >= 0 && s.dirty !== null && (s.compiling || s.reloading || !s.ready)
 
 const UNSAVED = '저장하지 않은 장면'
 const clean = (s: string): string => s.replace(new RegExp(HIDDEN_RE, 'g'), '')

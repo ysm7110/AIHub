@@ -104,28 +104,46 @@ export function cardValues(def: ExtToolDef, args: ExtArgs, word: (field: string,
   })
 }
 
+/** what a server's input may say about one value besides its type; anything else (pattern, const, anyOf …) is a rule we do not know */
+const FIELD_KEYS = new Set(['type', 'description', 'title', 'default', 'examples', 'items', 'enum', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength'])
+const num = (v: unknown, none: number): number => (v === undefined ? none : typeof v === 'number' ? v : NaN)
+
+/** Does the server take every value we would let through? */
+function sameField(f: ExtField, p: unknown): boolean {
+  if (!isObj(p) || Object.keys(p).some((k) => !FIELD_KEYS.has(k))) return false
+  if (p.type !== (f.type === 'vec3' ? 'array' : f.type)) return false
+  if (p.enum !== undefined) {
+    const list = p.enum
+    if (f.type !== 'string' || !f.oneOf || !Array.isArray(list) || !f.oneOf.every((x) => list.includes(x))) return false
+  }
+  // a comparison with NaN (a limit that is no number) is false
+  if (f.type === 'integer') return num(p.minimum, -Infinity) <= f.min && num(p.maximum, Infinity) >= f.max
+  if (f.type === 'string') return num(p.minLength, 0) <= 1 && num(p.maxLength, Infinity) >= f.max
+  if (f.type === 'vec3') {
+    if (!(num(p.minItems, 0) <= 3 && num(p.maxItems, Infinity) >= 3) || !isObj(p.items) || p.items.type !== 'number') return false
+    return num(p.items.minimum, -Infinity) <= -f.limit && num(p.items.maximum, Infinity) >= f.limit && Object.keys(p.items).every((k) => ['type', 'description', 'minimum', 'maximum'].includes(k))
+  }
+  return true
+}
+
 /**
  * What the server's own tool list says about one of our tools:
- *  - null: the tool is missing or its input is not what we know (another key, type or required list): not offered
+ *  - null: the tool is missing or its input is not what we know (another key, type, narrower limits or word list, a rule
+ *    we do not know, another or broken required list): not offered
  *  - 'read' / 'change': the stricter of our class and the server's marks. A tool of ours the server does not call
  *    read-only counts as a change; a change the server calls destructive is not offered at all (stage 2).
  */
 export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
   if (!isObj(tool) || tool.name !== def.name || !isObj(tool.inputSchema)) return null
   const s = tool.inputSchema
-  if (s.type !== 'object') return null
+  if (s.type !== 'object' || ['anyOf', 'oneOf', 'allOf', 'not', 'if', 'dependentRequired', 'dependentSchemas', 'dependencies', 'patternProperties', 'minProperties', 'maxProperties', 'propertyNames'].some((k) => own(s, k))) return null
+  if (s.properties !== undefined && !isObj(s.properties)) return null
   const props = isObj(s.properties) ? s.properties : {}
   const keys = Object.keys(def.fields)
   if (Object.keys(props).length !== keys.length) return null
-  for (const k of keys) {
-    const p = own(props, k) ? props[k] : null
-    if (!isObj(p)) return null
-    const f = def.fields[k]
-    if (f.type === 'vec3') {
-      if (p.type !== 'array' || !isObj(p.items) || p.items.type !== 'number') return null
-    } else if (p.type !== f.type) return null
-  }
-  const req = Array.isArray(s.required) ? s.required : []
+  if (!keys.every((k) => own(props, k) && sameField(def.fields[k], props[k]))) return null
+  if (s.required !== undefined && !Array.isArray(s.required)) return null
+  const req: unknown[] = s.required ?? []
   if (req.length !== def.serverRequired.length || !def.serverRequired.every((k) => req.includes(k))) return null
   const a = isObj(tool.annotations) ? tool.annotations : {}
   if (a.destructiveHint === true) return null
