@@ -22,7 +22,8 @@ const STATUS: Record<PhoneEvent, Status> = {
   stall: { text: '오래 멈춘 듯해요', tag: 'hourglass', priority: 3 },
   // a question card / plan card is waiting: the phrase only, never the question, its choices or the plan
   question: { text: '질문에 답을 기다리는 중', tag: 'question', priority: 4 },
-  plan: { text: '계획 확인을 기다리는 중', tag: 'clipboard', priority: 4 }
+  plan: { text: '계획 확인을 기다리는 중', tag: 'clipboard', priority: 4 },
+  external: { text: '외부 도구 승인을 기다리는 중', tag: 'raised_hand', priority: 4 }
 }
 
 const TEST_STATUS: Status = { text: '시험 알림', tag: 'bell', priority: 3 }
@@ -110,7 +111,7 @@ export function phoneNotify(event: PhoneEvent, key: string, roomName: string, wi
     if (!ph.enabled || !ph.topic) return
     if (event === 'done' && !ph.onDone) return
     // question / plan cards follow the same switch as approvals ("승인을 기다리며 멈췄을 때")
-    if ((event === 'approval' || event === 'question' || event === 'plan') && !ph.onApproval) return
+    if ((event === 'approval' || event === 'question' || event === 'plan' || event === 'external') && !ph.onApproval) return
     if (event === 'error' && !ph.onError) return
     if (event === 'stall' && !ph.onStall) return
     if (ph.onlyWhenAway && !away(ph.idleSeconds, windowFocused)) return

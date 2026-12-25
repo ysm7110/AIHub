@@ -1,0 +1,133 @@
+// [cc/ext] What one tool of an external program looks like to AI Hub (pure: no electron, fs or child_process).
+// A server module (./unityCore.ts, later others) lists its tools with this. Three things come from here, never from the
+// server: what the AI is shown (description + input schema), which values are let through, and read / change.
+// The server's own tool list is only used to make things STRICTER (./toolCore.ts serverVerdict).
+
+/** read = looks only (runs at once), change = changes something in the program (always asks) */
+export type ExtKind = 'read' | 'change'
+
+export type ExtField = {
+  /** what the AI is told about it */
+  desc: string
+  /** the card's Korean word */
+  label: string
+  required?: boolean
+} & (
+  | { type: 'string'; max: number; oneOf?: readonly string[]; test?: (s: string) => string | null }
+  | { type: 'integer'; min: number; max: number }
+  | { type: 'boolean' }
+  /** [x, y, z] */
+  | { type: 'vec3'; limit: number }
+)
+
+export interface ExtToolDef {
+  name: string
+  kind: ExtKind
+  desc: string
+  fields: Record<string, ExtField>
+  /** at least one of these must be given */
+  anyOf?: readonly string[]
+  /** fields that name an object of the scene: looked up and fixed before the card (./unityLink.ts look) */
+  refs?: readonly string[]
+  /** without this field the change lands in the active scene: then only one scene may be open */
+  needsOneSceneWithout?: string
+  /** arguments the SERVER calls required (its schema must say exactly this) */
+  serverRequired: readonly string[]
+}
+
+export type ExtArgs = Record<string, unknown>
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
+
+/** control characters, line separators, and the invisible / direction-changing ones that could make a card say
+ *  something else than what is sent */
+// eslint-disable-next-line no-control-regex
+export const HIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/
+
+function fieldProblem(f: ExtField, v: unknown): string | null {
+  if (f.type === 'string') {
+    if (typeof v !== 'string') return '글자여야 해요'
+    if (!v || v.length > f.max) return `1~${f.max}자여야 해요`
+    if (HIDDEN_RE.test(v)) return '보이지 않는 글자는 쓸 수 없어요'
+    if (f.oneOf && !f.oneOf.includes(v)) return `${f.oneOf.join(', ')} 중 하나여야 해요`
+    return f.test ? f.test(v) : null
+  }
+  if (f.type === 'integer') return Number.isInteger(v) && (v as number) >= f.min && (v as number) <= f.max ? null : `${f.min}~${f.max} 사이 정수여야 해요`
+  if (f.type === 'boolean') return typeof v === 'boolean' ? null : 'true 또는 false 여야 해요'
+  return Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= f.limit)
+    ? null
+    : `숫자 세 개 [x, y, z] 여야 해요 (각각 ±${f.limit} 안)`
+}
+
+/** Checks what the AI sent against OUR shape and copies it (the copy is frozen: nothing can change it after the card). */
+export function checkArgs(def: ExtToolDef, raw: unknown): { ok: true; args: ExtArgs } | { ok: false; why: string } {
+  const src = raw === undefined || raw === null ? {} : raw
+  if (!isObj(src)) return { ok: false, why: '값은 { 이름: 값 } 모양이어야 해요' }
+  const args: ExtArgs = {}
+  for (const k of Object.keys(src)) {
+    if (!own(def.fields, k)) return { ok: false, why: `모르는 값이에요: ${k.replace(new RegExp(HIDDEN_RE, 'g'), '').slice(0, 40)}` }
+    const f = def.fields[k]
+    const problem = fieldProblem(f, src[k])
+    if (problem) return { ok: false, why: `${k}: ${problem}` }
+    args[k] = Array.isArray(src[k]) ? Object.freeze([...(src[k] as unknown[])]) : src[k]
+  }
+  for (const [k, f] of Object.entries(def.fields)) if (f.required && !own(args, k)) return { ok: false, why: `${k} 이(가) 필요해요` }
+  if (def.anyOf && !def.anyOf.some((k) => own(args, k))) return { ok: false, why: `${def.anyOf.join(', ')} 중 하나는 있어야 해요` }
+  return { ok: true, args: Object.freeze(args) }
+}
+
+/** The input schema the AI sees (ours, not the server's). */
+export function inputSchema(def: ExtToolDef): Record<string, unknown> {
+  const properties: Record<string, unknown> = {}
+  for (const [k, f] of Object.entries(def.fields)) {
+    properties[k] =
+      f.type === 'vec3'
+        ? { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: f.desc }
+        : f.type === 'integer'
+          ? { type: 'integer', minimum: f.min, maximum: f.max, description: f.desc }
+          : f.type === 'boolean'
+            ? { type: 'boolean', description: f.desc }
+            : { type: 'string', maxLength: f.max, ...(f.oneOf ? { enum: [...f.oneOf] } : {}), description: f.desc }
+  }
+  const required = Object.entries(def.fields).flatMap(([k, f]) => (f.required ? [k] : []))
+  return { type: 'object', properties, required, additionalProperties: false }
+}
+
+/** The card's values, in the order of the tool's fields. word = Korean for a fixed word. */
+export function cardValues(def: ExtToolDef, args: ExtArgs, word: (field: string, value: string) => string = (_f, v) => v): { label: string; value: string }[] {
+  return Object.entries(def.fields).flatMap(([k, f]) => {
+    if (!own(args, k)) return []
+    const v = args[k]
+    const value = Array.isArray(v) ? `X ${v[0]} · Y ${v[1]} · Z ${v[2]}` : typeof v === 'boolean' ? (v ? '예' : '아니요') : word(k, String(v))
+    return [{ label: f.label, value }]
+  })
+}
+
+/**
+ * What the server's own tool list says about one of our tools:
+ *  - null: the tool is missing or its input is not what we know (another key, type or required list): not offered
+ *  - 'read' / 'change': the stricter of our class and the server's marks. A tool of ours the server does not call
+ *    read-only counts as a change; a change the server calls destructive is not offered at all (stage 2).
+ */
+export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
+  if (!isObj(tool) || tool.name !== def.name || !isObj(tool.inputSchema)) return null
+  const s = tool.inputSchema
+  if (s.type !== 'object') return null
+  const props = isObj(s.properties) ? s.properties : {}
+  const keys = Object.keys(def.fields)
+  if (Object.keys(props).length !== keys.length) return null
+  for (const k of keys) {
+    const p = own(props, k) ? props[k] : null
+    if (!isObj(p)) return null
+    const f = def.fields[k]
+    if (f.type === 'vec3') {
+      if (p.type !== 'array' || !isObj(p.items) || p.items.type !== 'number') return null
+    } else if (p.type !== f.type) return null
+  }
+  const req = Array.isArray(s.required) ? s.required : []
+  if (req.length !== def.serverRequired.length || !def.serverRequired.every((k) => req.includes(k))) return null
+  const a = isObj(tool.annotations) ? tool.annotations : {}
+  if (a.destructiveHint === true) return null
+  return def.kind === 'read' && a.readOnlyHint === true ? 'read' : 'change'
+}

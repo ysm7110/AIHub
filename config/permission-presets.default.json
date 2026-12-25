@@ -97,17 +97,6 @@
         { "tool": "PowerShell", "match": "unity --version", "action": "allow" },
         { "tool": "PowerShell", "match": "unity command", "action": "allow" }
       ]
-    },
-    {
-      "id": "unity-control",
-      "label": "Unity 조종 허용 (unity command / unity open)",
-      "description": "Unity 에디터 명령 실행과 에디터 열기를 묻지 않고 허용해요. script eval 로 C# 코드도 실행되니 믿는 작업에서만 쓰세요.",
-      "rules": [
-        { "tool": "Bash", "match": "unity command *", "action": "allow" },
-        { "tool": "Bash", "match": "unity open *", "action": "allow" },
-        { "tool": "PowerShell", "match": "unity command *", "action": "allow" },
-        { "tool": "PowerShell", "match": "unity open *", "action": "allow" }
-      ]
     }
   ]
 }

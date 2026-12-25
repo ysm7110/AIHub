@@ -1,5 +1,6 @@
 // [cc] Korean labels for engines, models, permission levels and progress-log steps.
 import type { CcEffort, CcEngine, CcPermission, CcSectionScope } from '../../shared/ipc'
+import extText from '../../../config/external-tools-text.default.json'
 
 export const ENGINE_NAME: Record<CcEngine, string> = {
   claude: 'Claude Code',
@@ -251,7 +252,9 @@ const TOOL_WORDS: Record<string, [string, string]> = {
   web_search: ['웹 확인', '웹 확인하는 중'],
   todo_list: ['할 일 정리', '할 일 정리하는 중'],
   mcp: ['도구 사용', '도구 쓰는 중'],
-  notice: ['알림', '알림 확인 중']
+  notice: ['알림', '알림 확인 중'],
+  // 외부 도구 (config/external-tools-text.default.json "tools")
+  ...Object.fromEntries(Object.entries(extText.tools).map(([k, v]) => [`mcp__aihub-tools__${k}`, [v[0], v[1]] as [string, string]]))
 }
 
 export const toolVerb = (name = ''): string => TOOL_WORDS[name]?.[0] ?? (name || '도구')

@@ -140,6 +140,7 @@
     "wait.toolPlain": "허락을 기다려요",
     "wait.question": "질문에 답해 주기를 기다려요",
     "wait.plan": "세운 계획을 확인해 주기를 기다려요",
+    "wait.external": "외부 도구 승인을 기다려요",
     "wait.more": " (외 {n}개)",
 
     "error.failed": "지난 일이 오류로 멈췄어요: {reason}",

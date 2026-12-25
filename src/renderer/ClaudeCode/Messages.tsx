@@ -1,5 +1,5 @@
 // [cc] Message rendering: markdown (rich/RichMarkdown: Streamdown, no raw HTML), compact tool lines, permission cards, sent attachment chips.
-import { lazy, memo, Suspense, useEffect, useState } from 'react'
+import { Fragment, lazy, memo, Suspense, useEffect, useState } from 'react'
 import {
   CC_RULE_MATCH_MAX,
   type CcAiExplain,
@@ -39,9 +39,11 @@ import {
   X
 } from 'lucide-react'
 import { Ic } from './icons'
+import { toolVerb } from './labels'
 import { goToRoom } from './nav'
 import { ReviewCard } from './Review'
 import { UnityCheckCard } from './UnityCheck'
+import extText from '../../../config/external-tools-text.default.json'
 
 interface TextProps {
   text: string
@@ -84,7 +86,7 @@ function ToolLine({ m }: { m: CcMessage }): React.JSX.Element | null {
         <span className="cc-tool-icon">
           <Ic icon={Wrench} />
         </span>
-        <b>{t.name}</b>
+        <b>{t.name.startsWith('mcp__aihub-tools__') ? toolVerb(t.name) : t.name}</b>
         <span className="cc-tool-sum">{t.summary}</span>
         <span className="cc-tool-status">
           <Ic icon={STATUS_ICON[t.status]} />
@@ -393,6 +395,115 @@ function PermDiff({ diff }: { diff: CcPermissionDiff }): React.JSX.Element {
         {diff.truncated && <span className="meta">… 길어서 앞부분만 보여 줘요</span>}
       </pre>
     </>
+  )
+}
+
+// ---------- 외부 도구 승인 카드 (kind 'external') ----------
+
+const EXT_CARD = extText.card
+
+/** Characters that draw nothing or turn the reading direction could make a value look like another one on the card:
+ *  they are shown as their code. Line breaks and tabs stay. */
+const visible = (s: string): string =>
+  s.replace(
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+  )
+
+/** A value from outside: plain text only (no Markdown, no links). Long ones are cut, with a button for the whole. */
+function ExtValue({ text }: { text: string }): React.JSX.Element {
+  const [all, setAll] = useState(false)
+  const full = visible(text)
+  const long = full.length > extText.valueMax
+  return (
+    <dd>
+      <span className={all ? 'cc-ext-full' : undefined}>
+        {!full ? EXT_CARD.empty : long && !all ? `${full.slice(0, extText.valueMax)}…` : full}
+      </span>
+      {long && (
+        <button className="cc-perm-ai-btn" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? EXT_CARD.less : EXT_CARD.more.replace('{n}', () => String(full.length))}
+        </button>
+      )}
+    </dd>
+  )
+}
+
+/** Unity etc. is about to be changed: allow this once or refuse, nothing else (no 계속 허용, no rule, no AI 풀이).
+ *  A card without its contents can only be refused. */
+export function ExternalCard({
+  req,
+  onAnswer,
+  replyHint
+}: {
+  req: CcPermissionRequest
+  onAnswer: (decision: 'allow' | 'deny') => Promise<void>
+  replyHint?: boolean
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const x = req.ext
+  const answer = async (decision: 'allow' | 'deny'): Promise<void> => {
+    setBusy(true)
+    setFailed(false)
+    try {
+      await onAnswer(decision)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="cc-perm-card" role="group" aria-label="외부 도구 사용 허락 요청">
+      {x ? (
+        <>
+          <div className="cc-perm-title">
+            <Ic icon={LockKeyhole} className="lead" />
+            {EXT_CARD.title.replace('{ai}', () => x.ai).replace('{program}', () => x.program)}
+          </div>
+          <dl className="cc-ext-dl">
+            <dt>{EXT_CARD.action}</dt>
+            <dd>
+              <b>{x.action}</b>
+            </dd>
+            {x.values.map((v, i) => (
+              <Fragment key={i}>
+                <dt>{v.label}</dt>
+                <ExtValue text={v.value} />
+              </Fragment>
+            ))}
+            <dt>{EXT_CARD.room}</dt>
+            <ExtValue text={x.roomName || EXT_CARD.unknown} />
+            <dt>{EXT_CARD.scene}</dt>
+            <ExtValue text={x.scene || EXT_CARD.unknown} />
+            <dt>{EXT_CARD.project}</dt>
+            <ExtValue text={x.project || EXT_CARD.unknown} />
+            <dt>{EXT_CARD.target}</dt>
+            <ExtValue text={x.target || EXT_CARD.unknown} />
+          </dl>
+        </>
+      ) : (
+        <div className="cc-perm-reason">{EXT_CARD.broken}</div>
+      )}
+      <div className="cc-perm-actions">
+        {x && (
+          <button className="cx-btn primary" disabled={busy} onClick={() => void answer('allow')}>
+            {EXT_CARD.allow}
+          </button>
+        )}
+        <button className="cx-btn danger" disabled={busy} onClick={() => void answer('deny')}>
+          {EXT_CARD.deny}
+        </button>
+      </div>
+      {failed && <div className="cc-revert-err">{EXT_CARD.failed}</div>}
+      {replyHint && (
+        <div className="cc-perm-hint">
+          <Ic icon={MessageSquare} className="lead" />
+          아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.
+        </div>
+      )}
+    </div>
   )
 }
 

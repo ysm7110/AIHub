@@ -16,7 +16,7 @@ import { Folder, Hourglass, MoveHorizontal, PanelLeft, PanelLeftClose, Pause, Pe
 import { Ic } from './icons'
 import { EFFORT_SHORT, ENGINE_SPEAKER } from './labels'
 import { modelChip, useModelCatalogs } from './models'
-import { MarkdownText, PermissionCard } from './Messages'
+import { ExternalCard, MarkdownText, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { clearJump, EMPTY_CHAT, openRoom, useCc } from './store'
 import { TEAM_MODE_HELP, TEAM_MODE_LABEL } from './TeamDialog'
@@ -339,9 +339,13 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
                   <MarkdownText text={speakerChat.live} />
                 </div>
               )}
-              {speakerChat.pending.map((p) => (
-                <PermissionCard key={p.requestId} req={p} onAnswer={(d) => answer(p.requestId, d)} />
-              ))}
+              {speakerChat.pending.map((p) =>
+                p.kind === 'external' ? (
+                  <ExternalCard key={p.requestId} req={p} onAnswer={async (d) => answer(p.requestId, d)} />
+                ) : (
+                  <PermissionCard key={p.requestId} req={p} onAnswer={(d) => answer(p.requestId, d)} />
+                )
+              )}
               {speakerChat.running && (
                 <LiveRunLog
                   entries={speakerChat.log}

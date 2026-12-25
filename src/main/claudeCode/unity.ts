@@ -24,6 +24,7 @@ import {
 import { handle } from '../ipc/handle'
 import { latestEnv, mergeEnv } from '../terminal/env'
 import { getMainWindow } from '../windows/mainWindow'
+import { guarded } from '../extTools/store'
 import * as rooms from './rooms'
 import { parseRecompile, type RecompileResult } from './unityCheckCore'
 import {
@@ -164,7 +165,7 @@ function resolveSync(): string {
 
 /** Environment for unity / powershell: the app's env + the PATH / variables Windows has now (a CLI installed after
  *  the app started is found) + no agent hints in the CLI's output. */
-async function unityEnv(): Promise<Record<string, string>> {
+export async function unityEnv(): Promise<Record<string, string>> {
   const base: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v
   const env = mergeEnv(base, await latestEnv())
@@ -288,6 +289,18 @@ export function tryUpdateLock(): boolean {
   if (updating || busy || inflight > 0) return false
   updating = true
   return true
+}
+
+/** 외부 도구: `unity mcp` is running, so the CLI counts as in use (its file cannot be replaced) until the returned
+ *  function is called. null = the CLI is being updated right now. */
+export function holdUnity(): (() => void) | null {
+  if (updating) return null
+  inflight++
+  let held = true
+  return () => {
+    if (held) inflight--
+    held = false
+  }
 }
 
 export function releaseUpdateLock(): void {
@@ -529,10 +542,12 @@ function failText(r: ProcResult): string {
 /** Codex rooms whose switch was turned on during a thread: the hint goes with the next message once. */
 const codexPending = new Set<string>()
 
-/** The hint text for a room with AI 안내 on ('' = off / not a Unity folder any more). */
+/** The hint text for a room with AI 안내 on ('' = off / not a Unity folder any more / the room uses 외부 도구, whose own
+ *  hint replaces it: ../extTools/index.ts). */
 export function unityHintFor(room: CcRoom): string {
   if (!room.unityHint || (room.engine !== 'claude' && room.engine !== 'codex')) return ''
   try {
+    if (guarded(room.id, 'unity')) return ''
     const det = detectCwd(room.cwd)
     if (!det.isUnity) return ''
     const exe = resolveSync()

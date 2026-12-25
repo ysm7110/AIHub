@@ -57,6 +57,8 @@ const ccServiceId = (engine: CcEngine = 'claude'): string => {
 }
 /** [AI 회의] tab of the meetings; a participant room's approval cards are shown there too */
 const teamServiceId = (): string => listServiceDefs().find((d) => d.kind === 'team')?.id ?? 'team'
+/** a room's own target key (Codex rooms have cards too: 외부 도구) */
+const roomKey = (roomId: string): string => st.ccKey(roomId, roomEngine.get(roomId) ?? getRoom(roomId)?.engine)
 const teamKey = (teamId: string): string => `team:${teamId}`
 /** meeting of an AI 회의 participant room (null = ordinary room) */
 const teamIdOf = (roomId: string): string | null => getRoom(roomId)?.teamId ?? null
@@ -162,14 +164,14 @@ function clearViewed(): void {
 }
 
 function setRoomApproval(roomId: string, label: string): void {
-  const key = st.ccKey(roomId)
+  const key = roomKey(roomId)
   const cur = st.getTarget(key)
   const queue = approvalQueue.get(roomId) ?? []
   const inTeam = !!teamIdOf(roomId)
   if (queue.length) {
     const since = cur?.state === 'approval' ? cur.since : Date.now()
-    // permission cards exist only in Claude Code rooms (Codex runs never ask); AI 회의 cards live in the team tab
-    const serviceId = inTeam ? teamServiceId() : ccServiceId('claude')
+    // AI 회의 cards live in the team tab
+    const serviceId = inTeam ? teamServiceId() : ccServiceId(roomEngine.get(roomId) ?? getRoom(roomId)?.engine)
     st.putTarget({ key, serviceId, roomId, label, state: 'approval', since, approval: queue[0] })
   } else if (cur?.state === 'approval' && inTeam) {
     st.removeTarget(key) // the meeting's own target shows that it is still working
@@ -247,26 +249,26 @@ function wireSources(): void {
       if (engine) moved(stallKeyOf(roomId), true, engine)
     }),
     hubEvents.on('cc:permission', ({ roomId, requestId, toolName, summary, kind }) => {
-      // question / plan card: only "something waits" is known here (summary is ''); no buttons anywhere
-      const ask = kind === 'question' || kind === 'plan' ? kind : null
+      // question / plan / 외부 도구 card: only "something waits" is known here (summary is ''); no buttons anywhere
+      const ask = kind === 'question' || kind === 'plan' || kind === 'external' ? kind : null
       const tid = teamIdOf(roomId)
-      const label = (tid && getTeam(tid)?.name) || getRoom(roomId)?.name || st.getTarget(st.ccKey(roomId))?.label || 'Claude Code'
+      const label = (tid && getTeam(tid)?.name) || getRoom(roomId)?.name || st.getTarget(roomKey(roomId))?.label || 'Claude Code'
       const queue = approvalQueue.get(roomId) ?? []
       queue.push(ask ? { requestId, toolName, summary: '', kind: ask } : { requestId, toolName, summary })
       approvalQueue.set(roomId, queue)
       moved(stallKeyOf(roomId))
       setRoomApproval(roomId, label)
       changed()
-      const t = st.getTarget(st.ccKey(roomId))
+      const t = st.getTarget(roomKey(roomId))
       if (t && !isViewed(t)) {
         playSound('approval')
-        phoneNotify(ask ?? 'approval', st.ccKey(roomId), label, mainFocused())
+        phoneNotify(ask ?? 'approval', roomKey(roomId), label, mainFocused())
       }
       if (!mainFocused()) {
         const a = readAlerts()
         const silent = isQuietAt(a.quiet)
         if (a.notifyApproval && ask) {
-          notifyAttention({ requestId, roomName: label, kind: ask, silent, onClick: () => focusTarget(st.ccKey(roomId)) })
+          notifyAttention({ requestId, roomName: label, kind: ask, silent, onClick: () => focusTarget(roomKey(roomId)) })
         } else if (a.notifyApproval) {
           notifyApproval({
             requestId,
@@ -275,7 +277,7 @@ function wireSources(): void {
             summary,
             silent,
             onDecision: (d) => approve(roomId, requestId, d),
-            onClick: () => focusTarget(st.ccKey(roomId))
+            onClick: () => focusTarget(roomKey(roomId))
           })
         }
         if (a.taskbar) flash(getMainWindow(), true)
@@ -287,7 +289,7 @@ function wireSources(): void {
       if (queue.length) approvalQueue.set(roomId, queue)
       else approvalQueue.delete(roomId)
       moved(stallKeyOf(roomId)) // the wait for the user does not count as silence
-      const cur = st.getTarget(st.ccKey(roomId))
+      const cur = st.getTarget(roomKey(roomId))
       if (cur) setRoomApproval(roomId, cur.label)
       changed()
     }),
@@ -386,11 +388,11 @@ export function jumpNext(): void {
 function approve(roomId: string, requestId: string, decision: 'allow' | 'deny'): void {
   if (!ID_RE.test(roomId) || !ID_RE.test(requestId)) return
   if (decision !== 'allow' && decision !== 'deny') return
-  // a question / plan card is never answered from outside its room (mini window, toast, taskbar): show the room
+  // a question / plan / 외부 도구 card is never answered from outside its room (mini window, toast, taskbar): show the room
   // instead. The runner refuses such an answer as well (answerPermission without viaCard).
   const known = (approvalQueue.get(roomId) ?? []).find((q) => q.requestId === requestId)
   if (known && (known.kind ?? 'tool') !== 'tool') {
-    focusTarget(st.ccKey(roomId))
+    focusTarget(roomKey(roomId))
     return
   }
   answerPermission(roomId, requestId, decision)

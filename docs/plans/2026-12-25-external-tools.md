@@ -219,3 +219,9 @@ Claude·Codex(·Antigravity) ─ 전달 프로그램 ─(로컬 파이프)─ �
 - 도구 193개를 끝까지 봤다. 1A 에 주는 것: `editor_status` `scene_list_open` `scene_get_hierarchy` `gameobject_find` `component_get_properties` `console_get`(보기) / `gameobject_create` `gameobject_set_transform`(바꾸기). `script_eval` `script_run` `job_start` `pipeline_*` `runtime_*` `settings_*_set` `prefab_*` 는 주지 않는다.
 - `editor_status` 가 compiling·domainReloadInProgress·playMode·sceneDirty 를 준다. 실행 직전 재검사에 쓴다.
 - 화면·본체 약속: `src/shared/ipc/ext.ts`, 승인 카드는 `kind: 'external'` + `ext`.
+
+### 1B 로 미룬 것 (2차 Codex 검토, 2026-12-26)
+- E1 일반 채팅을 보낼 때마다 하는 설정 파일 조사를 비동기로. 이 PC 에서 잰 시간은 Claude 약 1~3ms(.claude.json 303KB), Codex 약 0.2~1.3ms 라 급하지 않다. 네트워크 폴더는 재지 않았다.
+- E2 사용자가 이미 `aihub-tools` 라는 이름의 서버를 등록해 둔 경우, 꺼진 이유를 알려 주는 안내.
+- F2 서버의 도구 모양을 더 자세히 비교(허용 글자 목록, 숫자 범위, 잘못된 required, 같은 이름의 도구 두 개).
+- F3 도구 목록 요청과 전달 프로그램 대기량의 상한.

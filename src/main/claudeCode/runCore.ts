@@ -17,6 +17,7 @@ import type {
   CcRunLog
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
+import type { DirectServers } from '../extTools/gateCore'
 import { boardEmpty, boardSummary, finishBoard, newBoard, publicBoard, type BoardState } from './board'
 import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
@@ -40,6 +41,8 @@ export interface Pending {
   kind?: CcCardKind
   /** question / plan cards: the whole allow answer for the CLI (a question's answers; a plan's mode to go on in) */
   onAllow?: (answers?: Record<string, string>) => PermissionResult
+  /** tool cards: would this very call go around the 외부 도구 gate if it were allowed now? (./runner.ts) */
+  direct?: () => boolean
 }
 
 export interface Run {
@@ -67,6 +70,22 @@ export interface Run {
   collabMax?: number
   /** Claude: full tool names of this run's helpers (mcp__aihub-room__ask_codex …); null / absent = none */
   helperTools?: string[] | null
+  /** 외부 도구 (../extTools): full tool names of this run (mcp__aihub-tools__editor_status …); absent = none */
+  extTools?: string[]
+  /** the room used the gate when this run started (../extTools/index.ts planExt) */
+  extGuard?: boolean
+  /** … it did not: the direct servers this run started with, needed when the room is blocked later */
+  extStart?: DirectServers
+  /** the lowest permission the room had since this run was made: external tools never get more than that */
+  extPermission: CcPermission
+  /** Claude: servers of the person's settings that would go around the gate, off for this run (tool-name parts) */
+  extOff?: Set<string>
+  /** Claude: the same, asked from the CLI once it runs (servers a plugin brings are not in the settings files) */
+  extScan?: Promise<void>
+  /** … that question is answered (or given up) */
+  extScanned?: boolean
+  /** … and the CLI did not say: no tool of any registered server runs in this run */
+  extUnverified?: boolean
   /** Codex: AI Hub 잔여량 안내 for this message (../usage/quotaNoteCore.ts), '' / absent = none. Never stored. */
   quotaNote?: string
   /** the room's reviewer already answered as a helper in this run (Codex room: ask_claude, Claude room: ask_codex):
@@ -90,7 +109,7 @@ export interface Run {
   /** streamed text of the current block already saved before a message sent during the run (cut from the block's
    *  final text so it is not saved twice) */
   livePrefix: string
-  /** Claude only: permission cards */
+  /** permission cards (Claude; Codex rooms only have 외부 도구 cards, kind 'external') */
   pending: Map<string, Pending>
   /** streamed assistant text not yet persisted */
   live: string
@@ -230,6 +249,7 @@ export function newRun(roomId: string, engine: CcEngine, permission: CcPermissio
     roomId,
     engine,
     permission,
+    extPermission: permission,
     scheduled,
     human: false,
     autoDenied: 0,
@@ -320,7 +340,11 @@ export function gotModel(run: Run, model: string): void {
 
 export function send(ev: CcEvent): void {
   const win = getMainWindow()
-  if (win && !win.isDestroyed()) win.webContents.send('cc:event', ev)
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send('cc:event', ev)
+  } catch {
+    /* the window is going away: a run or a waiting answer never hangs on it */
+  }
 }
 
 export function emitRoom(roomId: string): void {
@@ -516,14 +540,23 @@ export function pushDelta(run: Run, text: string): void {
   if (!run.deltaTimer) run.deltaTimer = setTimeout(() => flushDelta(run), DELTA_FLUSH_MS)
 }
 
-// ---------- permissions (Claude rooms only; Codex runs never add pending cards) ----------
+// ---------- permissions (Claude rooms; Codex rooms only for 외부 도구 cards, ../extTools/index.ts) ----------
 
 const QUESTION_SKIPPED =
   '사용자가 이 질문에 답하지 않고 넘겼어요. 가장 무난한 쪽으로 정해서 진행하고, 무엇을 가정했는지 답변에 적어 주세요.'
 const PLAN_REFUSED =
   '사용자가 이 계획대로 진행하지 않기로 했어요. 파일을 바꾸지 말고, 무엇을 바꾸면 좋을지 사용자에게 물어봐 주세요.'
 
-/** message = what the user sent instead of answering (refusal reason given to the model);
+const quiet = (f: () => void): void => {
+  try {
+    f()
+  } catch {
+    /* a log line or a listener: what waits for the answer goes on */
+  }
+}
+
+/** The one end of a card: whoever waits for it gets an answer exactly once, also when the log or the screen fails.
+ *  message = what the user sent instead of answering (refusal reason given to the model);
  *  answers = a question card's answers (question text -> answer) */
 export function resolvePending(
   run: Run,
@@ -534,22 +567,30 @@ export function resolvePending(
 ): void {
   const p = run.pending.get(requestId)
   if (!p) return
-  run.pending.delete(requestId)
   const kind = p.kind ?? 'tool'
+  // 외부 도구: allowed for one call only; there is no other yes
+  if (kind === 'external' && decision === 'allowAlways') return
   const allowed = decision === 'allow' || decision === 'allowAlways'
+  run.pending.delete(requestId)
   const label =
     kind === 'question'
       ? { allow: '답함', allowAlways: '답함', deny: '답하지 않고 넘김', cancelled: '취소' }[decision]
       : kind === 'plan'
         ? { allow: '이대로 진행', allowAlways: '이대로 진행', deny: '진행하지 않음', cancelled: '취소' }[decision]
-        : { allow: '허용', allowAlways: '이 방에서 계속 허용', deny: '거절', cancelled: '취소' }[decision]
-  const withMessage = kind === 'question' ? '메시지로 답함' : kind === 'plan' ? '고칠 점 전달' : '거절 (메시지 전달)'
-  logEnd(run, run.permEntries.get(requestId), allowed ? 'ok' : 'error', {
-    result: message ? withMessage : label
-  })
+        : kind === 'external'
+          ? { allow: '이번 한 번 허용', allowAlways: '', deny: '거절', cancelled: '취소' }[decision]
+          : { allow: '허용', allowAlways: '이 방에서 계속 허용', deny: '거절', cancelled: '취소' }[decision]
+  const withMessage = kind === 'question' ? '메시지로 답함' : kind === 'plan' ? '고칠 점 전달' : kind === 'external' ? '거절' : '거절 (메시지 전달)'
+  quiet(() =>
+    logEnd(run, run.permEntries.get(requestId), allowed ? 'ok' : 'error', {
+      result: message ? withMessage : label
+    })
+  )
   run.permEntries.delete(requestId)
   if (allowed) {
-    p.resolve(p.onAllow ? p.onAllow(answers) : { behavior: 'allow', updatedInput: undefined })
+    let yes: PermissionResult = { behavior: 'deny', message: '승인을 처리하지 못해 실행하지 않았어요.' }
+    quiet(() => (yes = p.onAllow ? p.onAllow(answers) : { behavior: 'allow', updatedInput: undefined }))
+    p.resolve(yes)
   } else {
     p.resolve({
       behavior: 'deny',
@@ -570,7 +611,7 @@ export function resolvePending(
     requestId,
     decision
   })
-  hubEvents.emit('cc:permission-resolved', { roomId: run.roomId, requestId })
+  quiet(() => hubEvents.emit('cc:permission-resolved', { roomId: run.roomId, requestId }))
 }
 
 export function denyAllPending(run: Run): void {
@@ -624,6 +665,7 @@ export async function endRun(run: Run): Promise<void> {
   if (run.cliRan && !run.stopping) reportRun(run.engine, run.cliStartedAt ?? run.startedAt, !!run.ok, !!run.loginLost)
   hubEvents.emit('cc:run-end', {
     roomId: run.roomId,
+    runId: run.runId,
     engine: run.engine,
     ok: !!run.ok,
     stopped: run.stopping,

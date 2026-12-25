@@ -1,13 +1,77 @@
 // [cc/unity] Unity 연결: a "Unity" chip in the room header (only when the room's work folder is a Unity project) and
-// the checklist panel (① Unity CLI ② com.unity.pipeline ③ 에디터 상태 ④ AI 안내 ⑤ 승인 규칙).
+// the panel: 연결 준비 (① Unity CLI ② com.unity.pipeline ③ 에디터 상태, folded when all is well) and "이 방에서 Unity 쓰기"
+// (cc:ext*, src/shared/ipc/ext.ts; words: config/external-tools-text.default.json).
 // Every command runs in main (cc:unityAction) and only after the user pressed the confirm button here; the renderer
 // sends nothing but the room id and a fixed action name.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CcRoom, CcUnityAction, CcUnityActionResult, CcUnityDetect, CcUnityStatus } from '../../shared/ipc'
+import type {
+  CcRoom,
+  CcUnityAction,
+  CcUnityActionResult,
+  CcUnityDetect,
+  CcUnityStatus,
+  ExtRoomView,
+  ExtTestResult
+} from '../../shared/ipc'
 import { Boxes, X } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import { setPrefill } from './drafts'
 import { Ic } from './icons'
+import extText from '../../../config/external-tools-text.default.json'
+
+const T = extText.window
+
+/** main's reason when it is a Korean sentence, else one plain line (a missing channel answers in English) */
+const extWhy = (e: unknown): string => {
+  const why = String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
+  return /[가-힣]/.test(why) ? why : T.failed
+}
+
+/** "이 방에서 Unity 쓰기" of a room: read once, then kept up to date by cc:extChanged. */
+function useExtRoom(
+  room: CcRoom,
+  enabled: boolean
+): { view: ExtRoomView | null; error: string; reload: () => void; run: (f: () => Promise<ExtRoomView>) => Promise<void> } {
+  const [s, setS] = useState<{ id: string; view: ExtRoomView | null; error: string }>({ id: '', view: null, error: '' })
+  /** goes up with every answer and event: an older answer that arrives late is dropped */
+  const seq = useRef(0)
+  const id = room.id
+  const run = useCallback(
+    async (f: () => Promise<ExtRoomView>): Promise<void> => {
+      const n = ++seq.current
+      try {
+        const view = await f()
+        if (n === seq.current) setS({ id, view, error: '' })
+      } catch (e) {
+        // a failed switch / block is always told, also when an event came in between
+        const last = n === seq.current
+        setS((o) => (last || o.id === id ? { id, view: o.id === id ? o.view : null, error: extWhy(e) } : o))
+      }
+    },
+    [id]
+  )
+  const reload = useCallback((): void => {
+    void run(() => window.hub.invoke('cc:extState', { roomId: id, serverId: 'unity' }))
+  }, [id, run])
+  useEffect(() => {
+    if (!enabled) return
+    const off = window.hub.on('cc:extChanged', (ev) => {
+      if (ev.roomId !== id || ev.view.serverId !== 'unity') return
+      seq.current++
+      setS({ id, view: ev.view, error: '' })
+    })
+    return () => {
+      off()
+      seq.current++
+    }
+  }, [enabled, id])
+  // the room's permission and folder decide what it may do: read again when they change
+  useEffect(() => {
+    if (enabled) reload()
+  }, [enabled, reload, room.permission, room.cwd])
+  const mine = s.id === id
+  return { view: mine ? s.view : null, error: mine ? s.error : '', reload, run }
+}
 
 // ---------- detection (files only; cached per room + folder) ----------
 
@@ -55,6 +119,7 @@ export function UnityChip({ room, onOpen }: { room: CcRoom; onOpen: () => void }
   const d = useUnityDetect(room)
   const [editor, setEditor] = useState<ChipState | null>(null)
   const isUnity = !!d?.isUnity
+  const { view: ext } = useExtRoom(room, isUnity)
   useEffect(() => {
     setEditor(null) // another room: never show the previous room's light while this one is checked
     if (!isUnity) return
@@ -82,10 +147,13 @@ export function UnityChip({ room, onOpen }: { room: CcRoom; onOpen: () => void }
   }, [isUnity, room.id])
   if (!d?.isUnity) return null
   const st = editor ? CHIP_STATE[editor] : null
+  const C = extText.chip
+  const use = !ext ? C.unknown : !ext.on ? C.off : ext.blocked ? C.blocked : C.on
+  const oldHint = room.unityHint && !ext?.on ? `\n${C.oldHint}` : ''
   return (
     <button
       className={`cc-chip cc-chip-btn cc-chip-unity${st?.cls ?? ''}`}
-      title={`Unity: ${st?.text ?? '확인 중…'}${room.unityHint ? '\nAI 안내: 켜짐' : '\nAI 안내: 꺼짐 (눌러서 ④ 에서 켤 수 있어요)'}\n프로젝트: ${d.projectPath}${d.editorVersion ? ` (Unity ${d.editorVersion})` : ''}`}
+      title={`Unity: ${st?.text ?? '확인 중…'}\n${use}${oldHint}\n프로젝트: ${d.projectPath}${d.editorVersion ? ` (Unity ${d.editorVersion})` : ''}`}
       onClick={onOpen}
     >
       <Ic icon={Boxes} size="xs" />
@@ -158,12 +226,10 @@ function Step({
 
 export function UnityDialog({
   room,
-  onClose,
-  onOpenRules
+  onClose
 }: {
   room: CcRoom
   onClose: () => void
-  onOpenRules?: () => void
 }): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
   const [st, setSt] = useState<CcUnityStatus | null>(null)
@@ -175,6 +241,14 @@ export function UnityDialog({
   const [result, setResult] = useState<{ action: CcUnityAction; r: CcUnityActionResult } | null>(null)
   const [hintBusy, setHintBusy] = useState(false)
   const [polling, setPolling] = useState(false)
+  /** ①~③ need something (null = the first check still runs). Kept while checking again, so nothing jumps. */
+  const [trouble, setTrouble] = useState<boolean | null>(null)
+  /** the person opened / folded 연결 준비 (null = as `trouble` says) */
+  const [stepsOpen, setStepsOpen] = useState<boolean | null>(null)
+  const { view: ext, error: extError, reload: extReload, run: extRun } = useExtRoom(room, true)
+  const [extBusy, setExtBusy] = useState<'on' | 'block' | 'test' | ''>('')
+  const [tested, setTested] = useState<ExtTestResult | null>(null)
+  const extReq = { roomId: room.id, serverId: 'unity' as const }
   const alive = useRef(true)
   const poll = useRef<{ timer: number; n: number } | null>(null)
 
@@ -204,13 +278,22 @@ export function UnityDialog({
       const quick = await window.hub.invoke('cc:unityStatus', { roomId: room.id })
       if (!alive.current) return null
       setSt(quick)
-      if (!quick.cli.installed) return quick
+      if (!quick.cli.installed) {
+        setTrouble(true)
+        return quick
+      }
       setEditorChecking(true)
       const full = await window.hub.invoke('cc:unityStatus', { roomId: room.id, editor: true })
-      if (alive.current) setSt(full)
+      if (alive.current) {
+        setSt(full)
+        setTrouble(!full.cli.installed || !full.pipeline.installed || full.editor.state !== 'ready')
+      }
       return full
     } catch (e) {
-      if (alive.current) setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+      if (alive.current) {
+        setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+        setTrouble(true)
+      }
       return null
     } finally {
       if (alive.current) {
@@ -255,6 +338,7 @@ export function UnityDialog({
       setResult({ action, r })
       if (action === 'openEditor' && r.ok) startPoll()
       else await check()
+      extReload() // an install may have made the switch usable
     } catch (e) {
       if (alive.current) setResult({ action, r: { ok: false, output: '', error: (e as Error).message } })
     } finally {
@@ -262,10 +346,31 @@ export function UnityDialog({
     }
   }
 
-  const setHint = async (on: boolean): Promise<void> => {
+  const extDo = async (what: 'on' | 'block', f: () => Promise<ExtRoomView>): Promise<void> => {
+    setExtBusy(what)
+    setTested(null)
+    await extRun(f)
+    if (alive.current) setExtBusy((b) => (b === what ? '' : b))
+  }
+  const extTest = async (): Promise<void> => {
+    setExtBusy('test')
+    setTested(null)
+    let r: ExtTestResult
+    try {
+      r = await window.hub.invoke('cc:extTest', extReq)
+    } catch (e) {
+      r = { ok: false, tools: 0, text: extWhy(e) }
+    }
+    if (!alive.current) return
+    setTested(r)
+    setExtBusy((b) => (b === 'test' ? '' : b))
+  }
+
+  /** the old "AI 안내" can only be turned off here; "이 방에서 Unity 쓰기" replaced it */
+  const hintOff = async (): Promise<void> => {
     setHintBusy(true)
     try {
-      await window.hub.invoke('cc:unitySetHint', { roomId: room.id, on })
+      await window.hub.invoke('cc:unitySetHint', { roomId: room.id, on: false })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -302,8 +407,14 @@ export function UnityDialog({
   const ed = st?.editor
   const edInfo = ed ? EDITOR_TEXT[ed.state] : null
   const edMark: Mark = !st || editorChecking ? 'wait' : (edInfo?.mark ?? 'off')
-  const hintOn = !!room.unityHint
-  const codexReadOnly = room.engine === 'codex' && room.permission === 'read'
+  const readyMark: Mark = trouble === null ? 'wait' : trouble ? 'bad' : 'ok'
+  const readyText =
+    trouble === null
+      ? T.readyChecking
+      : trouble
+        ? T.readyTrouble
+        : [T.readyOk, st?.pipeline.outdated && T.readyUpdate].filter(Boolean).join(' · ')
+  const open = stepsOpen ?? (!!trouble || (!!result && !result.r.ok && result.action !== 'setupSkill'))
   const aiName = room.engine === 'codex' ? 'Codex' : 'Claude'
 
   return (
@@ -317,8 +428,7 @@ export function UnityDialog({
         </div>
         <div className="cc-dialog-body">
           <p className="cx-hint">
-            {aiName} 가 공식 Unity CLI(<code>unity</code> 명령)로 Unity 에디터를 직접 다룰 수 있게 준비해요. 위에서부터
-            차례로 눌러 주세요. 버튼을 누르기 전에는 아무것도 실행하지 않아요.
+            {T.intro.replace('{ai}', aiName)}
           </p>
           {st && (
             <p className="cx-hint cc-unity-proj">
@@ -328,115 +438,151 @@ export function UnityDialog({
           )}
           {error && <p className="cx-warn">{error}</p>}
 
-          <Step n="①" mark={cliMark} title="Unity CLI 설치">
-            {st?.cli.installed ? (
-              <p>설치돼 있어요{st.cli.version ? ` (${st.cli.version})` : ''}.</p>
-            ) : (
-              <>
-                <p>Unity 를 명령으로 다루는 공식 프로그램이에요. 아직 이 PC 에서 찾지 못했어요.</p>
-                {btn('installCli', '설치')}
-              </>
-            )}
-            {resultFor('installCli')}
-          </Step>
-
-          <Step n="②" mark={pipeMark} title="연결 패키지 (com.unity.pipeline)">
-            {st?.pipeline.installed ? (
-              <>
-                <p>프로젝트에 들어 있어요 ({st.pipeline.version}).</p>
-                {st.pipeline.outdated && st.cli.installed && (
-                  <div className="cc-unity-row">
-                    <span>새 버전 {st.pipeline.latest} 있음</span>
-                    {btn('upgradePipeline', '올리기', false)}
-                  </div>
+          <button className="cc-unity-fold" aria-expanded={open} onClick={() => setStepsOpen(!open)}>
+            <span className={`cc-unity-mark ${readyMark}`} aria-hidden>
+              {MARK_TEXT[readyMark]}
+            </span>
+            <b>{T.ready}</b>
+            <span>{readyText}</span>
+            <em>{open ? T.hide : T.show}</em>
+          </button>
+          {open && (
+            <>
+              <Step n="①" mark={cliMark} title="Unity CLI 설치">
+                {st?.cli.installed ? (
+                  <p>설치돼 있어요{st.cli.version ? ` (${st.cli.version})` : ''}.</p>
+                ) : (
+                  <>
+                    <p>Unity 를 명령으로 다루는 공식 프로그램이에요. 아직 이 PC 에서 찾지 못했어요.</p>
+                    {btn('installCli', '설치')}
+                  </>
                 )}
-              </>
-            ) : (
-              <>
-                <p>에디터가 CLI 의 명령을 받으려면 이 패키지가 프로젝트에 있어야 해요.</p>
-                {st?.cli.installed ? btn('installPipeline', '설치') : <p className="cx-hint">① 을 먼저 해 주세요.</p>}
-              </>
-            )}
-            {resultFor('installPipeline')}
-            {resultFor('upgradePipeline')}
-          </Step>
+                {resultFor('installCli')}
+              </Step>
 
-          <Step n="③" mark={edMark} title="에디터 상태">
-            <p>{editorChecking ? '확인 중…' : edInfo?.text ?? '확인 중…'}</p>
-            {ed && ed.state === 'error' && ed.message && <p className="cx-warn">{ed.message}</p>}
-            {ed && ed.state === 'safeMode' && (
-              <>
-                <p>
-                  컴파일 오류 {ed.compileErrorCount || ed.compileErrors.length}개
-                  {ed.compileErrors.length === 0 && ' (목록은 받지 못했어요)'}
+              <Step n="②" mark={pipeMark} title="연결 패키지 (com.unity.pipeline)">
+                {st?.pipeline.installed ? (
+                  <>
+                    <p>프로젝트에 들어 있어요 ({st.pipeline.version}).</p>
+                    {st.pipeline.outdated && st.cli.installed && (
+                      <div className="cc-unity-row">
+                        <span>새 버전 {st.pipeline.latest} 있음</span>
+                        {btn('upgradePipeline', '올리기', false)}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p>에디터가 CLI 의 명령을 받으려면 이 패키지가 프로젝트에 있어야 해요.</p>
+                    {st?.cli.installed ? btn('installPipeline', '설치') : <p className="cx-hint">① 을 먼저 해 주세요.</p>}
+                  </>
+                )}
+                {resultFor('installPipeline')}
+                {resultFor('upgradePipeline')}
+              </Step>
+
+              <Step n="③" mark={edMark} title="에디터 상태">
+                <p>{editorChecking ? '확인 중…' : edInfo?.text ?? '확인 중…'}</p>
+                {ed && ed.state === 'error' && ed.message && <p className="cx-warn">{ed.message}</p>}
+                {ed && ed.state === 'safeMode' && (
+                  <>
+                    <p>
+                      컴파일 오류 {ed.compileErrorCount || ed.compileErrors.length}개
+                      {ed.compileErrors.length === 0 && ' (목록은 받지 못했어요)'}
+                    </p>
+                    {ed.compileErrors.length > 0 && (
+                      <ul className="cc-unity-errors">
+                        {ed.compileErrors.slice(0, 8).map((x, i) => (
+                          <li key={i}>{x}</li>
+                        ))}
+                        {ed.compileErrors.length > 8 && <li>… 그 밖에 {ed.compileErrors.length - 8}개</li>}
+                      </ul>
+                    )}
+                    {st?.fixPrompt && (
+                      <button className="cx-btn" onClick={askFix} title="오류 내용을 입력창에 넣어요. 보내기는 직접 눌러요.">
+                        AI 에게 고쳐 달라고 하기
+                      </button>
+                    )}
+                  </>
+                )}
+                <div className="cc-unity-row">
+                  {st?.cli.installed && (ed?.state === 'closed' || ed?.state === 'error') && btn('openEditor')}
+                  <button className="cx-btn" disabled={checking || !!running} onClick={() => void check()}>
+                    {checking ? '확인 중…' : '다시 확인'}
+                  </button>
+                  {polling && <span className="cx-hint">에디터가 열릴 때까지 5초마다 확인해요…</span>}
+                </div>
+                {resultFor('openEditor')}
+              </Step>
+            </>
+          )}
+
+          <section className="cc-unity-step">
+            <label className="cc-unity-toggle">
+              <input
+                type="checkbox"
+                checked={!!ext?.on}
+                // turning it off always works, also when it could not be turned on now
+                disabled={!ext || !!extBusy || (!!ext.cannot && !ext.on)}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  void extDo('on', () => window.hub.invoke('cc:extSetOn', { ...extReq, on }))
+                }}
+              />
+              <b>{T.switch}</b>
+            </label>
+            <div className="cc-unity-step-body">
+              {!ext && !extError && <p className="cx-hint">{T.loading}</p>}
+              {ext && !ext.cannot && !(ext.on && (ext.blocked || ext.access === 'none')) && (
+                <p className="cx-hint">
+                  {extText.access[ext.access]} {T.next}
                 </p>
-                {ed.compileErrors.length > 0 && (
-                  <ul className="cc-unity-errors">
-                    {ed.compileErrors.slice(0, 8).map((x, i) => (
-                      <li key={i}>{x}</li>
-                    ))}
-                    {ed.compileErrors.length > 8 && <li>… 그 밖에 {ed.compileErrors.length - 8}개</li>}
-                  </ul>
-                )}
-                {st?.fixPrompt && (
-                  <button className="cx-btn" onClick={askFix} title="오류 내용을 입력창에 넣어요. 보내기는 직접 눌러요.">
-                    AI 에게 고쳐 달라고 하기
+              )}
+              {ext?.cannot && <p className="cx-warn">{ext.cannot.text}</p>}
+              {ext?.problem && <p className="cx-warn">{ext.problem}</p>}
+              {ext?.lockedBy && <p className="cx-hint">{T.lockedBy.replace('{room}', () => ext.lockedBy)}</p>}
+              {extError && <p className="cx-warn">{extError}</p>}
+              {room.unityHint && !ext?.on && (
+                <div className="cc-unity-row">
+                  <span className="cx-hint">{T.oldHint}</span>
+                  <button className="cx-btn" disabled={hintBusy} onClick={() => void hintOff()}>
+                    {T.oldHintOff}
+                  </button>
+                </div>
+              )}
+              <div className="cc-unity-row">
+                <button className="cx-btn" disabled={!ext || !!ext.cannot || !!extBusy} onClick={() => void extTest()}>
+                  {extBusy === 'test' ? T.testing : T.test}
+                </button>
+                {ext?.on && (
+                  <button
+                    className={`cx-btn${ext.blocked ? '' : ' danger'}`}
+                    // stays usable while a test runs: blocking must not wait
+                    disabled={!!extBusy && extBusy !== 'test'}
+                    onClick={() => {
+                      const blocked = !ext.blocked
+                      void extDo('block', () => window.hub.invoke('cc:extSetBlocked', { ...extReq, blocked }))
+                    }}
+                  >
+                    {ext.blocked ? T.unblock : T.block}
                   </button>
                 )}
-              </>
-            )}
-            <div className="cc-unity-row">
-              {st?.cli.installed && (ed?.state === 'closed' || ed?.state === 'error') && btn('openEditor')}
-              <button className="cx-btn" disabled={checking || !!running} onClick={() => void check()}>
-                {checking ? '확인 중…' : '다시 확인'}
-              </button>
-              {polling && <span className="cx-hint">에디터가 열릴 때까지 5초마다 확인해요…</span>}
-            </div>
-            {resultFor('openEditor')}
-          </Step>
-
-          <Step n="④" mark={hintOn ? 'ok' : 'off'} title="AI 안내 켜기 (이 방만)">
-            <p>
-              켜면 이 방에서 {aiName} 에게 Unity 사용 규칙(먼저 상태 확인, unity command 로 조종, 에디터가 열려 있으면 장면
-              파일을 손으로 고치지 않기 등)을 함께 보내요. 다음 메시지부터 적용돼요.
-            </p>
-            <label className="cc-unity-toggle">
-              <input type="checkbox" checked={hintOn} disabled={hintBusy} onChange={(e) => void setHint(e.target.checked)} />
-              AI 안내 {hintOn ? '켜짐' : '꺼짐'}
-            </label>
-            {codexReadOnly && (
-              <p className="cx-warn">
-                이 Codex 방은 '읽기만' 권한이에요. Unity 조종 명령은 막힐 수 있어요. 방 설정에서 '수정 가능'으로 바꿔 주세요.
-              </p>
-            )}
-            <details className="cc-unity-more">
-              <summary>더 하기 (선택): AI 용 Unity 안내서(skill) 설치</summary>
-              <p className="cx-hint">{ACTION_NOTE.setupSkill} 실패해도 위 기능은 그대로 써요.</p>
-              {st?.cli.installed ? btn('setupSkill', `안내서 설치 (${aiName})`, false) : <p className="cx-hint">① 을 먼저 해 주세요.</p>}
-              {resultFor('setupSkill')}
-            </details>
-            {st?.optionsFile && <p className="cx-hint">안내 문구는 {st.optionsFile} 파일로 바꿀 수 있어요.</p>}
-          </Step>
-
-          {room.engine === 'claude' && (
-            <Step n="⑤" mark="off" title="승인 규칙 (선택)">
-              <p>
-                Claude 가 unity 명령을 쓸 때마다 승인 카드가 떠요. 매번 묻지 않게 하려면 승인 규칙의 추천 묶음에서 'Unity 상태
-                확인 허용' 또는 'Unity 조종 허용'을 추가하세요.
-              </p>
-              {onOpenRules && (
-                <button
-                  className="cx-btn"
-                  onClick={() => {
-                    onClose()
-                    onOpenRules()
-                  }}
-                >
-                  승인 규칙 열기
-                </button>
+              </div>
+              {tested && (
+                <div className={`cc-unity-result${tested.ok ? ' ok' : ' bad'}`} role="status">
+                  <p>{tested.text}</p>
+                </div>
               )}
-            </Step>
-          )}
+              {ext?.on && <p className={ext.blocked ? 'cx-warn' : 'cx-hint'}>{ext.blocked ? T.blocked : T.blockNote}</p>}
+            </div>
+          </section>
+
+          <details className="cc-unity-more">
+            <summary>더 하기 (선택): AI 용 Unity 안내서(skill) 설치</summary>
+            <p className="cx-hint">{ACTION_NOTE.setupSkill} 실패해도 위 기능은 그대로 써요.</p>
+            {st?.cli.installed ? btn('setupSkill', `안내서 설치 (${aiName})`, false) : <p className="cx-hint">① 을 먼저 해 주세요.</p>}
+            {resultFor('setupSkill')}
+          </details>
         </div>
         <div className="cc-dialog-foot">
           <span style={{ flex: 1 }} />

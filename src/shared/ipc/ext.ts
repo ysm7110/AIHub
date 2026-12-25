@@ -54,6 +54,8 @@ export interface ExtCardInfo {
   program: string
   /** 'Claude' | 'Codex' */
   ai: string
+  /** the room whose AI asks */
+  roomName: string
   /** project name and folder */
   project: string
   target: string

@@ -275,10 +275,11 @@ export function askText(cfg: WrConfig, a: WrAskIn | undefined): string {
 
 const hasKo = (s: string): boolean => /[가-힣]/.test(s)
 
-function waitText(t: Text, plain: (tool: string) => string, p: WrPendingIn): string {
+export function waitText(t: Text, plain: (tool: string) => string, p: WrPendingIn): string {
   const kind = p.kind ?? 'tool'
   if (kind === 'question') return t('wait.question')
   if (kind === 'plan') return t('wait.plan')
+  if (kind === 'external') return t('wait.external') || '외부 도구 승인을 기다려요'
   const summary = clip(p.summary, 80)
   // the AI mostly writes its summary in English: say what the tool does in easy words instead (a file name stays)
   const label = p.tool ? (ITEM_PLAIN[p.tool] ?? plain(p.tool)) : ''

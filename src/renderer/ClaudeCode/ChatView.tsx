@@ -29,7 +29,7 @@ import { canRequestClaudeReview, PlanReviewBox, ReviewLiveLine } from './Review'
 import { addFiles } from './drafts'
 import { retryTarget } from './errorExplain'
 import { ErrorItem, useErrorExplain } from './ErrorRetry'
-import { MarkdownText, MessageItem, PermissionCard } from './Messages'
+import { ExternalCard, MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
 import { SaverChips } from './TokenSaver'
@@ -64,6 +64,16 @@ interface Props {
 }
 
 const NEAR_BOTTOM_PX = 80
+
+/** To the newest end; but while an approval card waits, not past its top (a small window would show the buttons without
+ *  what they allow). Returns where the list now stands. */
+function followEnd(el: HTMLElement): number {
+  el.scrollTop = el.scrollHeight
+  const card = el.querySelector<HTMLElement>('.cc-perm-card:not(.cc-ask-card):not(.cc-plan-card)')
+  const over = card ? el.getBoundingClientRect().top + 8 - card.getBoundingClientRect().top : 0
+  if (card?.offsetHeight && over > 0) el.scrollTop -= over
+  return el.scrollTop
+}
 
 type Speaker = 'me' | 'claude'
 
@@ -132,13 +142,15 @@ export function ChatView({
   const listRef = useRef<HTMLDivElement>(null)
   const headRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  /** where followEnd() left the list: a scroll event there is the app's own, not the person scrolling up */
+  const followed = useRef(-1)
 
   // another room in the same view: start at its newest message before anything is painted (the old room's
   // "scrolled up" state must not carry over, also when this room's messages were loaded before)
   useLayoutEffect(() => {
     stick.current = true
     const el = listRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (el) followed.current = followEnd(el)
   }, [room.id])
 
   useEffect(() => {
@@ -148,7 +160,7 @@ export function ChatView({
   // Follow new output only while the user is already at the bottom
   useLayoutEffect(() => {
     const el = listRef.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
+    if (el && stick.current) followed.current = followEnd(el)
   }, [chat.messages, chat.live, chat.pending, chat.running, chat.log, chat.queue, chat.review])
 
   // Answers (Markdown loads lazily), pictures and cards grow AFTER the scroll above, and a hidden pane has no height
@@ -159,7 +171,7 @@ export function ChatView({
     const col = colRef.current
     if (!el || !col || typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(() => {
-      if (stick.current) el.scrollTop = el.scrollHeight
+      if (stick.current) followed.current = followEnd(el)
     })
     ro.observe(col)
     ro.observe(el)
@@ -180,7 +192,7 @@ export function ChatView({
         clearJump(seq)
         stick.current = true
         const list = listRef.current
-        if (list) list.scrollTop = list.scrollHeight
+        if (list) followed.current = followEnd(list)
         return
       }
       const el = listRef.current?.querySelector<HTMLElement>(`[data-mid="${jump.messageId}"]`)
@@ -315,7 +327,9 @@ export function ChatView({
       stick.current = false
       return
     }
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX
+    if (!el) return
+    const own = stick.current && Math.abs(el.scrollTop - followed.current) < 2
+    stick.current = own || el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX
   }
 
   // Drag & drop files anywhere on the chat (paths are read in preload, checked in main)
@@ -638,6 +652,15 @@ export function ChatView({
                   return null
                 }}
               />
+            ) : p.kind === 'external' ? (
+              <ExternalCard
+                key={p.requestId}
+                req={p}
+                onAnswer={(decision) =>
+                  window.hub.invoke('cc:answerPermission', { roomId: room.id, requestId: p.requestId, decision })
+                }
+                replyHint={CC_STEER_ENGINES.includes(room.engine)}
+              />
             ) : (
               <PermissionCard
                 key={p.requestId}
@@ -650,7 +673,13 @@ export function ChatView({
             )
           )}
           {chat.running && (
-            <LiveRunLog entries={chat.log} startedAt={chat.runStartedAt} pending={chat.pending} live={chat.live} />
+            <LiveRunLog
+              entries={chat.log}
+              startedAt={chat.runStartedAt}
+              // the status line names the waiting tool: Korean name for an 외부 도구 card
+              pending={chat.pending.map((p) => (p.ext ? { ...p, toolName: `${p.ext.program} ${p.ext.action}` } : p))}
+              live={chat.live}
+            />
           )}
           {chat.review && !planLiveIn && <ReviewLiveLine roomId={room.id} live={chat.review} />}
           <QueueChips roomId={room.id} items={chat.queue ?? []} hold={chat.queueHold ?? null} running={chat.running} />
@@ -680,7 +709,7 @@ export function ChatView({
         <GalleryPanel room={room} messages={chat.messages} onClose={() => setGalleryOpen(false)} onShowChanges={showRunChanges} />
       )}
       {unityOpen && (
-        <UnityDialog room={room} onClose={() => setUnityOpen(false)} onOpenRules={claude ? () => setRulesOpen(true) : undefined} />
+        <UnityDialog key={room.id} room={room} onClose={() => setUnityOpen(false)} />
       )}
       {dragging && (
         <div className="cc-drop" aria-hidden>

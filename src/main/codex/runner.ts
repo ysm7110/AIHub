@@ -54,6 +54,8 @@ import { hideConsoleFor } from './hideConsole'
 import { codexWinHint, winSandboxConfigFor } from './winSandbox'
 import { withLead } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
+import { planExt } from '../extTools'
+import { EXT_SERVER, EXT_TOOL_PREFIX, codexExtServer, extEnv, extOutcome, type ExtWant } from '../extTools/serverCore'
 import { noteWrites } from '../claudeCode/changes'
 import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
 import { helperMetaOf, helperStart } from '../claudeCode/runAuthCore'
@@ -63,16 +65,18 @@ const UNSAFE_RE = /danger|bypass|yolo|full[-_]?access/i
 
 // ---------- safety guard ----------
 
-/** Throws if options could ever widen the sandbox or skip approvals. */
-export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions): void {
+/** Throws if options could ever widen the sandbox or skip approvals. off = servers of the person's config this run
+ *  switches off. */
+export function assertSafeCodexOptions(c: CodexOptions, t: ThreadOptions, off: readonly string[] = [], ext?: ExtWant): void {
   if (!t.sandboxMode || !SAFE_SANDBOX.has(t.sandboxMode)) throw new Error(`blocked sandboxMode ${t.sandboxMode}`)
   if (t.approvalPolicy !== 'never') throw new Error(`blocked approvalPolicy ${t.approvalPolicy}`)
   // raw config could override sandbox_mode / approval_policy; an API key / base URL is never ours to set.
   // The only configs allowed: the Windows sandbox switch (./winSandboxCore.ts), the Claude 협업 object
-  // (./collabCore.ts: one pre-approved tool, every key and value checked) or the two together. Nothing else.
+  // (./collabCore.ts: one pre-approved tool, every key and value checked), the 외부 도구 relay (../extTools/serverCore.ts,
+  // checked the same way) or these together. Nothing else.
   // (The word scan below does not look inside config: a folder name may hold any word; the exact check replaces it.)
   if (c.configOverrides !== undefined) throw new Error('blocked config overrides')
-  const problem = codexConfigProblem(c.config, t.sandboxMode, t.workingDirectory)
+  const problem = codexConfigProblem(c.config, t.sandboxMode, t.workingDirectory, off, ext)
   if (problem) throw new Error(problem)
   if (c.apiKey !== undefined || c.baseUrl !== undefined) throw new Error('blocked apiKey/baseUrl')
   const scan = (o: object, what: string): void => {
@@ -227,6 +231,15 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     case 'mcp_tool_call': {
       // first sight of a call = its tool is starting (kept apart from the progress log, which may be full)
       if (!(run.helperStarts ??= new Map()).has(item.id)) run.helperStarts.set(item.id, Date.now())
+      if (item.server === EXT_SERVER) {
+        // 외부 도구: named like in Claude rooms, so the screen shows its Korean label
+        const e = entryFor(run, item, `${EXT_TOOL_PREFIX}${item.tool}`.slice(0, 128))
+        if (!done && item.status === 'in_progress') return
+        // a fixed word only: the program's own text may hold values and never goes into the log
+        const bad = item.status === 'failed' || !!item.error || (item.result as { isError?: unknown } | undefined)?.isError === true
+        logEnd(run, e, bad ? 'error' : 'ok', bad ? { result: extOutcome(collabResultText(item.result), true) } : {})
+        return
+      }
       const e = entryFor(run, item, 'mcp', oneLine(`${item.server}.${item.tool}`, 100))
       if (!done && item.status === 'in_progress') return
       const helper = item.server === ROOM_SERVER ? helperOfTool(item.tool) : null
@@ -452,9 +465,20 @@ export async function driveCodex(
     // room run, with or without helpers (never approved here); not certain = no helpers (prepareHelpers) and nothing
     // switched off (an entry that may not exist cannot be)
     const collab = run.claudeReviewOnce ? undefined : await collabFor(run, room)
-    const config = mergeCodexConfig(winSandbox, collab?.config, codexReservedFor(room.cwd))
+    // 외부 도구: the relay's tools are approved one by one (the gate in main asks the person); direct ways to the same
+    // program are off for this run. The one-time ticket is only in codex.exe's environment, never on its command line.
+    const { ext, off, stop } = await planExt(run, room)
+    if (stop) return fail(run, stop, 'Unity')
+    const config = mergeCodexConfig(winSandbox, collab?.config, codexReservedFor(room.cwd), {
+      ...(ext ? { server: codexExtServer(ext.paths, ext.tools) } : {}),
+      off
+    })
+    if (ext) {
+      const base = codexOpts.env ?? Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined))
+      codexOpts.env = { ...base, ...extEnv(ext.secret) }
+    }
     if (config) codexOpts.config = config as NonNullable<CodexOptions['config']>
-    assertSafeCodexOptions(codexOpts, threadOpts)
+    assertSafeCodexOptions(codexOpts, threadOpts, off, ext)
     if (run.claudeReviewOnce) {
       if (threadOpts.sandboxMode !== 'read-only') return fail(run, '읽기 전용으로만 검토할 수 있어요.')
       const step = logAdd(run, 'tool', { tool: 'Claude 검토', target: '선택한 내용만 읽기', status: 'running' })
@@ -479,7 +503,7 @@ export async function driveCodex(
     // made earlier, a thread Codex compacted, an app restart and a 수정 허용 -> 읽기만 switch all need it again.
     const lead = run.claudeReviewOnce
       ? ''
-      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
+      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', ext?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
     const input = codexInput(withLead(text, lead), att)
     run.cliRan = true
     run.cliStartedAt = Date.now()

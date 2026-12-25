@@ -25,6 +25,7 @@ function sub(t: ActivityTarget, now: number): string {
   if (t.state === 'working') return `${STATE_LABEL.working} · ${elapsed(now - t.since)}`
   if (t.state === 'approval' && t.approval?.kind === 'question') return '질문에 답해 주세요 · 눌러서 방으로 가기'
   if (t.state === 'approval' && t.approval?.kind === 'plan') return '계획을 확인해 주세요 · 눌러서 방으로 가기'
+  if (t.state === 'approval' && t.approval?.kind === 'external') return '외부 도구 승인을 기다려요 · 눌러서 방으로 가기'
   if (t.state === 'approval' && t.approval) return `${t.approval.toolName}: ${t.approval.summary}`
   if (t.state === 'done' && t.failed) return '오류로 멈춤 · 눌러서 확인'
   return `${STATE_LABEL[t.state]} · 눌러서 보기`

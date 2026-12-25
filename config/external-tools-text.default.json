@@ -1,0 +1,91 @@
+{
+  "_help": "외부 도구(Unity) 창과 승인 카드의 글이에요. {ai}·{program}·{room}·{n} 자리는 앱이 채워요. 보기·바꾸기 판정은 이 파일로 바뀌지 않아요.",
+  "window": {
+    "intro": "{ai} 가 Unity 에디터를 보고 바꿀 수 있게 연결해요. 버튼을 누르기 전에는 아무것도 실행하지 않아요.",
+    "ready": "연결 준비",
+    "readyChecking": "확인 중…",
+    "readyTrouble": "아직 할 일이 남았어요",
+    "readyOk": "준비됐어요",
+    "readyUpdate": "연결 패키지 새 버전 있음",
+    "show": "펼치기",
+    "hide": "접기",
+    "switch": "이 방에서 Unity 쓰기",
+    "next": "다음 메시지부터 적용돼요.",
+    "loading": "확인 중…",
+    "test": "연결 테스트",
+    "testing": "테스트하는 중…",
+    "block": "이 방의 Unity 연결 차단",
+    "unblock": "차단 풀기",
+    "blockNote": "누르면 지금 하는 작업부터 바로 막아요. 이미 실행된 것과 파일을 통한 변경은 막지 못해요.",
+    "blocked": "이 방의 Unity 연결을 차단했어요. 풀기 전까지 AI 가 Unity 를 쓸 수 없어요. 이미 실행된 것과 파일을 통한 변경은 막지 못해요.",
+    "lockedBy": "지금 '{room}' 방이 이 프로젝트를 고치는 중이에요. 끝날 때까지 이 방에서는 바꿀 수 없어요.",
+    "oldHint": "예전 'AI 안내'가 켜져 있는 방이에요. 위 스위치를 켤 때까지 옛 안내가 계속 함께 가요.",
+    "oldHintOff": "옛 안내 끄기",
+    "failed": "Unity 쓰기 상태를 처리하지 못했어요. 창을 닫았다가 다시 열어 주세요."
+  },
+  "access": {
+    "none": "켜면 보기는 바로, 바꾸기는 매번 물어보고 해요. '읽기만' 방에서는 보기만 해요.",
+    "read": "이 방은 '읽기만'이라 Unity 도 보기만 해요.",
+    "ask": "보기는 바로, 바꾸기는 매번 물어보고 해요."
+  },
+  "chip": {
+    "unknown": "이 방에서 쓰기: 확인하지 못했어요",
+    "on": "이 방에서 쓰기: 켜짐",
+    "off": "이 방에서 쓰기: 꺼짐 (눌러서 켤 수 있어요)",
+    "blocked": "이 방에서 쓰기: 차단됨 (눌러서 풀 수 있어요)",
+    "oldHint": "예전 AI 안내: 켜짐"
+  },
+  "card": {
+    "title": "{ai} 가 {program} 를 바꾸려고 해요",
+    "action": "할 일",
+    "room": "방",
+    "project": "프로젝트",
+    "target": "폴더",
+    "scene": "장면",
+    "unknown": "알 수 없음",
+    "empty": "(빈 값)",
+    "allow": "이번 한 번 허용",
+    "deny": "거절",
+    "more": "전체 보기 ({n}자)",
+    "less": "줄여 보기",
+    "broken": "무엇을 바꾸려는지 받지 못해서 허용할 수 없어요. 거절한 뒤 다시 시켜 주세요.",
+    "failed": "답을 전하지 못했어요. 다시 눌러 주세요."
+  },
+  "_valueMax": "승인 카드에서 값이 이 글자 수보다 길면 줄여 보이고 [전체 보기]를 붙여요.",
+  "valueMax": 120,
+  "_tools": "진행 로그에 보이는 이름: [한 일, 하는 중]",
+  "tools": {
+    "editor_status": [
+      "Unity 상태 보기",
+      "Unity 상태 보는 중"
+    ],
+    "scene_list_open": [
+      "Unity 장면 보기",
+      "Unity 장면 보는 중"
+    ],
+    "scene_get_hierarchy": [
+      "Unity 물체 목록 보기",
+      "Unity 물체 목록 보는 중"
+    ],
+    "gameobject_find": [
+      "Unity 물체 찾기",
+      "Unity 물체 찾는 중"
+    ],
+    "component_get_properties": [
+      "Unity 물체 자세히 보기",
+      "Unity 물체 자세히 보는 중"
+    ],
+    "console_get": [
+      "Unity 콘솔 보기",
+      "Unity 콘솔 보는 중"
+    ],
+    "gameobject_create": [
+      "Unity 물체 만들기",
+      "Unity 물체 만드는 중"
+    ],
+    "gameobject_set_transform": [
+      "Unity 물체 위치 바꾸기",
+      "Unity 물체 위치 바꾸는 중"
+    ]
+  }
+}

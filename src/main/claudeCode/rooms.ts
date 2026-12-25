@@ -45,6 +45,7 @@ import {
   type CcUnityCheckInfo
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
+import { folderChanged as extFolderChanged } from '../extTools/store'
 import { ENGINE_HELPERS, cleanHelpers, fromLegacyCollab, helpersText, legacyCollab, roomDelegate, type Helper } from '../codex/collabCore'
 import { moveHelpersIn, type MovedFor } from './helperMoveCore'
 import { supportedEffort } from './models'
@@ -501,6 +502,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.sectionId ?? null,
       id
     )
+  if (cwdChanged) extFolderChanged(id) // 외부 도구 were switched on for the old folder only
   return { room: getRoom(id)!, cwdChanged, collabReset }
 }
 

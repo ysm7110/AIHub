@@ -50,6 +50,7 @@ import { registerRoomHelpers, writeLive } from './roomHelpers'
 import { fromLegacyCollab } from '../codex/collabCore'
 import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
 import { registerUnityIpc } from './unity'
+import { disposeExtTools, extRoomChanged, startExtTools } from '../extTools'
 import { forgetComposedSoon, postCodexImages, postComposedImages, registerGenImageIpc } from '../codex/genImages'
 import { registerLocalFileIpc } from './localFile'
 import * as midrun from './midrun'
@@ -191,6 +192,7 @@ export function registerClaudeCodeIpc(): void {
       getMainWindow()?.webContents.send('cc:event', { roomId: id, type: 'message', message: m })
     }
     sendRoom(id)
+    extRoomChanged(prev, room)
     return room
   })
   // OLD switch (screens not moved yet): Codex = Claude 도우미 off / 의견만 / 수정 맡기기, Claude = 잔여량 안내 on / off.
@@ -636,6 +638,7 @@ export function initClaudeCode(): void {
   attachments.clearPasteDir()
   // 긴 명령 결과 줄이기: logs from earlier days (%TEMP%\aihub-logs)
   cleanOldLogs()
+  startExtTools() // 외부 도구: records older than 30 days
   forgetComposedSoon()
   // 끊긴 작업: runs and waiting messages the last session left behind become notices / held messages. Must come
   // before anything can start a run (the scheduler below); nothing is started from them.
@@ -659,5 +662,6 @@ export function disposeClaudeCode(): void {
   disposeReviews()
   disposeCacheWarn()
   killAllRuns()
+  disposeExtTools()
   attachments.clearPasteDir()
 }

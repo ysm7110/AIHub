@@ -20,8 +20,8 @@ const stubs = `
 const hooks = registerHooks({
   resolve(id, ctx, next) {
     if (id === '../../shared/ipc') return next(id + '/cc.ts', ctx)
-    if (['../codex/collabCore', './winSandboxCore'].includes(id)) return next(id + '.ts', ctx)
-    if (ctx.parentURL?.endsWith('/rooms.ts') && !id.startsWith('node:'))
+    if (['../codex/collabCore', './winSandboxCore', '../extTools/serverCore', '../extTools/store'].includes(id)) return next(id + '.ts', ctx)
+    if (/\/(rooms|store)\.ts$/.test(ctx.parentURL ?? '') && !id.startsWith('node:'))
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(stubs) }
     return next(id, ctx)
   }
@@ -43,6 +43,13 @@ assert.equal(claude.cacheWarnOff, true)
 assert.equal(claude.reviewMode, 'off')
 const edited = updateRoom(claude.id, input('claude', { reviewMode: 'auto', cacheWarnOff: false })).room
 assert.equal(edited.collab, 'on')
+// 외부 도구: 폴더가 바뀌면 꺼짐(차단은 그대로)
+db.prepare("INSERT INTO ext_rooms (room_id, server_id, on_off, blocked, project) VALUES (?, 'unity', 1, 1, 'p')").run(claude.id)
+const extRow = () => db.prepare('SELECT on_off, blocked, project FROM ext_rooms WHERE room_id = ?').get(claude.id)
+updateRoom(claude.id, input('claude', undefined))
+assert.equal(extRow().on_off, 1)
+updateRoom(claude.id, input('claude', undefined, { cwd: import.meta.dirname }))
+assert.deepEqual({ ...extRow() }, { on_off: 0, blocked: 1, project: '' })
 assert.equal(edited.reviewMode, undefined)
 assert.equal(edited.cacheWarnOff, undefined)
 const codex = createRoom(input('codex', { collab: 'dev', reviewMode: 'on' }))

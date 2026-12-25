@@ -147,17 +147,23 @@ export function notifyApproval(a: ApprovalToast): void {
   n.show()
 }
 
+const ATTENTION = {
+  question: { title: 'Claude 가 질문했어요', body: '질문에 답해 주세요. 눌러서 방으로 가기' },
+  plan: { title: 'Claude 가 계획을 보여 줬어요', body: '계획을 확인해 주세요. 눌러서 방으로 가기' },
+  external: { title: '외부 도구 승인을 기다려요', body: '방의 카드에서 확인해 주세요. 눌러서 방으로 가기' }
+}
+
 export interface AttentionToast {
   requestId: string
   roomName: string
-  kind: 'question' | 'plan'
+  kind: 'question' | 'plan' | 'external'
   /** "조용한 시간": show the toast without the Windows sound */
   silent?: boolean
   onClick: () => void
 }
 
 /**
- * A question card / plan card is waiting. No buttons (it can only be answered on the card in the room) and no
+ * A question card / plan card / 외부 도구 card is waiting. No buttons (it can only be answered on the card in the room) and no
  * content: the toast says that Claude waits and leads to the room. It is not registered in `pending`, so no
  * button press can ever be routed to it; closeApproval() removes it once the card is answered.
  */
@@ -165,8 +171,8 @@ export function notifyAttention(a: AttentionToast): void {
   if (!Notification.isSupported()) return
   closeApproval(a.requestId)
   const n = new Notification({
-    title: `${a.kind === 'question' ? 'Claude 가 질문했어요' : 'Claude 가 계획을 보여 줬어요'} · ${a.roomName}`.slice(0, 120),
-    body: a.kind === 'question' ? '질문에 답해 주세요. 눌러서 방으로 가기' : '계획을 확인해 주세요. 눌러서 방으로 가기',
+    title: `${ATTENTION[a.kind].title} · ${a.roomName}`.slice(0, 120),
+    body: ATTENTION[a.kind].body,
     icon: iconPath,
     timeoutType: 'never',
     silent: !!a.silent

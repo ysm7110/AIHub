@@ -20,6 +20,7 @@
 import { isAbsolute, relative, sep } from 'node:path'
 import { parse as parseToml } from 'smol-toml'
 import type { CcDelegate, CcEngine, CcPermission } from '../../shared/ipc'
+import { EXT_SERVER, isClaudeExtServer, isCodexExtServer, isExtShellPolicy, isServerOff, extShellPolicy, type CodexExtServer, type ExtWant } from '../extTools/serverCore'
 import { isWinSandboxConfig } from './winSandboxCore'
 
 /** the server the app hands to a room run */
@@ -420,17 +421,19 @@ function isCodexRoomServer(s: unknown): s is CodexRoomServer {
 /**
  * Is `config` exactly an object this file makes: the room server, the person's aihub-agents switched off, or both?
  * Every key and value is checked one by one: one unknown key anywhere, another tool, another approval mode or a value
- * of the wrong form = false.
+ * of the wrong form = false. The 외부 도구 relay (aihub-tools, ../extTools/serverCore.ts) is checked the same way on its
+ * own; off = other servers the caller itself switched off for this run ({ enabled: false } and nothing else).
  */
-export function isCollabConfig(config: unknown): config is CollabConfig {
+export function isCollabConfig(config: unknown, off: readonly string[] = [], ext?: ExtWant): config is CollabConfig {
   if (!isObj(config) || !hasKeys(config, ['mcp_servers'])) return false
   const servers = config.mcp_servers
   if (!isObj(servers)) return false
   const keys = Object.keys(servers)
-  if (!keys.length || keys.some((k) => k !== ROOM_SERVER && k !== USER_SERVER)) return false
-  const off = (u: unknown): boolean => isObj(u) && hasKeys(u, ['enabled']) && u.enabled === false
-  if (ROOM_SERVER in servers && !off(servers[ROOM_SERVER]) && !isCodexRoomServer(servers[ROOM_SERVER])) return false
-  if (USER_SERVER in servers && !off(servers[USER_SERVER])) return false
+  const own = [ROOM_SERVER, USER_SERVER, EXT_SERVER]
+  if (!keys.length || keys.some((k) => !own.includes(k) && !(off.includes(k) && isServerOff(servers[k])))) return false
+  if (EXT_SERVER in servers && !isServerOff(servers[EXT_SERVER]) && !(ext && isCodexExtServer(servers[EXT_SERVER], ext))) return false
+  if (ROOM_SERVER in servers && !isServerOff(servers[ROOM_SERVER]) && !isCodexRoomServer(servers[ROOM_SERVER])) return false
+  if (USER_SERVER in servers && !isServerOff(servers[USER_SERVER])) return false
   return true
 }
 
@@ -439,19 +442,24 @@ export function isCollabConfig(config: unknown): config is CollabConfig {
  * SDK config (undefined = none). seen = codexReserved(): a reserved name found there is switched off, also in a room
  * without helpers (never run inside an app room). Not certain (ok false) = nothing (an entry that does not exist cannot
  * be switched off: Codex refuses a server without a command). The room server itself is never handed when the
- * person's config has an aihub-room (prepareHelpers refuses), so the two never meet.
+ * person's config has an aihub-room (prepareHelpers refuses), so the two never meet. ext = the 외부 도구 relay of this run
+ * and the servers of the person's config that are off for it (../extTools/index.ts).
  */
 export function mergeCodexConfig(
   win: { windows: { sandbox: string } } | undefined,
   collab: CollabConfig | undefined,
-  seen?: CodexReserved
+  seen?: CodexReserved,
+  ext?: { server?: CodexExtServer; off: readonly string[] }
 ): Record<string, unknown> | undefined {
   const servers: Record<string, unknown> = { ...(collab?.mcp_servers ?? {}) }
   if (seen?.ok && seen.agents) servers[USER_SERVER] = { enabled: false }
   if (seen?.ok && seen.room && !servers[ROOM_SERVER]) servers[ROOM_SERVER] = { enabled: false }
+  // defineProperty: a plain assignment would lose a server named like a special property (__proto__)
+  for (const n of ext?.off ?? []) Object.defineProperty(servers, n, { value: { enabled: false }, enumerable: true, configurable: true, writable: true })
+  if (ext?.server) servers[EXT_SERVER] = ext.server
   const hasServers = Object.keys(servers).length > 0
   if (!win && !hasServers) return undefined
-  return { ...(win ?? {}), ...(hasServers ? { mcp_servers: servers } : {}) }
+  return { ...(win ?? {}), ...(ext?.server ? { shell_environment_policy: extShellPolicy() } : {}), ...(hasServers ? { mcp_servers: servers } : {}) }
 }
 
 /**
@@ -459,15 +467,21 @@ export function mergeCodexConfig(
  * With the room server the thread must match it: its folder is the run's folder, and dev needs workspace-write.
  * Returns why it is refused, or null.
  */
-export function codexConfigProblem(config: unknown, sandboxMode: string | undefined, workingDirectory: string | undefined): string | null {
+export function codexConfigProblem(config: unknown, sandboxMode: string | undefined, workingDirectory: string | undefined, off: readonly string[] = [], ext?: ExtWant): string | null {
+  // every server that must be off for this run really stands there as off (own property, exactly { enabled: false })
+  const listed = isObj(config) && isObj(config.mcp_servers) ? config.mcp_servers : {}
+  if (off.some((n) => !Object.prototype.hasOwnProperty.call(listed, n) || !isServerOff(listed[n]))) return 'blocked: a server is not off'
   if (config === undefined) return null
   if (!isObj(config)) return 'blocked config'
   const keys = Object.keys(config)
-  if (!keys.length || keys.some((k) => k !== 'windows' && k !== 'mcp_servers')) return 'blocked config'
+  if (!keys.length || keys.some((k) => k !== 'windows' && k !== 'mcp_servers' && k !== 'shell_environment_policy')) return 'blocked config'
   if ('windows' in config && !isWinSandboxConfig({ windows: config.windows })) return 'blocked config'
+  // the relay and the emptied variables for shell commands only come together
+  const relay = isObj(config.mcp_servers) && config.mcp_servers[EXT_SERVER] !== undefined && !isServerOff(config.mcp_servers[EXT_SERVER])
+  if (relay ? !isExtShellPolicy(config.shell_environment_policy) : 'shell_environment_policy' in config) return 'blocked config'
   if (!('mcp_servers' in config)) return null
   const collab = { mcp_servers: config.mcp_servers }
-  if (!isCollabConfig(collab)) return 'blocked collab config'
+  if (!isCollabConfig(collab, off, ext)) return 'blocked collab config'
   const room = collab.mcp_servers[ROOM_SERVER]
   if (!room || !('env' in room)) return null
   if (room.env.AIHUB_COLLAB_CWD !== workingDirectory) return 'blocked collab folder'
@@ -510,11 +524,15 @@ export function roomMcpServers(
 
 /**
  * Options.mcpServers check for a Claude room run: none, or exactly the room server for this folder (dev only in an
- * 'edit' run). Returns why it is refused, or null.
+ * 'edit' run) and / or exactly the 외부 도구 relay (../extTools/serverCore.ts), each checked on its own. Returns why it is refused, or null.
  */
-export function claudeMcpProblem(servers: unknown, cwd: string, permission: CcPermission): string | null {
+export function claudeMcpProblem(servers: unknown, cwd: string, permission: CcPermission, ext?: ExtWant): string | null {
   if (servers === undefined) return null
-  if (!isObj(servers) || !hasKeys(servers, [ROOM_SERVER])) return 'blocked mcp servers'
+  if (!isObj(servers)) return 'blocked mcp servers'
+  const names = Object.keys(servers)
+  if (!names.length || names.some((n) => n !== ROOM_SERVER && n !== EXT_SERVER)) return 'blocked mcp servers'
+  if (EXT_SERVER in servers && !(ext && isClaudeExtServer(servers[EXT_SERVER], ext.paths))) return 'blocked mcp servers'
+  if (!(ROOM_SERVER in servers)) return null
   const s = servers[ROOM_SERVER]
   if (!isObj(s) || !hasKeys(s, ['type', 'command', 'args', 'env', 'timeout'])) return 'blocked mcp servers'
   if (s.type !== 'stdio' || !okPath(s.command) || !okArgs(s.args, 'claude')) return 'blocked mcp servers'

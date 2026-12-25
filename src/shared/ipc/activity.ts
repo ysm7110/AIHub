@@ -7,8 +7,8 @@ export interface ActivityApproval {
   toolName: string
   /** tool cards only; '' for question / plan cards (their content never leaves the room's chat) */
   summary: string
-  /** absent / 'tool' = a tool approval (허용 / 거절 buttons). 'question' / 'plan' = Claude waits for an answer that can
-   *  only be given on the card in the room: no buttons anywhere else, the notice only leads to the room. */
+  /** absent / 'tool' = a tool approval (허용 / 거절 buttons). 'question' / 'plan' / 'external' = the AI waits for an answer
+   *  that can only be given on the card in the room: no buttons anywhere else, the notice only leads to the room. */
   kind?: 'tool' | 'question' | 'plan' | 'external'
 }
 
@@ -76,8 +76,8 @@ export interface PhoneAlertsSettings {
 }
 
 export type PhoneAlertsPatch = Partial<Omit<PhoneAlertsSettings, 'sentToday'>>
-/** question / plan = a question card / plan card is waiting (sent under the same switch as 'approval') */
-export type PhoneEvent = 'done' | 'approval' | 'error' | 'stall' | 'question' | 'plan'
+/** question / plan / external = such a card is waiting (sent under the same switch as 'approval') */
+export type PhoneEvent = 'done' | 'approval' | 'error' | 'stall' | 'question' | 'plan' | 'external'
 export interface PhoneTestResult {
   ok: boolean
   /** easy Korean reason when !ok */

@@ -1,0 +1,388 @@
+// [cc/ext] The gate: every external tool call of every room passes here, in the app's main process. For each call it
+// looks up the room by the ticket's session (never by what the relay says), checks tool, values and the room's
+// permission of this very moment, asks the person for a change, checks everything again and only then calls the program.
+// The app's side (rooms, cards, database) comes in as HubDeps, so the whole flow runs in tests without the app.
+import type { ExtCardInfo, ExtServerId } from '../../shared/ipc'
+import {
+  Locks,
+  currentAccess,
+  cutResult,
+  refusal,
+  refuseText,
+  sameBase,
+  type CallState,
+  type CardBase,
+  type ExtAccess,
+  type ExtRefuse
+} from './gateCore'
+import { UNSURE_MARK } from './serverCore'
+import type { McpAnswer } from './servers/stdioClient'
+import { cardValues, checkArgs, inputSchema, type ExtArgs, type ExtKind, type ExtToolDef } from './servers/toolCore'
+import { NotSent } from './servers/stdioClient'
+import type { LinkFail, LinkHold, StateNow } from './servers/unityLink'
+
+const READ_MS = 60_000
+export const CHANGE_MS = 2 * 60_000
+/** a change is sent within this time after it was asked for, or never (the card itself: 5 minutes). The AI's side waits
+ *  longer (./serverCore.ts EXT_TIMEOUT_SEC), so nothing runs that it has given up on. */
+export const SEND_BY_MS = 6 * 60_000
+/** what was looked at right before a change is this old at most when the change is sent */
+const FRESH_MS = 2000
+export const MAX_AT_ONCE = 8
+
+/** one run with external tools (made when the run starts, found again by its ticket) */
+export interface ExtSession {
+  runId: string
+  roomId: string
+  serverId: ExtServerId
+  ai: 'Claude' | 'Codex'
+  /** projectKey() of the folder this run was started for */
+  project: string
+  /** that folder as shown */
+  target: string
+  ceiling: ExtAccess
+}
+
+/** a program's connection as the gate needs it (./servers/unityLink.ts). gen = which connection: everything after
+ *  ensure() names it, so a request never goes on over another one. */
+export interface ExtLink {
+  ensure(): Promise<{ ok: true; gen: number } | LinkFail>
+  verdict(tool: string): ExtKind | null | undefined
+  look(gen: number, handles: readonly string[], go: () => boolean): Promise<StateNow | LinkFail>
+  /** the scene an object is in ('' = not known), told like StateNow.scene.place */
+  where(gen: number, id: string): Promise<string>
+  call(gen: number, tool: string, args: ExtArgs, timeoutMs: number): Promise<McpAnswer>
+  hold(gen: number, lost: () => void): LinkHold
+}
+
+/** what the server module knows (./servers/unityCore.ts) */
+export interface ExtProgram {
+  name: string
+  tools: readonly ExtToolDef[]
+  busy: (s: StateNow['state']) => string
+  word: (field: string, value: string) => string
+  /** the answer of a change: the object it is about, refused by the program, or null = what happened is not known */
+  result: (a: McpAnswer) => { done: true; id: string } | { done: false } | null
+}
+
+export type CardAnswer = { ok: true } | { ok: false; why: 'denied' | 'no-answer' | 'cancelled'; text?: string }
+
+export interface CallRecord {
+  session: ExtSession
+  tool: string
+  kind: ExtKind
+  decision: 'auto' | 'allowed' | 'refused'
+  /** '' = not run */
+  outcome: '' | 'ok' | 'fail' | 'unsure'
+  reason: ExtRefuse | ''
+  ms: number
+}
+
+export interface HubDeps {
+  /** the room and run as they are at this moment (synchronous: nothing can happen between the check and the call) */
+  now: (s: ExtSession) => { state: CallState; roomName: string }
+  link: (s: ExtSession) => ExtLink
+  program: (id: ExtServerId) => ExtProgram
+  label: (tool: string) => string
+  ask: (s: ExtSession, tool: string, card: ExtCardInfo, signal: AbortSignal) => Promise<CardAnswer>
+  record: (r: CallRecord) => void
+  lockChanged: (project: string) => void
+  clock?: () => number
+}
+
+export type Reply = { ok: true; text: string; isError: boolean } | { ok: false; reason: ExtRefuse; text: string }
+
+const UNSURE = `${UNSURE_MARK} 실행하던 중에 연결이 끊기거나 답이 늦어, 바뀌었는지 알 수 없어요. 다시 보내지 말고 먼저 조회해서 됐는지 확인하세요.`
+const ELSEWHERE = `${UNSURE_MARK} 바꾸기는 보냈지만, 결과가 승인한 장면의 물체인지 확인하지 못했어요. 다시 보내지 말고 먼저 조회해서 어디에 됐는지 확인하고 사용자에게 알려 주세요.`
+const SLOW = 'Unity 의 답이 느려 지금 상태를 확실히 알 수 없어서 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
+
+class Refused extends Error {
+  readonly why: ExtRefuse
+  readonly detail: string
+  constructor(why: ExtRefuse, detail = '') {
+    super(why)
+    this.why = why
+    this.detail = detail
+  }
+}
+
+/** one request on its way */
+interface Req {
+  s: ExtSession
+  /** the room's settings number when it came in (withdraw) */
+  epoch: number
+  ctl: AbortController
+  /** not sent after this */
+  until: number
+  /** the program's connection ended while a card was open */
+  lost: boolean
+  claimed: boolean
+}
+
+type Rec = Omit<CallRecord, 'ms'>
+
+export class ExtHub {
+  readonly locks = new Locks()
+  /** changes of one project run one after another */
+  private queue = new Map<string, Promise<unknown>>()
+  private epochs = new Map<string, number>()
+  private live = new Set<Req>()
+
+  private d: HubDeps
+
+  constructor(d: HubDeps) {
+    this.d = d
+  }
+
+  /**
+   * The person blocked the room, switched it off, lowered its permission or changed its folder: every request that came
+   * in before counts as withdrawn, also one that was allowed already and waits its turn, and also when the setting is
+   * put back right after. (A change that was already sent cannot be taken back.)
+   */
+  withdraw(roomId: string): void {
+    this.epochs.set(roomId, this.epoch(roomId) + 1)
+    for (const r of [...this.live]) if (r.s.roomId === roomId) r.ctl.abort()
+  }
+  private epoch(roomId: string): number {
+    return this.epochs.get(roomId) ?? 0
+  }
+
+  /** The tools a session is shown now (a change is never listed where it would be refused). */
+  list(s: ExtSession): unknown[] {
+    const a = currentAccess(this.d.now(s).state)
+    if (a === 'none') return []
+    const link = this.d.link(s)
+    return this.d.program(s.serverId).tools.flatMap((t) => {
+      const seen = link.verdict(t.name)
+      if (seen === null) return []
+      const kind = seen ?? t.kind
+      if (kind === 'change' && a !== 'ask') return []
+      return [
+        {
+          name: t.name,
+          description: t.desc,
+          inputSchema: inputSchema(t),
+          annotations: { readOnlyHint: kind === 'read', destructiveHint: false, idempotentHint: kind === 'read', openWorldHint: false }
+        }
+      ]
+    })
+  }
+
+  /** Never throws. */
+  async call(s: ExtSession, tool: string, raw: unknown, signal: AbortSignal): Promise<Reply> {
+    const t0 = this.clock()
+    const def = this.d.program(s.serverId).tools.find((t) => t.name === tool)
+    const rec: Rec = { session: s, tool: def ? tool : '?', kind: def?.kind ?? 'change', decision: 'refused', outcome: '', reason: '' }
+    const r: Req = { s, epoch: this.epoch(s.roomId), ctl: new AbortController(), until: t0 + SEND_BY_MS, lost: false, claimed: false }
+    const gone = (): void => r.ctl.abort()
+    if (signal.aborted) gone()
+    else signal.addEventListener('abort', gone, { once: true })
+    this.live.add(r)
+    try {
+      if (!def) throw new Refused('unknown-tool')
+      return await this.run(r, def, raw, rec)
+    } catch (e) {
+      const why = e instanceof Refused ? e.why : 'not-connected'
+      rec.reason = why
+      return { ok: false, reason: why, text: refuseText(why, e instanceof Refused ? e.detail : '') }
+    } finally {
+      this.live.delete(r)
+      signal.removeEventListener('abort', gone)
+      if (r.claimed) this.lock(s.project, () => this.locks.leave(s.project, s.runId))
+      try {
+        this.d.record({ ...rec, ms: this.clock() - t0 })
+      } catch {
+        /* the record never decides anything */
+      }
+    }
+  }
+
+  private clock(): number {
+    return (this.d.clock ?? Date.now)()
+  }
+
+  /** Asked again after everything that was waited for. */
+  private check(r: Req, kind: ExtKind): void {
+    const why = refusal(this.d.now(r.s).state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
+    if (why) throw new Refused(why)
+  }
+
+  /** a step of the project lock; tells when who holds it is another one now */
+  private lock<T>(project: string, f: () => T): T {
+    const before = this.locks.holder(project)?.runId
+    const out = f()
+    if (this.locks.holder(project)?.runId !== before) this.tell(project)
+    return out
+  }
+
+  /** only the screen: a problem there never changes what is said about a request */
+  private tell(project: string): void {
+    try {
+      this.d.lockChanged(project)
+    } catch {
+      /* seen at the next change */
+    }
+  }
+
+  /** The project belongs to the run that asked first, from the moment it asked. */
+  private claim(r: Req): void {
+    const { s } = r
+    if (r.claimed) return
+    const got = this.lock(s.project, () => this.locks.claim(s.project, { runId: s.runId, roomId: s.roomId, roomName: this.d.now(s).roomName }))
+    if (!got.ok) throw new Refused('locked', `지금 '${got.by.roomName}' 방이 이 프로젝트를 고치는 중이라 바꾸지 않았어요. 그 방의 작업이 끝난 뒤 다시 해 주세요.`)
+    r.claimed = true
+  }
+
+  private async run(r: Req, def: ExtToolDef, raw: unknown, rec: Rec): Promise<Reply> {
+    this.check(r, def.kind)
+    const checked = checkArgs(def, raw)
+    if (!checked.ok) throw new Refused('bad-args', `보낸 값이 맞지 않아 실행하지 않았어요. ${checked.why}`)
+    const args = checked.args
+    if (def.kind === 'change') this.claim(r)
+    const link = this.d.link(r.s)
+    const up = await link.ensure()
+    if (!up.ok) throw new Refused(up.why, up.text)
+    // the server's own marks may only make it stricter
+    const kind = link.verdict(def.name)
+    if (!kind) throw new Refused('tool-changed')
+    rec.kind = kind
+    this.check(r, kind) // the connection took a moment
+    if (kind === 'change') {
+      this.claim(r)
+      return this.change(r, def, args, link, up.gen, rec)
+    }
+    rec.decision = 'auto'
+    let a: McpAnswer
+    try {
+      a = await link.call(up.gen, def.name, args, READ_MS)
+    } catch {
+      rec.outcome = 'fail'
+      throw new Refused('not-connected')
+    }
+    rec.outcome = a.isError ? 'fail' : 'ok'
+    this.check(r, kind) // blocked or stopped meanwhile: what was read is not handed over
+    return { ok: true, text: cutResult(a.text), isError: a.isError }
+  }
+
+  /** The program's state for a change, or a refusal. */
+  private async base(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number): Promise<{ base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs }> {
+    const { s } = r
+    const refs = (def.refs ?? []).filter((k) => typeof args[k] === 'string')
+    const mark = this.locks.mark()
+    const now = await link.look(gen, refs.map((k) => args[k] as string), () => !r.ctl.signal.aborted)
+    this.check(r, 'change')
+    if ('ok' in now) throw new Refused(now.why, now.text)
+    const busy = this.d.program(s.serverId).busy(now.state)
+    if (busy) throw new Refused('editor-busy', busy)
+    if (!now.scene) throw new Refused('editor-busy', '열린 장면을 확인하지 못해 바꾸지 않았어요. Unity 에서 장면을 연 뒤 다시 해 주세요.')
+    if (!now.editor) throw new Refused('editor-busy', '어느 에디터인지 확인하지 못해 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.')
+    if (!now.scene.saved && !now.scene.roots.length) throw new Refused('editor-busy', '저장하지 않은 빈 장면은 다른 장면과 구별할 수 없어 바꾸지 않아요. 장면을 먼저 저장해 달라고 사용자에게 알려 주세요.')
+    const free = def.needsOneSceneWithout
+    if (free && args[free] === undefined && now.scene.count !== 1) throw new Refused('target', `장면이 여러 개 열려 있으면 어느 장면에 만들어질지 정할 수 없어요. 활성 장면에 있는 물체를 ${free} 로 정해서 다시 요청하거나, 사용자에게 장면을 하나만 열어 달라고 하세요.`)
+    // the scenes were read after everything sent before: what an earlier change did is visible now
+    this.locks.stateRead(s.project, s.runId, mark)
+    const pinned = (f: (i: number) => string): ExtArgs => ({ ...args, ...Object.fromEntries(refs.map((k, i) => [k, f(i)])) })
+    return {
+      base: { link: gen, editor: now.editor, scene: now.scene.key, roots: now.scene.roots, dirty: now.state.dirty === true, loads: now.state.loads, targets: now.targets.map((t) => t.key) },
+      scene: now.scene.label,
+      place: now.scene.place,
+      fixed: pinned((i) => now.targets[i].id),
+      shown: pinned((i) => now.targets[i].path)
+    }
+  }
+
+  private async change(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
+    const { s } = r
+    const program = this.d.program(s.serverId)
+    const first = await this.base(r, def, args, link, gen)
+    const hold = link.hold(gen, () => {
+      r.lost = true
+      r.ctl.abort()
+    })
+    try {
+      this.check(r, 'change')
+      const card: ExtCardInfo = {
+        serverId: s.serverId,
+        program: program.name,
+        ai: s.ai,
+        roomName: this.d.now(s).roomName,
+        project: s.target.split(/[\\/]/).filter(Boolean).pop() ?? s.target,
+        target: s.target,
+        scene: first.scene,
+        action: this.d.label(def.name),
+        values: cardValues(def, first.shown, program.word)
+      }
+      this.locks.cardShown(s.project, s.runId)
+      const answer = await this.d.ask(s, def.name, card, r.ctl.signal)
+      if (!answer.ok) {
+        if (answer.why === 'cancelled') this.check(r, 'change') // the exact reason, when there is one
+        throw new Refused(answer.why, answer.text)
+      }
+      return await this.inTurn(s.project, () => this.send(r, def, args, first, link, gen, rec))
+    } finally {
+      hold.release()
+    }
+  }
+
+  /**
+   * Allowed: everything the card stood for must still be so. The editor's state is the last thing asked and the checks
+   * after it do not wait for anything. The whole look may take FRESH_MS (else once more, then no). What stays: the person
+   * can press play, edit or change scenes in that short time (only Unity itself could check and change in one step); a
+   * change that landed in another scene is seen afterwards and told.
+   */
+  private async send(r: Req, def: ExtToolDef, args: ExtArgs, first: { base: CardBase }, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
+    const { s } = r
+    this.check(r, 'change') // withdrawn while waiting its turn: the program is not even asked
+    const look = async (): Promise<Awaited<ReturnType<ExtHub['base']>> | null> => {
+      const from = this.clock()
+      const b = await this.base(r, def, args, link, gen).catch((e: unknown) => {
+        // the object the card named is gone or is another one now
+        throw e instanceof Refused && e.why === 'target' ? new Refused('changed-meanwhile') : e
+      })
+      return this.clock() - from <= FRESH_MS ? b : null
+    }
+    const again = (await look()) ?? (await look())
+    if (!again) throw new Refused('editor-busy', SLOW)
+    if (!sameBase(first.base, again.base)) throw new Refused('changed-meanwhile')
+    if (!this.lock(s.project, () => this.locks.sending(s.project, s.runId))) throw new Refused('changed-meanwhile')
+    let known = true
+    try {
+      rec.decision = 'allowed'
+      const a = await link.call(gen, def.name, again.fixed, CHANGE_MS)
+      const got = this.d.program(s.serverId).result(a)
+      if (!got) throw new Error('not an answer this program gives')
+      if (got.done && (await link.where(gen, got.id)) !== again.place) {
+        known = false
+        rec.outcome = 'unsure'
+        return { ok: true, text: ELSEWHERE, isError: true }
+      }
+      rec.outcome = got.done ? 'ok' : 'fail'
+      return { ok: true, text: cutResult(a.text), isError: !got.done }
+    } catch (e) {
+      if (e instanceof NotSent) throw new Refused('not-connected')
+      // never sent again by the app
+      known = false
+      rec.outcome = 'unsure'
+      return { ok: true, text: UNSURE, isError: true }
+    } finally {
+      this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
+    }
+  }
+
+  private inTurn<T>(project: string, f: () => Promise<T>): Promise<T> {
+    const p = (this.queue.get(project) ?? Promise.resolve()).then(f, f)
+    const tail = p.catch(() => undefined)
+    this.queue.set(project, tail)
+    void tail.then(() => {
+      if (this.queue.get(project) === tail) this.queue.delete(project)
+    })
+    return p
+  }
+
+  runEnded(runId: string): void {
+    const projects = new Set([...this.live].filter((r) => r.s.runId === runId).map((r) => r.s.project))
+    for (const r of [...this.live]) if (r.s.runId === runId) r.ctl.abort()
+    for (const p of this.locks.runEnded(runId)) projects.add(p)
+    for (const p of projects) this.tell(p)
+  }
+}

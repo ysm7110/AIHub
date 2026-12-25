@@ -57,7 +57,9 @@ const modules = {
   exe: { codexExePath: () => 'test.exe', codexPathDirs: () => [] },
   winSandboxCore: { withLead: text => text },
   // 방 도우미: no helpers in these rooms (rules: scripts/codex-collab.test.mjs)
-  roomHelpers: { prepareHelpers: async () => undefined, writeLive: noop, registerRoomHelpers: noop }
+  roomHelpers: { prepareHelpers: async () => undefined, writeLive: noop, registerRoomHelpers: noop },
+  // 외부 도구: off in these rooms (rules: scripts/ext-tools-gate.test.mjs)
+  extTools: { planExt: async () => ({ off: [] }), extGuarded: () => false, extBlocked: () => false, extPlanDone: noop, bindExtRunner: noop }
 }
 // Stub unrelated registrations and UI notifications, never load the installed CLI packages.
 function load(file) {

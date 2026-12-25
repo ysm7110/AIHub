@@ -1,5 +1,6 @@
 // [cc] Short, human-readable summaries of tool inputs/results for the chat UI and permission cards.
 import { basename } from 'node:path'
+import { EXT_TOOL_PREFIX } from '../extTools/serverCore'
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const oneLine = (s: string, max: number): string => {
@@ -9,6 +10,8 @@ const oneLine = (s: string, max: number): string => {
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}\n…(${s.length - max}자 더)` : s)
 
 export function summarizeToolInput(name: string, input: Record<string, unknown>): { summary: string; detail?: string } {
+  // 외부 도구: the values stand on the approval card only, never in the log, the saved tool line or a sub-agent's row
+  if (name.startsWith(EXT_TOOL_PREFIX)) return { summary: '' }
   const file = str(input.file_path) || str(input.notebook_path) || str(input.path)
   switch (name) {
     case 'Bash':
@@ -60,7 +63,8 @@ export function summarizeToolInput(name: string, input: Record<string, unknown>)
     case 'TaskGet':
       return { summary: typeof input.taskId === 'string' || typeof input.taskId === 'number' ? `#${input.taskId}` : '' }
     case 'ToolSearch':
-      return { summary: oneLine(str(input.query), 100) }
+      // "select:mcp__server__tool,…" (names the app's own log shows in Korean later) says nothing to the person
+      return { summary: /^select:/i.test(str(input.query)) ? '' : oneLine(str(input.query), 100) }
     // 질문 카드 / 계획 카드 (shown as cards; this is only the one-line form for the progress log)
     case 'AskUserQuestion': {
       const qs = Array.isArray(input.questions) ? input.questions : []

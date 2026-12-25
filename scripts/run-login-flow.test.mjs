@@ -84,7 +84,8 @@ const modules = {
   exe: { codexExePath: async () => 'codex.exe', codexPathDirs: () => [], exePath: async () => 'claude.exe' },
   winSandboxCore: { withLead: (t) => t },
   attachments: { promptText: (t) => t },
-  roomHelpers: { prepareHelpers: async () => undefined }
+  roomHelpers: { prepareHelpers: async () => undefined },
+  extTools: { planExt: async () => ({ off: [] }), extGuarded: () => false, extBlocked: () => false, extPlanDone: noop, bindExtRunner: noop }
 }
 modules['../codex/runner'] = load('codex/runner', modules)
 const runner = load('claudeCode/runner', modules)

@@ -989,6 +989,30 @@
   gap: 6px;
 }
 
+/* 외부 도구 승인 카드: 이름 · 값 */
+.cc-ext-dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: var(--font-md, 13px);
+}
+.cc-ext-dl dt {
+  color: var(--text-dim);
+}
+.cc-ext-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cc-ext-dl dd > span {
+  white-space: pre-wrap;
+}
+.cc-ext-dl dd > .cc-ext-full {
+  display: block;
+  max-height: 180px;
+  overflow: auto;
+}
+
 /* input */
 .cc-input {
   flex-shrink: 0;
@@ -4869,6 +4893,30 @@
   align-items: center;
   gap: var(--space-2);
   cursor: pointer;
+}
+/* 연결 준비 ①~③ 을 접은 한 줄 */
+.cc-unity-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cc-unity-fold:hover {
+  background: var(--bg-hover);
+}
+.cc-unity-fold em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: var(--font-sm);
+  color: var(--text-dim);
 }
 .cc-unity-more summary {
   cursor: pointer;

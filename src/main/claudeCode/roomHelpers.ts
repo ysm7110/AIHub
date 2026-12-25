@@ -74,7 +74,7 @@ function readJson(p: string): Record<string, unknown> | null {
 }
 
 /** sure = the file is missing (json null) or was read and parsed; false = it is there but could not be used */
-function readJsonSure(p: string): { json: Record<string, unknown> | null; sure: boolean } {
+export function readJsonSure(p: string): { json: Record<string, unknown> | null; sure: boolean } {
   try {
     if (!existsSync(p)) return { json: null, sure: true }
     if (statSync(p).size > MAX_JSON_BYTES) return { json: null, sure: false }
@@ -86,7 +86,7 @@ function readJsonSure(p: string): { json: Record<string, unknown> | null; sure: 
 }
 
 /** ~/.claude.json (or CLAUDE_CONFIG_DIR/.claude.json): only read, never written */
-const claudeJsonPath = (): string => {
+export const claudeJsonPath = (): string => {
   const dir = process.env.CLAUDE_CONFIG_DIR
   return dir ? join(dir, '.claude.json') : join(homedir(), '.claude.json')
 }
