@@ -22,6 +22,8 @@ export interface HubEventMap {
   'settings:changed': { key: string }
   /** cc: a Claude Code / Codex / Antigravity run started in a room (engine = which CLI) */
   'cc:run-start': { roomId: string; roomName: string; engine: CcEngine }
+  /** cc: a Claude run a person started has answered and now only waits for background work (./claudeCode/runner.ts) */
+  'cc:run-waiting': { roomId: string }
   /** cc: run finished. ok = success result, stopped = user stopped / room deleted */
   'cc:run-end': { roomId: string; runId: string; engine: CcEngine; ok: boolean; stopped: boolean; quiet?: boolean }
   /** cc: a running room showed progress (new step or answer text). Throttled by the sender: at most once per 15 s per room */

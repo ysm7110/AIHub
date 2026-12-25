@@ -19,6 +19,7 @@ import type {
 import { hubEvents } from '../events'
 import type { DirectServers } from '../extTools/gateCore'
 import { boardEmpty, boardSummary, finishBoard, newBoard, publicBoard, type BoardState } from './board'
+import type { BgTask } from './bgWaitCore'
 import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
 import { idLabel, modelErrorHint } from './models'
@@ -106,6 +107,24 @@ export interface Run {
   /** Claude only: a result arrived after the last message written to the input */
   resultSinceInput: boolean
   inputCloseTimer?: NodeJS.Timeout
+  // ---- 뒤에서 도는 작업 (./bgWaitCore.ts, ./runner.ts settleInput) ----
+  /** Claude only: background tasks alive right now, as last listed by the CLI */
+  bgTasks: Map<string, BgTask>
+  /** tasks that took too long: being stopped, not waited for any more */
+  bgGaveUp: Set<string>
+  /** the run went on after an answer because of background work (./runner.ts bgTakes) */
+  bgStayed?: boolean
+  /** one of them ended and no new turn has started since */
+  bgEnded?: boolean
+  /** the waiting is counted from here: the first answer (after the person's last message) */
+  bgSince?: number
+  bgTimer?: NodeJS.Timeout
+  /** the CLI was told to leave after tasks were given up: ending it by force is no error */
+  bgOver?: boolean
+  /** 외부 도구 hint sent with this run, not yet seen by the model */
+  extLead?: string
+  /** the room's settings this run was started with (./runner.ts setupOf) */
+  setup?: string
   /** streamed text of the current block already saved before a message sent during the run (cut from the block's
    *  final text so it is not saved twice) */
   livePrefix: string
@@ -257,6 +276,8 @@ export function newRun(roomId: string, engine: CcEngine, permission: CcPermissio
     q: null,
     input: null,
     resultSinceInput: false,
+    bgTasks: new Map(),
+    bgGaveUp: new Set(),
     livePrefix: '',
     pending: new Map(),
     live: '',

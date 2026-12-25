@@ -45,6 +45,7 @@ import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
 import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
 import { promptText, type PreparedAttachments } from './attachments'
+import { BG_FOLLOW_MS, BG_LIMITS, deadlineOf, liveTasks, type BgTask } from './bgWaitCore'
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
 import { beginChanges, isReverting, noteToolResult, noteToolUse } from './changes'
 import { exePath } from './exe'
@@ -157,6 +158,16 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
     } else this.items.push(m)
     return true
   }
+  /** Words for the AI put before the first message, while that one has not been read yet. A slash command is left alone. */
+  lead(text: string): boolean {
+    const c = this.items[0]?.message.content
+    const block = Array.isArray(c) ? c.find((b) => b.type === 'text') : undefined
+    const said = typeof c === 'string' ? c : block?.type === 'text' ? block.text : undefined
+    if (said === undefined || said.startsWith('/')) return false
+    if (block?.type === 'text') block.text = withLead(said, text)
+    else this.items[0].message.content = withLead(said, text)
+    return true
+  }
   close(): void {
     if (this.done) return
     this.done = true
@@ -188,8 +199,92 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 function closeInput(run: Run): void {
   clearTimeout(run.inputCloseTimer)
   run.inputCloseTimer = undefined
+  clearTimeout(run.bgTimer)
   run.input?.close()
 }
+
+/** a person watches this run in the room's chat and can answer or stop it */
+const attended = (run: Run): boolean => run.human && !run.keepAlive && !run.claudeReviewOnce
+
+/** background tasks still worth waiting for (not the ones given up) */
+const bgWanted = (run: Run): [string, BgTask][] => [...run.bgTasks].filter(([id]) => !run.bgGaveUp.has(id))
+const bgDue = (run: Run, t: BgTask): number => deadlineOf(t, run.bgSince ?? Date.now(), attended(run), BG_LIMITS)
+
+/** The turn is over, or what runs behind it changed: is the input still needed? (./bgWaitCore.ts) */
+function settleInput(run: Run): void {
+  if (!run.resultSinceInput || !run.input || run.input.closed) return
+  clearTimeout(run.inputCloseTimer)
+  clearTimeout(run.bgTimer)
+  if (run.stopping) return closeInput(run)
+  const wanted = bgWanted(run)
+  if (wanted.length) {
+    run.bgStayed = true
+    run.bgSince ??= Date.now()
+    run.bgTimer = setTimeout(() => void bgLimit(run), Math.max(0, Math.min(...wanted.map(([, t]) => bgDue(run, t))) - Date.now()))
+  } else if (run.bgEnded) {
+    // one ended a moment ago: its follow-up turn may be about to start
+    run.bgStayed = true
+    run.inputCloseTimer = setTimeout(() => run.resultSinceInput && endInput(run), BG_FOLLOW_MS)
+  } else if (run.bgGaveUp.size || run.sessionState === undefined || run.sessionState === 'idle') endInput(run)
+  else run.inputCloseTimer = setTimeout(() => run.resultSinceInput && closeInput(run), INPUT_CLOSE_FALLBACK_MS)
+}
+
+/** The ordinary end of the input. After tasks were given up the CLI may never leave by itself: then it is ended. */
+function endInput(run: Run): void {
+  closeInput(run)
+  if (!run.bgGaveUp.size) return
+  run.bgOver = true
+  setTimeout(() => runs.get(run.roomId) === run && run.abort.abort(), STOP_GRACE_MS)
+}
+
+/** A turn starts (also one the CLI starts by itself): the input stays open until its result. */
+function turnStarted(run: Run): void {
+  run.resultSinceInput = false
+  run.bgEnded = false
+  clearTimeout(run.inputCloseTimer)
+  clearTimeout(run.bgTimer)
+}
+
+/** Waited long enough for some tasks (a dev server …): these are stopped. Nothing else left = the run ends. */
+async function bgLimit(run: Run): Promise<void> {
+  if (!run.resultSinceInput || run.stopping) return
+  const due = bgWanted(run).filter(([, t]) => bgDue(run, t) <= Date.now())
+  if (!due.length) return settleInput(run)
+  for (const [id] of due) run.bgGaveUp.add(id)
+  const text = noticeText('backgroundLimit')
+  if (text) persist(run.roomId, 'system', text)
+  settleWanted(run)
+  let timer: NodeJS.Timeout | undefined
+  const stops = due.map(async ([id]) => run.q?.stopTask(id))
+  await Promise.race([Promise.allSettled(stops), new Promise((r) => (timer = setTimeout(r, STOP_GRACE_MS)))])
+  clearTimeout(timer)
+  // not when a message came in meanwhile, or other tasks may still take their time
+  if (run.resultSinceInput && !run.input?.closed && !bgWanted(run).length) endInput(run)
+}
+/** the timer for the tasks that may go on */
+const settleWanted = (run: Run): void => void (bgWanted(run).length && settleInput(run))
+
+/** Room settings that are fixed when a run starts. */
+const setupOf = (r: CcRoom): string =>
+  JSON.stringify([r.cwd, r.permission, r.model, r.modelSlug, r.effort, r.planFirst, r.concise, r.trimOutput, r.helpers, r.delegate, extGuarded(r.id)])
+
+/** The answer is done and only background work keeps this run alive. */
+export const bgWaiting = (run: Run): boolean => run.resultSinceInput && bgWanted(run).length > 0 && !!run.input && !run.input.closed && !run.stopping
+
+/**
+ * May the person's next message go into this run? Always while it works on what it was started for (as ever). Once it
+ * stayed on for background work (waiting, about to start the follow-up turn, or inside it) only where a new run would
+ * work the same way: after a settings change (a lowered permission!), with 계획 먼저 받기 or in a run the app itself
+ * started ([반영해 줘]: no helpers, no review) the message has to be a run of its own.
+ */
+export function bgTakes(run: Run): boolean {
+  if (!run.bgStayed) return true
+  const room = rooms.getRoom(run.roomId)
+  return !!room && attended(run) && !run.appMade && !run.compacting && !room.planFirst && run.setup === setupOf(room)
+}
+
+/** room -> the 외부 도구 hint its conversation was last given (memory only) */
+const extLeadTold = new Map<string, string>()
 
 // ---------- safety guard ----------
 
@@ -741,6 +836,12 @@ function handleMessage(run: Run, m: SDKMessage): void {
       if (TASK_SUBTYPES.has(m.subtype as string)) {
         if (taskEvent(run.board, Date.now() - run.startedAt, m as unknown as Record<string, unknown>)) boardChanged(run)
         else if ((m.subtype as string) === 'task_progress') touch(run) // a sub-agent is working: a sign of life
+        if (m.subtype === 'background_tasks_changed') {
+          const live = liveTasks(m.tasks, run.bgTasks, Date.now())
+          if ([...run.bgTasks.keys()].some((id) => !live.has(id))) run.bgEnded = true
+          run.bgTasks = live
+          settleInput(run)
+        }
         return
       }
       if ((m.subtype as string) === 'model_refusal_fallback') {
@@ -748,6 +849,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
         return
       }
       if (m.subtype === 'init') {
+        turnStarted(run) // every turn begins with one
         if (typeof m.model === 'string' && m.model) gotModel(run, m.model)
         else logEnd(run, run.log[0]?.kind === 'start' ? run.log[0] : null, 'ok')
       } else if (m.subtype === 'status') {
@@ -780,8 +882,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
       }
       if (m.subtype === 'session_state_changed') {
         run.sessionState = m.state
-        if (m.state === 'idle' && run.resultSinceInput) closeInput(run)
-        else if (m.state !== 'idle') clearTimeout(run.inputCloseTimer)
+        if (m.state === 'idle') settleInput(run)
+        else clearTimeout(run.inputCloseTimer)
       }
       if (m.subtype === 'init' && m.session_id) {
         run.gotInit = true
@@ -864,6 +966,11 @@ function handleMessage(run: Run, m: SDKMessage): void {
       // report (never an answer): judged with the same words, and never kept to be shown or saved as an answer.
       const apiError = (m as { error?: unknown }).error
       if (apiError === 'authentication_failed') run.loginLost = true
+      // the model answered: only now it has really been given the 외부 도구 hint of this run
+      if (!apiError && run.extLead) {
+        extLeadTold.set(roomId, run.extLead)
+        run.extLead = undefined
+      }
       for (const b of (m.message.content ?? []) as Block[]) {
         if (b.type === 'text' && b.text?.trim()) {
           flushDelta(run)
@@ -978,11 +1085,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
       measureContext(run, (m as unknown as { modelUsage?: unknown }).modelUsage)
       // every message written so far has been answered: close the input once the CLI says it is idle
       run.resultSinceInput = true
-      if (run.sessionState === undefined || run.sessionState === 'idle') closeInput(run)
-      else {
-        clearTimeout(run.inputCloseTimer)
-        run.inputCloseTimer = setTimeout(() => run.resultSinceInput && closeInput(run), INPUT_CLOSE_FALLBACK_MS)
-      }
+      // (or, with background work, once that and the turn after it are done)
+      settleInput(run)
       if (m.session_id && rooms.getRoom(roomId)?.sessionId !== m.session_id) {
         rooms.setSessionId(roomId, m.session_id)
         emitRoom(roomId)
@@ -1036,6 +1140,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
         costUsd: typeof r.total_cost_usd === 'number' ? rooms.runCostNow(roomId, r.total_cost_usd, m.session_id) : undefined,
         error
       })
+      if (ok && bgWaiting(run) && attended(run)) hubEvents.emit('cc:run-waiting', { roomId })
       return
     }
     default:
@@ -1144,6 +1249,10 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   // 승인 카드·진행 로그에 보이는 도구 설명을 한국어로: config/permission-explain.default.json toolNoteHint
   const hint = [richHint(), toolNoteHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room), ext?.lead ?? ''].filter(Boolean).join('\n\n')
   if (hint) options.systemPrompt = hint
+  // The CLI records a conversation's first system prompt and sends that one until the conversation is compacted, so in
+  // a continued conversation a hint that changed since (권한을 '읽기만'으로 낮춤, 스위치를 켬) goes with the message
+  if (!ext) extLeadTold.delete(room.id)
+  else if (!room.sessionId || (extLeadTold.get(room.id) !== ext.lead && (run.input as InputQueue).lead(ext.lead))) run.extLead = ext.lead
   if (helpers || ext) {
     options.mcpServers = {
       ...(helpers ? roomMcpServers(helpers.paths, helpers.mode, room.cwd, helpers.maxCalls, helpers.timeoutSec, helpers.helpers, run.roomId, run.runId) : {}),
@@ -1165,6 +1274,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
     if (run.stopping) {
       if (held) persist(run.roomId, 'assistant', held)
       if (!run.sawResult) persist(run.roomId, 'system', '중지했어요.')
+    } else if (run.bgOver) {
+      // ended here after its answer: background work that did not stop (endInput)
     } else if (run.sawResult && run.ok === false) {
       // the result already put this run's error card in the chat: the CLI exiting with an error right after it is
       // the same failure, not a second one
@@ -1270,6 +1381,7 @@ export async function startRun(
   }
   const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
   run.cwd = room.cwd
+  run.setup = setupOf(saved)
   if (opts.claudeReviewOnce) run.claudeReviewOnce = true
   // [반영해 줘] of 자동 교차 검토: the app wrote this message, so no 도우미 (../codex/collabCore.ts collabPlanFor)
   if (opts.reviewFix) run.appMade = true
@@ -1396,7 +1508,6 @@ export async function stopRun(roomId: string): Promise<void> {
   if (!run || run.stopping) return
   run.stopping = true
   writeLive() // a stopping run may call no helper any more (the room servers re-read this file)
-  closeInput(run) // nothing more goes in
   denyAllPending(run)
   const killLater = setTimeout(() => run.abort.abort(), STOP_GRACE_MS)
   try {
@@ -1408,6 +1519,9 @@ export async function stopRun(roomId: string): Promise<void> {
   } catch {
     run.abort.abort()
   }
+  // after the interrupt, not before: a CLI that waits for background work only hears it while its input is open, and
+  // stops that work when the input closes (steerRun refuses messages from run.stopping on)
+  closeInput(run)
   // drive() clears the run when the stream ends; the timer is a fallback
   if (!runs.has(roomId)) clearTimeout(killLater)
 }
@@ -1484,8 +1598,8 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   persist(roomId, 'user', text, undefined, att?.infos, { midRun: deny ? 'deny' : 'steer' })
   run.askedMore = runAsk(text, att?.infos) // 작업실: "추가로 보낸 말" (the card's 맡긴 일 stays what started the run)
   rooms.touchRoom(roomId)
-  run.resultSinceInput = false
-  clearTimeout(run.inputCloseTimer)
+  turnStarted(run)
+  run.bgSince = undefined // the person is here: the wait is counted anew from the next answer
   if (deny) {
     for (const [id, p] of [...run.pending.entries()]) {
       resolvePending(run, id, 'deny', text ? denyWithMessage(text, p.kind) : DENY_WITH_ATTACHMENTS)

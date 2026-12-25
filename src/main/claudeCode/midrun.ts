@@ -3,6 +3,8 @@
 //  - steer (Claude)   -> pushed into the running CLI (runner.steerRun; open approval cards are refused with it)
 //  - queue            -> waits here (main memory) and starts by itself when the run ends well; after an error /
 //                        stop it waits for [지금 보내기] (cc:queueSendNow)
+//  - only background work is left (a dev server …) -> the run takes the next message itself, also a waiting one, unless
+//                        the room's settings changed since it started (runner.bgTakes): then it waits for the run's end
 //  - interrupt        -> stop the run, then start a new one with this message
 // The waiting messages are also kept in cc_queue (0016; text only, attached files are not kept), so they are still
 // there after the app was closed or died. Restored ones are shown on hold ('interrupted') and are never sent by
@@ -21,7 +23,7 @@ import { getDb } from '../storage/db'
 import { promptText, type PreparedAttachments } from './attachments'
 import * as rooms from './rooms'
 import { runs, send } from './runCore'
-import { startRun, steerRun, stopRun } from './runner'
+import { bgTakes, bgWaiting, startRun, steerRun, stopRun } from './runner'
 
 /** waiting messages per room (more is refused) */
 export const CC_QUEUE_MAX = 20
@@ -208,6 +210,8 @@ export async function sendMessage(
   // answer and then starts a run of its own (never folded into it)
   if (runs.get(roomId)?.keepAlive && m === 'steer') m = 'queue'
   if (m === 'steer' && !CC_STEER_ENGINES.includes(room.engine)) m = 'queue'
+  const live = runs.get(roomId)
+  if (m === 'steer' && live && !bgTakes(live)) m = 'queue'
   if (m === 'steer' && !restartWith.has(roomId)) {
     const r = steerRun(roomId, text, att)
     if (r.ok) return { ok: true, how: r.how }
@@ -227,8 +231,24 @@ export async function sendMessage(
   list.push(item(text, att, reviewFix))
   queues.set(roomId, list)
   emitQueue(roomId)
+  if (!reviewFix) giveWaiting(roomId)
   return { ok: true, how: 'queued' }
 }
+
+/** The room's run has answered and only waits for background work: the first waiting message goes into it now. */
+function giveWaiting(roomId: string): void {
+  const run = runs.get(roomId)
+  const list = queues.get(roomId)
+  const next = list?.[0]
+  if (!run || !list || !next || next.reviewFix || !run.ok || restartWith.has(roomId)) return
+  // held after a stop / an error / a restart: not without the person
+  if (holds.has(roomId) || !bgWaiting(run) || !bgTakes(run)) return
+  if (!steerRun(roomId, next.text, next.att).ok) return
+  list.shift()
+  if (!list.length) queues.delete(roomId)
+  emitQueue(roomId)
+}
+hubEvents.on('cc:run-waiting', ({ roomId }) => giveWaiting(roomId))
 
 async function onRunEnd(roomId: string, ok: boolean, stopped: boolean): Promise<void> {
   if (!rooms.getRoom(roomId)) {

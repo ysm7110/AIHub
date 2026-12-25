@@ -60,7 +60,7 @@ const modules = {
     newRun: (roomId, engine, permission) => ({
       roomId, engine, permission, abort: new AbortController(), log: [], toolEntries: new Map(), permEntries: new Map(),
       tools: new Map(), pending: new Map(), blocks: new Map(), live: '', deltaBuf: '', livePrefix: '', stderr: '', runId: 'run-1',
-      startedAt: Date.now(), stopping: false, gotInit: false, sawResult: false, resultSinceInput: false, autoDenied: 0, board: {}
+      startedAt: Date.now(), stopping: false, gotInit: false, sawResult: false, resultSinceInput: false, bgTasks: new Map(), bgGaveUp: new Set(), autoDenied: 0, board: {}
     }),
     persist(roomId, role, text) {
       const m = { roomId, role, text, id: messages.length + 1 }
