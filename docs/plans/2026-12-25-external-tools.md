@@ -210,3 +210,12 @@ Claude·Codex(·Antigravity) ─ 전달 프로그램 ─(로컬 파이프)─ �
 
 ### 시험 대상
 - SkyVillage 를 대신 쓰지 않는다. 시험용 빈 프로젝트를 못 만들면 멈추고 사용자에게 묻는다.
+
+### ⓪ 시험 결과 (2026-12-25, 총괄이 앱 없이 직접 호출)
+- 시험용 `Desktop\AIHub-UnityTest`(6000.3.28f1, 연결 패키지 1.2.0)에서 조회 → 물체 만들기 → 재조회 → 위치 바꾸기 → 값 재조회까지 된다. 한 번에 10~30ms.
+- 틀린 모양·없는 물체는 `isError` 와 이유 글로 돌아온다(물체는 안 생김). 없는 이름 찾기는 글자 `null`.
+- 두 에디터(SkyVillage 는 상태 보기만)에 동시에 붙어도 `editor_status.projectPath` 가 각자 자기 프로젝트다. 붙을 때마다 이 값으로 대상을 확인한다.
+- Claude(haiku, SDK)는 도구 답을 330초 기다린 뒤 이어 간다. env 로 준 표는 어느 프로세스의 명령줄에도 안 보였다. Codex 의 명령줄과 5분 대기는 앱에서 확인할 것.
+- 도구 193개를 끝까지 봤다. 1A 에 주는 것: `editor_status` `scene_list_open` `scene_get_hierarchy` `gameobject_find` `component_get_properties` `console_get`(보기) / `gameobject_create` `gameobject_set_transform`(바꾸기). `script_eval` `script_run` `job_start` `pipeline_*` `runtime_*` `settings_*_set` `prefab_*` 는 주지 않는다.
+- `editor_status` 가 compiling·domainReloadInProgress·playMode·sceneDirty 를 준다. 실행 직전 재검사에 쓴다.
+- 화면·본체 약속: `src/shared/ipc/ext.ts`, 승인 카드는 `kind: 'external'` + `ext`.

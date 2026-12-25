@@ -16,6 +16,7 @@ import type { HealthInvoke } from './health'
 import type { CcExtrasInvoke } from './ccExtras'
 import type { ToolUpdInvoke, ToolUpdEvents } from './toolUpdate'
 import type { WorkroomInvoke } from './workroom'
+import type { ExtInvoke, ExtEvents } from './ext'
 
 export * from './shell'
 export * from './views'
@@ -32,15 +33,16 @@ export * from './health'
 export * from './ccExtras'
 export * from './toolUpdate'
 export * from './workroom'
+export * from './ext'
 
 /** renderer -> main request/response channels: { channel: { req, res } } */
-export type InvokeMap = ShellInvoke & ViewsInvoke & UsageInvoke & CustomInvoke & ApiInvoke & CcInvoke & ActivityInvoke & TerminalInvoke & TeamInvoke & QuickInvoke & UpdateInvoke & HealthInvoke & CcExtrasInvoke & ToolUpdInvoke & WorkroomInvoke
+export type InvokeMap = ShellInvoke & ViewsInvoke & UsageInvoke & CustomInvoke & ApiInvoke & CcInvoke & ActivityInvoke & TerminalInvoke & TeamInvoke & QuickInvoke & UpdateInvoke & HealthInvoke & CcExtrasInvoke & ToolUpdInvoke & WorkroomInvoke & ExtInvoke
 export type InvokeChannel = keyof InvokeMap
 export type InvokeReq<K extends InvokeChannel> = InvokeMap[K]['req']
 export type InvokeRes<K extends InvokeChannel> = InvokeMap[K]['res']
 
 /** main -> renderer notifications: { channel: payload } */
-export type EventMap = ShellEvents & ViewsEvents & UsageEvents & CustomEvents & ApiEvents & CcEvents & ActivityEvents & TerminalEvents & TeamEvents & QuickEvents & UpdateEvents & ToolUpdEvents
+export type EventMap = ShellEvents & ViewsEvents & UsageEvents & CustomEvents & ApiEvents & CcEvents & ActivityEvents & TerminalEvents & TeamEvents & QuickEvents & UpdateEvents & ToolUpdEvents & ExtEvents
 export type EventChannel = keyof EventMap
 
 /** Only these prefixes may cross the app preload bridge. */

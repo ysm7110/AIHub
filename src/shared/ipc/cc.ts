@@ -2,6 +2,7 @@
 // CLI (codex-sdk) or the Google Antigravity CLI (agy, headless NDJSON) as an in-app chat. Rooms, messages and
 // logs are shared; each room has an engine.
 import type { CcUnityCheckInfo } from './ccExtras'
+import type { ExtCardInfo } from './ext'
 
 /** Which CLI a room drives. 'claude' = Claude Code (claude.exe), 'codex' = OpenAI Codex CLI (codex.exe),
  *  'antigravity' = Google Antigravity CLI (agy.exe) */
@@ -889,7 +890,7 @@ export interface CcRulePreset {
 /** What a card in the chat asks of the user: tool = may this tool run (허용 / 거절); question = Claude asks the user
  *  something (AskUserQuestion: choices + free text); plan = Claude shows its plan and waits (ExitPlanMode:
  *  이대로 진행 / 고칠 점 말하기). Question and plan cards are only made in runs a person started in a room's chat. */
-export type CcCardKind = 'tool' | 'question' | 'plan'
+export type CcCardKind = 'tool' | 'question' | 'plan' | 'external'
 
 /** One question of a question card (SDK AskUserQuestionInput: 1-4 questions, 2-4 options each). */
 export interface CcQuestion {
@@ -926,6 +927,8 @@ export interface CcPermissionRequest {
   explain?: CcPermissionNote[]
   /** file edits (Edit / MultiEdit / Write / NotebookEdit): the changed lines for a − / + view */
   diff?: CcPermissionDiff
+  /** kind 'external': 외부 도구 card, answered in the room only, allow / deny only */
+  ext?: ExtCardInfo
 }
 
 export interface CcPermissionNote {
