@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-25 | 총괄 방 | Unity 프로젝트를 방 폴더 바로 아래에서도 찾기 | src/main/claudeCode/unity.ts·unityCore.ts, codex/genImages.ts(저장 위치 한 곳), config/unity.default.json 한 줄 |

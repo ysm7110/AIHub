@@ -12,7 +12,9 @@ import { CcChannels } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
 import * as attachments from '../claudeCode/attachments'
+import { isInside } from '../claudeCode/folderCommands'
 import * as rooms from '../claudeCode/rooms'
+import { detectCwd } from '../claudeCode/unity'
 import { persist } from '../claudeCode/runCore'
 import { composedPictures, composedRoot, sweepCopies } from './composed'
 import { copyExt, linkedPicturePaths } from './composedCore'
@@ -289,9 +291,12 @@ export function postHelperImages(roomId: string, content: unknown, sinceMs: numb
   })
 }
 
-/** Where [프로젝트에 넣기] suggests saving: <cwd>/Assets (Unity) or the room folder. */
+/** Where [프로젝트에 넣기] suggests saving: the Assets of the Unity project directly inside the room folder, <cwd>/Assets,
+ *  or the room folder. */
 function projectDir(cwd: string): string {
-  for (const d of [join(cwd, 'Assets'), cwd]) {
+  const unity = detectCwd(cwd).projectPath
+  const inside = unity && isInside(cwd, unity) ? [join(unity, 'Assets')] : [] // (a project ABOVE the room is not suggested)
+  for (const d of [...inside, join(cwd, 'Assets'), cwd]) {
     try {
       if (statSync(d).isDirectory()) return d
     } catch {

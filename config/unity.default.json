@@ -23,7 +23,7 @@
   "updateTimeoutSec": 300,
   "hint": [
     "[Unity 에디터 조종 안내 - AI Hub]",
-    "이 작업 폴더는 Unity 프로젝트예요 (프로젝트 폴더: {projectPath}). Unity 에디터는 공식 Unity CLI 의 `unity` 명령으로 조종하세요.",
+    "이 방의 Unity 프로젝트 폴더는 {projectPath} 예요. Unity 에디터는 공식 Unity CLI 의 `unity` 명령으로 조종하세요.",
     "- 먼저 `unity status --project-path \"{projectPath}\" --format json` 으로 에디터 연결 상태를 확인하세요. stdout 만 읽고 2>&1 은 쓰지 마세요.",
     "- 에디터가 ready 면: `unity command` 로 쓸 수 있는 명령 목록을 보고, `unity command <group> <name> --project-path \"{projectPath}\" --caller plugin --skill aihub` 로 실행하세요.",
     "- C# 코드를 에디터에서 실행할 땐 `unity command script eval --project-path \"{projectPath}\" --caller plugin --skill aihub '<C#>'` 를 쓰세요.",

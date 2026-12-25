@@ -7,7 +7,7 @@
 //  - wording (AI hint, fix prompt), extra flags and search folders: config/unity.default.json + unity.user.json
 // Pure parts (detection, JSON parsing): ./unityCore.ts
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { app } from 'electron'
 import defaults from '../../../config/unity.default.json'
@@ -105,6 +105,21 @@ const fsProbe: FsProbe = {
   }
 }
 
+/** more folders than this in a work folder = not looked through (each one costs a disk check on the main thread) */
+const SUB_DIRS_MAX = 300
+
+/** names of the real folders directly in dir (links and junctions are left out) */
+function subDirs(dir: string): string[] {
+  try {
+    const names = readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+    return names.length > SUB_DIRS_MAX ? [] : names
+  } catch {
+    return []
+  }
+}
+
 function readText(p: string): string {
   try {
     return readFileSync(p, 'utf8')
@@ -114,7 +129,7 @@ function readText(p: string): string {
 }
 
 export function detectCwd(cwd: string): CcUnityDetect {
-  const root = findUnityRoot(cwd, fsProbe)
+  const root = findUnityRoot(cwd, fsProbe, subDirs)
   if (!root || !argPathOk(root)) return { isUnity: false, projectPath: '', editorVersion: '' }
   return {
     isUnity: true,
@@ -387,7 +402,7 @@ function commandsOf(root: string, engine: CcRoom['engine']): Record<CcUnityActio
   }
 }
 
-const NOT_UNITY = '이 방의 작업 폴더는 Unity 프로젝트가 아니에요. (ProjectSettings/ProjectVersion.txt 가 없어요)'
+const NOT_UNITY = '이 방의 작업 폴더에서 Unity 프로젝트를 찾지 못했어요. (작업 폴더와 바로 아래 폴더에 ProjectSettings/ProjectVersion.txt 가 없거나, 아래에 프로젝트가 여러 개예요. 여러 개면 방의 작업 폴더를 그중 하나로 골라 주세요)'
 
 /** A Claude Code / Codex room that is not an AI 회의 participant. */
 function unityRoom(id: unknown): CcRoom {

@@ -9,17 +9,23 @@ export interface FsProbe {
 }
 
 /** Unity project root for a work folder: the folder itself or one / two levels up that has
- *  ProjectSettings/ProjectVersion.txt. null = not a Unity project. */
-export function findUnityRoot(cwd: string, fs: FsProbe): string | null {
+ *  ProjectSettings/ProjectVersion.txt; else the ONE folder directly inside it that has (subDirs = names of the real
+ *  folders in it, no links). Two or more inside = null: never guess which project to steer. null = not a Unity project. */
+export function findUnityRoot(cwd: string, fs: FsProbe, subDirs: (dir: string) => string[]): string | null {
   if (!cwd || !isAbsolute(cwd)) return null
-  let dir = normalize(cwd).replace(/[\\/]+$/, '') || normalize(cwd)
+  const start = normalize(cwd).replace(/[\\/]+$/, '') || normalize(cwd)
+  let dir = start
   for (let i = 0; i < 3; i++) {
     if (fs.isFile(join(dir, 'ProjectSettings', 'ProjectVersion.txt'))) return dir
     const up = dirname(dir)
     if (up === dir) break
     dir = up
   }
-  return null
+  if (dirname(start) === start) return null // a whole drive is not looked through
+  const inside = subDirs(start)
+    .map((n) => join(start, n))
+    .filter((d) => fs.isFile(join(d, 'ProjectSettings', 'ProjectVersion.txt')))
+  return inside.length === 1 ? inside[0] : null
 }
 
 /** "m_EditorVersion: 6000.3.28f1" -> "6000.3.28f1" ('' = not found) */
