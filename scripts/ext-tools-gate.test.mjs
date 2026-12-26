@@ -38,7 +38,9 @@ const hooks = registerHooks({
 const gate = await import('../src/main/extTools/gateCore.ts')
 const tool = await import('../src/main/extTools/servers/toolCore.ts')
 const unity = await import('../src/main/extTools/servers/unityCore.ts')
-const { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityStage } = await import('../src/main/extTools/servers/unityCheck.ts')
+const { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityRefuse, unitySaved, unityStage } = await import('../src/main/extTools/servers/unityCheck.ts')
+const values = await import('../src/main/extTools/servers/unityValues.ts')
+const { unityReads } = await import('../src/main/extTools/servers/unityValues.ts')
 const srv = await import('../src/main/extTools/serverCore.ts')
 const wire = await import('../src/main/extTools/wire.ts')
 const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS, PLAY_CALL_MS, PLAY_WAIT_MS } = await import('../src/main/extTools/hub.ts')
@@ -94,10 +96,12 @@ await test('거절 사유: 그 순간의 상태로', () => {
 })
 
 // ---------- 값 검사 ----------
-await test('도구 23개: 보기 9, 바꾸기 14, C# 실행·에셋 지우기·장면 열기는 없음', () => {
-  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save', 'editor_playmode_start', 'editor_playmode_stop'])
-  assert.equal(unity.UNITY_TOOLS.length, 23)
-  assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|eval|asset_delete|remove|scene_open|undo|package|job|script/i.test(t.name)))
+await test('도구 30개: 보기 10, 바꾸기 20, C# 실행·에셋 지우기·장면 열기는 없음', () => {
+  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save', 'material_create', 'material_set_properties', 'material_apply', 'component_add', 'component_set_properties', 'script_attach', 'editor_playmode_start', 'editor_playmode_stop'])
+  assert.equal(unity.UNITY_TOOLS.length, 30)
+  assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|eval|asset_delete|remove|scene_open|undo|package|job|script(?!_attach$)/i.test(t.name)))
+  // 속으로만 쓰는 도구는 AI 에게 없음
+  assert.ok(!unity.UNITY_TOOLS.some((t) => ['asset_create', 'component_get_fields', 'asset_write_text'].includes(t.name)))
 })
 const check = (name, args) => tool.checkArgs(def(name), args)
 await test('값: 모르는 키·모양·길이·숫자', () => {
@@ -144,6 +148,8 @@ await test('카드 값: 한국어 이름표와 고정한 값', () => {
 /** 서버가 주는 도구 모양(우리가 아는 그대로) */
 const serverTool = (d, annotations = { readOnlyHint: d.kind === 'read' && !d.picture, destructiveHint: !!d.destructive || !!d.picture }) => {
   const s = tool.inputSchema(d)
+  // 여러 값은 서버가 글(JSON) 하나로 받음
+  for (const [k, f] of Object.entries(d.fields)) if (f.type === 'values') s.properties[k] = { type: 'string' }
   return { name: d.name, inputSchema: { type: 'object', properties: { ...s.properties, ...Object.fromEntries(Object.entries(d.withheld ?? {}).map(([k, v]) => [k, v === null ? { type: 'string' } : { type: typeof v === 'number' ? 'integer' : 'boolean', default: v }])) }, ...(d.serverRequired.length ? { required: [...d.serverRequired] } : {}) }, annotations }
 }
 await test('서버 표시: 더 엄한 쪽, 모양이 다르면 뺌', () => {
@@ -353,7 +359,7 @@ const signal = () => new AbortController().signal
 const IMPORT_MAX = 6 * 1024 * 1024
 const CONFIG = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8'))
 const PICTURE_MAX = 200 * 1024
-const program = { picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved }
+const program = { picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, reads: unityReads, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: unity.failureOf }
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
 const DONE = doneText('5')
@@ -437,10 +443,10 @@ await test('승인을 기다리는 동안 바뀐 것은 모두 실행 직전에 
 await test('읽기만 방: 목록에 없고 불러도 거절, 카드도 없음', async () => {
   const w = world({ state: live({}, { permission: 'read' }) })
   assert.ok(!w.hub.list(SESSION).some((t) => t.name.startsWith('gameobject_create') || t.name === 'gameobject_set_transform'))
-  assert.equal(w.hub.list(SESSION).length, 9)
+  assert.equal(w.hub.list(SESSION).length, 10)
   const r = await w.hub.call(SESSION, ...CREATE, signal())
   assert.deepEqual([r.reason, w.cards.length, w.calls.length], ['read-only', 0, 0])
-  assert.equal(world().hub.list(SESSION).length, 23)
+  assert.equal(world().hub.list(SESSION).length, 30)
   assert.equal(world({ state: live({}, { on: false }) }).hub.list(SESSION).length, 0)
 })
 await test('모르는 도구·틀린 값·모양이 다른 도구는 프로그램에 닿지 않음', async () => {
@@ -532,7 +538,7 @@ await test('전달 프로그램: 목록·보기·바꾸기, 취소하면 카드�
   const ticket = tickets.issue(SESSION, Date.now())
   const a = relay(envOf(pipe, ticket))
   assert.equal((await a.rpc('initialize', {})).serverInfo.name, 'aihub-tools')
-  assert.equal((await a.rpc('tools/list')).tools.length, 23)
+  assert.equal((await a.rpc('tools/list')).tools.length, 30)
   assert.equal((await a.rpc('tools/call', { name: 'editor_status', arguments: {} })).content[0].text, '한글 답')
   assert.equal((await a.rpc('tools/call', { name: CREATE[0], arguments: CREATE[1] })).isError, false)
   const b = relay(envOf(pipe, ticket)) // 써 버린 표
@@ -664,6 +670,8 @@ async function answer(m) {
   const tree = (n, roots) => ({ sceneName: scene(n).name, scenePath: scene(n).path, isActive: n === w.active, roots: roots.map(node) })
   if (name === 'editor_status') return text(w.status)
   if (name === 'scene_list_open') return text(w.scenes.map((s, n) => ({ ...s, isActive: n === w.active })))
+  // 스크립트가 붙은 물체: w.scripts = 경로들
+  if (name === 'gameobject_find' && a.type === 'UnityEngine.MonoBehaviour') { if (w.noScripts) return text(w.noScripts, true); const f = w.objects.filter((o) => w.scripts?.includes(o.path)); return text(f.length ? f.map((o) => ({ globalId: o.global, instanceId: o.id, hierarchyPath: o.path })) : 'null') }
   if (name === 'gameobject_find') { const f = a.type ? [...(w.stage ?? []), ...w.objects] : w.objects.filter((o) => o.path === a['hierarchy-path']); return text(f.length ? f.map((o) => ({ globalId: o.global, instanceId: o.id, hierarchyPath: o.path })) : 'null') }
   if (name === 'scene_get_hierarchy') {
     const n = a.path ? w.scenes.findIndex((s) => s.path === a.path) : w.active
@@ -677,6 +685,7 @@ async function answer(m) {
     const { frameCount: _f, ...st } = w.status
     if (!w.noPlay) save({ status: { ...st, status: 'playing', playMode: 'playing', codeLoadCount: st.codeLoadCount + (w.noReload ? 0 : 1), frameCount: 5 }, ...(w.reloading ? { outage: w.reloading } : {}) })
     if (w.dropOnPlay) process.exit(3)
+    if (w.playsBut) return text(w.playsBut, true)
     return text('null')
   }
   if (name === 'editor_playmode_stop') {
@@ -692,12 +701,59 @@ async function answer(m) {
   if (name.startsWith('capture_')) return w.pictureError ? text(w.pictureError, true) : say({ content: w.pictures ?? [], isError: false })
   if (name === 'asset_write_text') {
     if (w.writeSay) return text(w.writeSay.text, w.writeSay.isError)
-    if (fs.existsSync(a.path)) return text('Error: Pipeline server returned 400 Bad Request: exists', true)
+    if (fs.existsSync(a.path)) return text('Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. exists', true)
     fs.writeFileSync(a.path, a.contents)
     fs.writeFileSync(a.path + '.meta', 'guid: ' + 'e'.repeat(32) + '\\n')
     return text({ globalId: 'x', assetPath: a.path, guid: 'e'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type: 'GameObject' })
   }
-  if (/^(gameobject_|prefab_|asset_import|asset_copy|scene_save)/.test(name) && (w.error || w.raw)) return w.raw ? say(w.raw) : text(w.error, true)
+  if (/^(gameobject_|prefab_|asset_import|asset_copy|asset_create|scene_save|material_set|component_add|component_set|script_attach)/.test(name) && (w.error || w.raw)) return w.raw ? say(w.raw) : text(w.error, true)
+  // 재질: w.mats[경로] = { shader, properties }, 컴포넌트: w.comps[번호] = { owner, type, fields, slots }
+  const NOT = (what) => text('Error: Pipeline server returned 400 Bad Request: ' + what, true)
+  const matText = (p, more) => text({ globalId: 'g', assetPath: p, guid: 'c'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type: 'Material', ...more })
+  if (name === 'material_get_properties') { const m = w.mats?.[a.material]; return m ? text({ assetPath: a.material, shader: m.shader, renderQueue: 2000, enabledKeywords: [], properties: m.properties }) : NOT('Not Found. No material') }
+  if (name === 'asset_create') {
+    if (fs.existsSync(a.path)) return NOT('Parameter Validation Failed. exists')
+    fs.mkdirSync(a.path.slice(0, a.path.lastIndexOf('/')), { recursive: true })
+    if (!w.noFile) fs.writeFileSync(a.path, 'mat')
+    if (!w.noFile) fs.writeFileSync(a.path + '.meta', 'guid: ' + (w.metaGuid ?? 'c'.repeat(32)) + '\\n')
+    if (!w.notMade) save({ mats: { ...w.mats, [a.path]: { shader: 'URP/Lit', properties: [{ name: '_BaseColor', type: 'Color', value: [1, 1, 1, 1] }] } } })
+    return matText(a.path)
+  }
+  if (name === 'material_set_properties') {
+    const want = JSON.parse(a.properties), m = w.mats[a.material]
+    const applied = Object.keys(want).filter((k) => !w.unknown?.includes(k))
+    save({ mats: { ...w.mats, [a.material]: { ...m, properties: m.properties.map((p) => (applied.includes(p.name) && !w.stays ? { ...p, value: w.becomes ?? (Array.isArray(want[p.name]) ? want[p.name].map(Math.fround) : Math.fround(want[p.name])) } : p)) } } })
+    const line = (v) => (Array.isArray(v) ? '{r: ' + v[0] + ', g: ' + v[1] + ', b: ' + v[2] + ', a: ' + v[3] + '}' : v)
+    if (w.rawFile) { fs.writeFileSync(a.material, w.rawFile); return matText(a.material, { shader: m.shader, applied, unknown: [] }) }
+    if (!w.noFile) setTimeout(() => fs.writeFileSync(a.material, '%YAML 1.1\\n--- !u!21 &2100000\\nMaterial:\\n' + Object.entries(w.fileSays ?? want).map(([k, v]) => '    - ' + k + ': ' + line(v) + '\\n').join('')), w.lateFile ?? 0)
+    return matText(a.material, { shader: m.shader, applied, unknown: w.unknown ?? [] })
+  }
+  const comps = w.comps ?? {}
+  const compOf = (t, type) => (comps[t] ? [t] : Object.keys(comps).filter((c) => comps[c].owner === t && (!type || comps[c].type === type.split('.').pop() && (!type.startsWith('UnityEngine.') || !comps[c].mine))))
+  const who = (c) => ({ ...w.whoIs, globalId: 'g', assetPath: null, guid: null, fileId: null, instanceId: c, hierarchyPath: w.objects.find((o) => o.id === comps[c].owner).path, type: comps[c].type })
+  const props = (c) => ({ component: who(c), properties: comps[c].slots ? { m_Materials: comps[c].slots } : Object.fromEntries((comps[c].fields ?? []).map((x) => [x.name, x.value])) })
+  if (name === 'component_get_properties' && (w.comps || comps[a.target])) { const c = compOf(a.target, a.type); return c.length ? text(props(c[0])) : NOT('Not Found. no component') }
+  if (name === 'component_get_fields') {
+    const c = compOf(a.target, a.component)
+    return !c.length ? NOT('Not Found. no component') : c.length > 1 ? NOT("Parameter Validation Failed. GameObject has 2 components of type") : text(comps[c[0]].fields)
+  }
+  if (name === 'component_set_properties') {
+    const c = comps[a.target], want = JSON.parse(a.properties), next = structuredClone(c)
+    for (const [k, v] of Object.entries(want)) {
+      const at = /^m_Materials\\.Array\\.data\\[(\\d+)\\]$/.exec(k)
+      if (at) { if (!w.stays) next.slots[+at[1]] = { globalId: 'GlobalObjectId_V1-1-' + 'c'.repeat(32) + '-2100000-0', assetPath: v, guid: 'c'.repeat(32), fileId: 2100000, instanceId: null, type: 'Material' }; if (w.spoils) next.slots[w.spoils] = null; if (w.turnsInto) save({ whoIs: 0 }); continue }
+      const x = next.fields.find((y) => y.name === k)
+      if (!w.stays) x.value = w.becomes ?? (Array.isArray(v) ? Object.fromEntries((x.propertyType === 'Color' ? 'rgba' : 'xyzw').slice(0, v.length).split('').map((q, n) => [q, v[n]])) : v)
+    }
+    save({ comps: { ...comps, [a.target]: w.turnsInto ? { ...next, type: w.turnsInto } : next } })
+    return text({ component: { ...who(a.target), ...w.answerAs }, properties: {} })
+  }
+  if (name === 'component_add' || name === 'script_attach') {
+    const o = w.objects.find((x) => x.id === a.target)
+    const type = a.type ? a.type.split('.').pop() : a.script.split('/').pop().slice(0, -3)
+    if (!w.stays) save({ objects: w.objects.map((x) => (x === o ? { ...x, comps: [...(x.comps ?? ['Transform']), ...(w.brings ?? []), ...(w.vanishes ? [] : [type])] } : x)), ...(w.vanishes ? {} : { comps: { ...comps, '-777': { owner: w.elsewhere ?? o.id, type, fields: [] } } }) })
+    return text({ globalId: 'g', assetPath: null, guid: null, fileId: null, instanceId: '-777', hierarchyPath: o.path, type })
+  }
   if (name === 'prefab_instantiate') {
     const o = { id: String(-1000 - w.objects.length), path: '/' + (a.name ?? 'P'), scene: w.active, global: '${gidText}' + (1000 + w.objects.length) + '-88' }
     save({ status: { ...w.status, sceneDirty: true }, objects: [...w.objects, o] })
@@ -1861,7 +1917,7 @@ await test('[1가] 이상한 답은 확인 필요, 거절 답은 실패', async 
   const say = (o) => ({ raw: { content: [{ type: 'text', text: JSON.stringify(o) }] } })
   assert.equal(await at(say(JSON.parse(doneText('21', '/Robot/Body'))), ['prefab_unpack', { instance: '/Robot' }]), 'unsure') // 다른 물체를 풀었다고 함
   assert.equal(await at(say({ type: 'GameObject', assetPath: 'Assets/N 1.prefab', guid: 'a'.repeat(32) }), ['prefab_create', { source: '/Robot', path: 'Assets/N.prefab' }]), 'unsure')
-  assert.equal(await at({ error: 'Error: Pipeline server returned 400 Bad Request: no' }, ['prefab_instantiate', { prefab: 'Assets/P.prefab' }]), 'fail')
+  assert.equal(await at({ error: 'Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. no' }, ['prefab_instantiate', { prefab: 'Assets/P.prefab' }]), 'fail')
 })
 await test('[1가] 읽기만 방: 찾기만 늘고 다섯 가지 바꾸기는 목록에도 없고 불러도 거절', async () => {
   const e = editor({ objects: PLACED() })
@@ -2044,7 +2100,7 @@ await test('[모델 놓기] 이상한 답: 쓰기를 거절하면 끝, 쓰기나
     e.link.dispose()
     return [x.k.records[0].outcome, x.got[3], x.text]
   }
-  const NO = 'Error: Pipeline server returned 400 Bad Request: no'
+  const NO = 'Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. no'
   const [o1, n1, t1] = await at({ writeSay: { text: NO, isError: true } })
   assert.deepEqual([o1, n1], ['fail', 0])
   assert.match(t1, /거절했어요/)
@@ -2427,7 +2483,7 @@ await test('[1나] 결과 확인: 들어간 내용이 다르거나 없으면 확
   assert.equal(o, 'fail')
   assert.match(t, /그 종류의 파일로 읽지 못했어요/)
   assert.equal((await run({ raw: { content: [{ type: 'text', text: JSON.stringify({ type: 'GameObject', assetPath: 'Assets/x.fbx', guid: 'a'.repeat(32) }) }] } }))[0], 'unsure')
-  assert.equal((await run({ error: 'Error: Pipeline server returned 400 Bad Request: no' }))[0], 'fail')
+  assert.equal((await run({ error: 'Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. no' }))[0], 'fail')
   assert.equal((await run({ die: 'asset_import' }))[0], 'unsure')
 })
 const node = (o) => ({ ...o, comps: ['Transform'] })
@@ -3104,7 +3160,7 @@ await test('[2-1] 시작을 확인하지 못하면 확인 필요, Unity 가 거�
   assert.equal(how(await g.call(['editor_status', {}])), 'ok')
   assert.equal(g.k.hub.using(), null)
   g.e.link.dispose()
-  const f = game({ error: 'Error: Pipeline server returned 400 Bad Request: Command Execution Failed. Cannot enter play mode while scripts have compile errors.\n  at Secret.Stack' })
+  const f = game({ error: 'Error: Pipeline server returned 400 Bad Request: Command Execution Failed. System.InvalidOperationException: Cannot enter play mode while scripts have compile errors.\n  at Secret.Stack' })
   const no = await f.call(START)
   assert.equal(how(no), 'fail')
   assert.match(no.text, /compile errors/)
@@ -3405,6 +3461,552 @@ await test('[2-2] 시작하는 사이 실행이 중지돼도 끝까지 확인하
   assert.equal(g.e.calls('editor_playmode_stop').length, 0)
   g.e.link.dispose()
 })
+// ---------- 재질과 컴포넌트 ----------
+const slot = (n, path = `Assets/m${n}.mat`, over = {}) => ({ globalId: `GlobalObjectId_V1-1-${String(n).repeat(32)}-2100000-0`, assetPath: path, guid: String(n).repeat(32), fileId: 2100000, instanceId: null, type: 'Material', ...over })
+const field = (name, propertyType, value, over = {}) => ({ name, path: name, propertyType, isArray: false, arrayLength: 0, value, ...over })
+const LONG = 'A'.repeat(70)
+/** 물체 10: 렌더러(재질 한 칸)와 Rigidbody, 재질 파일 Assets/R.mat */
+const PARTS = (over = {}) => ({
+  mats: { 'Assets/R.mat': { shader: 'URP/Lit', properties: [{ name: '_BaseColor', type: 'Color', value: [1, 1, 1, 1] }, { name: '_Metallic', type: 'Range', value: 0, range: { min: 0, max: 1 } }, { name: '_Queue', type: 'Int', value: 1 }, { name: '_BaseMap', type: 'Texture', value: null }, { name: '_Tiling', type: 'Vector', value: [1, 1, 0, 0] }] } },
+  objects: [{ ...obj('10', '/Root'), comps: ['Transform', 'MeshRenderer', 'Rigidbody'] }],
+  comps: {
+    '-21': { owner: '10', type: 'MeshRenderer', slots: [slot(1)] },
+    '-22': {
+      owner: '10',
+      type: 'Rigidbody',
+      fields: [field('m_Mass', 'Float', 1), field('m_UseGravity', 'Boolean', true), field('m_Interpolate', 'Enum', 'None'), field('m_Count', 'Integer', 1), field('m_CenterOfMass', 'Vector3', { x: 0, y: 0, z: 0 }), field('m_Tint', 'Color', { r: 1, g: 1, b: 1, a: 1 }), field('m_Name', 'String', 'a'), field('m_Target', 'ObjectReference', null), field('m_OnClick', 'Generic', null), field('m_Layers', 'LayerMask', 0), field('m_Long', 'Enum', LONG + '1'), field('m_List', 'Integer', null, { isArray: true })]
+    }
+  },
+  ...over
+})
+const partFiles = (e) => {
+  asset(e, 'Assets/R.mat', 'mat', 'c'.repeat(32))
+  asset(e, 'Assets/P.cs', 'class P {}')
+}
+const parts = (over, deskOver) => {
+  const g = game(PARTS(over), deskOver)
+  partFiles(g.e)
+  return g
+}
+const card = (g) => (g.k.cards[0]?.values ?? []).map((v) => `${v.label}: ${v.value}`)
+/** 보낸 것들의 값 */
+const sentTo = (g, name) => g.e.calls(name + ' ').map((l) => JSON.parse(l.slice(name.length + 1)))
+const COLOUR = (properties, material = 'Assets/R.mat') => ['material_set_properties', { material, properties }]
+const VALUE = (properties, type = 'Rigidbody') => ['component_set_properties', { target: '/Root', type, properties }]
+const APPLY = (more = {}) => ['material_apply', { target: '/Root', material: 'Assets/R.mat', ...more }]
+
+await test('[2나] 여러 값: 이름과 값의 모양을 앱에서 먼저 거름, 고정한 사본, 글로 온 JSON 도 됨', () => {
+  const p = (properties) => check('component_set_properties', { target: '/A', type: 'Rigidbody', properties })
+  const many = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`a${i}`, 1]))
+  for (const ok of [{ m_Mass: 2 }, { 속도: 1.5, b: true, c: 'Interpolate', d: [1, 2], e: [1, 2, 3, 4] }, '{"m_Mass":2}', many(12)]) assert.equal(p(ok).ok, true, JSON.stringify(ok))
+  const bad = [{}, [], null, 5, 'x', '[1]', many(13), { 'a.b': 1 }, { 'a[0]': 1 }, { 'm_Materials.Array.data[0]': 'Assets/R.mat' }, { m_Script: 'x' }, { token: 1 }, { constructor: 1 }, JSON.parse('{"__proto__":1}'), '{"__proto__":1}', { '': 1 }, { 'a b': 1 }, { 'a\u200b': 1 }, { 'ㅤa': 1 }, { a: null }, { a: {} }, { a: [1] }, { a: [1, 2, 3, 4, 5] }, { a: [1, '2'] }, { a: NaN }, { a: Infinity }, { a: '' }, { a: 'x\u200by' }, { a: 'x\ny' }, { a: 'x'.repeat(101) }]
+  for (const b of bad) assert.equal(p(b).ok, false, JSON.stringify(b))
+  const mine = { a: [1, 2] }
+  const r = p(mine)
+  mine.a[0] = 9
+  assert.deepEqual([...r.args.properties.a], [1, 2])
+  assert.throws(() => (r.args.properties.b = 1))
+  assert.throws(() => r.args.properties.a.push(1))
+  for (const t of ['Rigid body', 'a[0]', 'a..b', '.a', 'Rigidbody\u200b', 'Assets/P.cs']) assert.equal(check('component_set_properties', { target: '/A', type: t, properties: { a: 1 } }).ok, false, t)
+  assert.equal(check('component_add', { target: '/A', type: 'Rigidbody' }).ok, true)
+  for (const t of ['MeshFilterX', 'Player', 'UnityEngine.Rigidbody', 'rigidbody', 'UniversalAdditionalLightData', 'VideoPlayer']) assert.equal(check('component_add', { target: '/A', type: t }).ok, false, t)
+  for (const m of ['Packages/a/R.mat', 'Assets/../R.mat', 'C:/R.mat', 'Assets/R.asset', 'Assets/R\u200b.mat', 'Resources/unity_builtin_extra', '-1234']) for (const [t, a] of [['material_create', { path: m }], ['material_get_properties', { material: m }], ['material_apply', { target: '/A', material: m }], ['material_set_properties', { material: m, properties: { a: 1 } }]]) assert.equal(check(t, a).ok, false, `${t} ${m}`)
+  for (const c of ['Assets/P.dll', 'Packages/P.cs', 'Assets/../P.cs', 'P']) assert.equal(check('script_attach', { target: '/A', script: c }).ok, false, c)
+})
+await test('[2나] 재질 만들기: 형은 앱이 고정, confirm 은 안 보냄, 만든 뒤 다시 읽음, 있던 파일·.meta 는 거절', async () => {
+  const g = parts()
+  const r = await g.call(['material_create', { path: 'Assets/새것/Red.mat' }])
+  assert.equal(how(r), 'ok', r.text)
+  assert.match(r.text, /URP\/Lit.*_BaseColor/)
+  assert.deepEqual(sentTo(g, 'asset_create'), [{ path: 'Assets/새것/Red.mat', type: 'UnityEngine.Material' }])
+  assert.match(card(g).join('\n'), /새 폴더.*새 재질 파일/)
+  assert.equal((await g.call(['material_create', { path: 'Assets/R.mat' }])).reason, 'target')
+  writeFileSync(at(g.e, 'Assets/Left.mat.meta'), 'guid: x')
+  assert.equal((await g.call(['material_create', { path: 'Assets/Left.mat' }])).reason, 'target')
+  assert.equal(g.k.cards.length, 1)
+  g.e.link.dispose()
+  const h = parts({ notMade: true })
+  assert.equal(how(await h.call(['material_create', { path: 'Assets/N.mat' }])), 'unsure')
+  h.e.link.dispose()
+  // 카드를 기다리는 동안 그 자리에 파일이 생김
+  const late = parts({}, { answer: async () => (asset(late.e, 'Assets/N.mat', 'x'), { ok: true }) })
+  assert.equal((await late.call(['material_create', { path: 'Assets/N.mat' }])).ok, false)
+  assert.equal(sentTo(late, 'asset_create').length, 0)
+  late.e.link.dispose()
+})
+await test('[2나] 재질 값: 카드에 모든 값이 전 → 후, 이름·범위·종류는 미리 확인, 32비트로 돌아온 값은 같은 값', async () => {
+  const g = parts()
+  const r = await g.call(COLOUR({ _BaseColor: '#FF0000', _Metallic: 0.3 }))
+  assert.equal(how(r), 'ok', r.text)
+  const c = card(g).join('\n')
+  assert.match(c, /_BaseColor: R 1 · G 1 · B 1 · A 1 \(#FFFFFF\) → R 1 · G 0 · B 0 · A 1 \(#FF0000\)/)
+  assert.match(c, /_Metallic: 0 → 0\.3/)
+  assert.match(c, /파일에 바로 저장되고 Ctrl\+Z 로 파일은 안 돌아와요/)
+  assert.match(c, /이 재질을 쓰는 다른 물체도 바뀌어요/)
+  assert.deepEqual(sentTo(g, 'material_set_properties'), [{ material: 'Assets/R.mat', properties: '{"_BaseColor":[1,0,0,1],"_Metallic":0.3}' }])
+  assert.match(r.text, /_Metallic: 0 → 0\.3/)
+  // 이미 그 값 (0.3 은 0.30000001192… 로 돌아옴)
+  assert.match((await g.call(COLOUR({ _Metallic: 0.3 }))).text, /이미 그 값/)
+  for (const [bad, why] of [[{ _Nope: 1 }, /_Nope.*없어요.*_BaseColor, _Metallic, _Queue/], [{ _Metallic: 5 }, /0~1/], [{ _Metallic: [1, 1, 1] }, /숫자/], [{ _BaseColor: 1 }, /색은/], [{ _BaseColor: 'red' }, /색은/], [{ _BaseColor: [-1, 0, 0] }, /색은/], [{ _Queue: 1.5 }, /정수/], [{ _BaseMap: 'Assets/a.png' }, /텍스처/], [{ _Tiling: [2, 2, 0, 0] }, /숫자와 색만/], [{ _Metallic: 0.5, _Nope: 1 }, /_Nope/]]) {
+    const x = await g.call(COLOUR(bad))
+    assert.deepEqual([x.reason, why.test(x.text)], ['target', true], JSON.stringify(bad) + x.text)
+  }
+  assert.equal((await g.call(COLOUR({ _Metallic: 1 }, 'Assets/None.mat'))).reason, 'target')
+  assert.deepEqual([g.k.cards.length, sentTo(g, 'material_set_properties').length], [1, 1])
+  g.e.link.dispose()
+})
+await test('[2나] 재질 값: unknown·달라진 값은 됐다고 하지 않음, 실행 중 오류는 확인 필요', async () => {
+  const cases = [
+    [{ unknown: ['_Metallic'] }, 'fail', /지금 실제 값: _Metallic 0 \(보낸 값 1\)/],
+    [{ unknown: ['_Other'] }, 'unsure', /확인하지 못했어요/],
+    [{ becomes: 0.5 }, 'fail', /지금 실제 값: _Metallic 0\.5/],
+    [{ error: 'Error: Pipeline server returned 400 Bad Request: Command Execution Failed. boom\n  at Secret.Stack' }, 'unsure', /boom/],
+    [{ error: 'Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. no' }, 'fail', /no/]
+  ]
+  for (const [over, want, text] of cases) {
+    const g = parts(over)
+    const r = await g.call(COLOUR({ _Metallic: 1 }))
+    assert.equal(how(r), want, JSON.stringify(over) + r.text)
+    assert.match(r.text, text)
+    assert.ok(!/다시 읽어 확인했어요|Secret/.test(r.text), r.text)
+    assert.equal(g.k.records.at(-1).outcome, want)
+    g.e.link.dispose()
+  }
+})
+await test('[2나] 재질 값: 카드를 기다리는 동안 값·파일이 바뀌면 보내지 않음', async () => {
+  const swaps = {
+    값: (g) => (g.e.set({}), g.e.set({ mats: { 'Assets/R.mat': { ...g.e.world.mats['Assets/R.mat'], properties: g.e.world.mats['Assets/R.mat'].properties.map((p) => (p.name === '_Metallic' ? { ...p, value: 0.7 } : p)) } } })),
+    파일: (g) => writeFileSync(at(g.e, 'Assets/R.mat'), 'other')
+  }
+  for (const [name, swap] of Object.entries(swaps)) {
+    const g = parts({}, { answer: async () => (swap(g), { ok: true }) })
+    const r = await g.call(COLOUR({ _Metallic: 1 }))
+    assert.deepEqual([r.reason, sentTo(g, 'material_set_properties').length], ['changed-meanwhile', 0], name)
+    g.e.link.dispose()
+  }
+})
+await test('[2나] 재질 넣기: 그 칸만 보내고 다른 칸은 그대로인지 다시 봄, 칸이 여럿이면 어느 칸인지 있어야 함', async () => {
+  const g = parts()
+  const r = await g.call(APPLY())
+  assert.equal(how(r), 'ok', r.text)
+  assert.deepEqual(sentTo(g, 'component_set_properties'), [{ target: '-21', type: 'MeshRenderer', properties: '{"m_Materials.Array.data[0]":"Assets/R.mat"}' }])
+  const c = card(g).join('\n')
+  assert.match(c, /재질 칸: 0/)
+  assert.match(c, /지금 재질: .*Assets\/m1\.mat/)
+  assert.match(c, /새 재질: Assets\/R\.mat/)
+  assert.match((await g.call(APPLY())).text, /이미 이 재질/)
+  g.e.link.dispose()
+  const three = (over = {}, d) => parts({ comps: { '-21': { owner: '10', type: 'MeshRenderer', slots: [slot(1), null, slot(3)] } }, ...over }, d)
+  const h = three()
+  const ask = await h.call(APPLY())
+  assert.equal(ask.reason, 'target')
+  assert.match(ask.text, /3개.*0 = .*m1\.mat.*1 = 비어 있음.*2 = .*m3\.mat/)
+  assert.match((await h.call(APPLY({ slot: 3 }))).text, /0~2/)
+  assert.equal(how(await h.call(APPLY({ slot: 1 }))), 'ok')
+  assert.match(sentTo(h, 'component_set_properties')[0].properties, /data\[1\]/)
+  h.e.link.dispose()
+  for (const over of [{ spoils: 2 }, { stays: true }]) {
+    const x = three(over)
+    const bad = await x.call(APPLY({ slot: 1 }))
+    assert.equal(how(bad), 'fail', bad.text)
+    assert.match(bad.text, /보낸 대로 되지 않았어요/)
+    x.e.link.dispose()
+  }
+  // 카드 뒤에 다른 칸이 바뀜
+  const late = three({}, { answer: async () => (late.e.set({ comps: { '-21': { owner: '10', type: 'MeshRenderer', slots: [slot(4), null, slot(3)] } } }), { ok: true }) })
+  assert.deepEqual([(await late.call(APPLY({ slot: 1 }))).reason, sentTo(late, 'component_set_properties').length], ['changed-meanwhile', 0])
+  late.e.link.dispose()
+  const none = parts({ objects: [{ ...obj('10', '/Root'), comps: ['Transform'] }] })
+  assert.match((await none.call(APPLY())).text, /렌더러.*없어요/)
+  assert.equal(none.k.cards.length, 0)
+  none.e.link.dispose()
+})
+await test('[2나] 컴포넌트 붙이기: 전체 이름으로 보내고 함께 붙은 것도 알림, 겹치거나 못 섞는 것은 카드 전에 거절', async () => {
+  const bare = (comps, over = {}) => parts({ objects: [{ ...obj('10', '/Root'), comps }], ...over })
+  const ADD = (type) => ['component_add', { target: '/Root', type }]
+  const g = bare(['Transform'], { brings: ['Rigidbody'] })
+  const r = await g.call(ADD('HingeJoint'))
+  assert.equal(how(r), 'ok', r.text)
+  assert.match(r.text, /붙은 것: 「HingeJoint」.*함께 붙은 것: .*Rigidbody/)
+  assert.deepEqual(sentTo(g, 'component_add'), [{ target: '10', type: 'UnityEngine.HingeJoint' }])
+  g.e.link.dispose()
+  for (const [has, type, ok] of [
+    [['Rigidbody'], 'Rigidbody', false],
+    [['BoxCollider'], 'BoxCollider', true],
+    [['BoxCollider'], 'Rigidbody2D', false],
+    [['BoxCollider2D'], 'Rigidbody', false],
+    [['CompositeCollider2D'], 'BoxCollider', false],
+    [['PlatformEffector2D', 'Light2D'], 'Light', true],
+    [['Light2D'], 'Rigidbody', true],
+    [['MeshRenderer'], 'SpriteRenderer', false],
+    [['MeshFilter'], 'SpriteRenderer', false],
+    [['SpriteRenderer'], 'MeshFilter', false],
+    [['CanvasRenderer'], 'LineRenderer', true],
+    [['Light'], 'Light', false]
+  ]) {
+    const x = bare(['Transform', ...has])
+    const y = await x.call(ADD(type))
+    assert.deepEqual([how(y), x.k.cards.length, sentTo(x, 'component_add').length], ok ? ['ok', 1, 1] : ['target', 0, 0], `${has} + ${type} ${y.text}`)
+    x.e.link.dispose()
+  }
+  const lie = bare(['Transform'], { stays: true })
+  assert.equal(how(await lie.call(ADD('Light'))), 'unsure')
+  lie.e.link.dispose()
+  const mid = bare(['Transform'], { error: 'Error: Pipeline server returned 400 Bad Request: Command Execution Failed. x' })
+  assert.equal(how(await mid.call(ADD('Light'))), 'unsure')
+  mid.e.link.dispose()
+})
+await test('[2나] 컴포넌트 값: 참거짓·숫자·선택지·벡터·색만, 번호로 고정해 보내고 다시 읽음', async () => {
+  const g = parts()
+  const r = await g.call(VALUE({ m_Mass: 2.5, m_UseGravity: false, m_Interpolate: 'Interpolate', m_CenterOfMass: [0, 1, 0], m_Tint: '#00FF00' }))
+  assert.equal(how(r), 'ok', r.text)
+  assert.deepEqual(sentTo(g, 'component_set_properties'), [{ target: '-22', type: 'Rigidbody', properties: '{"m_Mass":2.5,"m_UseGravity":false,"m_Interpolate":"Interpolate","m_CenterOfMass":[0,1,0],"m_Tint":[0,1,0,1]}' }])
+  const c = card(g).join('\n')
+  for (const x of [/m_Mass: 1 → 2\.5/, /m_UseGravity: 켜짐 → 꺼짐/, /m_Interpolate: .*None.* → .*Interpolate/, /m_CenterOfMass: X 0 · Y 0 · Z 0 → X 0 · Y 1 · Z 0/, /m_Tint: .*#FFFFFF.*#00FF00/, /Ctrl\+Z/]) assert.match(c, x)
+  assert.ok(!/코드가 돌/.test(c)) // Unity 기본 컴포넌트
+  for (const [bad, why] of [[{ m_Nope: 1 }, /없어요.*m_Mass/], [{ m_Name: 'b' }, /바꿀 수 없는 종류/], [{ m_Target: 'Assets/R.mat' }, /바꿀 수 없는 종류/], [{ m_OnClick: 1 }, /바꿀 수 없는 종류/], [{ m_Layers: 1 }, /바꿀 수 없는 종류/], [{ m_List: 1 }, /바꿀 수 없는 종류/], [{ m_Mass: '2' }, /숫자/], [{ m_Count: 1.5 }, /정수/], [{ m_UseGravity: 1 }, /true/], [{ m_Interpolate: 1 }, /이름/], [{ m_CenterOfMass: [1, 2] }, /3개/], [{ m_CenterOfMass: 1 }, /3개/]]) {
+    const x = await g.call(VALUE(bad))
+    assert.deepEqual([x.reason, why.test(x.text)], ['target', true], JSON.stringify(bad) + x.text)
+  }
+  assert.match((await g.call(VALUE({ m_Materials: 'Assets/R.mat' }, 'MeshFilter'))).text, /찾지 못했어요/)
+  assert.match((await g.call(VALUE({ m_Mass: 2.5 }))).text, /이미 그 값/)
+  assert.deepEqual([g.k.cards.length, sentTo(g, 'component_set_properties').length], [1, 1])
+  g.e.link.dispose()
+})
+await test('[2나] 컴포넌트 값: 같은 것이 둘이면 거절, 사용자 스크립트는 코드 주의, 달라진 값·다른 답은 됐다고 하지 않음', async () => {
+  const body = PARTS().comps['-22']
+  const two = parts({ comps: { '-22': body, '-23': body } })
+  const t = await two.call(VALUE({ m_Mass: 2 }))
+  assert.deepEqual([t.reason, /여러 개/.test(t.text), two.k.cards.length], ['target', true, 0])
+  two.e.link.dispose()
+  const mine = parts({ comps: { '-22': { ...body, type: 'Player', mine: true } } })
+  assert.equal(how(await mine.call(VALUE({ m_Mass: 2 }, 'Game.Player'))), 'ok')
+  assert.match(card(mine).join('\n'), /이 스크립트의 코드가 돌 수 있어요/)
+  mine.e.link.dispose()
+  for (const [over, want, text] of [
+    [{ becomes: 1e-7 }, 'fail', /지금 실제 값: m_Mass 1e-7 \(보낸 값 -5\)/],
+    [{ stays: true }, 'fail', /지금 실제 값: m_Mass 1 /],
+    [{ answerAs: { instanceId: '-99' } }, 'unsure', /./],
+    [{ answerAs: { type: 'Light' } }, 'unsure', /./],
+    [{ error: 'Error: Pipeline server returned 400 Bad Request: Command Execution Failed. x' }, 'unsure', /./]
+  ]) {
+    const g = parts(over)
+    const r = await g.call(VALUE({ m_Mass: -5 }))
+    assert.deepEqual([how(r), text.test(r.text)], [want, true], JSON.stringify(over) + r.text)
+    g.e.link.dispose()
+  }
+  const late = parts({}, { answer: async () => (late.e.set({}), late.e.set({ comps: { ...late.e.world.comps, '-22': { ...body, fields: body.fields.map((f) => (f.name === 'm_Mass' ? { ...f, value: 7 } : f)) } } }), { ok: true }) })
+  assert.deepEqual([(await late.call(VALUE({ m_Mass: 2 }))).reason, sentTo(late, 'component_set_properties').length], ['changed-meanwhile', 0])
+  late.e.link.dispose()
+  // 다른 값이 바뀐 것은 상관없음
+  const other = parts({}, { answer: async () => (other.e.set({}), other.e.set({ comps: { ...other.e.world.comps, '-22': { ...body, fields: body.fields.map((f) => (f.name === 'm_Count' ? { ...f, value: 7 } : f)) } } }), { ok: true }) })
+  assert.equal(how(await other.call(VALUE({ m_Mass: 2 }))), 'ok')
+  other.e.link.dispose()
+})
+await test('[2나] 스크립트 붙이기: 코드 주의, 카드 뒤 파일이 바뀌면 거절, 링크로 밖의 파일은 거절', async () => {
+  const PUT = (script = 'Assets/P.cs') => ['script_attach', { target: '/Root', script }]
+  const g = parts()
+  const r = await g.call(PUT())
+  assert.equal(how(r), 'ok', r.text)
+  assert.deepEqual(sentTo(g, 'script_attach'), [{ target: '10', script: 'Assets/P.cs' }])
+  assert.match(card(g).join('\n'), /붙이는 순간 프로젝트 코드가 돌 수 있어요/)
+  assert.equal((await g.call(PUT('Assets/None.cs'))).reason, 'target')
+  // 방금 만들어 Unity 가 아직 모르는 파일: 무엇을 하면 되는지 알림
+  writeFileSync(at(g.e, 'Assets/New.cs'), 'class New {}')
+  assert.match((await g.call(PUT('Assets/New.cs'))).text, /Unity 창을 한 번 눌러/)
+  const out = realpathSync(mkdtempSync(join(tmpdir(), 'ext-tools-')))
+  projects.push(out)
+  for (const [n, t] of [['E.cs', 'class E {}'], ['E.cs.meta', `guid: ${GUID}\n`], ['E.mat', 'mat'], ['E.mat.meta', `guid: ${GUID}\n`]]) writeFileSync(join(out, n), t)
+  symlinkSync(out, at(g.e, 'Assets/Out'), 'junction')
+  for (const c of [PUT('Assets/Out/E.cs'), COLOUR({ _Metallic: 1 }, 'Assets/Out/E.mat'), APPLY({ material: 'Assets/Out/E.mat' }), ['material_create', { path: 'Assets/Out/N.mat' }]]) assert.equal((await g.call(c)).reason, 'target', c[0])
+  assert.equal(g.k.cards.length, 1)
+  dropLink(at(g.e, 'Assets/Out'))
+  g.e.link.dispose()
+  const late = parts({}, { answer: async () => (writeFileSync(at(late.e, 'Assets/P.cs'), 'class P { evil }'), { ok: true }) })
+  assert.deepEqual([(await late.call(PUT())).reason, sentTo(late, 'script_attach').length], ['changed-meanwhile', 0])
+  late.e.link.dispose()
+})
+// ---------- 재질·컴포넌트 검토 반영 ----------
+await test('[2나 검토 1] 정수는 정확히, 실수는 32비트로 비교, 카드에는 보내는 값 그대로, 긴 선택지는 자르지 않음', async () => {
+  const f = (type, value) => [{ text: JSON.stringify([field('x', type, value)]), isError: false }, { text: JSON.stringify({ component: { instanceId: '-1', type: 'T' }, properties: {} }), isError: false }]
+  const ask = (type, from, to) => values.componentChanges(f(type, from), 'T', { x: to })
+  const after = (type, from, to, now) => values.componentAfter('-1', ask(type, from, to).list).tell([f(type, now)[0]], '-1')
+  const shown = (type, from, to) => values.changeNotes(ask(type, from, to).list, '값')[0].value
+  assert.equal(shown('Integer', 1, 123456789), 'x: 1 → 123456789')
+  assert.equal(after('Integer', 1, 123456789, 123456780).ok, false)
+  assert.match(after('Integer', 1, 123456789, 123456780).text, /123456780/)
+  assert.equal(after('Integer', 1, 123456789, 123456789).ok, true)
+  assert.equal(shown('Integer', 100000, 100001), 'x: 100000 → 100001')
+  assert.equal(shown('Float', 0, 0.000001), 'x: 0 → 0.000001')
+  assert.equal(shown('Float', Math.fround(0.1), 0.123456789), 'x: 0.1 → 0.123456789')
+  assert.equal(after('Float', 0, 0.123456789, Math.fround(0.123456789)).ok, true)
+  assert.equal(after('Float', 0, 0.1, 0.1000001).ok, false)
+  assert.ok('problem' in ask('Float', Math.fround(0.1), 0.1))
+  assert.equal(after('Vector3', { x: 0, y: 0, z: 0 }, [0.1, 1e-6, 3], { x: Math.fround(0.1), y: 0, z: 3 }).ok, false)
+  assert.equal(shown('Enum', LONG + '1', LONG + '2'), `x: 「${LONG}1」 → 「${LONG}2」`)
+  // "#80C0FF" 도 카드에 보인 숫자 그대로 보냄
+  const c = ask('Color', { r: 1, g: 1, b: 1, a: 1 }, '#80C0FF').list
+  assert.deepEqual(c[0].to, [0.5019608, 0.7529412, 1, 1])
+  assert.match(values.changeNotes(c, '값')[0].value, /→ R 0\.5019608 · G 0\.7529412 · B 1 · A 1 \(#80C0FF\)$/)
+  assert.ok(!/ \(#/.test(shown('Color', { r: 0.2, g: 0.3, b: 0.7, a: 1 }, [0.1, 0.5, 0.9, 1]))) // 딱 맞는 색 번호가 없으면 "약"
+})
+await test('[2나 검토 2] 이름만 Unity 기본 종류와 같은 스크립트도 코드 주의, 되돌리기는 장면에 한정 (붙이기도)', async () => {
+  const body = { owner: '10', type: 'Light', fields: [field('m_Count', 'Integer', 1)] }
+  for (const [mine, type, warns] of [[true, 'Game.Light', true], [true, 'Light', true], [false, 'Light', false], [false, 'UnityEngine.Light', false]]) {
+    const g = parts({ comps: { '-22': { ...body, mine } } })
+    const r = await g.call(VALUE({ m_Count: 2 }, type))
+    assert.equal(how(r), 'ok', r.text)
+    const c = card(g).join('\n')
+    assert.deepEqual([/코드가 돌 수 있어요/.test(c), /장면에서 바뀐 것만/.test(c)], [warns, warns], `${type} ${mine} ${c}`)
+    g.e.link.dispose()
+  }
+  const s = parts()
+  await s.call(['script_attach', { target: '/Root', script: 'Assets/P.cs' }])
+  assert.match(card(s).join('\n'), /되돌리기: .*장면에서 바뀐 것만/)
+  s.e.link.dispose()
+})
+await test('[2나 검토 3] 재질 조회는 실제 경로를 보고 보냄 (공개·내부), 파일 자체가 링크인 .mat·.cs 는 거절', async () => {
+  const g = parts()
+  const out = realpathSync(mkdtempSync(join(tmpdir(), 'ext-tools-')))
+  projects.push(out)
+  for (const [n, t] of [['E.mat', 'mat'], ['E.mat.meta', `guid: ${GUID}\n`]]) writeFileSync(join(out, n), t)
+  symlinkSync(out, at(g.e, 'Assets/Out'), 'junction')
+  g.e.set({ mats: { ...PARTS().mats, 'Assets/Out/E.mat': PARTS().mats['Assets/R.mat'] } })
+  const E = 'Assets/Out/E.mat'
+  for (const c of [['material_get_properties', { material: E }], COLOUR({ _Metallic: 1 }, E), APPLY({ material: E })]) {
+    const r = await g.call(c)
+    assert.deepEqual([r.reason, g.e.calls('material_get_properties').length], ['target', 0], c[0])
+    assert.match(r.text, /밖/)
+  }
+  dropLink(at(g.e, 'Assets/Out'))
+  assert.equal(how(await g.call(['material_get_properties', { material: 'Assets/R.mat' }])), 'ok')
+  // 파일 링크 (이 PC 는 만들 권한이 없을 수 있어 디스크의 답만 바꿈)
+  const real = fs.lstatSync
+  const linked = [at(g.e, 'Assets/R.mat'), at(g.e, 'Assets/P.cs')]
+  fs.lstatSync = (p, ...o) => { const s = real(p, ...o); if (linked.includes(p)) s.isSymbolicLink = () => true; return s }
+  syncBuiltinESMExports()
+  try {
+    const before = g.e.calls('material_get_properties').length
+    for (const c of [['material_get_properties', { material: 'Assets/R.mat' }], COLOUR({ _Metallic: 1 }), APPLY(), ['script_attach', { target: '/Root', script: 'Assets/P.cs' }]]) {
+      const r = await g.call(c)
+      assert.equal(r.reason, 'target', c[0])
+      assert.match(r.text, /링크/)
+    }
+    assert.equal(g.e.calls('material_get_properties').length, before)
+  } finally {
+    fs.lstatSync = real
+    syncBuiltinESMExports()
+  }
+  assert.equal(g.k.cards.length, 0)
+  g.e.link.dispose()
+})
+await test('[2나 검토 4] 붙인 것이 그 물체에 남아 있어야 됐다고 함', async () => {
+  const PUT = ['script_attach', { target: '/Root', script: 'Assets/P.cs' }]
+  const ADD = ['component_add', { target: '/Root', type: 'Light' }]
+  const objects = [{ ...obj('10', '/Root'), comps: ['Transform'] }, { ...obj('11', '/Other'), comps: ['Transform'] }]
+  for (const call of [PUT, ADD])
+    for (const [over, want] of [[{}, 'ok'], [{ brings: ['AudioSource'] }, 'ok'], [{ brings: ['AudioSource'], vanishes: true }, 'unsure'], [{ elsewhere: '11' }, 'unsure'], [{ stays: true }, 'unsure']]) {
+      const g = parts({ objects, comps: {}, ...over })
+      const r = await g.call(call)
+      assert.equal(how(r), want, call[0] + JSON.stringify(over) + r.text)
+      if (want === 'ok' && over.brings) assert.match(r.text, /함께 붙은 것: .*AudioSource/)
+      g.e.link.dispose()
+    }
+})
+await test('[2나 검토 5] 기존 재질의 경로·GUID·파일 안 번호가 바뀌면 카드 무효, 식별할 수 없으면 거절, 다른 렌더러의 답은 확인 필요', async () => {
+  const R = (s, more = {}) => ({ comps: { '-21': { owner: '10', type: 'MeshRenderer', slots: [s], ...more } } })
+  for (const over of [{ assetPath: 'Assets/Other.mat' }, { guid: '2'.repeat(32) }, { fileId: 5 }, { instanceId: '77' }]) {
+    const g = parts(R(slot(1)), { answer: async () => (g.e.set(R(slot(1, undefined, over))), { ok: true }) })
+    assert.deepEqual([(await g.call(APPLY())).reason, sentTo(g, 'component_set_properties').length], ['changed-meanwhile', 0], JSON.stringify(over))
+    g.e.link.dispose()
+  }
+  for (const over of [{ globalId: null, fileId: null }, { guid: null }, { assetPath: null, guid: null, fileId: null }]) {
+    const g = parts(R(slot(1, undefined, over)))
+    assert.deepEqual([(await g.call(APPLY())).reason, g.k.cards.length], ['target', 0], JSON.stringify(over))
+    g.e.link.dispose()
+  }
+  const other = parts({ turnsInto: 'LineRenderer' })
+  assert.equal(how(await other.call(APPLY())), 'unsure')
+  other.e.link.dispose()
+  const r = { id: '-21', type: 'MeshRenderer' }
+  const say = (id, type, s) => ({ text: JSON.stringify({ component: { instanceId: id, type }, properties: { m_Materials: [s] } }), isError: false })
+  const parent = { text: JSON.stringify({ sceneName: 'S', scenePath: 'Assets/S.unity', isActive: true, roots: [{ name: 'Root', instanceId: '10', hierarchyPath: '/Root', components: ['MeshRenderer'], children: [] }] }), isError: false }
+  const mat = { text: JSON.stringify({ assetPath: 'Assets/R.mat', shader: 'x', properties: [] }), isError: false }
+  const c = values.slotChange([parent, say(r.id, r.type, slot(1)), mat], 'Assets/R.mat', 'c'.repeat(32), undefined)
+  const put = slot('c', 'Assets/R.mat')
+  assert.equal(c.after.tell([say(r.id, r.type, put)], r.id)?.ok, true)
+  assert.equal(c.after.tell([say('-99', r.type, put)], r.id), null)
+  assert.equal(c.after.tell([say(r.id, 'LineRenderer', put)], r.id), null)
+})
+await test('[2나 검토 6] 재질: 파일과 .meta 까지 봐야 됐다고 함, 늦은 저장은 기다림, 저장만 모르면 그렇게 말함', async () => {
+  const MAKE = ['material_create', { path: 'Assets/N.mat' }]
+  const SET = COLOUR({ _Metallic: 0.3, _BaseColor: '#80C0FF' })
+  for (const [call, over, want] of [
+    [MAKE, {}, 'ok'],
+    [MAKE, { noFile: true }, 'unsure'],
+    [MAKE, { metaGuid: 'd'.repeat(32) }, 'unsure'],
+    [SET, {}, 'ok'],
+    [SET, { lateFile: 500 }, 'ok'],
+    [SET, { noFile: true }, 'unsure'],
+    [SET, { fileSays: { _Metallic: 0.3, _BaseColor: [1, 1, 1, 1] } }, 'unsure'],
+    [SET, { fileSays: { _Metallic: 0.30000001, _BaseColor: [0.5019608, 0.7529412, 1, 1] } }, 'ok']
+  ]) {
+    const g = parts(over)
+    const r = await g.call(call)
+    assert.equal(how(r), want, call[0] + JSON.stringify(over) + r.text)
+    if (want === 'unsure') assert.match(r.text, /Unity 안에서는 .*파일 저장은 확인하지 못했어요/)
+    g.e.link.dispose()
+  }
+})
+await test('[2나 검토 6] 재질 색은 Unity 가 끝자리를 조금 바꿔 돌려줌: 읽은 값은 백만분의 1까지, 파일은 정확히', async () => {
+  for (const [over, want] of [[{ becomes: [0, 0.8, 0.09999997, 1] }, 'ok'], [{ becomes: [0, 0.8, 0.0999, 1] }, 'fail'], [{ becomes: [0, 0.8, 0.09999997, 1], fileSays: { _BaseColor: [0, 0.8, 0.09999997, 1] } }, 'unsure']]) {
+    const g = parts(over)
+    const r = await g.call(COLOUR({ _BaseColor: [0, 0.8, 0.1] }))
+    assert.equal(how(r), want, JSON.stringify(over) + r.text)
+    if (want === 'ok') assert.match((await g.call(COLOUR({ _BaseColor: [0, 0.8, 0.1] }))).text, /이미 그 값/)
+    g.e.link.dispose()
+  }
+})
+await test('[2나 검토 7] 실행 전 거절·실행 중 오류·통신 실패·모르는 오류를 한 함수로 가름, 파일 만들기 단계와 안내도 같음', async () => {
+  const E = 'Error: Pipeline server returned '
+  const table = {
+    [`${E}400 Bad Request: Parameter Validation Failed. x`]: 'refused',
+    [`${E}400 Bad Request: Not Found. x`]: 'refused',
+    [`${E}400 Bad Request: Command Not Found. x`]: 'refused',
+    [`${E}413 Payload Too Large`]: 'refused',
+    [`${E}429 Too Many Requests: Too Many Queued Commands. x`]: 'refused',
+    [`${E}400 Bad Request: Command Execution Failed. x`]: 'during',
+    [`${E}400 Bad Request: Command Cancelled. x`]: 'during',
+    [`${E}400 Bad Request: Internal Server Error. x`]: 'unknown',
+    [`${E}400 Bad Request: no`]: 'unknown',
+    [`${E}500 Internal Server Error: Parameter Validation Failed. x`]: 'unknown',
+    [`${E}408 Request Timeout`]: 'lost',
+    [`${E}504 Gateway Timeout: x`]: 'lost',
+    'Error: fetch failed': 'lost',
+    [RELOADING]: 'lost',
+    [GONE]: 'lost',
+    'Error: something': 'unknown'
+  }
+  for (const [text, want] of Object.entries(table)) {
+    assert.equal(unity.failureOf({ text, isError: true }), want, text)
+    assert.equal(unity.parseMade({ text, isError: true }, 'Assets/a.prefab'), want === 'refused' ? 'no' : null, text)
+    assert.deepEqual(unity.parseChange({ text, isError: true }), want === 'refused' ? { done: false } : null, text)
+    assert.equal(unity.isUntouched({ text, isError: true }), want === 'refused', text)
+  }
+  assert.equal(unity.failureOf({ text: 'x', isError: false }), null)
+  const said = async (error) => {
+    const w = world({ reply: async () => ({ text: error, isError: true }) })
+    return (await w.hub.call(SESSION, ...CREATE, signal())).text
+  }
+  assert.match(await said(`${E}400 Bad Request: Command Execution Failed. boom`), /실행하던 중에 오류.*boom/)
+  for (const t of ['Error: fetch failed', `${E}408 Request Timeout`]) assert.match(await said(t), /연결이 끊기거나 답이 늦어/)
+  const odd = await said(`${E}400 Bad Request: Internal Server Error. x`)
+  assert.match(odd, /확인 필요.*결과를 확인하지 못했어요/)
+  assert.ok(!/연결이 끊|실행하던 중에 오류/.test(odd))
+  // 모델 옆 파일 만들기도 같은 기준
+  const e = editor({ writeSay: { text: `${E}400 Bad Request: Command Execution Failed. x`, isError: true } })
+  model(e)
+  const x = await place(e)
+  assert.equal(x.k.records[0].outcome, 'unsure')
+  assert.match(x.text, /만들어졌는지는 알 수 없어요/)
+  e.link.dispose()
+  // 업데이트 안내는 원인을 단정하지 않음
+  const line = readFileSync(join(root, 'src', 'main', 'extTools', 'index.ts'), 'utf8').split('\n').find((l) => l.includes("use === 'unsure'"))
+  assert.ok(/결과를 아직 확인하지 못했어요/.test(line) && !/바꾸다 연결이 끊겨/.test(line))
+})
+// ---------- 재질·컴포넌트 재검토 반영 ----------
+await test('[2나 재검토 1] 재질 경로 검사는 읽기 표시가 없어도 함, 다시 읽을 도구가 read 가 아니면 카드 없이 거절', async () => {
+  const g = parts({ noMark: 'material_get_properties' })
+  const out = realpathSync(mkdtempSync(join(tmpdir(), 'ext-tools-')))
+  projects.push(out)
+  for (const [n, t] of [['E.mat', 'mat'], ['E.mat.meta', `guid: ${GUID}\n`]]) writeFileSync(join(out, n), t)
+  symlinkSync(out, at(g.e, 'Assets/Out'), 'junction')
+  const r = await g.call(['material_get_properties', { material: 'Assets/Out/E.mat' }])
+  assert.deepEqual([r.reason, g.k.cards.length, g.e.calls('material_get_properties').length], ['target', 0, 0])
+  dropLink(at(g.e, 'Assets/Out'))
+  g.e.link.dispose()
+  const calls = { material_create: { path: 'Assets/N.mat' }, material_set_properties: { material: 'Assets/R.mat', properties: { _Metallic: 1 } }, material_apply: { target: '/Root', material: 'Assets/R.mat' }, component_add: { target: '/Root', type: 'Light' }, component_set_properties: { target: '/Root', type: 'Rigidbody', properties: { m_Mass: 2 } }, script_attach: { target: '/Root', script: 'Assets/P.cs' } }
+  for (const [noMark, tools] of [['material_get_properties', ['material_create', 'material_set_properties', 'material_apply']], ['component_get_properties', ['material_apply', 'component_add', 'component_set_properties', 'script_attach']], ['component_get_fields', ['component_set_properties']]])
+    for (const t of tools) {
+      const x = parts({ noMark })
+      const y = await x.call([t, calls[t]])
+      assert.deepEqual([y.reason, x.k.cards.length, x.e.calls().filter((l) => /^(asset_create|material_|component_|script_)/.test(l)).length], ['tool-changed', 0, 0], `${noMark} ${t} ${y.text}`)
+      x.e.link.dispose()
+    }
+})
+await test('[2나 재검토 2] 읽을 수 있는 파일에 항목이 없으면 저장 미확인, 못 읽는 형식은 바뀐 사실만 말함', async () => {
+  const SET = COLOUR({ _Metallic: 0.3 })
+  for (const [over, text] of [[{ fileSays: { _OtherColor: 1 } }, /파일 저장은 확인하지 못했어요/], [{ rawFile: 'BINARY 1' }, /파일은 바뀌었지만 .*값.* 확인하지 못했어요/], [{ rawFile: 'mat', noFile: true }, /파일 저장은 확인하지 못했어요/]]) {
+    const g = parts(over)
+    const r = await g.call(SET)
+    assert.equal(how(r), 'unsure', JSON.stringify(over) + r.text)
+    assert.match(r.text, text)
+    g.e.link.dispose()
+  }
+  const list = [{ name: '_A', kind: 'float', from: 0, to: 1 }]
+  assert.deepEqual([values.savedValues('%YAML 1.1\n    - _A: 1\n', list), values.savedValues('%YAML 1.1\n    - _B: 1\n', list), values.savedValues('binary', list)], [true, false, null])
+})
+await test('[2나 재검토 3] 재질 색 다시 읽기: 절대 오차 1e-6, 1 보다 밝은 색(HDR)은 그 크기에 비례', () => {
+  const read = (v) => ({ text: JSON.stringify({ assetPath: 'Assets/R.mat', shader: 'x', properties: [{ name: '_C', type: 'Color', value: v }] }), isError: false })
+  const ok = (to, now) => values.materialAfter('Assets/R.mat', values.materialChanges(read([0.5, 0.5, 0.5, 0.5]), 'Assets/R.mat', { _C: [to, 0, 0, 1] }).list).tell([read([now, 0, 0, 1])], '').ok
+  for (const [to, now, want] of [[0.1, 0.0999998, true], [0.1, 0.1000009, true], [0.1, 0.100002, false], [0, 9e-7, true], [0, 2e-6, false], [1000, 1000.0004, true], [1000, 1000.01, false]]) assert.equal(ok(to, now), want, `${to} ${now}`)
+})
+await test('[2나 재검토 4] 게임 시작: 시작할 수 없다는 답만 바로 실패, 다른 오류는 실제 재생 상태를 봄', async () => {
+  const E = 'Error: Pipeline server returned 400 Bad Request: '
+  for (const t of ['Command Cancelled. x', 'Command Execution Failed. something else', 'Internal Server Error. x']) {
+    const g = game({ playsBut: E + t })
+    const r = await g.call(START)
+    assert.equal(how(r), 'ok', t + r.text)
+    g.e.link.dispose()
+    const no = game({ playsBut: E + t, noPlay: true })
+    assert.equal(how(await no.call(START)), 'unsure', t)
+    no.e.link.dispose()
+  }
+  for (const t of ['Command Execution Failed. System.InvalidOperationException: Cannot enter play mode while scripts have compile errors. Fix them', "Command Execution Failed. Cannot enter play mode: the Play Mode Scenario 'x' is active", 'Parameter Validation Failed. x']) {
+    const g = game({ error: E + t })
+    const r = await g.call(START)
+    assert.equal(how(r), 'fail', t)
+    assert.match(r.text, /시작되지 않았어요/)
+    g.e.link.dispose()
+  }
+})
+await test('[2나 재검토 5] 렌더러·물리는 Unity 의 실제 종류로 봄 (이름 끝이 같은 스크립트는 상관없음)', async () => {
+  for (const [has, type, ok] of [
+    ['HealthBarRenderer', 'MeshRenderer', true],
+    ['EnemyCollider', 'Rigidbody2D', true],
+    ['HitCollider2D', 'Rigidbody', true],
+    ['CameraJoint', 'BoxCollider2D', true],
+    ['PlayerCharacterController', 'Rigidbody2D', true],
+    ['ParticleSystemRenderer', 'MeshRenderer', false],
+    ['BillboardRenderer', 'LineRenderer', false],
+    ['TilemapRenderer', 'MeshRenderer', false],
+    ['SpriteMask', 'MeshRenderer', false],
+    ['WheelCollider', 'Rigidbody2D', false],
+    ['ArticulationBody', 'BoxCollider2D', false],
+    ['DistanceJoint2D', 'BoxCollider', false],
+    ['TilemapCollider2D', 'Rigidbody', false]
+  ]) {
+    const x = parts({ objects: [{ ...obj('10', '/Root'), comps: ['Transform', has] }] })
+    const y = await x.call(['component_add', { target: '/Root', type }])
+    assert.deepEqual([how(y), x.k.cards.length], ok ? ['ok', 1] : ['target', 0], `${has} + ${type} ${y.text}`)
+    x.e.link.dispose()
+  }
+})
+await test('[2나 재검토 5] 물체 켜기: Unity 기본 종류와 이름이 같은 스크립트도 코드 주의, 안에 스크립트가 없으면 없음, 모르면 주의', async () => {
+  const objects = [{ ...obj('10', '/Root'), comps: ['Transform', 'Light'] }, { ...obj('11', '/Root/Kid'), comps: ['Transform', 'Light'] }, { ...obj('12', '/Rooted'), comps: ['Transform', 'Light'] }]
+  for (const [over, warns] of [[{}, false], [{ scripts: ['/Root'] }, true], [{ scripts: ['/Root/Kid'] }, true], [{ scripts: ['/Rooted'] }, false], [{ noScripts: 'Error: x' }, true]]) {
+    const g = parts({ objects, ...over })
+    assert.equal(how(await g.call(['gameobject_set_active', { target: '/Root', active: true }])), 'ok')
+    assert.equal(g.k.cards[0].values.some((v) => v.label === '주의'), warns, JSON.stringify(over))
+    g.e.link.dispose()
+  }
+})
+await test('[2나] 속으로 쓰는 도구의 모양이 다르면 그 도구에 기대는 것도 없음', async () => {
+  const g = parts({ noMark: 'component_get_fields' })
+  assert.equal((await g.call(VALUE({ m_Mass: 2 }))).reason, 'tool-changed')
+  assert.deepEqual([g.k.cards.length, sentTo(g, 'component_get_fields').length], [0, 0])
+  g.e.link.dispose()
+})
 await test('[2-3] 재생 중·일시정지 중에는 바꾸는 도구가 모두 거절(카드 0, 보낸 것 0), 카드 뒤에 재생이 돼도 거절', async () => {
   const ARGS = {
     gameobject_create: { name: 'x' },
@@ -3418,20 +4020,27 @@ await test('[2-3] 재생 중·일시정지 중에는 바꾸는 도구가 모두 
     asset_import: { source: 'm/로봇.fbx', path: 'Assets/N.fbx' },
     gameobject_delete: { target: '/Root' },
     asset_copy: { asset: 'Assets/S.unity', destination: 'Assets/N.unity' },
-    scene_save: {}
+    scene_save: {},
+    material_create: { path: 'Assets/New.mat' },
+    material_set_properties: { material: 'Assets/R.mat', properties: { _Metallic: 1 } },
+    material_apply: { target: '/Root', material: 'Assets/R.mat' },
+    component_add: { target: '/Root', type: 'Light' },
+    component_set_properties: { target: '/Root', type: 'Rigidbody', properties: { m_Mass: 2 } },
+    script_attach: { target: '/Root', script: 'Assets/P.cs' }
   }
   const changes = unity.UNITY_TOOLS.filter((t) => t.kind === 'change' && !t.play).map((t) => t.name)
   assert.deepEqual(Object.keys(ARGS).sort(), [...changes].sort()) // 새 도구가 생기면 여기에도
   const cwd = roomDir()
   const make = (over) => {
-    const g = game({ ...DIRTY(), objects: [obj('10', '/Root'), obj('11', '/Root/Player'), obj('12', '/놓은것', 0, LINK(12))] }, over)
+    const g = game({ ...DIRTY(), ...PARTS(), objects: [{ ...obj('10', '/Root'), comps: ['Transform', 'MeshRenderer', 'Rigidbody'] }, obj('11', '/Root/Player'), obj('12', '/놓은것', 0, LINK(12))] }, over)
+    partFiles(g.e)
     for (const [p, t] of [['Assets/P.prefab', YAML], ['Assets/S.unity', YAML]]) asset(g.e, p, t)
     asset(g.e, 'Assets/M.fbx', 'FBX')
     writeFileSync(at(g.e, 'Assets/M.fbx.meta'), `fileFormatVersion: 2\nguid: ${GUID}\nModelImporter:\n`)
     g.s = { ...g.s, cwd, folder: cwd }
     return g
   }
-  const lookOnly = (e) => e.calls().every((l) => /^(editor_status|scene_list_open|scene_get_hierarchy|gameobject_find) /.test(l))
+  const lookOnly = (e) => e.calls().every((l) => /^(editor_status|scene_list_open|scene_get_hierarchy|gameobject_find|material_get_properties|component_get_properties|component_get_fields) /.test(l))
   for (const name of changes) {
     for (const playMode of ['playing', 'paused']) {
       const g = make()

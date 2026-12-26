@@ -19,6 +19,9 @@ export type ExtField = {
   | { type: 'boolean'; words?: readonly [string, string] }
   /** [x, y, z] */
   | { type: 'vec3'; limit: number }
+  /** { name: number | true / false | text | 2 to 4 numbers }. The program takes it as one text (JSON). What the names mean is
+   *  checked against the program itself; the card shows them there, before and after */
+  | { type: 'values'; max: number }
 )
 
 export interface ExtToolDef {
@@ -52,6 +55,12 @@ export interface ExtToolDef {
   /** a tool of AI Hub itself: the program has none of this name, it is done with these tools of the program (all of them
    *  must be there as we know them) */
   uses?: readonly string[]
+  /** what was done is read again with these: offered only while the program marks every one as read-only */
+  asks?: readonly string[]
+  /** of `uses`: the one the change itself is done with, with values the app makes up (Checked.send) */
+  sends?: string
+  /** its answer names a component (one of an object in a scene) / a material file; what was done is read again (Checked.after) */
+  answer?: 'component' | 'material'
   /** its answer must name the file of this field (of the values as sent) */
   makes?: string
   /** … and call it this type (default: GameObject) */
@@ -88,7 +97,37 @@ export const quoted = (s: string, max = 60): string => {
   return `「${cut.join('').replace(new RegExp(`[${UNSEEN}「」]`, 'gu'), (c) => `\\u{${(c.codePointAt(0) as number).toString(16)}}`)}」`
 }
 
+/** no path into something (a.b, a[0]), not the script itself, nothing an object has of its own */
+const VALUE_NAME_RE = /^[\p{L}_][\p{L}\p{N}_]{0,99}$/u
+const NOT_A_VALUE = new Set(['m_Script', 'token', '__proto__', 'constructor', 'prototype'])
+/** a copy, or what is wrong with it */
+function valuesOf(raw: unknown, max: number): { values: ExtArgs } | { why: string } {
+  let v = raw
+  // some AIs send it as text, the way the program itself wants it
+  if (typeof v === 'string' && v.length <= 8000) {
+    try {
+      v = JSON.parse(v)
+    } catch {
+      /* told below */
+    }
+  }
+  if (!isObj(v)) return { why: '{ 이름: 값 } 모양이어야 해요' }
+  const list = Object.entries(v)
+  if (!list.length || list.length > max) return { why: `1~${max}개여야 해요` }
+  const isNum = (x: unknown): boolean => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1e15
+  for (const [k, x] of list) {
+    if (!VALUE_NAME_RE.test(k) || hasUnseen(k) || NOT_A_VALUE.has(k)) return { why: `쓸 수 없는 이름이에요: ${quoted(k)}. 점(.)이나 대괄호([ ])가 든 이름과 스크립트 자체는 바꿀 수 없어요` }
+    const ok = isNum(x) || typeof x === 'boolean' || (typeof x === 'string' && !!x && x.length <= 100 && !HIDDEN_RE.test(x) && !hasUnseen(x)) || (Array.isArray(x) && x.length >= 2 && x.length <= 4 && x.every(isNum))
+    if (!ok) return { why: `${k}: 숫자, true/false, 선택지 이름, 숫자 2~4개, 색만 쓸 수 있어요` }
+  }
+  return { values: Object.freeze(Object.fromEntries(list.map(([k, x]) => [k, Array.isArray(x) ? Object.freeze([...x]) : x]))) as ExtArgs }
+}
+
 function fieldProblem(f: ExtField, v: unknown): string | null {
+  if (f.type === 'values') {
+    const got = valuesOf(v, f.max)
+    return 'why' in got ? got.why : null
+  }
   if (f.type === 'string') {
     if (typeof v !== 'string') return '글자여야 해요'
     if (!v || v.length > f.max) return `1~${f.max}자여야 해요`
@@ -113,7 +152,8 @@ export function checkArgs(def: ExtToolDef, raw: unknown): { ok: true; args: ExtA
     const f = def.fields[k]
     const problem = fieldProblem(f, src[k])
     if (problem) return { ok: false, why: `${k}: ${problem}` }
-    args[k] = Array.isArray(src[k]) ? Object.freeze([...(src[k] as unknown[])]) : src[k]
+    const values = f.type === 'values' ? valuesOf(src[k], f.max) : null
+    args[k] = values && 'values' in values ? values.values : Array.isArray(src[k]) ? Object.freeze([...(src[k] as unknown[])]) : src[k]
   }
   for (const [k, f] of Object.entries(def.fields)) if (f.required && !own(args, k)) return { ok: false, why: `${k} 이(가) 필요해요` }
   if (def.anyOf && !def.anyOf.some((k) => own(args, k))) return { ok: false, why: `${def.anyOf.join(', ')} 중 하나는 있어야 해요` }
@@ -132,7 +172,9 @@ export function inputSchema(def: ExtToolDef): Record<string, unknown> {
           ? { type: 'integer', minimum: f.min, maximum: f.max, description: f.desc }
           : f.type === 'boolean'
             ? { type: 'boolean', description: f.desc }
-            : { type: 'string', maxLength: f.max, ...(f.oneOf ? { enum: [...f.oneOf] } : {}), description: f.desc }
+            : f.type === 'values'
+              ? { type: 'object', additionalProperties: true, description: f.desc }
+              : { type: 'string', maxLength: f.max, ...(f.oneOf ? { enum: [...f.oneOf] } : {}), description: f.desc }
   }
   const required = Object.entries(def.fields).flatMap(([k, f]) => (f.required ? [k] : []))
   return { type: 'object', properties, required, additionalProperties: false }
@@ -141,7 +183,7 @@ export function inputSchema(def: ExtToolDef): Record<string, unknown> {
 /** The card's values, in the order of the tool's fields. word = Korean for a fixed word. */
 export function cardValues(def: ExtToolDef, args: ExtArgs, word: (field: string, value: string) => string = (_f, v) => v): { label: string; value: string }[] {
   return Object.entries(def.fields).flatMap(([k, f]) => {
-    if (!own(args, k)) return []
+    if (!own(args, k) || f.type === 'values') return []
     const v = args[k]
     const value = Array.isArray(v) ? `X ${v[0]} · Y ${v[1]} · Z ${v[2]}` : typeof v === 'boolean' ? ((f.type === 'boolean' && f.words) || ['예', '아니요'])[v ? 0 : 1] : word(k, String(v))
     return [{ label: f.label, value }]
@@ -155,13 +197,14 @@ const num = (v: unknown, none: number): number => (v === undefined ? none : type
 /** Does the server take every value we would let through? */
 function sameField(f: ExtField, p: unknown): boolean {
   if (!isObj(p) || Object.keys(p).some((k) => !FIELD_KEYS.has(k))) return false
-  if (p.type !== (f.type === 'vec3' ? 'array' : f.type)) return false
+  if (p.type !== (f.type === 'vec3' ? 'array' : f.type === 'values' ? 'string' : f.type)) return false
   if (p.enum !== undefined) {
     const list = p.enum
     if (f.type !== 'string' || !f.oneOf || !Array.isArray(list) || !f.oneOf.every((x) => list.includes(x))) return false
   }
   // a comparison with NaN (a limit that is no number) is false
   if (f.type === 'integer') return num(p.minimum, -Infinity) <= f.min && num(p.maximum, Infinity) >= f.max
+  if (f.type === 'values') return p.minLength === undefined && p.maxLength === undefined
   if (f.type === 'string') return num(p.minLength, 0) <= 1 && num(p.maxLength, Infinity) >= f.max
   if (f.type === 'vec3') {
     if (!(num(p.minItems, 0) <= 3 && num(p.maxItems, Infinity) >= 3) || !isObj(p.items) || p.items.type !== 'number') return false

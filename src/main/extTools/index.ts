@@ -561,7 +561,7 @@ export function registerExtToolsIpc(): void {
   bindExtSide({
     using: (root) => {
       const use = hub.using(unityProjectKey(root))
-      if (use === 'unsure') return 'AI 가 Unity 를 바꾸다 연결이 끊겨, 됐는지 아직 확인하지 못했어요. Unity 창에서 [연결 테스트]를 누르거나 그 방에서 AI 에게 확인을 시켜 주세요.'
+      if (use === 'unsure') return 'AI 가 Unity 를 바꾼 결과를 아직 확인하지 못했어요. Unity 창에서 [연결 테스트]를 누르거나 그 방에서 AI 에게 확인을 시켜 주세요.'
       return use || unityLinksUsed(root) ? 'AI 가 Unity 를 쓰고 있거나 승인을 기다리는 중이에요.' : ''
     },
     rest: restUnityLinks,

@@ -21,8 +21,9 @@ import { UNSURE_MARK } from './serverCore'
 import type { McpAnswer } from './servers/stdioClient'
 import { cardValues, checkArgs, inputSchema, type ExtArgs, type ExtKind, type ExtToolDef } from './servers/toolCore'
 import { LinkLost, LinkSlow, NotSent } from './servers/stdioClient'
-import { isPlaying, type PinnedObject } from './servers/unityCore'
+import { isPlaying, type Failure, type PinnedObject } from './servers/unityCore'
 import type { LinkFail, LinkHold, StateNow } from './servers/unityLink'
+import type { After, Change, Queries } from './servers/unityValues'
 
 const READ_MS = 60_000
 export const CHANGE_MS = 2 * 60_000
@@ -71,7 +72,7 @@ export interface ExtLink {
   /** aborted = the request does not wait any longer */
   ensure(signal?: AbortSignal): Promise<{ ok: true; gen: number } | LinkFail>
   verdict(tool: string): ExtKind | null | undefined
-  look(gen: number, handles: readonly string[], go: () => boolean, closer?: boolean, whole?: boolean): Promise<StateNow | LinkFail>
+  look(gen: number, handles: readonly string[], go: () => boolean, closer?: boolean, whole?: boolean, more?: (targets: readonly PinnedObject[]) => Queries | undefined): Promise<StateNow | LinkFail>
   /** the scene an object is in ('' = not known), told like StateNow.scene.place */
   where(gen: number, id: string): Promise<string>
   /** the program says this object is not there any more (false = it is, or not known) */
@@ -112,9 +113,18 @@ export interface Staged {
 /** the file a change leaves behind. real = where it really must lie. Either new with this very content, or (a scene saved in
  *  place) written again since `was`, still with its guid, and without unsaved changes in the program */
 export type FileProof = { path: string; real: string } & ({ hash: string; size: number } | { was: string; guid: string })
+/** the file a change is saved to, once the program itself says that all is as it should be. real = where it really must lie.
+ *  values = it must hold these; was = the hash of its content before; guid = still this one (else the one the program told) */
+export interface SavedFile {
+  path: string
+  real: string
+  guid?: string
+  was?: string
+  values?: readonly Change[]
+}
 /** key = what must stay the same until the change runs; notes = more lines for the card; send = values the app itself fills
- *  in; source = sent as the value `source`, as the app's own copy; proof = looked at after it is done */
-export type Checked = { key: string[]; notes: ExtCardInfo['values']; file?: FileFirst; send?: ExtArgs; source?: SourceFile; proof?: FileProof } | { problem: string }
+ *  in; source = sent as the value `source`, as the app's own copy; proof = looked at after it is done; after = asked of the program after it is done, and then saved = looked at */
+export type Checked = { key: string[]; notes: ExtCardInfo['values']; file?: FileFirst; send?: ExtArgs; source?: SourceFile; proof?: FileProof; after?: After; saved?: SavedFile } | { problem: string }
 
 /** what the server module knows (./servers/unityCore.ts) */
 export interface ExtProgram {
@@ -127,14 +137,23 @@ export interface ExtProgram {
   /** the answer of a change: the object it is about, refused by the program, or null = what happened is not known.
    *  odd = a new file is there, but the program cannot read it as what it should be */
   result: (a: McpAnswer, sent: { def: ExtToolDef; args: ExtArgs }) => { done: true; id: string; guid?: string; odd?: true } | { done: false } | null
+  /** what the program is asked for `check`, when that is more than the objects. id = the first of def.refs */
+  reads: (def: ExtToolDef, args: ExtArgs, id: string) => Queries | undefined
   /** reads what `check` needs and must not wait for (whole files). Never throws; takes as long as it takes */
   prepare: (def: ExtToolDef, args: ExtArgs, place: ExtPlace, signal: AbortSignal) => Promise<void>
   /** the program refused before it did anything: surely nothing is changed (when in doubt: false) */
   untouched: (a: McpAnswer) => boolean
+  /** what an error says about a change */
+  failure: (a: McpAnswer) => Failure | null
+  /** why the program must not even be asked about the file these values name ('' = it may). Asked right before, waits for nothing */
+  refuse: (def: ExtToolDef, args: ExtArgs, place: ExtPlace) => string
   /** null = it could not be read, or its content is another one by now. Never throws */
   stage: (f: SourceFile, signal: AbortSignal) => Promise<Staged | null>
   /** guid = what the program said it gave the file. false = it is not so, or not known. Never throws */
   proved: (project: string, p: FileProof, guid: string, signal: AbortSignal) => Promise<boolean>
+  /** guid as in `proved`. 'changed' = the file has another content by now, in a format that is not read; 'no' = it is not in the
+   *  file, or not known. Never throws */
+  saved: (project: string, p: SavedFile, guid: string, signal: AbortSignal) => Promise<'yes' | 'changed' | 'no'>
   /** the answer of FileFirst.write: 'odd' = the file is there but is not what it should be, 'no' = nothing was written */
   made: (a: McpAnswer, path: string) => 'made' | 'odd' | 'no' | null
   /** ExtToolDef.picture: asks the program (call) until there is one checked picture, small enough. image = base64 of a PNG */
@@ -143,8 +162,8 @@ export interface ExtProgram {
   stopNotes: ExtCardInfo['values']
   /** what else this change must meet (files, the object's place): before the card and again right before it is sent, so it
    *  waits for nothing. targets = the objects of def.refs that were given, by field;
-   *  scene = the open scenes as just read */
-  check: (def: ExtToolDef, args: ExtArgs, targets: Readonly<Record<string, PinnedObject>>, place: ExtPlace, scene: NonNullable<StateNow['scene']>) => Checked
+   *  scene = the open scenes as just read; got = the answers to `reads` */
+  check: (def: ExtToolDef, args: ExtArgs, targets: Readonly<Record<string, PinnedObject>>, place: ExtPlace, scene: NonNullable<StateNow['scene']>, got: readonly McpAnswer[]) => Checked
 }
 
 export type CardAnswer = { ok: true } | { ok: false; why: 'denied' | 'no-answer' | 'cancelled'; text?: string }
@@ -186,6 +205,12 @@ export type Reply = { ok: true; text: string; isError: boolean; image?: string }
 const UNSURE = `${UNSURE_MARK} 실행하던 중에 연결이 끊기거나 답이 늦어, 바뀌었는지 알 수 없어요. 다시 보내지 말고 먼저 조회해서 됐는지 확인하세요.`
 const ELSEWHERE = `${UNSURE_MARK} 바꾸기는 보냈지만, 결과가 승인한 장면의 물체인지 확인하지 못했어요. 다시 보내지 말고 먼저 조회해서 어디에 됐는지 확인하고 사용자에게 알려 주세요.`
 const UNPROVED = `${UNSURE_MARK} 바꾸기는 보냈지만, 결과가 승인한 대로인지 확인하지 못했어요. 다시 보내지 말고 먼저 조회해서 지금 상태를 확인하고 사용자에게 알려 주세요.`
+const halfway = (text: string): string =>
+  `${UNSURE_MARK} Unity 가 실행하던 중에 오류를 냈어요. 일부가 바뀌었을 수 있어요. 다시 보내지 말고 먼저 조회해서 지금 상태를 확인하고 사용자에게 알려 주세요. (${firstLine(text)})`
+/** the program gave an error that is no refusal */
+const failed = (why: Failure | null, text: string): string => (why === 'during' ? halfway(text) : why === 'lost' ? UNSURE : `${UNSURE_MARK} Unity 의 답이 뜻을 알 수 없는 오류라 결과를 확인하지 못했어요. 바뀌었을 수도 있어요. 다시 보내지 말고 먼저 조회해서 지금 상태를 확인하세요. (${firstLine(text)})`)
+const unsaved = (path: string, isNew: boolean, changed: boolean): string =>
+  changed ? `${UNSURE_MARK} Unity 안의 값은 다시 읽어 확인했어요. 파일은 바뀌었지만 (${path}) 읽을 수 없는 형식이라 파일에 적힌 값은 확인하지 못했어요. 다시 보내지 말고 이 사실을 사용자에게 알려 주세요.` : `${UNSURE_MARK} Unity 안에서는 ${isNew ? '만들어졌지만' : '바뀌었지만'} 파일 저장은 확인하지 못했어요 (${path}). 다시 보내지 말고, 사용자에게 Unity 에서 File → Save Project 로 저장한 뒤 확인해 달라고 알려 주세요.`
 const oddImport = (path: string): string =>
   `파일(${path})은 프로젝트에 들어갔지만 Unity 가 그 종류의 파일로 읽지 못했어요. 파일이 깨졌거나 내용이 확장자와 다를 수 있어요. 다시 요청해도 같으니, 사용자에게 Unity 콘솔을 보고 그 파일을 Unity 에서 지워 달라고 알려 주세요.`
 const SCENE_MOVED = '그 사이 장면이 바뀌었어요. 저장하지 않았어요. 장면을 다시 확인한 뒤 다시 요청해 주세요.'
@@ -262,7 +287,7 @@ interface Req {
 }
 
 type Rec = Omit<CallRecord, 'ms'>
-type Base = { base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs; notes: ExtCardInfo['values']; file?: FileFirst; source?: SourceFile; proof?: FileProof; turn: number }
+type Base = { base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs; notes: ExtCardInfo['values']; file?: FileFirst; source?: SourceFile; proof?: FileProof; after?: After; saved?: SavedFile; turn: number }
 
 /** Can this still be the game seen before? (late = asked for before that one was: its frames tell nothing) */
 const samePlay = (was: StateNow['state'], now: StateNow['state'], late: boolean): boolean =>
@@ -434,6 +459,8 @@ export class ExtHub {
         return first ? this.change(r, def, args, first, link, up.gen, rec) : this.stopPlay(r, def, play as StateNow, link, up.gen, rec)
       }
       rec.decision = 'auto'
+      const no = this.d.program(r.s.serverId).refuse(def, args, placeOf(r.s))
+      if (no) throw new Refused('target', no)
       const ask = (x: ExtArgs): Promise<McpAnswer> => link.call(up.gen, def.name, x, READ_MS, () => !r.ctl.signal.aborted)
       let a: McpAnswer & { image?: string }
       try {
@@ -488,13 +515,17 @@ export class ExtHub {
   /** The program's state for a change, or a refusal. */
   private async base(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number): Promise<Base> {
     const { s } = r
+    const program = this.d.program(s.serverId)
     const refs = (def.refs ?? []).filter((k) => typeof args[k] === 'string')
     const mark = this.locks.mark()
     const turn = this.turns.get(s.project) ?? 0
-    const now = await link.look(gen, refs.map((k) => args[k] as string), () => !r.ctl.signal.aborted, def.closer, def.whole)
+    let no = ''
+    const now = await link.look(gen, refs.map((k) => args[k] as string), () => !r.ctl.signal.aborted, def.closer, def.whole, (t) => {
+      const next = program.reads(def, args, t[0]?.id ?? '')
+      return next && ((got) => ((no = program.refuse(def, args, placeOf(s))) ? null : next(got)))
+    })
     this.check(r, 'change')
     if ('ok' in now) throw new Refused(now.why, now.text)
-    const program = this.d.program(s.serverId)
     if (def.play && isPlaying(now.state)) throw new Refused('editor-busy', PLAYING)
     const busy = program.busy(now.state)
     if (busy) {
@@ -508,7 +539,10 @@ export class ExtHub {
     const free = def.needsOneSceneWithout
     if (free && args[free] === undefined && now.scene.count !== 1) throw new Refused('target', `장면이 여러 개 열려 있으면 어느 장면에 만들어질지 정할 수 없어요. 활성 장면에 있는 물체를 ${free} 로 정해서 다시 요청하거나, 사용자에게 장면을 하나만 열어 달라고 하세요.`)
     if (def.needsOneScene && now.scene.count !== 1) throw new Refused('target', '장면이 여러 개 열려 있으면 어느 장면에 놓일지 정할 수 없어요. 사용자에게 장면을 하나만 열어 달라고 하세요.')
-    const more = program.check(def, args, Object.fromEntries(refs.map((k, i) => [k, now.targets[i]])), placeOf(s), now.scene)
+    // whatever kind of tool the program says it is, and also when nothing was asked about the file
+    no ||= program.refuse(def, args, placeOf(s))
+    if (no) throw new Refused('target', no)
+    const more = program.check(def, args, Object.fromEntries(refs.map((k, i) => [k, now.targets[i]])), placeOf(s), now.scene, now.reads ?? [])
     if ('problem' in more) throw new Refused('target', more.problem)
     // the scenes were read after everything sent before: what an earlier change did is visible now
     this.locks.stateRead(s.project, s.runId, mark)
@@ -518,12 +552,14 @@ export class ExtHub {
       base: { link: gen, editor: now.editor, scene: now.scene.key, roots: now.scene.roots, dirty: now.state.dirty === true, loads: now.state.loads, targets: [...now.targets.map((t) => t.key), ...more.key] },
       scene: now.scene.label,
       place: now.scene.place,
-      fixed: { ...pinned((i) => now.targets[i].id), ...more.send },
+      fixed: { ...(def.sends ? {} : pinned((i) => now.targets[i].id)), ...more.send },
       shown: pinned((i) => now.targets[i].path),
       notes: more.notes,
       ...(more.file ? { file: more.file } : {}),
       ...(more.source ? { source: more.source } : {}),
-      ...(more.proof ? { proof: more.proof } : {})
+      ...(more.proof ? { proof: more.proof } : {}),
+      ...(more.after ? { after: more.after } : {}),
+      ...(more.saved ? { saved: more.saved } : {})
     }
   }
 
@@ -735,9 +771,14 @@ export class ExtHub {
   private async playsNow(s: ExtSession): Promise<boolean | null> {
     const link = this.d.link(s)
     return bounded(LEFT_MS, new AbortController().signal, async (signal) => {
-      const up = await link.ensure(signal)
-      const now = up.ok ? await link.look(up.gen, [], () => !signal.aborted) : up
-      return 'ok' in now ? null : isPlaying(now.state)
+      // a game that has just started may answer the first question badly: asked a little later once more
+      for (let i = 0; ; i++) {
+        const up = await link.ensure(signal)
+        const now = up.ok ? await link.look(up.gen, [], () => !signal.aborted) : up
+        if (!('ok' in now)) return isPlaying(now.state)
+        if (i === 2 || signal.aborted) return null
+        await new Promise((r) => setTimeout(r, 300))
+      }
     })
   }
 
@@ -797,7 +838,7 @@ export class ExtHub {
         known = got.known
         return got.reply
       }
-      let tool = def.name
+      let tool = def.sends ?? def.name
       let args1: ExtArgs = copy ? { ...again.fixed, source: copy.path } : again.fixed
       const f = again.file
       if (f) {
@@ -823,7 +864,26 @@ export class ExtHub {
       // (when a file was made for it just before, that is a change)
       untouched = !!got && !got.done && (!f || !!f.key) && program.untouched(a)
       if (f && got && !got.done) return this.left(f, new Refused('changed-meanwhile', `Unity 가 거절했어요 (${cutResult(a.text).slice(0, 300)}).`), rec)
+      if (!got && a.isError) {
+        known = false
+        rec.outcome = 'unsure'
+        return { ok: true, text: failed(program.failure(a), a.text), isError: true }
+      }
       if (!got) throw new Error('not an answer this program gives')
+      if (got.done && again.after) {
+        const now = program.refuse(def, args, placeOf(s)) ? null : await this.readAgain(r, again.after, got.id, link, gen)
+        const file = again.saved
+        const kept = file && now?.ok && !got.odd ? await bounded(this.d.proofMs ?? FILES_MS, r.ctl.signal, (signal) => program.saved(s.target, file, got.guid ?? '', signal)) : 'yes'
+        if (file && kept !== 'yes') {
+          known = false
+          rec.outcome = 'unsure'
+          return { ok: true, text: unsaved(file.path, !!def.makes, kept === 'changed'), isError: true }
+        }
+        // a value the program says it did not take, although it reads as sent: not known what that means
+        known = !!now && !(now.ok && got.odd)
+        rec.outcome = !known ? 'unsure' : now?.ok ? 'ok' : 'fail'
+        return { ok: true, text: known && now ? cutResult(now.text) : UNPROVED, isError: rec.outcome !== 'ok' }
+      }
       const other = again.proof || def.removes
       if (got.done && !(again.proof ? await this.proved(r, again.proof, got.guid ?? '', link, gen) : def.removes ? await link.gone(gen, got.id) : (await link.where(gen, got.id)) === again.place)) {
         known = false
@@ -861,6 +921,18 @@ export class ExtHub {
       return !('ok' in now) && now.scene?.open.find((o) => o.path === p.path)?.dirty === false
     })
     return ok === true
+  }
+
+  /** What the program says about it now. Too slow, no answer, or the run is over: null */
+  private readAgain(r: Req, after: After, id: string, link: ExtLink, gen: number): Promise<ReturnType<After['tell']>> {
+    return bounded(this.d.proofMs ?? FILES_MS, r.ctl.signal, async (signal) => {
+      const got: McpAnswer[] = []
+      for (let q = after.next(got, id); q; q = after.next(got, id)) {
+        if (link.verdict(q.tool) !== 'read') return null
+        got.push(await link.call(gen, q.tool, q.args, READ_MS, () => !signal.aborted))
+      }
+      return after.tell(got, id)
+    })
   }
 
   /** the file is there, the scene is as it was. It is never deleted: that nobody uses it by now cannot be known, and the

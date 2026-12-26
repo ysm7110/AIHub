@@ -45,6 +45,9 @@ const modelPath = (s: string): string | null => assetPathProblem(s) ?? (MODEL_RE
 const newPrefab = (s: string): string | null => assetPathProblem(s) ?? (/[^/]\.prefab$/i.test(s) ? null : '.prefab 으로 끝나야 해요')
 const prefabPath = (s: string): string | null => (!assetPathProblem(s) && MODEL_RE.test(s) ? NO_MODEL : newPrefab(s))
 const sceneFile = (s: string): string | null => assetPathProblem(s) ?? (!/[^/]\.unity$/i.test(s) ? '.unity 로 끝나는 장면 파일이어야 해요 (예: Assets/Scenes/Main.unity)' : hasUnseen(s) ? UNSEEN_KO : null)
+const ending = (re: RegExp, why: string) => (s: string): string | null => assetPathProblem(s) ?? (!re.test(s) ? why : hasUnseen(s) ? UNSEEN_KO : null)
+const materialFile = ending(/[^/]\.mat$/i, '.mat 으로 끝나는 재질 파일이어야 해요 (예: Assets/Materials/Red.mat)')
+const scriptFile = ending(/[^/]\.cs$/i, '.cs 로 끝나는 스크립트 파일이어야 해요 (예: Assets/Scripts/Player.cs)')
 const UNSEEN_KO = '보이지 않는 글자는 쓸 수 없어요'
 
 /** what may be brought into a project, and what Unity must call it afterwards. No code, no archives, no Unity files. */
@@ -66,6 +69,20 @@ const objectName = (s: string): string | null => (/[/\\]/.test(s) || !s.trim() ?
 
 export const PRIMITIVES = ['cube', 'sphere', 'capsule', 'cylinder', 'plane', 'quad'] as const
 const NUMBER_LIMIT = 1_000_000
+
+export const words = (s: string): string[] => s.split(' ')
+export const SOLID = words('Rigidbody BoxCollider SphereCollider CapsuleCollider MeshCollider CharacterController HingeJoint FixedJoint SpringJoint')
+export const FLAT = words('Rigidbody2D BoxCollider2D CircleCollider2D CapsuleCollider2D PolygonCollider2D')
+export const DRAWS = words('MeshRenderer SpriteRenderer LineRenderer TrailRenderer ParticleSystem')
+/** Every component of these three kinds that Unity 6000.3 has (its own list: UnityEngine.*Module.xml). By name, not by the end
+ *  of a name: "HealthBarRenderer" is a script and in nobody's way */
+export const RENDERER_KINDS = new Set(words('MeshRenderer SkinnedMeshRenderer SpriteRenderer LineRenderer TrailRenderer ParticleSystemRenderer BillboardRenderer SpriteMask TilemapRenderer SpriteShapeRenderer VFXRenderer'))
+export const SOLID_KINDS = new Set([...SOLID, ...words('ArticulationBody TerrainCollider WheelCollider CharacterJoint ConfigurableJoint ConstantForce Cloth')])
+export const FLAT_KINDS = new Set([...FLAT, ...words('EdgeCollider2D CompositeCollider2D CustomCollider2D TilemapCollider2D DistanceJoint2D FixedJoint2D FrictionJoint2D HingeJoint2D RelativeJoint2D SliderJoint2D SpringJoint2D TargetJoint2D WheelJoint2D AreaEffector2D BuoyancyEffector2D PlatformEffector2D PointEffector2D SurfaceEffector2D ConstantForce2D')])
+/** All of them Unity's own, in the namespace UnityEngine, and none runs code of the project. Offering another one = here. */
+export const COMPONENTS: readonly string[] = [...SOLID, ...FLAT, 'MeshFilter', ...DRAWS, ...words('Light Camera AudioSource AudioListener ReflectionProbe LODGroup Animator')]
+/** a type name as Unity writes it: Rigidbody, Game.Player */
+const typeName = (s: string): string | null => (/^[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*$/u.test(s) && !hasUnseen(s) ? null : '컴포넌트 이름만 적어요 (예: Rigidbody)')
 
 export const UNITY_TOOLS: ExtToolDef[] = [
   {
@@ -309,6 +326,102 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     serverRequired: []
   },
   {
+    name: 'material_get_properties',
+    kind: 'read',
+    desc: 'The shader of a material file and all its values (name, type, range).',
+    fields: { material: { type: 'string', max: 300, test: materialFile, required: true, label: '재질', desc: 'e.g. Assets/Materials/Red.mat' } },
+    serverRequired: ['material']
+  },
+  {
+    name: 'material_create',
+    kind: 'change',
+    desc: "Make a NEW material file (.mat) with the project's usual lit shader (an existing file is never replaced). Then material_set_properties, then material_apply. The user approves every call.",
+    fields: { path: { type: 'string', max: 200, test: materialFile, required: true, label: '새 파일', desc: 'e.g. Assets/Materials/Red.mat' } },
+    uses: ['asset_create'],
+    asks: ['material_get_properties'],
+    sends: 'asset_create',
+    closer: true,
+    makes: 'path',
+    gives: 'Material',
+    serverRequired: []
+  },
+  {
+    name: 'material_set_properties',
+    kind: 'change',
+    desc: 'Set number and colour values of a material file. Saved to the file at once; every object with this material changes. Not possible: textures, another shader, keywords (so no emission and no transparency). The user approves every call.',
+    fields: {
+      material: { type: 'string', max: 300, test: materialFile, required: true, label: '재질', desc: 'e.g. Assets/Materials/Red.mat' },
+      properties: { type: 'values', max: 12, required: true, label: '값', desc: 'Shader property name -> number or colour ([r,g,b,a] 0-1 or "#RRGGBB"), e.g. {"_BaseColor":[1,0,0,1],"_Smoothness":0.8}. Names: material_get_properties.' }
+    },
+    withheld: { shader: null, 'render-queue': null, 'enable-keywords': null, 'disable-keywords': null, confirm: false, 'dry-run': false },
+    destructive: true,
+    closer: true,
+    asks: ['material_get_properties'],
+    answer: 'material',
+    serverRequired: ['material']
+  },
+  {
+    name: 'material_apply',
+    kind: 'change',
+    desc: 'Put a material file on a GameObject of the active scene (one slot of its MeshRenderer, SkinnedMeshRenderer, LineRenderer or TrailRenderer; the other slots stay). The user approves every call.',
+    fields: {
+      target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId of the GameObject with the renderer.' },
+      material: { type: 'string', max: 300, test: materialFile, required: true, label: '새 재질', desc: 'e.g. Assets/Materials/Red.mat' },
+      slot: { type: 'integer', min: 0, max: 63, label: '재질 칸', desc: 'Which slot, from 0. Needed only when it has more than one.' }
+    },
+    refs: ['target'],
+    uses: ['component_set_properties'],
+    asks: ['scene_get_hierarchy', 'component_get_properties', 'material_get_properties'],
+    sends: 'component_set_properties',
+    closer: true,
+    answer: 'component',
+    serverRequired: []
+  },
+  {
+    name: 'component_add',
+    kind: 'change',
+    desc: "Add one of Unity's own components to a GameObject of the active scene. Scripts of the project: script_attach. Components cannot be removed here. The user approves every call.",
+    fields: {
+      target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId.' },
+      type: { type: 'string', max: 40, oneOf: COMPONENTS, required: true, label: '붙일 컴포넌트', desc: 'Which component.' }
+    },
+    refs: ['target'],
+    closer: true,
+    asks: ['scene_get_hierarchy', 'component_get_properties'],
+    answer: 'component',
+    serverRequired: ['target', 'type']
+  },
+  {
+    name: 'component_set_properties',
+    kind: 'change',
+    desc: 'Set simple values of one component of a GameObject in the active scene, scripts too: true/false, numbers, choices, vectors, colours. Not possible: texts, references to other objects or files, events, lists, fields inside other fields. The user approves every call.',
+    fields: {
+      target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId of the GameObject.' },
+      type: { type: 'string', max: 200, test: typeName, required: true, label: '컴포넌트', desc: "Its type name, e.g. 'Rigidbody'." },
+      properties: { type: 'values', max: 12, required: true, label: '값', desc: 'Name -> value, names as component_get_properties gives them, e.g. {"m_Mass":2,"m_UseGravity":false}.' }
+    },
+    refs: ['target'],
+    closer: true,
+    asks: ['component_get_fields', 'component_get_properties'],
+    answer: 'component',
+    serverRequired: ['target', 'properties']
+  },
+  {
+    name: 'script_attach',
+    kind: 'change',
+    desc: "Add a script of the project (a compiled MonoBehaviour) to a GameObject of the active scene. The project's code may run at that moment. The user approves every call.",
+    fields: {
+      target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId.' },
+      script: { type: 'string', max: 300, test: scriptFile, required: true, label: '스크립트', desc: 'e.g. Assets/Scripts/Player.cs' }
+    },
+    withheld: { type: null },
+    refs: ['target'],
+    closer: true,
+    asks: ['scene_get_hierarchy', 'component_get_properties'],
+    answer: 'component',
+    serverRequired: ['target']
+  },
+  {
     name: 'capture_game_view',
     kind: 'read',
     desc: 'A picture of what the Game view of the editor shows, also while the game is playing.',
@@ -358,6 +471,25 @@ const INNER_TOOLS: ExtToolDef[] = [
     withheld: { confirm: false, 'dry-run': false },
     destructive: true,
     serverRequired: ['path', 'contents']
+  },
+  // only for material_create: the app names the type, and never sends confirm (which would replace a file)
+  {
+    name: 'asset_create',
+    kind: 'change',
+    desc: '',
+    fields: { path: { type: 'string', max: 400, label: '', desc: '' }, type: { type: 'string', max: 100, label: '', desc: '' } },
+    withheld: { shader: null, confirm: false, 'dry-run': false },
+    destructive: true,
+    serverRequired: ['path', 'type']
+  },
+  // tells what kind each field is, which component_get_properties does not
+  {
+    name: 'component_get_fields',
+    kind: 'read',
+    desc: '',
+    fields: { target: { type: 'string', max: 500, label: '', desc: '' }, component: { type: 'string', max: 200, label: '', desc: '' } },
+    withheld: { field: null, detail: null },
+    serverRequired: ['target']
   }
 ]
 /** what `unity mcp` is asked for and compared with */
@@ -373,14 +505,13 @@ export function modelPrefab(guid: string): string {
 /** The answer of asset_write_text: 'made' = this file is there and Unity reads it as a prefab, 'odd' = there but not that,
  *  'no' = refused, nothing written, null = not known. */
 export function parseMade(a: { text: string; isError: boolean }, path: string): 'made' | 'odd' | 'no' | null {
-  if (a.isError) return REFUSED_RE.test(a.text) ? 'no' : null
+  if (a.isError) return failureOf(a) === 'refused' ? 'no' : null
   const j = json(a.text)
   if (!isObj(j) || typeof j.assetPath !== 'string' || j.assetPath.toLowerCase() !== path.toLowerCase()) return null
   return j.type === 'GameObject' ? 'made' : 'odd'
 }
-/** … and that it did so before doing anything: only the two reasons it finds while it reads the values (seen on 6000.3). Any
- *  other refusal may have come half way. */
-export const isUntouched = (a: { text: string; isError: boolean }): boolean => a.isError && /^Error: Pipeline server returned 400 [\w ]+: (?:Parameter Validation Failed|Not Found)\./.test(a.text)
+/** Surely nothing was done */
+export const isUntouched = (a: { text: string; isError: boolean }): boolean => failureOf(a) === 'refused'
 
 // ---------- pictures ----------
 
@@ -470,8 +601,26 @@ export function parsePicture(pictures: readonly { data: string; mimeType: string
   return size && { data: p.data, ...size }
 }
 
-/** the editor answered that it refused the request */
-const REFUSED_RE = /^Error: Pipeline server returned 4(?!08)\d\d\b/
+// ---------- what an error means ----------
+
+/** How the server names what it refuses before anything is done. "Not Found" = no such object or name, found while it reads the
+ *  values (package 1.2.0 BasePipelineServer.cs, seen on 6000.3) */
+const BEFORE = new Set(['Parameter Validation Failed', 'Not Found', 'Command Not Found', 'Invalid Request', 'Invalid JSON', 'Bad Request'])
+/** … and what ended while it was at work: some of it may be done (tried: a component was gone after such an error) */
+const DURING = new Set(['Command Execution Failed', 'Command Cancelled', 'Request Timed Out'])
+/** an error of a change: refused = nothing was done; during = it was at work; lost = no answer came (in time), it may be done;
+ *  unknown = the answer does not say */
+export type Failure = 'refused' | 'during' | 'lost' | 'unknown'
+export function failureOf(a: { text: string; isError: boolean }): Failure | null {
+  if (!a.isError) return null
+  const m = /^Error: Pipeline server returned (\d{3})\b[ \w]*(?:: ([A-Za-z ]+)\.)?/.exec(a.text)
+  if (!m) return isOutage(a) || /^Error: fetch failed\b/.test(a.text) ? 'lost' : 'unknown'
+  if (m[1] === '408' || m[1] === '504') return 'lost'
+  // too big, or too many are waiting already: not even begun
+  if (m[1] === '413' || m[1] === '429') return 'refused'
+  if (m[1] !== '400') return 'unknown'
+  return BEFORE.has(m[2]) ? 'refused' : DURING.has(m[2]) ? 'during' : 'unknown'
+}
 
 const SHAPE_KO: Record<string, string> = { cube: '정육면체', sphere: '공', capsule: '캡슐', cylinder: '원기둥', plane: '평면', quad: '사각판' }
 /** card value in Korean, where a fixed word stands behind it */
@@ -710,14 +859,21 @@ export function pinObject(handle: string, found: { id: string; global: string; p
   if (unseenIn(f[0].path) || f[0].path.length > 500) return { problem: '물체 이름에 보이지 않는 글자가 있거나 너무 길어 카드에 정확히 보여 줄 수 없어요.' }
   return { id, path: f[0].path, key: JSON.stringify([id, f[0].global, f[0].path, tree.name, tree.path]) }
 }
+/** the two reasons Unity gives for not starting the game, both before it does anything (package 1.2.0 PlayModeCommands.cs) */
+const NO_START_RE = /^Error: Pipeline server returned 400 [\w ]+: Command Execution Failed\. (?:System\.InvalidOperationException: )?Cannot enter play mode(?: while scripts have compile errors\b|: the Play Mode Scenario )/
 /**
  * The answer of a change. Only the shapes Unity really gives count (seen on 6000.3): done = the object it changed, as JSON;
  * not done = an error that says the editor refused the request. sent = the tool and the values as sent: some answers must
  * name this very object or file. Everything else = null: what happened is not known.
- * guid = what Unity says it gave the file. odd = a file was brought in, but Unity does not read it as what its ending says.
+ * Which errors are refusals: failureOf.
+ * guid = what Unity says it gave the file. odd = a file was brought in, but Unity does not read it as what its ending says,
+ * or a material did not take every value.
  */
 export function parseChange(a: { text: string; isError: boolean }, sent?: { def: ExtToolDef; args: ExtArgs }): { done: true; id: string; guid?: string; odd?: true } | { done: false } | null {
-  if (a.isError) return REFUSED_RE.test(a.text) ? { done: false } : null
+  if (a.isError) {
+    // any other error while the game is started: the editor's state tells whether it plays (../hub.ts startPlay)
+    return failureOf(a) === 'refused' || (sent?.def.play && NO_START_RE.test(a.text)) ? { done: false } : null
+  }
   const j = json(a.text)
   // no object to name: the state of the editor tells whether it did it (../hub.ts)
   if (sent?.def.play) return a.text.trim() === 'null' ? { done: true, id: '' } : null
@@ -729,6 +885,18 @@ export function parseChange(a: { text: string; isError: boolean }, sent?: { def:
     const odd = !!ext && isObj(j) && j.type !== IMPORTS[ext]
     if (!isObj(j) || (!ext && j.type !== (sent.def.gives ?? 'GameObject')) || typeof j.assetPath !== 'string' || typeof j.guid !== 'string' || !/^[0-9a-f]{32}$/i.test(j.guid)) return null
     return typeof file === 'string' && typeof from === 'string' && j.assetPath.toLowerCase() === file.toLowerCase() ? { done: true, id: from, ...(sent.def.refs ? {} : { guid: j.guid.toLowerCase() }), ...(odd ? { odd } : {}) } : null
+  }
+  if (sent?.def.answer === 'material') {
+    const file = sent.args.material
+    if (!isObj(j) || j.type !== 'Material' || typeof j.assetPath !== 'string' || j.assetPath.toLowerCase() !== String(file).toLowerCase() || !Array.isArray(j.unknown) || typeof j.guid !== 'string') return null
+    return { done: true, id: '', guid: j.guid.toLowerCase(), ...(j.unknown.length ? { odd: true } : {}) }
+  }
+  if (sent?.def.answer === 'component') {
+    const c = isObj(j) && isObj(j.component) ? j.component : j
+    const want = typeof sent.args.type === 'string' ? sent.args.type.split('.').pop() : null
+    if (!isObj(c) || typeof c.instanceId !== 'string' || !ID_RE.test(c.instanceId) || c.assetPath || typeof c.type !== 'string' || (want && c.type !== want)) return null
+    // values are set on a component named by its own number
+    return sent.args.properties !== undefined && c.instanceId !== sent.args.target ? null : { done: true, id: c.instanceId }
   }
   if (!isObj(j) || typeof j.instanceId !== 'string' || !ID_RE.test(j.instanceId) || typeof j.globalId !== 'string' || typeof j.hierarchyPath !== 'string') return null
   if (sent?.def.about && j.instanceId !== sent.args[sent.def.about]) return null

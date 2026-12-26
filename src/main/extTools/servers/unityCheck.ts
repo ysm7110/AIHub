@@ -3,17 +3,18 @@
 // gives as `key` must be the same both times. No electron here. The card's lines: config/external-tools.default.json "cards".
 import { createHash, randomBytes } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
-import { lstat, mkdtemp, open, realpath, rmdir, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readFile, realpath, rmdir, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import type { ExtCardInfo } from '../../../shared/ipc'
 import { firstLine, projectKey } from '../gateCore'
 import type { Checked, ExtPlace, ExtProgram, FileProof, SourceFile, Staged } from '../hub'
-import { hasUnseen, quoted } from './toolCore'
+import { hasUnseen, quoted, type ExtArgs } from './toolCore'
+import { addition, changeNotes, componentAfter, componentChanges, materialAfter, materialChanges, materialMade, noScripts, savedValues, slotChange, type Change } from './unityValues'
 import { assetPathProblem, captureArgs, importType, mayRunCode, modelPrefab, parsePicture, parseSize, sizeArgs, type PinnedObject, type Size } from './unityCore'
 
 export type CardWords = Record<
-  'undo' | 'undoYes' | 'undoUnpack' | 'undoCreate' | 'code' | 'codeScript' | 'codeUnsure' | 'parent' | 'parentTop' | 'inside' | 'insideCount' | 'file' | 'fileKept' | 'fileNew' | 'fileNewFolder' | 'modelFile' | 'modelNew' | 'modelAgain' | 'undoModel' | 'deleteInside' | 'deleteMore' | 'size' | 'sourceReal' | 'importNew' | 'importNewFolder' | 'copyNew' | 'copyNewFolder' | 'copyUnsaved' | 'copyUnsure' | 'saveFile' | 'saveAll' | 'saveOne' | 'undoSave' | 'playCode' | 'playRefresh' | 'playUnsavedLabel' | 'playUnsaved' | 'playUnsure' | 'playNoName' | 'undoPlay' | 'stopNow' | 'stopLost',
+  'undo' | 'undoYes' | 'undoUnpack' | 'undoCreate' | 'code' | 'codeScript' | 'codeUnsure' | 'parent' | 'parentTop' | 'inside' | 'insideCount' | 'file' | 'fileKept' | 'fileNew' | 'fileNewFolder' | 'modelFile' | 'modelNew' | 'modelAgain' | 'undoModel' | 'deleteInside' | 'deleteMore' | 'size' | 'sourceReal' | 'importNew' | 'importNewFolder' | 'copyNew' | 'copyNewFolder' | 'copyUnsaved' | 'copyUnsure' | 'saveFile' | 'saveAll' | 'saveOne' | 'undoSave' | 'playCode' | 'playRefresh' | 'playUnsavedLabel' | 'playUnsaved' | 'playUnsure' | 'playNoName' | 'undoPlay' | 'value' | 'materialNew' | 'materialNewFolder' | 'materialSaved' | 'materialShared' | 'materialSlot' | 'materialOld' | 'attachCode' | 'valueCode' | 'undoScene' | 'stopNow' | 'stopLost',
   string
 >
 
@@ -21,6 +22,8 @@ const OUTSIDE = '프로젝트의 Assets 폴더 밖을 가리키는 경로라 쓰
 const OUT_OF_ROOM = '이 방의 폴더 안에 있는 파일이 아니라 가져오지 않았어요. (폴더 링크로 밖에 이어진 파일도 안 돼요) 사용자에게 이렇게 부탁하세요: Unity 에 직접 끌어다 넣은 뒤 다시 말해 주세요.'
 const NO_SOURCE = '이 방의 폴더에서 그 파일을 찾거나 읽지 못해 가져오지 않았어요. 파일 이름과 경로를 다시 확인하세요.'
 const UNREADABLE = '그 파일을 확인하지 못해 실행하지 않았어요. asset_find 로 있는 파일인지 먼저 확인하세요.'
+const NOT_IMPORTED = '파일은 있지만 Unity 가 아직 읽어 들이지 않아 실행하지 않았어요. 사용자에게 이렇게 부탁하세요: Unity 창을 한 번 눌러 앞으로 가져오고, 아래쪽 진행 표시가 끝나면 다시 말해 주세요.'
+const LINKED = '그 파일은 다른 파일을 가리키는 링크라 쓰지 않아요. 가리키는 원래 파일의 경로로 하세요.'
 const MOVING = '그 파일이 방금 바뀌었거나 아직 다 확인하지 못해 실행하지 않았어요. 잠시 뒤 다시 해 주세요.'
 
 /** Both as the disk itself spells them (realpathSync.native): letter by letter, because in some folders "Room" and "room" are
@@ -43,6 +46,8 @@ function there(path: string): boolean {
 }
 
 class Outside extends Error {}
+/** a material or script file that is itself a link: the .meta beside it is not the one of the file it leads to */
+class Linked extends Error {}
 /** The real Assets folder. The project's own real path is the base: a project reached through a link is fine, an Assets
  *  folder that leads out of the project is not. */
 function assetsOf(project: string): string {
@@ -51,8 +56,10 @@ function assetsOf(project: string): string {
   return root
 }
 function realAsset(project: string, asset: string, root = assetsOf(project)): string {
-  const file = realpathSync.native(join(root, ...asset.split('/').slice(1)))
+  const at = join(root, ...asset.split('/').slice(1))
+  const file = realpathSync.native(at)
   if (!within(file, root)) throw new Outside()
+  if (/\.(?:mat|cs)$/i.test(asset) && lstatSync(at).isSymbolicLink()) throw new Linked()
   return file
 }
 
@@ -117,7 +124,7 @@ async function readPrint(file: string, signal?: AbortSignal, max = Infinity): Pr
 export const unityPrepare =
   (importMax: number): ExtProgram['prepare'] =>
   async (def, args, place, signal) => {
-    const asset = def.name === 'prefab_instantiate' ? args.prefab : def.name === 'model_place' ? args.model : def.name === 'asset_copy' ? args.asset : undefined
+    const asset = def.name === 'prefab_instantiate' ? args.prefab : def.name === 'model_place' ? args.model : def.name === 'asset_copy' ? args.asset : def.name === 'material_set_properties' || def.name === 'material_apply' ? args.material : def.name === 'script_attach' ? args.script : undefined
     try {
       if (typeof asset === 'string') await readPrint(realAsset(place.project, asset), signal)
       if (def.name === 'asset_import') await readPrint(realSource(place, String(args.source)), signal, importMax)
@@ -392,7 +399,7 @@ function sceneInPlace(project: string, path: string): { id: string; real: string
 /** Who started the game is not known for certain, so the card does not say it. */
 export const stopNotes = (w: CardWords): ExtCardInfo['values'] => [
   { label: w.code, value: w.stopNow },
-  { label: w.undo, value: w.stopLost }
+  { label: w.code, value: w.stopLost }
 ]
 
 interface AssetFile {
@@ -406,18 +413,19 @@ interface AssetFile {
   guid: string
   meta: string
 }
-const problemOf = (e: unknown, other: string): { problem: string } => ({ problem: e instanceof Outside ? OUTSIDE : other })
+const problemOf = (e: unknown, other: string): { problem: string } => ({ problem: e instanceof Outside ? OUTSIDE : e instanceof Linked ? LINKED : other })
 
 /** An asset file that is there and that Unity knows: hash = of its content. */
 function known(root: string, file: string, hash: string): AssetFile | { problem: string } {
   // the .meta may not lead out of the project either: Unity would read and write it there
+  if (!there(`${file}.meta`)) return { problem: NOT_IMPORTED }
   const at = realpathSync.native(`${file}.meta`)
   if (!within(at, root)) throw new Outside()
   const s = statSync(at)
   if (!s.isFile() || s.size > META_MAX) return { problem: `그 파일의 설정 파일(.meta)을 읽을 수 없거나 너무 커서(${sizeText(META_MAX)} 초과) 실행하지 않았어요.` }
   const meta = readFileSync(at, 'utf8')
   const guid = guidIn(meta)
-  if (!guid) return { problem: 'Unity 가 아직 가져오지 않은 파일이라 놓지 않았어요. 잠시 뒤 다시 해 주세요.' }
+  if (!guid) return { problem: NOT_IMPORTED }
   return { file, key: JSON.stringify([file, guid, hash, sha(meta)]), hash, size: 0, guid, meta }
 }
 
@@ -435,6 +443,38 @@ export function assetFile(project: string, asset: string): (AssetFile & { script
   } catch (e) {
     return problemOf(e, UNREADABLE)
   }
+}
+
+/** Asked right before Unity is made to read a material: Unity itself follows links that lead out of the project. '' = fine */
+export const unityRefuse: ExtProgram['refuse'] = (def, args, place) => {
+  if (!def.fields.material || typeof args.material !== 'string') return ''
+  try {
+    return statSync(realAsset(place.project, args.material)).isFile() ? '' : UNREADABLE
+  } catch (e) {
+    return problemOf(e, UNREADABLE).problem
+  }
+}
+
+/** Is it in the file by now? Unity writes it before it answers (6000.3); looked at again for a moment all the same (a virus
+ *  scanner or a sync program may hold the file). */
+export const unitySaved: ExtProgram['saved'] = async (project, p, guid, signal) => {
+  for (let i = 0; i < 10 && !signal.aborted; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 200))
+    try {
+      const now = await placed(project, p.path)
+      if (now.file !== p.real || !guid || now.guid !== guid || (p.guid && guid !== p.guid) || !now.size) continue
+      if (!p.values) return 'yes'
+      if (now.size > BigInt(META_MAX)) return 'no'
+      const content = await readFile(now.file)
+      const says = savedValues(content.toString('utf8'), p.values)
+      if (signal.aborted) return 'no'
+      if (says) return 'yes'
+      if (says === null && sha(content) !== p.was) return 'changed'
+    } catch (e) {
+      if (e instanceof Outside) return 'no'
+    }
+  }
+  return 'no'
 }
 
 /**
@@ -532,8 +572,11 @@ function unsavedOf(project: string, file: string, open: readonly { path: string;
   return sure ? false : null
 }
 
+/** the values of the card, as Unity wants them */
+const sent = (list: readonly Change[]): string => JSON.stringify(Object.fromEntries(list.map((c) => [c.name, c.to])))
+
 export function unityCheck(w: CardWords, importMax: number): ExtProgram['check'] {
-  return (def, args, targets, place, scene): Checked => {
+  return (def, args, targets, place, scene, got): Checked => {
     const { project } = place
     const notes: ExtCardInfo['values'] = []
     const note = (label: string, value: string): unknown => notes.push({ label, value })
@@ -582,7 +625,7 @@ export function unityCheck(w: CardWords, importMax: number): ExtProgram['check']
     }
     if (def.name === 'gameobject_set_active') {
       inside()
-      if (args.active === true && (!first?.inside || mayRunCode(first.inside.components))) note(w.code, w.codeUnsure)
+      if (args.active === true && (!first?.inside || mayRunCode(first.inside.components) || !noScripts(got[0], first.path))) note(w.code, w.codeUnsure)
       note(w.undo, w.undoYes)
     }
     if (def.name === 'prefab_create') {
@@ -639,6 +682,61 @@ export function unityCheck(w: CardWords, importMax: number): ExtProgram['check']
       note(w.code, scene.count > 1 ? `${w.saveAll} ${w.saveOne}` : w.saveAll)
       note(w.undo, w.undoSave)
       return { key: [JSON.stringify([scene.path, f.id]), f.key, scene.whole], notes, send: { path: scene.path }, proof: { path: scene.path, real: f.real, was: f.id, guid: f.guid } }
+    }
+    if (def.name === 'material_create') {
+      const path = String(args.path)
+      const f = newFile(project, path)
+      if ('problem' in f) return f
+      note(w.file, f.folder ? w.materialNewFolder.replace('{folder}', () => f.folder) : w.materialNew)
+      note(w.undo, w.undoCreate)
+      return { key: [f.key], notes, send: { path, type: 'UnityEngine.Material' }, after: materialMade(path), saved: { path, real: f.real } }
+    }
+    if (def.name === 'material_set_properties') {
+      const path = String(args.material)
+      const f = assetFile(project, path)
+      if ('problem' in f) return f
+      if (!(statSync(f.file).mode & 0o222)) return { problem: '재질 파일이 읽기 전용으로 잠겨 있어 바꾸지 않았어요. 사용자에게 파일의 읽기 전용을 풀어 달라고 하세요.' }
+      const c = materialChanges(got[0], path, args.properties as ExtArgs)
+      if ('problem' in c) return c
+      notes.push(...changeNotes(c.list, w.value))
+      note(w.code, w.materialShared)
+      note(w.undo, w.materialSaved)
+      return { key: [f.key, sha(got[0].text)], notes, send: { properties: sent(c.list) }, after: materialAfter(path, c.list), saved: { path, real: f.file, guid: f.guid, was: f.hash, values: c.list } }
+    }
+    if (def.name === 'material_apply') {
+      const path = String(args.material)
+      const f = assetFile(project, path)
+      if ('problem' in f) return f
+      const c = slotChange(got, path, f.guid, args.slot as number | undefined)
+      if ('problem' in c) return c
+      if (args.slot === undefined) note(w.materialSlot, String(c.slot))
+      note(w.materialOld, c.from)
+      note(w.undo, w.undoYes)
+      return { key: [f.key, c.key], notes, send: { target: c.id, type: c.type, properties: JSON.stringify({ [`m_Materials.Array.data[${c.slot}]`]: path }) }, after: c.after }
+    }
+    if (def.name === 'component_add') {
+      const c = addition(got, first?.id ?? '', first?.path ?? '', String(args.type))
+      if ('problem' in c) return c
+      note(w.undo, w.undoYes)
+      // the whole name: a class of the project may have the short one too
+      return { key: [], notes, send: { type: `UnityEngine.${args.type}` }, after: c.after }
+    }
+    if (def.name === 'component_set_properties') {
+      const c = componentChanges(got, String(args.type), args.properties as ExtArgs)
+      if ('problem' in c) return c
+      notes.push(...changeNotes(c.list, w.value))
+      if (!c.unitys) note(w.code, w.valueCode)
+      note(w.undo, c.unitys ? w.undoYes : w.undoScene)
+      return { key: [JSON.stringify([c.id, c.type, c.list.map((x) => [x.name, x.from])])], notes, send: { target: c.id, properties: sent(c.list) }, after: componentAfter(c.id, c.list) }
+    }
+    if (def.name === 'script_attach') {
+      const f = assetFile(project, String(args.script))
+      if ('problem' in f) return f
+      const c = addition(got, first?.id ?? '', first?.path ?? '', '')
+      if ('problem' in c) return c
+      note(w.code, w.attachCode)
+      note(w.undo, w.undoScene)
+      return { key: [f.key], notes, after: c.after }
     }
     if (def.name === 'editor_playmode_start') {
       note(w.code, w.playCode)

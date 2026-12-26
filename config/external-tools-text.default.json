@@ -131,6 +131,34 @@
       "Unity 장면 저장하기",
       "Unity 장면 저장하는 중"
     ],
+    "material_get_properties": [
+      "Unity 재질 값 보기",
+      "Unity 재질 값 보는 중"
+    ],
+    "material_create": [
+      "Unity 재질 만들기",
+      "Unity 재질 만드는 중"
+    ],
+    "material_set_properties": [
+      "Unity 재질 값 바꾸기",
+      "Unity 재질 값 바꾸는 중"
+    ],
+    "material_apply": [
+      "Unity 재질 넣기",
+      "Unity 재질 넣는 중"
+    ],
+    "component_add": [
+      "Unity 컴포넌트 붙이기",
+      "Unity 컴포넌트 붙이는 중"
+    ],
+    "component_set_properties": [
+      "Unity 컴포넌트 값 바꾸기",
+      "Unity 컴포넌트 값 바꾸는 중"
+    ],
+    "script_attach": [
+      "Unity 스크립트 붙이기",
+      "Unity 스크립트 붙이는 중"
+    ],
     "capture_game_view": [
       "Unity 게임 화면 보기",
       "Unity 게임 화면 보는 중"

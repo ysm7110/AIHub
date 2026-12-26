@@ -12,6 +12,7 @@ import type { ExtLinkState } from '../../../shared/ipc'
 import { projectKey, type ExtRefuse } from '../gateCore'
 import { LinkLost, LinkSlow, NotSent, StdioClient, type McpAnswer } from './stdioClient'
 import { serverVerdict, type ExtArgs, type ExtKind } from './toolCore'
+import type { Queries } from './unityValues'
 import { NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isNotThere, isOutage, linkOf, parentPath, parseFound, parseInside, parseScenes, parseState, parseTree, parseWhole, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
 
 const IDLE_MS = 5 * 60_000
@@ -42,6 +43,8 @@ export interface StateNow {
   scene: { label: string; key: string; place: string; saved: boolean; roots: string[]; count: number; path: string; open: OpenScenes['open']; whole?: string } | null
   /** the objects asked for, in order */
   targets: PinnedObject[]
+  /** the answers to `more` */
+  reads?: McpAnswer[]
 }
 /** The editor's state while a card waits, whoever asked for it (null = asked, but not known). late = a later question was
  *  answered already */
@@ -96,6 +99,7 @@ const verdictsOf = (tools: readonly unknown[]): Map<string, ExtKind | null> => {
   }
   const out = new Map<string, ExtKind | null>(SERVER_TOOLS.map((d) => [d.name, serverVerdict(d, byName(d.name))]))
   for (const d of UNITY_TOOLS) if (d.uses) out.set(d.name, d.uses.every((n) => out.get(n)) ? d.kind : null)
+  for (const d of UNITY_TOOLS) if (d.asks?.some((n) => out.get(n) !== 'read')) out.set(d.name, null)
   return out
 }
 
@@ -543,8 +547,9 @@ export class UnityLink {
    * objects a change names (handles), and LAST the state (project, play mode, compiling), so nothing slow stands between
    * the state and the change that follows. go = asked before every question; false stops at once. closer = also: no prefab is
    * open for editing, and the first object with everything in it. whole = also a mark of the whole active scene.
+   * more = what else is asked about the objects just found (only with tools that count as 'read').
    */
-  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false): Promise<StateNow | LinkFail> {
+  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false, more?: (targets: readonly PinnedObject[]) => Queries | undefined): Promise<StateNow | LinkFail> {
     const stop = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
     const needs = ['editor_status', 'scene_list_open', 'scene_get_hierarchy', ...(handles.length || closer ? ['gameobject_find'] : [])]
     try {
@@ -622,6 +627,14 @@ export class UnityLink {
             inside: { count: inside.count, names: inside.names, components: inside.components, link: linkOf(found.find((o) => o.id === id)?.global ?? ''), above: !up ? null : above.length === 1 ? linkOf(above[0].global) : '' }
           })
         }
+        const reads: McpAnswer[] = []
+        const next = more?.(targets)
+        for (let q = next?.(reads); q; q = next?.(reads)) {
+          if (this.verdicts.get(q.tool) !== 'read') return this.failed('toolMismatch')
+          const a = await ask(q.tool, q.args)
+          if (!a) return stop('cancelled')
+          reads.push(a)
+        }
         let state: UnityState | null
         // the tools changed around the last question: only an answer after that check counts
         do {
@@ -641,7 +654,8 @@ export class UnityLink {
           state,
           editor: this.deps.mark() === editor ? editor : '',
           scene: scenes && tree && same ? { label: scenes.label, key: scenes.key, place: placeOf(scenes), saved: !!scenes.path, roots: tree.roots.map((r) => r.id), count: scenes.count, path: scenes.path, open: scenes.open, ...(mark === undefined ? {} : { whole: mark }) } : null,
-          targets
+          targets,
+          reads
         }
       })
     } catch (e) {
