@@ -3448,7 +3448,8 @@ await test('[2-2] 시작하는 사이 실행이 중지돼도 끝까지 확인하
   g.e.why = 'busy'
   const ctl = new AbortController()
   const p = g.k.hub.call(g.s, ...START, ctl.signal)
-  await waitFor(() => g.e.calls('editor_playmode_start').length, '시작 요청')
+  // 가짜 에디터가 '다시 읽는 중'까지 적은 뒤에 (그 전에 풀면 풀어 둔 것이 덮임)
+  await waitFor(() => readFileSync(join(g.e.dir, 'world.json'), 'utf8').includes('"outage"'), '다시 읽는 중')
   g.k.state = live({ live: false })
   ctl.abort()
   g.k.hub.runEnded('run1')

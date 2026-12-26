@@ -771,14 +771,9 @@ export class ExtHub {
   private async playsNow(s: ExtSession): Promise<boolean | null> {
     const link = this.d.link(s)
     return bounded(LEFT_MS, new AbortController().signal, async (signal) => {
-      // a game that has just started may answer the first question badly: asked a little later once more
-      for (let i = 0; ; i++) {
-        const up = await link.ensure(signal)
-        const now = up.ok ? await link.look(up.gen, [], () => !signal.aborted) : up
-        if (!('ok' in now)) return isPlaying(now.state)
-        if (i === 2 || signal.aborted) return null
-        await new Promise((r) => setTimeout(r, 300))
-      }
+      const up = await link.ensure(signal)
+      const now = up.ok ? await link.look(up.gen, [], () => !signal.aborted) : up
+      return 'ok' in now ? null : isPlaying(now.state)
     })
   }
 
