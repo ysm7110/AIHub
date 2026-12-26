@@ -44,13 +44,20 @@ export interface ExtToolDef {
   destructive?: boolean
   /** needs a closer look before the card: the program's normal editing mode, and the first of `refs` with everything in it */
   closer?: boolean
+  /** the change is about the whole active scene: everything in it must be the same as when the card was shown, and nothing
+   *  else may have been changed in the project meanwhile */
+  whole?: boolean
   /** its answer must name this very object (one of `refs`) */
   about?: string
   /** a tool of AI Hub itself: the program has none of this name, it is done with these tools of the program (all of them
    *  must be there as we know them) */
   uses?: readonly string[]
-  /** its answer must name the new file of this field */
+  /** its answer must name the file of this field (of the values as sent) */
   makes?: string
+  /** … and call it this type (default: GameObject) */
+  gives?: string
+  /** the object of `about` is gone afterwards */
+  removes?: boolean
   /** arguments the SERVER calls required (its schema must say exactly this) */
   serverRequired: readonly string[]
 }
@@ -64,6 +71,16 @@ const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.c
  *  something else than what is sent */
 // eslint-disable-next-line no-control-regex
 export const HIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/
+/** Characters that draw nothing, turn the reading direction or are not text at all, and the marks quoted() puts around a name */
+const UNSEEN = '\\p{C}\\p{Zl}\\p{Zp}\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u2800\\u3164\\ufe00-\\ufe0f\\uffa0'
+const UNSEEN_RE = new RegExp(`[${UNSEEN}]`, 'u')
+export const hasUnseen = (s: string): boolean => UNSEEN_RE.test(s)
+/** a name from outside (an object, a file) for a card: such characters are shown as their code, long names are cut */
+export const quoted = (s: string, max = 60): string => {
+  const chars = [...s]
+  const cut = chars.length > max ? [...chars.slice(0, max), '…'] : chars
+  return `「${cut.join('').replace(new RegExp(`[${UNSEEN}「」]`, 'gu'), (c) => `\\u{${(c.codePointAt(0) as number).toString(16)}}`)}」`
+}
 
 function fieldProblem(f: ExtField, v: unknown): string | null {
   if (f.type === 'string') {

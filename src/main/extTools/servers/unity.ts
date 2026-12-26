@@ -8,11 +8,13 @@ import { detectCwd, editorStatus, findExe, holdUnity, pipelineOf, unityEnv, unit
 import { realFolder } from '../../claudeCode/roomHelpers'
 import { projectKey } from '../gateCore'
 import type { ExtProgram } from '../hub'
-import { unityCheck, unityPrepare } from './unityCheck'
-import { UNITY_TOOLS, busyText, parseChange, parseMade, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
+import { unityCheck, unityPrepare, unityProved, unityStage } from './unityCheck'
+import { UNITY_TOOLS, busyText, isUntouched, parseChange, parseMade, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
 import { UnityLink } from './unityLink'
 
-export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, prepare: unityPrepare, check: unityCheck(defaults.cards) }
+/** bytes of one imported file at most */
+const IMPORT_MAX = defaults.importMaxMb * 1024 * 1024
+export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(defaults.cards, IMPORT_MAX), untouched: isUntouched, stage: unityStage, proved: unityProved }
 
 /** cause and what to do, one line each */
 const say = (t: UnityTrouble | 'again'): string => defaults.problems[t].join('\n')
@@ -28,6 +30,9 @@ export function unityProject(cwd: string): { folder: string; key: string } | nul
     return null
   }
 }
+
+/** the room's work folder with its links resolved, fixed when a run starts */
+export const roomFolder = realFolder
 
 /** Steps ① ② of the Unity window; null = ready. (Whether the editor is open is told by the link.) */
 export async function unityNotReady(folder: string): Promise<{ reason: ExtBlockReason; text: string } | null> {

@@ -3,7 +3,7 @@
 // whatever the approval says. Offering another tool = a new entry here (code), never a config file.
 import type { CcUnityEditorState } from '../../../shared/ipc'
 import type { ExtRefuse } from '../gateCore'
-import { HIDDEN_RE, type ExtArgs, type ExtToolDef } from './toolCore'
+import { HIDDEN_RE, hasUnseen, type ExtArgs, type ExtToolDef } from './toolCore'
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -24,6 +24,8 @@ const readHandle = (s: string): string | null => (/^-?\d{1,20}$/.test(s) ? null 
 /** a scene that is not open is refused by Unity itself (tried) */
 const scenePath = (s: string): string | null =>
   !/\.unity$/i.test(s) || /[\\:*?"<>|]/.test(s) || s.startsWith('/') || s.split('/').some((p) => !p || p === '..' || p === '.') ? '열린 장면의 경로여야 해요 (예: Assets/Scenes/Main.unity)' : null
+/** names Windows gives to devices, whatever their ending */
+const DEVICE_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[\d¹²³]) *(?:\.|$)/i
 /**
  * "Assets/Folder/Name.ext" of the project, in the one spelling we accept (the disk itself: ./unityCheck.ts). Names Windows
  * reads as something else, and names Unity skips (.x, x~), are refused.
@@ -31,7 +33,7 @@ const scenePath = (s: string): string | null =>
 export function assetPathProblem(s: string): string | null {
   const parts = s.split('/')
   if (parts[0] !== 'Assets' || parts.length < 2) return 'Assets/ 로 시작하는 프로젝트 안 경로여야 해요 (예: Assets/Prefabs/Robot.prefab)'
-  const bad = parts.some((p) => !p.trim() || p.startsWith('.') || /[\\:*?"<>|]|[ .~]$/.test(p) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(p))
+  const bad = parts.some((p) => !p.trim() || p.startsWith('.') || /[\\:*?"<>|]|[ .~]$/.test(p) || DEVICE_RE.test(p))
   return bad ? '프로젝트 안 경로가 올바르지 않아요 (예: Assets/Prefabs/Robot.prefab)' : null
 }
 const folderPath = (s: string): string | null => (s === 'Assets' ? null : assetPathProblem(s))
@@ -41,6 +43,24 @@ const NO_MODEL = '모델 파일(FBX 등)은 model_place 로 놓으세요.'
 const modelPath = (s: string): string | null => assetPathProblem(s) ?? (MODEL_RE.test(s) ? null : '모델 파일(FBX, OBJ 등)이어야 해요. 프리팹은 prefab_instantiate 로 놓으세요.')
 const newPrefab = (s: string): string | null => assetPathProblem(s) ?? (/[^/]\.prefab$/i.test(s) ? null : '.prefab 으로 끝나야 해요')
 const prefabPath = (s: string): string | null => (!assetPathProblem(s) && MODEL_RE.test(s) ? NO_MODEL : newPrefab(s))
+const sceneFile = (s: string): string | null => assetPathProblem(s) ?? (!/[^/]\.unity$/i.test(s) ? '.unity 로 끝나는 장면 파일이어야 해요 (예: Assets/Scenes/Main.unity)' : hasUnseen(s) ? UNSEEN_KO : null)
+const UNSEEN_KO = '보이지 않는 글자는 쓸 수 없어요'
+
+/** what may be brought into a project, and what Unity must call it afterwards. No code, no archives, no Unity files. */
+const IMPORTS: Record<string, string> = { fbx: 'GameObject', obj: 'GameObject', png: 'Texture2D', jpg: 'Texture2D', tga: 'Texture2D', wav: 'AudioClip', mp3: 'AudioClip', ogg: 'AudioClip' }
+/** the ending of a file we may import, or '' */
+export const importType = (path: string): string => {
+  const ext = /[^/\\]\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? ''
+  return Object.prototype.hasOwnProperty.call(IMPORTS, ext) ? ext : ''
+}
+const IMPORT_KO = `가져올 수 있는 파일은 ${Object.keys(IMPORTS).join(', ')} 뿐이에요`
+/** only its spelling: where it really leads is looked at on the disk (./unityCheck.ts) */
+const sourcePath = (s: string): string | null => {
+  const rest = s.replace(/^[a-z]:(?=[\\/])/i, '')
+  if (/[:*?"<>|]/.test(rest) || rest.split(/[\\/]/).some((p) => DEVICE_RE.test(p))) return '파일 경로가 올바르지 않아요 (예: models/robot.fbx)'
+  return hasUnseen(s) ? UNSEEN_KO : importType(s) ? null : IMPORT_KO
+}
+const newImport = (s: string): string | null => assetPathProblem(s) ?? (hasUnseen(s) ? UNSEEN_KO : importType(s) ? null : IMPORT_KO)
 const objectName = (s: string): string | null => (/[/\\]/.test(s) || !s.trim() ? '이름에 / 나 \\ 는 쓸 수 없어요' : null)
 
 export const PRIMITIVES = ['cube', 'sphere', 'capsule', 'cylinder', 'plane', 'quad'] as const
@@ -232,6 +252,60 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     needsOneScene: true,
     closer: true,
     serverRequired: []
+  },
+  {
+    name: 'asset_import',
+    kind: 'change',
+    desc: "Copy a model, picture or sound file (fbx, obj, png, jpg, tga, wav, mp3, ogg) from this room's work folder into the Unity project as a NEW asset (an existing file is never replaced). Files outside the work folder are refused. The user approves every call.",
+    fields: {
+      source: { type: 'string', max: 500, test: sourcePath, required: true, label: '원본', desc: 'The file: its path in the work folder of this room, e.g. models/robot.fbx (or absolute).' },
+      path: { type: 'string', max: 200, test: newImport, required: true, label: '넣을 곳', desc: 'The new asset, with the same ending, e.g. Assets/Models/robot.fbx' }
+    },
+    withheld: { confirm: false, 'dry-run': false },
+    destructive: true,
+    closer: true,
+    makes: 'path',
+    serverRequired: ['source', 'path']
+  },
+  {
+    name: 'gameobject_delete',
+    kind: 'change',
+    desc: 'Delete a GameObject of the active scene, with everything in it. No file is deleted. The user approves every call.',
+    fields: { target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '지울 물체', desc: 'hierarchyPath or globalId.' } },
+    refs: ['target'],
+    destructive: true,
+    closer: true,
+    about: 'target',
+    removes: true,
+    serverRequired: ['target']
+  },
+  {
+    name: 'asset_copy',
+    kind: 'change',
+    desc: 'Copy a scene file (.unity) to a NEW .unity file (an existing file is never replaced). Copies the saved file: unsaved changes of an open scene are not in the copy. Does not open the copy. The user approves every call.',
+    fields: {
+      asset: { type: 'string', max: 300, test: sceneFile, required: true, label: '장면 파일', desc: 'e.g. Assets/Scenes/Main.unity' },
+      destination: { type: 'string', max: 200, test: sceneFile, required: true, label: '새 파일', desc: 'e.g. Assets/Scenes/Main_copy.unity' }
+    },
+    withheld: { confirm: false, 'dry-run': false },
+    destructive: true,
+    closer: true,
+    makes: 'destination',
+    gives: 'SceneAsset',
+    serverRequired: ['asset', 'destination']
+  },
+  {
+    name: 'scene_save',
+    kind: 'change',
+    desc: "Save the active scene to its own file, with ALL its unsaved changes (the user's too). A scene that was never saved is refused. The user approves every call.",
+    fields: {},
+    // the app itself names the file: the one on the card
+    withheld: { path: null },
+    closer: true,
+    whole: true,
+    makes: 'path',
+    gives: 'SceneAsset',
+    serverRequired: []
   }
 ]
 
@@ -267,6 +341,10 @@ export function parseMade(a: { text: string; isError: boolean }, path: string): 
   if (!isObj(j) || typeof j.assetPath !== 'string' || j.assetPath.toLowerCase() !== path.toLowerCase()) return null
   return j.type === 'GameObject' ? 'made' : 'odd'
 }
+/** … and that it did so before doing anything: only the two reasons it finds while it reads the values (seen on 6000.3). Any
+ *  other refusal may have come half way. */
+export const isUntouched = (a: { text: string; isError: boolean }): boolean => a.isError && /^Error: Pipeline server returned 400 [\w ]+: (?:Parameter Validation Failed|Not Found)\./.test(a.text)
+
 /** the editor answered that it refused the request */
 const REFUSED_RE = /^Error: Pipeline server returned 4(?!08)\d\d\b/
 
@@ -361,9 +439,13 @@ export interface OpenScenes {
   name: string
   path: string
   count: number
+  /** every open one; dirty = has unsaved changes, null = not told */
+  open: { path: string; dirty: boolean | null }[]
   /** the paths of the other loaded ones ('' = never saved) */
   others: string[]
 }
+
+const dirtyOf = (s: Record<string, unknown>): boolean | null => (typeof s.isDirty === 'boolean' ? s.isDirty : null)
 
 /** scene_list_open -> the open scenes. null = the answer could not be read, or no scene is active. */
 export function parseScenes(text: string): OpenScenes | null {
@@ -377,10 +459,11 @@ export function parseScenes(text: string): OpenScenes | null {
   const path = active[0].path as string
   return {
     label: `${clean(path || name) || UNSAVED}${list.length > 1 ? ` (열린 장면 ${list.length}개 중)` : ''}`.slice(0, 300),
-    key: JSON.stringify(list.map((s) => [s.name, s.path, s.isActive === true, s.isDirty === true])),
+    key: JSON.stringify(list.map((s) => [s.name, s.path, s.isActive === true, dirtyOf(s)])),
     name,
     path,
     count: list.length,
+    open: list.map((s) => ({ path: s.path as string, dirty: dirtyOf(s) })),
     others: list.filter((s) => s !== active[0] && s.isLoaded !== false).map((s) => s.path as string)
   }
 }
@@ -432,6 +515,8 @@ export interface PinnedObject {
 export interface Inside {
   /** GameObjects in it, without itself */
   count: number
+  /** the names of the first INSIDE_NAMES of them, as the hierarchy lists them */
+  names: string[]
   /** component type names in it and on it */
   components: string[]
   /** linkOf() of itself and of the object above it (null = it is at the top) */
@@ -444,12 +529,14 @@ export interface Inside {
 export const linkOf = (global: string): string => (SCENE_ID_RE.test(global) ? (global.split('-').pop() as string) : '')
 export const parentPath = (path: string): string => path.slice(0, path.lastIndexOf('/'))
 
+export const INSIDE_NAMES = 20
 /** scene_get_hierarchy of one object with everything in it. text = the same as long as nothing in it is another one,
  *  moved, renamed, switched or got other components */
-export function parseInside(answer: string): { count: number; components: string[]; text: string } | null {
+export function parseInside(answer: string): { count: number; names: string[]; components: string[]; text: string } | null {
   const j = json(answer)
   if (!isObj(j) || !Array.isArray(j.roots) || j.roots.length !== 1) return null
-  const names = new Set<string>()
+  const parts = new Set<string>()
+  const names: string[] = []
   let count = -1
   const open: unknown[] = [j.roots[0]]
   while (open.length) {
@@ -457,12 +544,13 @@ export function parseInside(answer: string): { count: number; components: string
     if (!isObj(o) || !Array.isArray(o.children) || !Array.isArray(o.components) || o.childCount) return null
     for (const c of o.components) {
       if (typeof c !== 'string') return null
-      names.add(c)
+      parts.add(c)
     }
-    count++
-    open.push(...o.children)
+    if (typeof o.name !== 'string') return null
+    if (++count > 0 && names.length < INSIDE_NAMES) names.push(o.name)
+    for (let i = o.children.length - 1; i >= 0; i--) open.push(o.children[i])
   }
-  return { count, components: [...names].sort(), text: JSON.stringify(j.roots) }
+  return { count, names, components: [...parts].sort(), text: JSON.stringify(j.roots) }
 }
 
 /** Unity's own components that run no project code. Everything else may be a script. */
@@ -474,6 +562,11 @@ export const mayRunCode = (components: readonly string[]): boolean => components
 /** Is a handle a globalId (else: a hierarchy path)? */
 export const isGlobalId = (handle: string): boolean => SCENE_ID_RE.test(handle)
 
+/** "❤️", "1️⃣": here the unseen character belongs to the picture and changes it. Only in the exact spelling Unicode lists; behind
+ *  any other character it is one nobody sees. (Emoji joined with U+200D stay refused, as in every value: HIDDEN_RE.) */
+const EMOJI_RE = new RegExp('\\p{RGI_Emoji}', 'gv')
+const unseenIn = (path: string): boolean => HIDDEN_RE.test(path) || hasUnseen(path.replace(EMOJI_RE, (e) => e.replace(/\ufe0f/g, '')))
+
 /**
  * One object of the ACTIVE scene, fixed, or why not. found = every object at `path` in all open scenes: there must be
  * exactly one, also when a globalId names it (the card shows the path and could not tell two of them apart); tree = the object asked for again by its number.
@@ -484,28 +577,41 @@ export function pinObject(handle: string, found: { id: string; global: string; p
   if (f.length !== 1 || !tree || tree.roots.length !== 1 || tree.roots[0].id !== id || tree.roots[0].path !== f[0].path) return { problem: NO_OBJECT }
   if (isGlobalId(handle) ? f[0].global.toLowerCase() !== handle.toLowerCase() : f[0].path !== handle) return { problem: NO_OBJECT }
   if (!tree.active || tree.path !== scene.path || tree.name !== scene.name) return { problem: '활성 장면(지금 작업 중인 장면)에 있는 물체만 바꿀 수 있어요. 다른 장면이나 프리팹 편집 화면의 물체는 바꾸지 않아요.' }
-  if (HIDDEN_RE.test(f[0].path) || f[0].path.length > 500) return { problem: '물체 이름에 보이지 않는 글자가 있거나 너무 길어 카드에 정확히 보여 줄 수 없어요.' }
+  if (unseenIn(f[0].path) || f[0].path.length > 500) return { problem: '물체 이름에 보이지 않는 글자가 있거나 너무 길어 카드에 정확히 보여 줄 수 없어요.' }
   return { id, path: f[0].path, key: JSON.stringify([id, f[0].global, f[0].path, tree.name, tree.path]) }
 }
 /**
  * The answer of a change. Only the shapes Unity really gives count (seen on 6000.3): done = the object it changed, as JSON;
  * not done = an error that says the editor refused the request. sent = the tool and the values as sent: some answers must
  * name this very object or file. Everything else = null: what happened is not known.
+ * guid = what Unity says it gave the file. odd = a file was brought in, but Unity does not read it as what its ending says.
  */
-export function parseChange(a: { text: string; isError: boolean }, sent?: { def: ExtToolDef; args: ExtArgs }): { done: true; id: string } | { done: false } | null {
+export function parseChange(a: { text: string; isError: boolean }, sent?: { def: ExtToolDef; args: ExtArgs }): { done: true; id: string; guid?: string; odd?: true } | { done: false } | null {
   if (a.isError) return REFUSED_RE.test(a.text) ? { done: false } : null
   const j = json(a.text)
   if (sent?.def.makes) {
-    // a new file: the answer names the file; the object it was made of stands for the scene
+    // the answer names the file; the object it was made of (when there is one) stands for the scene
     const file = sent.args[sent.def.makes]
-    const from = sent.args[sent.def.refs?.[0] ?? '']
-    if (!isObj(j) || j.type !== 'GameObject' || typeof j.assetPath !== 'string' || typeof j.guid !== 'string' || !/^[0-9a-f]{32}$/i.test(j.guid)) return null
-    return typeof file === 'string' && typeof from === 'string' && j.assetPath.toLowerCase() === file.toLowerCase() ? { done: true, id: from } : null
+    const from = sent.def.refs ? sent.args[sent.def.refs[0]] : ''
+    const ext = sent.def.name === 'asset_import' ? importType(String(file)) : ''
+    const odd = !!ext && isObj(j) && j.type !== IMPORTS[ext]
+    if (!isObj(j) || (!ext && j.type !== (sent.def.gives ?? 'GameObject')) || typeof j.assetPath !== 'string' || typeof j.guid !== 'string' || !/^[0-9a-f]{32}$/i.test(j.guid)) return null
+    return typeof file === 'string' && typeof from === 'string' && j.assetPath.toLowerCase() === file.toLowerCase() ? { done: true, id: from, ...(sent.def.refs ? {} : { guid: j.guid.toLowerCase() }), ...(odd ? { odd } : {}) } : null
   }
   if (!isObj(j) || typeof j.instanceId !== 'string' || !ID_RE.test(j.instanceId) || typeof j.globalId !== 'string' || typeof j.hierarchyPath !== 'string') return null
   if (sent?.def.about && j.instanceId !== sent.args[sent.def.about]) return null
   return j.type === 'GameObject' && !j.assetPath ? { done: true, id: j.instanceId } : null
 }
+
+/** scene_get_hierarchy of a whole scene -> everything the editor lists of it, as one text ('' = not readable). Not in it: the
+ *  values of the components (positions, colours …) */
+export function parseWhole(answer: string, scene: { name: string; path: string }): string {
+  const j = json(answer)
+  return isObj(j) && j.sceneName === scene.name && j.scenePath === scene.path && j.isActive === true && !j.assetPath && Array.isArray(j.roots) ? JSON.stringify(j.roots) : ''
+}
+
+/** asked for one object by its number: the editor says there is none */
+export const isNotThere = (a: { text: string; isError: boolean }): boolean => a.isError && /^Error: Pipeline server returned 400\b[^\n]*\bNot Found\. Could not resolve 'root'/.test(a.text)
 
 export const PREFAB_MODE = 'Unity 에 프리팹 편집 화면이 열려 있어 바꾸지 않았어요. 사용자에게 그 화면을 닫고(장면으로 돌아가기) 다시 말해 달라고 하세요.'
 export const NO_OBJECT = '그 물체를 장면에서 찾지 못했어요. 먼저 조회해서 지금 있는 물체인지 확인하세요.'

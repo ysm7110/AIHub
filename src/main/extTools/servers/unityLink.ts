@@ -7,11 +7,12 @@
 // connection with every check; else only the next request or [연결 테스트] opens it.
 // No electron here (the app's side: ./unity.ts).
 import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import type { ExtLinkState } from '../../../shared/ipc'
 import { projectKey, type ExtRefuse } from '../gateCore'
 import { LinkLost, LinkSlow, NotSent, StdioClient, type McpAnswer } from './stdioClient'
 import { serverVerdict, type ExtArgs, type ExtKind } from './toolCore'
-import { NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isOutage, linkOf, parentPath, parseFound, parseInside, parseScenes, parseState, parseTree, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
+import { NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isNotThere, isOutage, linkOf, parentPath, parseFound, parseInside, parseScenes, parseState, parseTree, parseWhole, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
 
 const IDLE_MS = 5 * 60_000
 const OPEN_MS = 15_000
@@ -36,8 +37,9 @@ export interface StateNow {
   /** this start of the editor ('' = not known) */
   editor: string
   /** null = not readable. place = the active one (as where() tells it); saved = it has a file; roots = the numbers of
-   *  its top objects; count = open scenes */
-  scene: { label: string; key: string; place: string; saved: boolean; roots: string[]; count: number } | null
+   *  its top objects; count = open scenes; path = the file of the active one; open = every open one;
+   *  whole = a mark of everything in the active one (only when asked for; '' = not readable) */
+  scene: { label: string; key: string; place: string; saved: boolean; roots: string[]; count: number; path: string; open: OpenScenes['open']; whole?: string } | null
   /** the objects asked for, in order */
   targets: PinnedObject[]
 }
@@ -71,6 +73,17 @@ export interface UnityLinkDeps {
 const UNREAD = '열린 장면을 확인하지 못해 바꾸지 않았어요.'
 type Found = NonNullable<ReturnType<typeof parseFound>>
 const TOOLS_CHANGED = 'notifications/tools/list_changed'
+/** the very same folder: two that differ only in upper / lower case may be two folders */
+function sameFolder(a: string, b: string): boolean {
+  if (a === b) return true
+  if (projectKey(a) !== projectKey(b)) return false
+  try {
+    const [x, y] = [statSync(a, { bigint: true }), statSync(b, { bigint: true })]
+    return x.dev === y.dev && x.ino === y.ino
+  } catch {
+    return false
+  }
+}
 const placeOf = (s: { name: string; path: string }): string => JSON.stringify([s.name, s.path])
 
 const verdictsOf = (tools: readonly unknown[]): Map<string, ExtKind | null> => {
@@ -458,7 +471,7 @@ export class UnityLink {
   }
 
   private isOurs(s: UnityState): boolean {
-    return projectKey(this.deps.real(s.projectPath)) === projectKey(this.deps.real(this.deps.project))
+    return sameFolder(this.deps.real(s.projectPath), this.deps.real(this.deps.project))
   }
 
   private async askState(c: StdioClient, peek = false): Promise<UnityState | null> {
@@ -510,9 +523,9 @@ export class UnityLink {
    * What the editor says right now, on the connection `gen`: the open scenes, the top objects of the active one, the
    * objects a change names (handles), and LAST the state (project, play mode, compiling), so nothing slow stands between
    * the state and the change that follows. go = asked before every question; false stops at once. closer = also: no prefab is
-   * open for editing, and the first object with everything in it.
+   * open for editing, and the first object with everything in it. whole = also a mark of the whole active scene.
    */
-  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false): Promise<StateNow | LinkFail> {
+  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false): Promise<StateNow | LinkFail> {
     const stop = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
     const needs = ['editor_status', 'scene_list_open', 'scene_get_hierarchy', ...(handles.length || closer ? ['gameobject_find'] : [])]
     try {
@@ -537,6 +550,13 @@ export class UnityLink {
           const got = scenes && same ? await this.offStage(ask, scenes, tree.roots) : stop('target', UNREAD)
           if ('ok' in got) return got
           all = got.all
+        }
+        let mark: string | undefined
+        if (whole && scenes) {
+          const w = await ask('scene_get_hierarchy', { 'include-components': true })
+          if (!w) return stop('cancelled')
+          const text = w.isError ? '' : parseWhole(w.text, scenes)
+          mark = text && createHash('sha256').update(text).digest('hex')
         }
         for (const handle of handles) {
           if (!scenes || !same) return stop('target', UNREAD)
@@ -580,7 +600,7 @@ export class UnityLink {
           targets.push({
             ...pin,
             key: JSON.stringify([pin.key, createHash('sha256').update(inside.text).digest('hex')]),
-            inside: { count: inside.count, components: inside.components, link: linkOf(found.find((o) => o.id === id)?.global ?? ''), above: !up ? null : above.length === 1 ? linkOf(above[0].global) : '' }
+            inside: { count: inside.count, names: inside.names, components: inside.components, link: linkOf(found.find((o) => o.id === id)?.global ?? ''), above: !up ? null : above.length === 1 ? linkOf(above[0].global) : '' }
           })
         }
         let state: UnityState | null
@@ -601,7 +621,7 @@ export class UnityLink {
         return {
           state,
           editor: this.deps.mark() === editor ? editor : '',
-          scene: scenes && tree && same ? { label: scenes.label, key: scenes.key, place: placeOf(scenes), saved: !!scenes.path, roots: tree.roots.map((r) => r.id), count: scenes.count } : null,
+          scene: scenes && tree && same ? { label: scenes.label, key: scenes.key, place: placeOf(scenes), saved: !!scenes.path, roots: tree.roots.map((r) => r.id), count: scenes.count, path: scenes.path, open: scenes.open, ...(mark === undefined ? {} : { whole: mark }) } : null,
           targets
         }
       })
@@ -641,6 +661,16 @@ export class UnityLink {
       return t && t.roots.length === 1 && t.roots[0].id === id ? placeOf(t) : ''
     } catch {
       return ''
+    }
+  }
+
+  /** Does the editor say that this object is not there any more? (false = it is, or not known) */
+  async gone(gen: number, id: string): Promise<boolean> {
+    if (this.verdicts.get('scene_get_hierarchy') !== 'read') return false
+    try {
+      return isNotThere(await this.call(gen, 'scene_get_hierarchy', { root: id, depth: 0, 'include-components': false }, STATUS_MS))
+    } catch {
+      return false
     }
   }
 

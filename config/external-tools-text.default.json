@@ -114,6 +114,22 @@
     "model_place": [
       "Unity 모델 놓기",
       "Unity 모델 놓는 중"
+    ],
+    "asset_import": [
+      "Unity 로 파일 가져오기",
+      "Unity 로 파일 가져오는 중"
+    ],
+    "gameobject_delete": [
+      "Unity 물체 지우기",
+      "Unity 물체 지우는 중"
+    ],
+    "asset_copy": [
+      "Unity 장면 복제하기",
+      "Unity 장면 복제하는 중"
+    ],
+    "scene_save": [
+      "Unity 장면 저장하기",
+      "Unity 장면 저장하는 중"
     ]
   }
 }

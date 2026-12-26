@@ -26,6 +26,7 @@ import { HIDDEN_RE } from './servers/toolCore'
 import {
   disposeUnityLinks,
   restUnityLinks,
+  roomFolder,
   settleUnityLink,
   unityLink,
   unityLinkState,
@@ -320,6 +321,8 @@ async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promis
     ai: room.engine === 'codex' ? 'Codex' : 'Claude',
     project: project.key,
     target: project.folder,
+    cwd: room.cwd,
+    folder: roomFolder(room.cwd),
     ceiling
   }
   active.set(run.runId, session)

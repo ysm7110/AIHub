@@ -1,13 +1,26 @@
 // 외부 도구 연동(1단계 가) 시험, 앱·Unity·AI 호출 없이: node scripts/ext-tools-gate.test.mjs (Node 22.18+)
 // 판정·표·값 검사·잠금·실행 직전 재검사·규칙 순서, 그리고 창구 + 파이프 + 전달 프로그램을 이은 흐름(가짜 Unity)
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs, { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+/** 이 시험만 쓰는 임시 폴더: 켜져 있는 앱의 사본(aihub-import-…)을 건드리지 않게, os.tmpdir() 가 여기를 가리키게 함 */
+const OWN_TMP = realpathSync.native(mkdtempSync(join(tmpdir(), 'ext-test-')))
+for (const k of ['TEMP', 'TMP', 'TMPDIR']) process.env[k] = OWN_TMP
+process.on('exit', () => {
+  try {
+    rmSync(OWN_TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch {
+    /* 아직 쓰는 중 */
+  }
+})
 
 const hooks = registerHooks({
   resolve(id, context, next) {
@@ -24,13 +37,13 @@ const hooks = registerHooks({
 const gate = await import('../src/main/extTools/gateCore.ts')
 const tool = await import('../src/main/extTools/servers/toolCore.ts')
 const unity = await import('../src/main/extTools/servers/unityCore.ts')
-const { unityCheck, unityPrepare } = await import('../src/main/extTools/servers/unityCheck.ts')
+const { unityCheck, unityPrepare, unityProved, unityStage } = await import('../src/main/extTools/servers/unityCheck.ts')
 const srv = await import('../src/main/extTools/serverCore.ts')
 const wire = await import('../src/main/extTools/wire.ts')
 const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS } = await import('../src/main/extTools/hub.ts')
 const { ExtPipe } = await import('../src/main/extTools/pipe.ts')
 const { UnityLink } = await import('../src/main/extTools/servers/unityLink.ts')
-const { StdioClient } = await import('../src/main/extTools/servers/stdioClient.ts')
+const { NotSent, StdioClient } = await import('../src/main/extTools/servers/stdioClient.ts')
 const collab = await import('../src/main/codex/collabCore.ts')
 const wr = await import('../src/main/claudeCode/workroomCore.ts')
 hooks.deregister()
@@ -80,10 +93,10 @@ await test('거절 사유: 그 순간의 상태로', () => {
 })
 
 // ---------- 값 검사 ----------
-await test('도구 15개: 보기 7, 바꾸기 8, C# 실행·지우기·저장은 없음', () => {
-  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place'])
-  assert.equal(unity.UNITY_TOOLS.length, 15)
-  assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|delete|remove|save|package|job|script/i.test(t.name)))
+await test('도구 19개: 보기 7, 바꾸기 12, C# 실행·에셋 지우기·장면 열기는 없음', () => {
+  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save'])
+  assert.equal(unity.UNITY_TOOLS.length, 19)
+  assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|eval|asset_delete|remove|scene_open|undo|package|job|script/i.test(t.name)))
 })
 const check = (name, args) => tool.checkArgs(def(name), args)
 await test('값: 모르는 키·모양·길이·숫자', () => {
@@ -334,9 +347,10 @@ await test('작업실 문구: 외부 도구 승인 기다림', () => {
 })
 
 // ---------- 창구 흐름(가짜 프로그램) ----------
-const SESSION = { runId: 'run1', roomId: 'room1', serverId: 'unity', ai: 'Claude', project: gate.projectKey(root), target: root, ceiling: 'ask' }
+const SESSION = { runId: 'run1', roomId: 'room1', serverId: 'unity', ai: 'Claude', project: gate.projectKey(root), target: root, cwd: root, folder: root, ceiling: 'ask' }
 const signal = () => new AbortController().signal
-const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, made: unity.parseMade, prepare: unityPrepare, check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards) }
+const IMPORT_MAX = 6 * 1024 * 1024
+const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved }
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
 const DONE = doneText('5')
@@ -357,6 +371,7 @@ function world(over = {}) {
     verdict: (t) => def(t)?.kind ?? null,
     look: async () => (w.looks = (w.looks ?? 0) + 1, w.look),
     where: async () => w.where ?? w.look.scene.place,
+    gone: async () => true,
     call: async (_g, t, a) => (w.calls.push([t, a]), w.reply(t, a)),
     hold: (_g, lost) => ((w.lost = lost), { release: () => undefined })
   }
@@ -422,7 +437,7 @@ await test('읽기만 방: 목록에 없고 불러도 거절, 카드도 없음',
   assert.equal(w.hub.list(SESSION).length, 7)
   const r = await w.hub.call(SESSION, ...CREATE, signal())
   assert.deepEqual([r.reason, w.cards.length, w.calls.length], ['read-only', 0, 0])
-  assert.equal(world().hub.list(SESSION).length, 15)
+  assert.equal(world().hub.list(SESSION).length, 19)
   assert.equal(world({ state: live({}, { on: false }) }).hub.list(SESSION).length, 0)
 })
 await test('모르는 도구·틀린 값·모양이 다른 도구는 프로그램에 닿지 않음', async () => {
@@ -514,7 +529,7 @@ await test('전달 프로그램: 목록·보기·바꾸기, 취소하면 카드�
   const ticket = tickets.issue(SESSION, Date.now())
   const a = relay(envOf(pipe, ticket))
   assert.equal((await a.rpc('initialize', {})).serverInfo.name, 'aihub-tools')
-  assert.equal((await a.rpc('tools/list')).tools.length, 15)
+  assert.equal((await a.rpc('tools/list')).tools.length, 19)
   assert.equal((await a.rpc('tools/call', { name: 'editor_status', arguments: {} })).content[0].text, '한글 답')
   assert.equal((await a.rpc('tools/call', { name: CREATE[0], arguments: CREATE[1] })).isError, false)
   const b = relay(envOf(pipe, ticket)) // 써 버린 표
@@ -632,7 +647,7 @@ async function answer(m) {
     const n = a.path ? w.scenes.findIndex((s) => s.path === a.path) : w.active
     if (!a.root) return text(tree(n, w.objects.filter((o) => o.scene === n && o.path.lastIndexOf('/') === 0)))
     const o = w.objects.find((o) => o.id === a.root || o.global === a.root)
-    return o ? text(tree(o.scene, [o])) : text('Not Found', true)
+    return o ? text(tree(o.scene, [o])) : text("Error: Pipeline server returned 400 Bad Request: Not Found. Could not resolve 'root': No loaded object with instanceId " + a.root + '.', true)
   }
   const id = (o) => ({ globalId: o.global, assetPath: null, guid: null, fileId: null, instanceId: o.id, hierarchyPath: o.path, type: 'GameObject' })
   if (name === 'asset_write_text') {
@@ -642,7 +657,7 @@ async function answer(m) {
     fs.writeFileSync(a.path + '.meta', 'guid: ' + 'e'.repeat(32) + '\\n')
     return text({ globalId: 'x', assetPath: a.path, guid: 'e'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type: 'GameObject' })
   }
-  if (/^(gameobject|prefab)_/.test(name) && (w.error || w.raw)) return w.raw ? say(w.raw) : text(w.error, true)
+  if (/^(gameobject_|prefab_|asset_import|asset_copy|scene_save)/.test(name) && (w.error || w.raw)) return w.raw ? say(w.raw) : text(w.error, true)
   if (name === 'prefab_instantiate') {
     const o = { id: String(-1000 - w.objects.length), path: '/' + (a.name ?? 'P'), scene: w.active, global: '${gidText}' + (1000 + w.objects.length) + '-88' }
     save({ status: { ...w.status, sceneDirty: true }, objects: [...w.objects, o] })
@@ -661,6 +676,29 @@ async function answer(m) {
     const objects = w.objects.map((x) => (x.path === o.path || x.path.startsWith(o.path + '/') ? { ...x, path: to + x.path.slice(o.path.length) } : x))
     save({ status: { ...w.status, sceneDirty: true }, objects })
     return text(id(objects.find((x) => x.id === o.id)))
+  }
+  const made = (path, type) => text({ globalId: 'x', assetPath: path, guid: 'f'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type })
+  if (name === 'asset_import' || name === 'asset_copy') {
+    const from = name === 'asset_import' ? a.source : a.asset
+    const to = name === 'asset_import' ? a.path : a.destination
+    if (w.swap) fs.writeFileSync(w.swap, 'evil')
+    if (w.turnTo) { fs.rmdirSync(to.slice(0, to.lastIndexOf('/'))); fs.symlinkSync(w.turnTo, to.slice(0, to.lastIndexOf('/')), 'junction') }
+    if (fs.existsSync(to)) return text('Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. An asset already exists', true)
+    fs.mkdirSync(to.slice(0, to.lastIndexOf('/')), { recursive: true })
+    if (!w.noCopy) fs.writeFileSync(to, w.other ?? fs.readFileSync(from))
+    if (name === 'asset_copy' || !fs.existsSync(to + '.meta')) fs.writeFileSync(to + '.meta', 'guid: ' + (w.metaGuid ?? 'f'.repeat(32)) + '\\n')
+    return made(to, name === 'asset_copy' ? 'SceneAsset' : w.importType ?? 'GameObject')
+  }
+  if (name === 'scene_save') {
+    if (!w.noCopy) { fs.rmSync(a.path); fs.writeFileSync(a.path, 'saved') }
+    if (w.metaGuid) fs.writeFileSync(a.path + '.meta', 'guid: ' + w.metaGuid + '\\n')
+    if (!w.staysDirty) save({ status: { ...w.status, sceneDirty: false }, scenes: w.scenes.map((s) => (s.path === a.path ? { ...s, isDirty: false } : s)) })
+    return text({ globalId: 'x', assetPath: a.path, guid: w.metaGuid ?? 'a'.repeat(32), fileId: 1, instanceId: null, hierarchyPath: null, type: 'SceneAsset' })
+  }
+  if (name === 'gameobject_delete') {
+    const o = w.objects.find((x) => x.id === a.target)
+    if (!w.keep) save({ status: { ...w.status, sceneDirty: true }, objects: w.objects.filter((x) => x !== o && !x.path.startsWith(o.path + '/')) })
+    return text(id(o))
   }
   if (name.startsWith('gameobject_')) {
     const up = w.objects.find((o) => o.id === a.parent)
@@ -736,6 +774,7 @@ function desk(e, over = {}) {
     clock: over.clock,
     busyWaitMs: over.busyWaitMs ?? 1000,
     busyStepMs: 30,
+    proofMs: over.proofMs,
     ask: async (_s, _t, card, sig) => (k.cards.push(card), k.answer(card, sig)),
     record: (r) => k.records.push(r),
     lockChanged: () => undefined
@@ -1571,7 +1610,7 @@ const asset = (e, path, text = YAML, guid = 'a'.repeat(32)) => {
 const ask1 = async (e, name, args, over = {}) => {
   const before = e.calls(name).length
   const k = desk(e, over)
-  const r = await k.hub.call({ ...SESSION, target: e.dir }, name, args, signal())
+  const r = await k.hub.call({ ...SESSION, target: e.dir, cwd: over.cwd ?? over.folder ?? e.dir, folder: over.folder ?? e.dir }, name, args, signal())
   return { r, k, text: r.text, got: [r.reason ?? (r.isError ? 'ERR' : 'ok'), k.cards.length, e.calls(name).length - before] }
 }
 const line = (k, label) => k.cards[0].values.find((v) => v.label === label)?.value
@@ -2148,6 +2187,804 @@ await test('[검토 6] 어느 프리팹에 속했는지 모르면 새 프리팹�
   assert.deepEqual((await ask1(e, 'prefab_create', { source: '/Robot', path: 'Assets/N.prefab' })).got, ['ok', 1, 1])
   assert.deepEqual((await ask1(e, 'gameobject_set_parent', { target: '/Robot', parent: '/Root' })).got, ['ok', 1, 1])
   e.link.dispose()
+})
+
+// ---------- 묶음 1나: 가져오기·지우기·장면 복제·장면 저장 (2026-12-26) ----------
+/** 방 폴더: 프로젝트와 따로 둠 */
+const roomDir = (files = { 'm/로봇.fbx': 'FBX 내용' }) => {
+  const d = outside()
+  for (const [p, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(d, p)), { recursive: true })
+    writeFileSync(join(d, p), text)
+  }
+  return d
+}
+const withAssets = (over) => {
+  const e = editor(over)
+  mkdirSync(join(e.dir, 'Assets'), { recursive: true })
+  return e
+}
+const IMPORT = ['asset_import', { source: 'm/로봇.fbx', path: 'Assets/M/로봇.fbx' }]
+const realpathOr = (p) => {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return p
+  }
+}
+const at = (e, path) => join(e.dir, ...path.split('/'))
+/** 본체가 만드는 사본이 남아 있나 */
+const stagedLeft = () => readdirSync(tmpdir()).filter((f) => f.startsWith('aihub-import-')).length
+
+await test('[1나] 값: 확장자·경로 모양, 덮어쓰기 값은 안 받고 AI 에게 알리지도 않음', () => {
+  const v = (source, path = 'Assets/a.fbx') => check('asset_import', { source, path })
+  for (const ok of ['a.fbx', 'm/a.FBX', 'm\\a.fbx', 'C:\\방\\a.fbx', 'C:/방/a.fbx', './a.fbx']) assert.equal(v(ok).ok, true, ok)
+  for (const bad of ['a.cs', 'a.dll', 'a.unity', 'a.prefab', 'a.fbx.exe', 'a', '.fbx', 'a.fbx ', 'a.png:x.fbx', 'x:a.fbx', 'a\u202e.fbx', 'a\u3164.fbx', 'a\n.fbx', 'http://x/a.fbx', '']) assert.equal(v(bad).ok, false, JSON.stringify(bad))
+  for (const bad of ['Assets/a.cs', 'Assets/../a.fbx', 'a.fbx', '/Assets/a.fbx', 'Assets/a.asset', 'Assets/a\u2800.fbx']) assert.equal(v('a.fbx', bad).ok, false, bad)
+  for (const [name, args] of [['asset_import', IMPORT[1]], ['asset_copy', { asset: 'Assets/S.unity', destination: 'Assets/T.unity' }]]) {
+    assert.equal(check(name, args).ok, true)
+    for (const k of ['confirm', 'dry-run']) {
+      assert.equal(check(name, { ...args, [k]: true }).ok, false)
+      assert.ok(!(k in tool.inputSchema(def(name)).properties))
+    }
+  }
+  for (const bad of ['Assets/a.prefab', 'Assets/a', 'Packages/a.unity', 'Assets/../a.unity', 'a'.repeat(32)]) {
+    assert.equal(check('asset_copy', { asset: bad, destination: 'Assets/T.unity' }).ok, false, bad)
+    assert.equal(check('asset_copy', { asset: 'Assets/S.unity', destination: bad }).ok, false, bad)
+  }
+  assert.equal(check('scene_save', {}).ok, true)
+  assert.equal(check('scene_save', { path: 'Assets/S.unity' }).ok, false)
+  for (const bad of ['Assets/a.prefab', '-12', '']) assert.equal(check('gameobject_delete', { target: bad }).ok, false, bad)
+})
+await test('[1나] 카드의 이름: 안 보이는 글자·방향 바꾸는 글자·묶음표는 코드로, 길면 자름', () => {
+  assert.equal(tool.quoted('상자 1'), '「상자 1」')
+  assert.equal(tool.quoted('a\n\u202eb\u200b」'), '「a\\u{a}\\u{202e}b\\u{200b}\\u{300d}」')
+  assert.equal(tool.quoted('\u{e0041}\ud800'), '「\\u{e0041}\\u{d800}」')
+  assert.equal(tool.quoted('가'.repeat(100)).length, 63)
+})
+await test('[1나] 가져오기: 카드의 글, 승인 전에는 파일이 없고, 새 폴더까지, 본체의 사본은 남지 않음', async () => {
+  const before = stagedLeft()
+  const e = withAssets()
+  const folder = roomDir()
+  let x = await ask1(e, ...IMPORT, { folder, answer: async () => (assert.equal(existsSync(at(e, 'Assets/M')), false), { ok: false, why: 'denied' }) })
+  assert.deepEqual([x.got, existsSync(at(e, 'Assets/M')), stagedLeft()], [['denied', 1, 0], false, before])
+  x = await ask1(e, ...IMPORT, { folder })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.deepEqual([line(x.k, '원본'), line(x.k, '넣을 곳'), line(x.k, '크기'), line(x.k, '실제 파일')], ['m/로봇.fbx', 'Assets/M/로봇.fbx', '10바이트', undefined])
+  assert.match(line(x.k, '프로젝트 파일'), /새 폴더\(Assets\/M\)/)
+  assert.match(line(x.k, '되돌리기'), /되돌릴 수 없어요/)
+  assert.equal(readFileSync(at(e, 'Assets/M/로봇.fbx'), 'utf8'), 'FBX 내용')
+  const sent = JSON.parse(e.calls('asset_import')[0].slice('asset_import '.length))
+  assert.deepEqual(Object.keys(sent).sort(), ['path', 'source'])
+  assert.ok(!sent.source.includes('로봇') && !gate.projectKey(sent.source).startsWith(gate.projectKey(folder))) // 방 폴더의 파일이 아니라 사본
+  assert.deepEqual([existsSync(sent.source), stagedLeft()], [false, before])
+  // 절대 경로도, 링크로 적은 방 폴더로도 됨
+  const door = join(outside(), 'link')
+  symlinkSync(folder, door, 'junction')
+  x = await ask1(e, 'asset_import', { source: join(door, 'm', '로봇.fbx'), path: 'Assets/둘.fbx' }, { folder, cwd: door })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  dropLink(door)
+  e.link.dispose()
+})
+await test('[1나] 가져오기: 방 폴더 밖(.. · 절대 경로 · 폴더 링크)·없는 파일·폴더·빈 파일·큰 파일·다른 확장자는 카드 없이 거절', async () => {
+  const e = withAssets()
+  const folder = roomDir({ 'a.fbx': 'x', 'b.png': 'x', 'empty.fbx': '', 'dir.fbx/x': '', 'big.fbx': 'x'.repeat(IMPORT_MAX + 1), 'in/c.fbx': 'x' })
+  const far = roomDir({ 's.fbx': 'secret' })
+  symlinkSync(far, join(folder, 'far'), 'junction')
+  symlinkSync(join(folder, 'in'), join(folder, 'near'), 'junction')
+  const no = async (source, why, path = 'Assets/n.fbx') => {
+    const x = await ask1(e, 'asset_import', { source, path }, { folder })
+    assert.deepEqual(x.got, ['target', 0, 0], source)
+    assert.match(x.text, why, source)
+  }
+  const OUT = /Unity 에 직접 끌어다 넣은 뒤 다시 말해 주세요/
+  for (const s of [join(far, 's.fbx'), `../${far.split(/[\\/]/).pop()}/s.fbx`, 'far/s.fbx', join(folder, 'far', 's.fbx'), `${folder}2/a.fbx`, '//server/share/a.fbx']) await no(s, OUT)
+  await no('none.fbx', /찾거나 읽지 못해/)
+  await no('dir.fbx', /찾거나 읽지 못해/)
+  await no('empty.fbx', /빈 파일/)
+  await no('big.fbx', /너무 커요\(6\.0MB\)/)
+  await no('b.png', /확장자가 같아야/)
+  const x = await ask1(e, 'asset_import', { source: 'near/c.fbx', path: 'Assets/n.fbx' }, { folder }) // 방 폴더 안을 가리키는 링크
+  assert.equal(x.got[0], 'ok')
+  assert.equal(line(x.k, '실제 파일'), join(folder, 'in', 'c.fbx'))
+  dropLink(join(folder, 'far'))
+  dropLink(join(folder, 'near'))
+  e.link.dispose()
+})
+await test('[1나] 가져오기·복제: 있는 파일·.meta·Assets 밖 링크에는 만들지 않음', async () => {
+  const e = withAssets()
+  const folder = roomDir()
+  const out = outside()
+  asset(e, 'Assets/S.unity')
+  for (const ext of ['fbx', 'unity']) {
+    asset(e, `Assets/있음.${ext}`, '원래')
+    writeFileSync(at(e, `Assets/메타.${ext}.meta`), 'x')
+  }
+  symlinkSync(out, at(e, 'Assets/L'), 'junction')
+  for (const name of ['있음', '메타', 'L/새', 'L/새 폴더/새']) {
+    assert.deepEqual((await ask1(e, 'asset_import', { source: 'm/로봇.fbx', path: `Assets/${name}.fbx` }, { folder })).got, ['target', 0, 0], name)
+    assert.deepEqual((await ask1(e, 'asset_copy', { asset: 'Assets/S.unity', destination: `Assets/${name}.unity` })).got, ['target', 0, 0], name)
+  }
+  assert.deepEqual([readFileSync(at(e, 'Assets/있음.fbx'), 'utf8'), readdirSync(out)], ['원래', []])
+  dropLink(at(e, 'Assets/L'))
+  e.link.dispose()
+})
+await test('[1나] 가져오기: 카드가 떠 있는 동안 원본이나 자리가 바뀌면 보내지 않음', async () => {
+  const far = roomDir({ '로봇.fbx': 'FBX 내용' })
+  const cases = {
+    '내용이 바뀜': (_e, d) => writeFileSync(join(d, 'm', '로봇.fbx'), '다른 내용'),
+    '크기가 같은 다른 내용': (_e, d) => writeFileSync(join(d, 'm', '로봇.fbx'), 'FBX 내욕'),
+    없어짐: (_e, d) => rmSync(join(d, 'm', '로봇.fbx')),
+    '폴더가 밖으로 가는 링크로 바뀜 (내용은 같음)': (_e, d) => (rmSync(join(d, 'm'), { recursive: true }), symlinkSync(far, join(d, 'm'), 'junction')),
+    '같은 자리에 파일이 생김': (e) => asset(e, 'Assets/M/로봇.fbx', '남의 것'),
+    '그 폴더가 생김': (e) => mkdirSync(at(e, 'Assets/M')),
+    '컴파일이 끝나 다시 읽음': (e) => e.set({ status: { ...e.world.status, codeLoadCount: 9 } })
+  }
+  const before = stagedLeft()
+  for (const [name, change] of Object.entries(cases)) {
+    const e = withAssets()
+    const folder = roomDir()
+    const { got } = await ask1(e, ...IMPORT, { folder, answer: async () => (change(e, folder), { ok: true }) })
+    assert.deepEqual(got, ['changed-meanwhile', 1, 0], name)
+    if (name.startsWith('폴더가')) dropLink(join(folder, 'm'))
+    e.link.dispose()
+  }
+  assert.equal(stagedLeft(), before)
+})
+await test('[1나] 가져오기: 마지막 확인과 복사 사이에 원본을 바꿔치기해도 확인한 내용이 들어감', async () => {
+  const folder = roomDir()
+  const e = withAssets({ swap: join(folder, 'm', '로봇.fbx') }) // Unity 가 요청을 받은 순간 원본이 바뀜
+  assert.deepEqual((await ask1(e, ...IMPORT, { folder })).got, ['ok', 1, 1])
+  assert.deepEqual([readFileSync(join(folder, 'm', '로봇.fbx'), 'utf8'), readFileSync(at(e, 'Assets/M/로봇.fbx'), 'utf8')], ['evil', 'FBX 내용'])
+  e.link.dispose()
+  // 본체의 사본을 건드리면 보내지 않음
+  const f = withAssets()
+  const real = program.stage
+  try {
+    program.stage = async (...a) => {
+      const c = await real(...a)
+      const { same } = c
+      return { ...c, same: () => (writeFileSync(c.path, 'evil'), same()) }
+    }
+    assert.deepEqual((await ask1(f, ...IMPORT, { folder: roomDir() })).got, ['changed-meanwhile', 1, 0])
+  } finally {
+    program.stage = real
+  }
+  f.link.dispose()
+})
+await test('[1나] 사본: 내용이 카드와 다르거나 그만두면 만들지 않고 치움, 여러 번 나눠 읽는 크기도 그대로', async () => {
+  const before = stagedLeft()
+  const big = Buffer.alloc(5 * 1024 * 1024 + 7, 'abc')
+  const d = roomDir({ 'a.wav': big })
+  const f = { file: join(d, 'a.wav'), hash: createHash('sha256').update(big).digest('hex'), size: big.length }
+  const c = await unityStage(f, signal())
+  assert.ok(readFileSync(c.path).equals(big) && c.path.endsWith('.wav') && c.same())
+  await c.drop()
+  assert.equal(c.same(), false)
+  assert.equal(await unityStage({ ...f, hash: '0'.repeat(64) }, signal()), null)
+  assert.equal(await unityStage({ ...f, size: 5 }, signal()), null)
+  assert.equal(await unityStage({ ...f, file: join(d, 'none.wav') }, signal()), null)
+  assert.equal(await unityStage(f, AbortSignal.abort()), null)
+  assert.equal(stagedLeft(), before)
+})
+await test('[1나] 결과 확인: 들어간 내용이 다르거나 없으면 확인 필요, Unity 가 못 읽으면 실패라고, 다른 파일을 말하면 확인 필요', async () => {
+  const run = async (over) => {
+    const e = withAssets(over)
+    const x = await ask1(e, ...IMPORT, { folder: roomDir() })
+    e.link.dispose()
+    return [x.k.records[0].outcome, x.text]
+  }
+  for (const over of [{ other: '다른 내용' }, { noCopy: true }]) {
+    const [o, t] = await run(over)
+    assert.equal(o, 'unsure')
+    assert.match(t, /승인한 대로인지 확인하지 못했어요/)
+  }
+  const [o, t] = await run({ importType: 'DefaultAsset' })
+  assert.equal(o, 'fail')
+  assert.match(t, /그 종류의 파일로 읽지 못했어요/)
+  assert.equal((await run({ raw: { content: [{ type: 'text', text: JSON.stringify({ type: 'GameObject', assetPath: 'Assets/x.fbx', guid: 'a'.repeat(32) }) }] } }))[0], 'unsure')
+  assert.equal((await run({ error: 'Error: Pipeline server returned 400 Bad Request: no' }))[0], 'fail')
+  assert.equal((await run({ die: 'asset_import' }))[0], 'unsure')
+})
+const node = (o) => ({ ...o, comps: ['Transform'] })
+await test('[1나] 지우기: 카드에 안의 물체 이름 앞 20개와 총 개수, 지운 뒤 정말 없는지 확인', async () => {
+  const kids = Array.from({ length: 25 }, (_, i) => node(obj(String(100 + i), `/Root/k${i}`)))
+  const e = editor({ objects: [node(obj('10', '/Root')), ...kids, node(obj('200', '/Root/k0/깊이')), node(obj('300', '/Rooted'))] })
+  let x = await ask1(e, 'gameobject_delete', { target: '/Root' })
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.equal(line(x.k, '지울 물체'), '/Root')
+  const names = ['k0', '깊이', ...Array.from({ length: 18 }, (_, i) => `k${i + 1}`)].map((n) => `「${n}」`).join(', ')
+  assert.equal(line(x.k, '안의 물체'), `26개도 함께 지워져요: ${names} 외 6개`)
+  assert.match(line(x.k, '되돌리기'), /^Unity 에서 Ctrl\+Z 로 되돌릴 수 있어요/)
+  assert.deepEqual(e.calls('gameobject_delete'), ['gameobject_delete {"target":"10"}'])
+  x = await ask1(e, 'gameobject_delete', { target: '/Rooted' })
+  assert.deepEqual([x.got[0], line(x.k, '안의 물체')], ['ok', undefined])
+  assert.deepEqual((await ask1(e, 'gameobject_delete', { target: '/Root' })).got, ['target', 0, 0]) // 이미 없음
+  e.link.dispose()
+  const f = editor({ keep: true }) // 지웠다는데 그대로 있음
+  x = await ask1(f, 'gameobject_delete', { target: '/Root' })
+  assert.deepEqual([x.k.records[0].outcome, x.got[0]], ['unsure', 'ERR'])
+  f.link.dispose()
+})
+await test('[1나] 지우기: 이름 속 이상한 글자는 코드로, 편집 화면·재생·다른 장면·에셋은 거절', async () => {
+  const e = editor({ objects: [node(obj('10', '/A')), node(obj('11', '/A/좋은\u202e이름\n총 0개'))] })
+  assert.equal(line((await ask1(e, 'gameobject_delete', { target: '/A' })).k, '안의 물체'), '1개도 함께 지워져요: 「좋은\\u{202e}이름\\u{a}총 0개」')
+  e.link.dispose()
+  const run = async (over, target = '/Root') => {
+    const f = editor(over)
+    const { got } = await ask1(f, 'gameobject_delete', { target }, { busyWaitMs: 0 })
+    f.link.dispose()
+    return got
+  }
+  assert.deepEqual(await run({ stage: [obj('900', '/P', -1)] }), ['editor-busy', 0, 0])
+  const p = editor()
+  p.set({ status: { ...p.world.status, playMode: 'playing' } })
+  assert.deepEqual((await ask1(p, 'gameobject_delete', { target: '/Root' })).got, ['editor-busy', 0, 0])
+  p.link.dispose()
+  assert.deepEqual(await run({ scenes: [{ name: 'S', path: 'Assets/S.unity' }, { name: 'T', path: 'Assets/T.unity' }], objects: [obj('10', '/Root'), obj('30', '/T1', 1)] }, '/T1'), ['target', 0, 0])
+  assert.deepEqual(await run({}, 'Assets/P.prefab'), ['bad-args', 0, 0])
+})
+await test('[1나] 지우기: 카드가 떠 있는 동안 안의 목록이 달라지면 지우지 않음', async () => {
+  const base = () => [node(obj('10', '/A')), node(obj('11', '/A/B')), node(obj('12', '/A/B/C')), node(obj('13', '/D'))]
+  const cases = {
+    '깊은 곳에 하나 더함': (o) => [...o, node(obj('14', '/A/B/E'))],
+    '깊은 곳에서 하나 지움': (o) => o.filter((x) => x.id !== '12'),
+    '안의 이름을 바꿈': (o) => o.map((x) => (x.id === '12' ? { ...x, path: '/A/B/Z' } : x)),
+    '같은 이름의 다른 물체로 바뀜': (o) => o.map((x) => (x.id === '12' ? { ...x, id: '99' } : x)),
+    '안에 컴포넌트가 붙음': (o) => o.map((x) => (x.id === '12' ? { ...x, comps: ['Transform', 'Light'] } : x)),
+    '지울 물체가 바뀜': (o) => o.map((x) => (x.id === '10' ? { ...x, id: '98' } : x))
+  }
+  for (const [name, change] of Object.entries(cases)) {
+    const e = editor({ objects: base() })
+    assert.deepEqual((await ask1(e, 'gameobject_delete', { target: '/A' }, { answer: async () => (e.set({ objects: change(base()) }), { ok: true }) })).got, ['changed-meanwhile', 1, 0], name)
+    e.link.dispose()
+  }
+})
+const DIRTY = (dirty = true, more = []) => ({ scenes: [{ name: 'S', path: 'Assets/S.unity', isDirty: dirty }, ...more] })
+const COPY = ['asset_copy', { asset: 'Assets/S.unity', destination: 'Assets/새/T.unity' }]
+await test('[1나] 장면 복제: 저장 안 된 변경은 카드에, 장면이 아닌 것·없는 것은 거절, 원본이 바뀌면 보내지 않음', async () => {
+  for (const dirty of [true, false]) {
+    const e = editor(DIRTY(dirty, [{ name: 'U', path: 'Assets/U.unity', isDirty: true }]))
+    asset(e, 'Assets/S.unity', '장면 내용')
+    // 저장 안 된 다른 장면의 파일을 찾지 못하면 다른 장면이라고 확정하지 않음
+    assert.match(line((await ask1(e, ...COPY, { answer: async () => ({ ok: false }) })).k, '주의') ?? '', dirty ? /들어가지 않아요/ : /./)
+    asset(e, 'Assets/U.unity', '다른 장면')
+    const x = await ask1(e, ...COPY)
+    assert.deepEqual(x.got, ['ok', 1, 1])
+    assert.equal(/복사본에 들어가지 않아요/.test(line(x.k, '주의') ?? ''), dirty)
+    assert.match(line(x.k, '프로젝트 파일'), /새 폴더\(Assets\/새\)와 새 장면 파일/)
+    assert.equal(readFileSync(at(e, 'Assets/새/T.unity'), 'utf8'), '장면 내용')
+    assert.deepEqual((await ask1(e, ...COPY)).got, ['target', 0, 0]) // 두 번째는 이미 있음
+    assert.deepEqual((await ask1(e, 'asset_copy', { asset: 'Assets/없음.unity', destination: 'Assets/V.unity' })).got, ['target', 0, 0])
+    e.link.dispose()
+  }
+  for (const [name, change] of Object.entries({ 원본: (e) => asset(e, 'Assets/S.unity', '다른 내용'), 자리: (e) => asset(e, 'Assets/새/T.unity', '남의 것'), '저장 안 된 변경이 생김': (e) => e.set(DIRTY()) })) {
+    const e = editor(DIRTY(false))
+    asset(e, 'Assets/S.unity', '장면 내용')
+    assert.deepEqual((await ask1(e, ...COPY, { answer: async () => (change(e), { ok: true }) })).got, ['changed-meanwhile', 1, 0], name)
+    e.link.dispose()
+  }
+  const e = editor({ ...DIRTY(false), other: '다른 내용' })
+  asset(e, 'Assets/S.unity', '장면 내용')
+  assert.equal((await ask1(e, ...COPY)).k.records[0].outcome, 'unsure')
+  e.link.dispose()
+})
+await test('[1나] 장면 저장: 카드에 적힌 활성 장면의 파일에만, 저장할 것이 없으면 거절', async () => {
+  const e = editor(DIRTY(true, [{ name: 'U', path: 'Assets/U.unity', isDirty: true }]))
+  asset(e, 'Assets/S.unity', '전')
+  let x = await ask1(e, 'scene_save', {})
+  assert.deepEqual(x.got, ['ok', 1, 1])
+  assert.deepEqual(x.k.cards[0].values.map((v) => v.label), ['저장할 파일', '주의', '되돌리기'])
+  assert.equal(line(x.k, '저장할 파일'), 'Assets/S.unity')
+  assert.match(line(x.k, '주의'), /사람이 고친 것도 함께 저장돼요\. 함께 열린 다른 장면은/)
+  assert.deepEqual(e.calls('scene_save'), ['scene_save {"path":"Assets/S.unity"}'])
+  x = await ask1(e, 'scene_save', {})
+  assert.deepEqual(x.got, ['target', 0, 0])
+  assert.match(x.text, /저장할 변경이 없어요/)
+  e.link.dispose()
+  const f = editor({ ...DIRTY(), noCopy: true }) // 저장했다는데 파일이 그대로
+  asset(f, 'Assets/S.unity')
+  assert.equal((await ask1(f, 'scene_save', {})).k.records[0].outcome, 'unsure')
+  f.link.dispose()
+})
+await test('[1나] 장면 저장: 새 장면·Assets 밖·읽기 전용·편집 화면은 거절, 카드 중에 바뀌면 저장하지 않음', async () => {
+  const no = async (over, make, want, why) => {
+    const e = withAssets(over)
+    make(e)
+    const x = await ask1(e, 'scene_save', {})
+    assert.deepEqual(x.got, [want, 0, 0], String(why))
+    assert.match(x.text, why)
+    return e.link.dispose()
+  }
+  const file = (e) => asset(e, 'Assets/S.unity')
+  await no({ scenes: [{ name: '', path: '', isDirty: true }] }, () => undefined, 'target', /한 번도 저장하지 않은 새 장면/)
+  await no({ scenes: [{ name: 'S', path: 'Packages/x/S.unity', isDirty: true }] }, () => undefined, 'target', /Assets 폴더 안에 있는 장면만/)
+  await no(DIRTY(), () => undefined, 'target', /확인하지 못해 저장하지 않았어요/)
+  await no({ ...DIRTY(), stage: [obj('900', '/P', -1)] }, file, 'editor-busy', /프리팹 편집 화면/)
+  await no(DIRTY(), (e) => chmodSync(file(e), 0o444), 'target', /읽기 전용/)
+  const out = outside()
+  writeFileSync(join(out, 'S.unity'), 'x')
+  const l = withAssets({ scenes: [{ name: 'S', path: 'Assets/L/S.unity', isDirty: true }] })
+  symlinkSync(out, at(l, 'Assets/L'), 'junction')
+  const x = await ask1(l, 'scene_save', {})
+  assert.deepEqual([x.got, readFileSync(join(out, 'S.unity'), 'utf8')], [['target', 0, 0], 'x'])
+  assert.match(x.text, /Assets 폴더 밖/)
+  dropLink(at(l, 'Assets/L'))
+  l.link.dispose()
+  const cases = {
+    '파일이 밖에서 바뀜': (e) => asset(e, 'Assets/S.unity', '다른 프로그램이 고침'),
+    '사람이 먼저 저장함': (e) => e.set(DIRTY(false)),
+    '다른 장면이 활성이 됨': (e) => e.set({ active: 1 }),
+    '물체가 늘어남': (e) => e.set({ objects: [obj('10', '/Root'), obj('12', '/New')] })
+  }
+  for (const [name, change] of Object.entries(cases)) {
+    const e = editor(DIRTY(true, [{ name: 'U', path: 'Assets/U.unity', isDirty: true }]))
+    asset(e, 'Assets/S.unity')
+    asset(e, 'Assets/U.unity')
+    assert.deepEqual((await ask1(e, 'scene_save', {}, { answer: async () => (change(e), { ok: true }) })).got, ['changed-meanwhile', 1, 0], name)
+    e.link.dispose()
+  }
+})
+await test('[1나] 읽기만 방·꺼진 방·차단한 방·다른 방이 잠근 프로젝트: 네 도구 모두 카드 없이 거절', async () => {
+  const e = editor(DIRTY())
+  asset(e, 'Assets/S.unity')
+  const folder = roomDir()
+  const calls = [IMPORT, ['gameobject_delete', { target: '/Root' }], COPY, ['scene_save', {}]]
+  await e.link.ensure()
+  for (const [why, state] of Object.entries({ 'read-only': live({}, { permission: 'read' }), off: live({}, { on: false }), blocked: live({}, { blocked: true }) })) {
+    const k = desk(e, { state })
+    for (const [name, args] of calls) {
+      assert.ok(!k.hub.list(SESSION).some((t) => t.name === name), name)
+      assert.equal((await k.hub.call({ ...SESSION, target: e.dir, cwd: folder, folder }, name, args, signal())).reason, why)
+    }
+    assert.equal(k.cards.length, 0)
+  }
+  const k = desk(e, { answer: async () => ({ ok: false, why: 'denied' }) })
+  const here = { ...SESSION, target: e.dir, cwd: folder, folder }
+  assert.equal((await k.hub.call(here, 'scene_save', {}, signal())).reason, 'denied')
+  for (const [name, args] of calls) assert.equal((await k.hub.call({ ...here, runId: 'run2', roomId: 'room2' }, name, args, signal())).reason, 'locked')
+  assert.deepEqual([k.cards.length, ...calls.map(([name]) => e.calls(name).length)], [1, 0, 0, 0, 0])
+  e.link.dispose()
+})
+await test('[1나] 승인 뒤 사본을 만드는 동안 차단하면 보내지 않고 사본도 치움', async () => {
+  const before = stagedLeft()
+  const e = withAssets()
+  const folder = roomDir()
+  const k = desk(e)
+  const real = program.stage
+  try {
+    program.stage = async (...a) => {
+      const c = await real(...a)
+      k.hub.withdraw('room1')
+      return c
+    }
+    assert.equal((await k.hub.call({ ...SESSION, target: e.dir, cwd: folder, folder }, ...IMPORT, signal())).reason, 'withdrawn')
+  } finally {
+    program.stage = real
+  }
+  await waitFor(() => stagedLeft() === before, '사본 치우기') // 답은 바로, 치우기는 바로 뒤에
+  assert.equal(e.calls('asset_import').length, 0)
+  e.link.dispose()
+})
+
+// ---------- 1나 코드 검토 반영 (2026-12-26): 지적 번호대로 ----------
+const stagedDirs = () => readdirSync(tmpdir()).filter((f) => f.startsWith('aihub-import-')).sort()
+const fileOf = (dir, name, text) => (writeFileSync(join(dir, name), text), { file: join(dir, name), hash: createHash('sha256').update(text).digest('hex'), size: Buffer.byteLength(text) })
+await test('[1나 검토 1] 사본 치우기: 바뀐 폴더·남의 파일은 그대로 두고 우리 파일만 지움', async () => {
+  // 폴더가 다른 폴더로 가는 링크로 바뀜
+  const f = fileOf(outside(), 'a.wav', 'abc')
+  let c = await unityStage(f, signal())
+  const dir = dirname(c.path)
+  const victim = outside()
+  mkdirSync(join(victim, 'sub'))
+  writeFileSync(join(victim, 'sub', '소중한 것'), 'x')
+  writeFileSync(join(victim, basename(c.path)), '이름이 같은 남의 파일')
+  rmSync(dir, { recursive: true })
+  symlinkSync(victim, dir, 'junction')
+  await c.drop()
+  assert.deepEqual([readdirSync(victim).length, existsSync(join(victim, 'sub', '소중한 것')), existsSync(dir)], [2, true, true])
+  dropLink(dir)
+  // 같은 이름의 다른 진짜 폴더로 바뀜
+  c = await unityStage(f, signal())
+  const dir2 = dirname(c.path)
+  rmSync(dir2, { recursive: true })
+  mkdirSync(dir2)
+  writeFileSync(join(dir2, basename(c.path)), '남의 것')
+  await c.drop()
+  assert.equal(readFileSync(join(dir2, basename(c.path)), 'utf8'), '남의 것')
+  rmSync(dir2, { recursive: true })
+  // 다른 빈 폴더로 바뀜: 비었어도 우리 것이 아님
+  c = await unityStage(f, signal())
+  rmSync(dirname(c.path), { recursive: true })
+  mkdirSync(dirname(c.path))
+  await c.drop()
+  assert.equal(existsSync(dirname(c.path)), true)
+  rmdirSync(dirname(c.path))
+  // 우리 폴더 안의 우리 파일만 남의 파일로 바뀜
+  c = await unityStage(f, signal())
+  writeFileSync(join(dirname(c.path), '새것'), '남의 것')
+  renameSync(join(dirname(c.path), '새것'), c.path)
+  await c.drop()
+  assert.equal(readFileSync(c.path, 'utf8'), '남의 것')
+  rmSync(dirname(c.path), { recursive: true })
+  // 우리 폴더에 남이 파일을 넣음: 우리 파일만 없어짐
+  c = await unityStage(f, signal())
+  writeFileSync(join(dirname(c.path), '남의 것'), 'x')
+  await c.drop()
+  assert.deepEqual(readdirSync(dirname(c.path)), ['남의 것'])
+  rmSync(dirname(c.path), { recursive: true })
+})
+await test('[1나 검토 2] 결과: .meta 의 GUID 가 답과 다르거나, 쓰는 순간 폴더가 다른 곳으로 이어지면 확인 필요', async () => {
+  for (const [name, args] of [IMPORT, ['asset_copy', { asset: 'Assets/S.unity', destination: 'Assets/M/T.unity' }]]) {
+    for (const how of ['guid', 'inside', 'outside', 'ok']) {
+      const e = editor()
+      asset(e, 'Assets/S.unity')
+      mkdirSync(at(e, 'Assets/M'))
+      mkdirSync(at(e, 'Assets/다른 곳'))
+      const to = how === 'inside' ? at(e, 'Assets/다른 곳') : outside()
+      e.set(how === 'guid' ? { metaGuid: 'b'.repeat(32) } : how === 'ok' ? {} : { turnTo: to })
+      const x = await ask1(e, name, args, { folder: roomDir() })
+      assert.equal(x.k.records[0].outcome, how === 'ok' ? 'ok' : 'unsure', `${name} ${how}`)
+      if (how.endsWith('side')) dropLink(at(e, 'Assets/M'))
+      e.link.dispose()
+    }
+  }
+})
+await test('[1나 검토 3] 저장 카드가 떠 있는 동안 다른 변경이 실행되면 그 카드로는 저장하지 않음', async () => {
+  const objects = () => [node(obj('10', '/Root')), node(obj('11', '/Root/A')), node(obj('12', '/Root/A/B'))]
+  const others = {
+    '안쪽 물체 지우기': ['gameobject_delete', { target: '/Root/A/B' }],
+    '목록에 안 보이는 위치 바꾸기': ['gameobject_set_transform', { target: '/Root/A', position: [1, 2, 3] }]
+  }
+  for (const [name, call] of Object.entries(others)) {
+    const e = editor({ ...DIRTY(), objects: objects() })
+    e.set({ status: { ...e.world.status, sceneDirty: true } })
+    asset(e, 'Assets/S.unity')
+    let open
+    const k = desk(e, { answer: (c) => (c.action === 'scene_save' ? new Promise((r) => (open = () => r({ ok: true }))) : { ok: true }) })
+    const s = { ...SESSION, target: e.dir }
+    const save = k.hub.call(s, 'scene_save', {}, signal())
+    await waitFor(() => open, '저장 카드')
+    assert.equal((await k.hub.call(s, ...call, signal())).isError, false, name)
+    open()
+    const r = await save
+    assert.deepEqual([r.reason, e.calls('scene_save').length], ['changed-meanwhile', 0], name)
+    assert.match(r.text, /그 사이 장면이 바뀌었어요/)
+    k.answer = async () => ({ ok: true })
+    assert.equal((await k.hub.call(s, 'scene_save', {}, signal())).isError, false, name) // 다시 요청하면 됨
+    e.link.dispose()
+  }
+  // 사람이 안쪽 물체를 지우거나 이름·컴포넌트를 바꾼 것도 (맨 위 목록과 미저장 표시는 그대로)
+  for (const change of [(o) => o.slice(0, 2), (o) => [...o.slice(0, 2), { ...o[2], path: '/Root/A/Z' }], (o) => [...o.slice(0, 2), { ...o[2], comps: ['Transform', 'Light'] }]]) {
+    const e = editor({ ...DIRTY(), objects: objects() })
+    asset(e, 'Assets/S.unity')
+    assert.deepEqual((await ask1(e, 'scene_save', {}, { answer: async () => (e.set({ objects: change(objects()) }), { ok: true }) })).got, ['changed-meanwhile', 1, 0])
+    e.link.dispose()
+  }
+})
+await test('[1나 검토 4] 다 쓴 사본의 내용이 승인한 것과 다르면 쓰지 않음', async () => {
+  const before = stagedDirs()
+  const big = Buffer.alloc(IMPORT_MAX, 'abc')
+  const f = fileOf(outside(), 'a.wav', big)
+  // 사본이 다 써지고 첫 정보를 적기 전에 바꿔치기: 새 폴더를 지켜보다가 마지막 조각이 들어간 순간 고침
+  let done = false
+  const hit = new Set() // 사본마다 한 번만
+  const watch = (async () => {
+    while (!done) {
+      for (const d of stagedDirs().filter((x) => !before.includes(x) && !hit.has(x))) {
+        try {
+          const p = join(tmpdir(), d, readdirSync(join(tmpdir(), d))[0])
+          if (statSync(p).size === big.length) {
+            const h = openSync(p, 'r+')
+            writeSync(h, 'xyz', 0)
+            closeSync(h)
+            hit.add(d)
+          }
+        } catch {
+          /* 아직 없음 */
+        }
+      }
+      await new Promise((r) => setImmediate(r))
+    }
+  })()
+  let wrong = 0
+  for (let i = 0; i < 5; i++) {
+    const c = await unityStage(f, signal())
+    if (c?.same() && !readFileSync(c.path).equals(big)) wrong++
+    await c?.drop()
+  }
+  done = true
+  await watch
+  assert.ok(hit.size > 0)
+  assert.equal(wrong, 0)
+})
+await test('[1나 검토 5] 대소문자만 다른 폴더는 다른 폴더, 위첨자 예약 이름은 거절', async () => {
+  for (const bad of ['COM¹', 'lpt².x', 'COM³', 'con ', 'CONIN$', 'conout$']) {
+    assert.equal(check('asset_import', { source: 'a.fbx', path: `Assets/${bad}.fbx` }).ok, false, bad)
+    assert.equal(check('asset_import', { source: `m/${bad}.fbx`, path: 'Assets/a.fbx' }).ok, false, bad)
+    assert.equal(check('asset_copy', { asset: 'Assets/S.unity', destination: `Assets/${bad}/a.unity` }).ok, false, bad)
+  }
+  for (const ok of ['com.fbx', 'COM10.fbx', 'icon.fbx']) assert.equal(check('asset_import', { source: ok, path: `Assets/${ok}` }).ok, true, ok)
+  // 대소문자를 구분하는 폴더에서만: Linux 는 늘, Windows 는 폴더 설정이 될 때
+  const up = outside()
+  if (process.platform === 'win32') spawnSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', up, 'enable'], { windowsHide: true })
+  mkdirSync(join(up, 'Room'))
+  writeFileSync(join(up, 'Room', 'a.fbx'), 'x')
+  if (existsSync(join(up, 'room'))) return console.log('    (이 PC 는 대소문자를 구분하는 폴더를 만들 수 없어 그 부분은 건너뜀)')
+  mkdirSync(join(up, 'room'))
+  const e = withAssets()
+  const x = await ask1(e, 'asset_import', { source: join(up, 'Room', 'a.fbx'), path: 'Assets/a.fbx' }, { folder: join(up, 'room') })
+  assert.deepEqual(x.got, ['target', 0, 0])
+  assert.match(x.text, /Unity 에 직접 끌어다/)
+  e.link.dispose()
+})
+await test('[1나 검토 6] 저장: 미저장 표시가 참일 때만, 저장 뒤에도 미저장이거나 GUID 가 바뀌면 확인 필요', async () => {
+  const run = async (over) => {
+    const e = editor({ ...DIRTY(), ...over })
+    asset(e, 'Assets/S.unity')
+    const x = await ask1(e, 'scene_save', {})
+    e.link.dispose()
+    return x
+  }
+  const unknown = await run({ scenes: [{ name: 'S', path: 'Assets/S.unity' }] })
+  assert.deepEqual(unknown.got, ['target', 0, 0])
+  assert.match(unknown.text, /확인하지 못해/)
+  assert.equal((await run({})).k.records[0].outcome, 'ok')
+  assert.equal((await run({ staysDirty: true })).k.records[0].outcome, 'unsure')
+  assert.equal((await run({ metaGuid: 'c'.repeat(32) })).k.records[0].outcome, 'unsure')
+  // 카드 중에 .meta 가 바뀜
+  const e = editor(DIRTY())
+  asset(e, 'Assets/S.unity')
+  const change = async () => (writeFileSync(at(e, 'Assets/S.unity.meta'), `guid: ${'d'.repeat(32)}\n`), { ok: true })
+  assert.deepEqual((await ask1(e, 'scene_save', {}, { answer: change })).got, ['changed-meanwhile', 1, 0])
+  e.link.dispose()
+  // 복제: 모르면 모른다고
+  const c = editor()
+  asset(c, 'Assets/S.unity')
+  assert.match(line((await ask1(c, ...COPY)).k, '주의'), /확인하지 못했어요/)
+  c.link.dispose()
+})
+await test('[1나 검토 7] 결과 확인·사본 만들기가 멈춰도 시간이 지나거나 실행이 끝나면 잠금과 사본이 남지 않음', async () => {
+  const hang = () => new Promise(() => undefined)
+  const { proved, stage } = program
+  const before = stagedDirs()
+  const start = (over) => {
+    const e = withAssets()
+    const k = desk(e, over)
+    const folder = roomDir()
+    const s = { ...SESSION, target: e.dir, cwd: folder, folder }
+    return { e, k, s, r: k.hub.call(s, ...IMPORT, signal()) }
+  }
+  const soon = (p) => Promise.race([p, sleep(4000).then(() => 'HANG')])
+  try {
+    program.proved = hang
+    let x = start({ proofMs: 200 })
+    let r = await soon(x.r)
+    assert.match(r.text ?? r, /확인 필요/)
+    assert.deepEqual([x.k.records[0].outcome, x.k.hub.locks.open(x.s.project), stagedDirs()], ['unsure', 'unsure', before])
+    x.e.link.dispose()
+    x = start({})
+    await waitFor(() => x.k.hub.locks.open(x.s.project) === 'sending' && existsSync(at(x.e, 'Assets/M/로봇.fbx.meta')), '결과 확인 중')
+    await sleep(100)
+    x.k.hub.runEnded('run1')
+    assert.notEqual(await soon(x.r), 'HANG')
+    assert.deepEqual([x.k.hub.locks.open(x.s.project), x.k.hub.locks.holder(x.s.project), stagedDirs()], ['unsure', null, before])
+    // 다음 실행이 상태를 다시 본 뒤 이어서 쓸 수 있음
+    program.proved = proved
+    assert.equal((await x.k.hub.call({ ...x.s, runId: 'run9' }, 'asset_import', { source: 'm/로봇.fbx', path: 'Assets/M/둘.fbx' }, signal())).isError, false)
+    x.e.link.dispose()
+    program.stage = hang
+    x = start({ proofMs: 200 })
+    r = await soon(x.r)
+    assert.equal(r.reason ?? r, 'changed-meanwhile')
+    x.e.link.dispose()
+  } finally {
+    Object.assign(program, { proved, stage })
+  }
+  // 이미 그만둔 확인은 파일을 읽지 않음
+  const e = withAssets()
+  const f = asset(e, 'Assets/a.fbx', 'x', 'f'.repeat(32))
+  const p = { path: 'Assets/a.fbx', real: realpathSync.native(f), hash: createHash('sha256').update('x').digest('hex'), size: 1 }
+  assert.equal(await unityProved(e.dir, p, 'f'.repeat(32), signal()), true)
+  assert.equal(await unityProved(e.dir, p, 'f'.repeat(32), AbortSignal.abort()), false)
+  assert.equal(await unityProved(e.dir, { ...p, size: 2 }, 'f'.repeat(32), signal()), false)
+  e.link.dispose()
+})
+await test('[1나 검토 8] 프리팹 편집 화면이면 네 도구 모두 거절, 카드 중에 열려도 보내지 않음', async () => {
+  const stage = { stage: [obj('900', '/P', -1)] }
+  for (const [name, args] of [IMPORT, ['gameobject_delete', { target: '/Root' }], COPY, ['scene_save', {}]]) {
+    const e = editor(DIRTY())
+    asset(e, 'Assets/S.unity')
+    const folder = roomDir()
+    assert.deepEqual((await ask1(e, name, args, { folder, answer: async () => (e.set(stage), { ok: true }) })).got, ['editor-busy', 1, 0], name)
+    const x = await ask1(e, name, args, { folder })
+    assert.deepEqual(x.got, ['editor-busy', 0, 0], name)
+    assert.match(x.text, /프리팹 편집 화면/)
+    e.link.dispose()
+  }
+})
+
+// ---------- 1나 재검토 반영 (2026-12-26) ----------
+/** node:fs(또는 fs/promises)의 함수를 잠깐 바꿔 놓고 f 를 돌림 */
+async function patched(target, changes, f) {
+  const old = Object.fromEntries(Object.keys(changes).map((k) => [k, target[k]]))
+  Object.assign(target, changes)
+  syncBuiltinESMExports()
+  try {
+    return await f()
+  } finally {
+    Object.assign(target, old)
+    syncBuiltinESMExports()
+  }
+}
+const proofOf = (e, path, text) => ({ path, real: realpathSync.native(at(e, path)), hash: createHash('sha256').update(text).digest('hex'), size: Buffer.byteLength(text) })
+const G1 = 'a'.repeat(32)
+await test('[1나 재검토 ②] 내용을 읽는 동안 폴더가 다른 곳으로 이어지거나 파일이 바뀌면 확인된 것이 아님', async () => {
+  const cases = {
+    '같은 내용의 다른 폴더로 이어짐': (e) => {
+      const other = outside()
+      writeFileSync(join(other, 'a.fbx'), 'x')
+      writeFileSync(join(other, 'a.fbx.meta'), `guid: ${G1}\n`)
+      renameSync(at(e, 'Assets/M'), at(e, 'Assets/전'))
+      symlinkSync(other, at(e, 'Assets/M'), 'junction')
+    },
+    '파일이 다른 파일로 바뀜': (e) => {
+      writeFileSync(at(e, 'Assets/M/b'), 'y')
+      renameSync(at(e, 'Assets/M/b'), at(e, 'Assets/M/a.fbx'))
+    },
+    '.meta 의 GUID 가 바뀜': (e) => writeFileSync(at(e, 'Assets/M/a.fbx.meta'), `guid: ${'b'.repeat(32)}\n`),
+    '그대로': () => undefined
+  }
+  for (const [name, change] of Object.entries(cases)) {
+    const e = withAssets()
+    const file = asset(e, 'Assets/M/a.fbx', 'x', G1)
+    const p = proofOf(e, 'Assets/M/a.fbx', 'x')
+    const open = fsp.open
+    let done = false
+    const ok = await patched(fsp, {
+      open: async (path, ...rest) => {
+        const h = await open(path, ...rest)
+        if (String(path) !== realpathOr(file) || done) return h
+        const close = h.close.bind(h)
+        // 다 읽고 닫힌 바로 뒤
+        h.close = async () => (await close(), done || ((done = true), change(e)))
+        return h
+      }
+    }, () => unityProved(e.dir, p, G1, signal()))
+    assert.ok(done, name)
+    assert.equal(ok, name === '그대로', name)
+    if (name.startsWith('같은')) dropLink(at(e, 'Assets/M'))
+    e.link.dispose()
+  }
+})
+await test('[1나 재검토 ⑦] 결과 확인은 기다리는 동안 앱을 멈추지 않고(동기 읽기 없음), .meta 읽기가 멈춰도 취소가 먹음', async () => {
+  const e = withAssets()
+  asset(e, 'Assets/a.fbx', 'x', G1)
+  const p = proofOf(e, 'Assets/a.fbx', 'x')
+  const used = []
+  const spy = Object.fromEntries(['readFileSync', 'statSync', 'lstatSync', 'openSync', 'readSync'].map((k) => [k, (...a) => (used.push(k), spyOld[k](...a))]))
+  const spyOld = Object.fromEntries(Object.keys(spy).map((k) => [k, fs[k]]))
+  const native = fs.realpathSync.native
+  const both = (f) => patched(fs, spy, () => patched(fs.realpathSync, { native: (...a) => (used.push('realpathSync'), native(...a)) }, f))
+  assert.equal(await both(() => unityProved(e.dir, p, G1, signal())), true)
+  const file = p.real
+  assert.equal(await both(() => unityProved(e.dir, { path: p.path, real: file, was: 'x', guid: G1 }, G1, signal())), true)
+  assert.deepEqual(used, [])
+  // .meta 를 여는 것이 끝나지 않음: 창구의 시간 제한으로 빠져나옴
+  const open = fsp.open
+  const folder = roomDir()
+  const k = desk(e, { proofMs: 300 })
+  const r = await patched(fsp, { open: (path, ...rest) => (String(path).endsWith('로봇.fbx.meta') ? new Promise(() => undefined) : open(path, ...rest)) }, () =>
+    Promise.race([k.hub.call({ ...SESSION, target: e.dir, cwd: folder, folder }, ...IMPORT, signal()), sleep(5000).then(() => 'HANG')])
+  )
+  assert.match(r.text ?? r, /확인 필요/)
+  assert.equal(k.hub.locks.open(SESSION.project), 'unsure')
+  e.link.dispose()
+})
+await test('[1나 재검토 ⑦] 아주 큰 .meta 는 읽지 않음 (승인 전·결과 확인)', async () => {
+  const e = withAssets(DIRTY())
+  const big = `guid: ${G1}\n${'x'.repeat(17 * 1024 * 1024)}`
+  for (const path of ['Assets/S.unity', 'Assets/P.prefab', 'Assets/a.fbx']) writeFileSync(`${asset(e, path, 'x', '')}.meta`, big)
+  assert.deepEqual((await ask1(e, ...COPY)).got, ['target', 0, 0])
+  assert.deepEqual((await ask1(e, 'scene_save', {})).got, ['target', 0, 0])
+  assert.deepEqual((await ask1(e, 'prefab_instantiate', { prefab: 'Assets/P.prefab' })).got, ['target', 0, 0])
+  assert.equal(await unityProved(e.dir, proofOf(e, 'Assets/a.fbx', 'x'), G1, signal()), false)
+  e.link.dispose()
+})
+await test('[1나 재검토 새 1] 고른 물체의 이름에 안 보이는 글자가 있으면 어느 바꾸기 도구든 거절 (경로로도 globalId 로도)', async () => {
+  const uses = (t) => [
+    ['gameobject_delete', { target: t }],
+    ['gameobject_set_transform', { target: t, position: [1, 2, 3] }],
+    ['gameobject_set_active', { target: t, active: false }],
+    ['gameobject_set_parent', { target: t }],
+    ['gameobject_set_parent', { target: '/다른 것', parent: t }],
+    ['gameobject_create', { name: 'a', parent: t }],
+    ['prefab_create', { source: t, path: 'Assets/N.prefab' }],
+    ['prefab_unpack', { instance: t }]
+  ]
+  for (const ch of ['\u034f', '\u3164', '\u2800', '\ufe0f', '\u{e0041}']) {
+    const e = withAssets({ objects: [node(obj('10', '/Root')), node(obj('11', `/Root${ch}`)), node(obj('12', '/다른 것'))] })
+    for (const t of [`/Root${ch}`, gid(11)]) {
+      for (const [name, args] of ch === '\u034f' ? uses(t) : uses(t).slice(0, 1)) {
+        const x = await ask1(e, name, args)
+        assert.deepEqual(x.got, ['target', 0, 0], `${name} ${ch.codePointAt(0).toString(16)}`)
+        assert.match(x.text, /보이지 않는 글자/)
+      }
+    }
+    assert.equal((await ask1(e, 'gameobject_delete', { target: '/Root' })).got[0], 'ok') // 옆의 정상 물체는 됨
+    e.link.dispose()
+  }
+  // 위쪽 물체의 이름에 있어도
+  const e = editor({ objects: [node(obj('10', '/A\u034f')), node(obj('11', '/A\u034f/B'))] })
+  assert.equal((await ask1(e, 'gameobject_delete', { target: gid(11) })).got[0], 'target')
+  e.link.dispose()
+})
+await test('[1나 재검토 새 1] 보통 이름은 그대로 됨: 한글(풀어쓴 것도)·일본어·악센트·이모지·기호·빈칸', async () => {
+  const names = ['상자 1', '상자'.normalize('NFD'), 'ㄱㄴ', '箱カタカナ', 'Café', 'Cafe\u0301', 'ไทย', '🤖', '👍🏽', '🇰🇷', '❤️', '⚙️ 설정', '1️⃣', '★ (1)', 'Cube (2)', 'a_b-c.d', 'x²', '「방」', 'Cube ']
+  const e = editor({ objects: names.map((n, i) => node(obj(String(100 + i), `/${n}`))) })
+  for (const [i, n] of names.entries()) {
+    assert.equal((await ask1(e, 'gameobject_set_active', { target: `/${n}`, active: false })).got[0], 'ok', JSON.stringify(n))
+    assert.equal((await ask1(e, 'gameobject_delete', { target: gid(100 + i) })).got[0], 'ok', JSON.stringify(n))
+  }
+  e.link.dispose()
+})
+await test('[1나 재검토 새 2] 시험의 임시 폴더는 시험 전용', () => {
+  assert.equal(realpathSync.native(tmpdir()), OWN_TMP)
+  assert.ok(projects.every((d) => realpathSync.native(dirname(d)) === OWN_TMP || !existsSync(d)))
+})
+await test('[1나 재검토 새 3] 장면 복제: 링크를 거친 다른 경로로 적어도 열린 장면의 저장 안 된 변경을 알림, 모르면 모른다고', async () => {
+  const run = async (scenes, from) => {
+    const e = editor({ scenes })
+    asset(e, 'Assets/Scenes/S.unity')
+    asset(e, 'Assets/T.unity')
+    symlinkSync(at(e, 'Assets/Scenes'), at(e, 'Assets/Alias'), 'junction')
+    const x = await ask1(e, 'asset_copy', { asset: from, destination: 'Assets/N.unity' })
+    assert.equal(x.got[0], 'ok')
+    dropLink(at(e, 'Assets/Alias'))
+    e.link.dispose()
+    return line(x.k, '주의')
+  }
+  const S = (path, isDirty) => [{ name: 'S', path, ...(isDirty === undefined ? {} : { isDirty }) }]
+  const OTHER = { name: 'T', path: 'Assets/T.unity', isDirty: false }
+  assert.match(await run(S('Assets/Scenes/S.unity', true), 'Assets/Alias/S.unity'), /저장하지 않은 변경이 있어요/)
+  assert.match(await run(S('Assets/Alias/S.unity', true), 'Assets/Scenes/S.unity'), /저장하지 않은 변경이 있어요/)
+  assert.match(await run(S('Assets/Scenes/S.unity', undefined), 'Assets/Alias/S.unity'), /확인하지 못했어요/)
+  assert.match(await run(S('Assets/없어진.unity', true), 'Assets/T.unity'), /확인하지 못했어요/) // 열린 장면의 파일을 못 찾음
+  assert.equal(await run(S('Assets/Scenes/S.unity', false), 'Assets/Alias/S.unity'), undefined)
+  assert.equal(await run([{ name: 'S', path: 'Assets/Scenes/S.unity', isDirty: true }, OTHER], 'Assets/T.unity'), undefined) // 다른 장면의 변경
+})
+await test('[1나 재검토 새 4] 바뀐 것이 없음이 확실한 거절만 저장 카드를 그대로 두고, 애매하면 무효로 함', async () => {
+  const BAD = 'Error: Pipeline server returned 400 Bad Request: '
+  const say = (text, isError = true) => ({ raw: { content: [{ type: 'text', text }], isError } })
+  const cases = {
+    '값이 틀려 거절': [say(`${BAD}Parameter Validation Failed. no`), true],
+    '물체가 없어 거절': [say(`${BAD}Not Found. Could not resolve 'target'`), true],
+    '아예 보내지 않음': ['notsent', true],
+    '이유를 모르는 400': [say(`${BAD}Something went wrong`), false],
+    '실행 중 오류': [say('Error: Pipeline server returned 500 Internal Server Error: Parameter Validation Failed.'), false],
+    '시간 초과': [say('Error: Pipeline server returned 408 Request Timeout: Not Found.'), false],
+    '알 수 없는 답': [say('ok', false), false],
+    성공: [{}, false]
+  }
+  for (const [name, [over, stays]] of Object.entries(cases)) {
+    const e = editor(DIRTY())
+    asset(e, 'Assets/S.unity')
+    let open
+    const k = desk(e, { answer: (c) => (c.action === 'scene_save' ? new Promise((r) => (open = () => r({ ok: true }))) : { ok: true }) })
+    const s = { ...SESSION, target: e.dir }
+    const save = k.hub.call(s, 'scene_save', {}, signal())
+    await waitFor(() => open, '저장 카드')
+    const call = e.link.call.bind(e.link)
+    if (over === 'notsent') e.link.call = async (g, t, ...rest) => { if (t === 'gameobject_set_transform') throw new NotSent('x'); return call(g, t, ...rest) }
+    else e.set(over)
+    await k.hub.call(s, ...MOVE('/Root'), signal())
+    e.link.call = call
+    e.set({ raw: undefined })
+    open()
+    const r = await save
+    assert.equal(r.reason ?? (r.isError ? 'ERR' : 'ok'), stays ? 'ok' : 'changed-meanwhile', name)
+    e.link.dispose()
+  }
 })
 
 for (const d of projects) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

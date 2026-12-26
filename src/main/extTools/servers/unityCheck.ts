@@ -1,26 +1,33 @@
 // [cc/ext] What a Unity change must meet besides its objects: files of the project (looked at on the disk, links resolved)
 // and what an object belongs to. Asked before the card and again right before the change is sent (../hub.ts base): what it
 // gives as `key` must be the same both times. No electron here. The card's lines: config/external-tools.default.json "cards".
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
-import { open } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdtemp, open, realpath, rmdir, stat, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
 import type { ExtCardInfo } from '../../../shared/ipc'
 import { projectKey } from '../gateCore'
-import type { Checked, ExtProgram } from '../hub'
-import type { ExtArgs, ExtToolDef } from './toolCore'
-import { mayRunCode, modelPrefab, type PinnedObject } from './unityCore'
+import type { Checked, ExtPlace, ExtProgram, FileProof, SourceFile, Staged } from '../hub'
+import { hasUnseen, quoted } from './toolCore'
+import { assetPathProblem, importType, mayRunCode, modelPrefab, type PinnedObject } from './unityCore'
 
 export type CardWords = Record<
-  'undo' | 'undoYes' | 'undoUnpack' | 'undoCreate' | 'code' | 'codeScript' | 'codeUnsure' | 'parent' | 'parentTop' | 'inside' | 'insideCount' | 'file' | 'fileKept' | 'fileNew' | 'fileNewFolder' | 'modelFile' | 'modelNew' | 'modelAgain' | 'undoModel',
+  'undo' | 'undoYes' | 'undoUnpack' | 'undoCreate' | 'code' | 'codeScript' | 'codeUnsure' | 'parent' | 'parentTop' | 'inside' | 'insideCount' | 'file' | 'fileKept' | 'fileNew' | 'fileNewFolder' | 'modelFile' | 'modelNew' | 'modelAgain' | 'undoModel' | 'deleteInside' | 'deleteMore' | 'size' | 'sourceReal' | 'importNew' | 'importNewFolder' | 'copyNew' | 'copyNewFolder' | 'copyUnsaved' | 'copyUnsure' | 'saveFile' | 'saveAll' | 'saveOne' | 'undoSave',
   string
 >
 
 const OUTSIDE = '프로젝트의 Assets 폴더 밖을 가리키는 경로라 쓰지 않았어요. 폴더 링크(바로 가기)로 밖에 이어진 폴더일 수 있어요.'
+const OUT_OF_ROOM = '이 방의 폴더 안에 있는 파일이 아니라 가져오지 않았어요. (폴더 링크로 밖에 이어진 파일도 안 돼요) 사용자에게 이렇게 부탁하세요: Unity 에 직접 끌어다 넣은 뒤 다시 말해 주세요.'
+const NO_SOURCE = '이 방의 폴더에서 그 파일을 찾거나 읽지 못해 가져오지 않았어요. 파일 이름과 경로를 다시 확인하세요.'
 const UNREADABLE = '그 파일을 확인하지 못해 실행하지 않았어요. asset_find 로 있는 파일인지 먼저 확인하세요.'
 const MOVING = '그 파일이 방금 바뀌었거나 아직 다 확인하지 못해 실행하지 않았어요. 잠시 뒤 다시 해 주세요.'
 
-const within = (real: string, folder: string): boolean => projectKey(real).startsWith(`${projectKey(folder)}/`)
+/** Both as the disk itself spells them (realpathSync.native): letter by letter, because in some folders "Room" and "room" are
+ *  two folders. */
+const within = (real: string, folder: string): boolean => real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+/** which file or folder it is, whatever its name and content */
+const nodeOf = (s: BigIntStats): string => `${s.dev}:${s.ino}`
 const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException | null)?.code ?? ''
 const sha = (x: Buffer | string): string => createHash('sha256').update(x).digest('hex')
 /** also a link that leads nowhere counts as being there; throws when the disk does not tell */
@@ -65,12 +72,15 @@ const CHUNK = 4 * 1024 * 1024
  *  any kind (NTFS), which stays new when a program puts the time of writing back. */
 const idOf = (s: BigIntStats): string => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')
 
-/** Reads the file in pieces, unless this state of it was read before. Throws when it changes meanwhile. */
-async function readPrint(file: string, signal: AbortSignal): Promise<void> {
+/** Reads the file in pieces, unless this state of it was read before. Throws when it changes meanwhile or is too big. */
+async function readPrint(file: string, signal?: AbortSignal, max = Infinity): Promise<void> {
   const h = await open(file, 'r')
   try {
-    const id = idOf(await h.stat({ bigint: true }))
+    const s = await h.stat({ bigint: true })
+    const id = idOf(s)
     if (prints.get(file)?.id === id) return
+    if (!s.isFile() || s.size > max) throw new Error('not read')
+    let left = Number(s.size)
     const hash = createHash('sha256')
     const buf = Buffer.allocUnsafe(CHUNK)
     let yaml: boolean | null = null
@@ -78,9 +88,10 @@ async function readPrint(file: string, signal: AbortSignal): Promise<void> {
     let nested = false
     let tail = ''
     for (;;) {
-      if (signal.aborted) return
+      if (signal?.aborted) return
       const { bytesRead } = await h.read(buf, 0, CHUNK, null)
       if (!bytesRead) break
+      if ((left -= bytesRead) < 0) throw new Error('grows while it is read')
       const piece = buf.subarray(0, bytesRead)
       hash.update(piece)
       yaml ??= piece.subarray(0, 5).toString('latin1') === '%YAML'
@@ -102,19 +113,227 @@ async function readPrint(file: string, signal: AbortSignal): Promise<void> {
 
 /** Before every check of a change (and outside its time limit: a big model takes a moment). What goes wrong here is told by
  *  the check, which finds nothing read. */
-export async function unityPrepare(def: ExtToolDef, args: ExtArgs, project: string, signal: AbortSignal): Promise<void> {
-  const asset = def.name === 'prefab_instantiate' ? args.prefab : def.name === 'model_place' ? args.model : undefined
-  if (typeof asset !== 'string') return
+export const unityPrepare =
+  (importMax: number): ExtProgram['prepare'] =>
+  async (def, args, place, signal) => {
+    const asset = def.name === 'prefab_instantiate' ? args.prefab : def.name === 'model_place' ? args.model : def.name === 'asset_copy' ? args.asset : undefined
+    try {
+      if (typeof asset === 'string') await readPrint(realAsset(place.project, asset), signal)
+      if (def.name === 'asset_import') await readPrint(realSource(place, String(args.source)), signal, importMax)
+    } catch {
+      /* told by the check */
+    }
+  }
+
+// ---------- a file of the room's folder that goes into the project ----------
+
+/** The real file behind what the AI wrote. Outside by its spelling = the disk (or a network address) is not even asked. */
+function realSource(place: ExtPlace, source: string): string {
+  const asked = resolve(place.folder, source)
+  // only the spelling, so upper / lower case does not count yet
+  if (![place.folder, place.cwd].some((f) => `${projectKey(asked)}/`.startsWith(`${projectKey(f)}/`))) throw new Outside()
+  const file = realpathSync.native(asked)
+  if (!within(file, place.folder)) throw new Outside()
+  return file
+}
+const sizeText = (n: number): string => (n < 1024 ? `${n}바이트` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`)
+
+/** real = shown when a link leads to a file elsewhere in the room's folder */
+function sourceFile(place: ExtPlace, source: string, target: string, max: number): (SourceFile & { real: string }) | { problem: string } {
   try {
-    await readPrint(realAsset(project, asset), signal)
+    const file = realSource(place, source)
+    const ext = importType(target)
+    if (!ext || importType(source) !== ext || importType(file) !== ext) return { problem: '원본과 넣을 곳의 확장자가 같아야 해요. 확장자를 바꿔 넣지 않아요.' }
+    const s = statSync(file, { bigint: true })
+    if (!s.isFile()) return { problem: NO_SOURCE }
+    if (!s.size) return { problem: '빈 파일이라 가져오지 않았어요.' }
+    if (s.size > max) return { problem: `파일이 너무 커요(${sizeText(Number(s.size))}). ${sizeText(max)}까지만 가져올 수 있어요. 사용자에게 Unity 에 직접 끌어다 넣어 달라고 하세요.` }
+    const p = prints.get(file)
+    if (p?.id !== idOf(s)) return { problem: MOVING }
+    if (hasUnseen(file)) return { problem: '파일이나 폴더 이름에 보이지 않는 글자가 있어 카드에 정확히 보여 줄 수 없어요.' }
+    const plain = [place.folder, place.cwd].some((f) => resolve(f, source) === file)
+    return { file, hash: p.hash, size: Number(s.size), real: plain ? '' : file }
+  } catch (e) {
+    return { problem: e instanceof Outside ? OUT_OF_ROOM : NO_SOURCE }
+  }
+}
+
+/** a copy of ours on the disk: which folder and which file it was when it was made */
+interface Left {
+  dir: string
+  dirNode: string
+  path: string
+  /** '' = not made yet */
+  node: string
+}
+/** copies that could not be removed yet (still open in Unity): tried again later */
+const left = new Set<Left>()
+const AGAIN_MS = 60_000
+
+/** Removes exactly our file, and the folder only when it is empty then. A folder or a file that is another one by now is left
+ *  alone. true = nothing more to do. */
+async function clear(l: Left): Promise<boolean> {
+  try {
+    const d = await lstat(l.dir, { bigint: true })
+    if (!d.isDirectory() || nodeOf(d) !== l.dirNode) return true
+    if (l.node) {
+      const f = await lstat(l.path, { bigint: true }).catch((e: unknown) => {
+        if (codeOf(e) === 'ENOENT') return null
+        throw e
+      })
+      if (f && (!f.isFile() || nodeOf(f) !== l.node)) return true
+      if (f) await unlink(l.path)
+    }
+    await rmdir(l.dir)
+    return true
+  } catch (e) {
+    return ['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(codeOf(e))
+  }
+}
+async function sweep(): Promise<void> {
+  for (const l of [...left]) if (await clear(l)) left.delete(l)
+  if (left.size) setTimeout(() => void sweep(), AGAIN_MS).unref()
+}
+async function remove(l: Left): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    if (await clear(l)) return
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  left.add(l)
+  if (left.size === 1) setTimeout(() => void sweep(), AGAIN_MS).unref()
+}
+
+/** The app's own copy in a new folder, both with names nobody can know before; it has exactly the content of the card, or
+ *  there is none. */
+export async function unityStage(f: SourceFile, signal: AbortSignal): Promise<Staged | null> {
+  let l: Left | null = null
+  try {
+    const dir = await mkdtemp(join(realpathSync.native(tmpdir()), 'aihub-import-'))
+    const d = lstatSync(dir, { bigint: true })
+    if (!d.isDirectory()) return null // already another thing
+    const mine: Left = (l = { dir, dirNode: nodeOf(d), path: join(dir, `${randomBytes(12).toString('hex')}.${importType(f.file)}`), node: '' })
+    const from = await open(f.file, 'r')
+    try {
+      const to = await open(mine.path, 'wx', 0o600)
+      try {
+        mine.node = nodeOf(await to.stat({ bigint: true }))
+        const buf = Buffer.allocUnsafe(CHUNK)
+        for (let rest = f.size; ; ) {
+          if (signal.aborted) throw new Error('withdrawn')
+          const { bytesRead } = await from.read(buf, 0, CHUNK, null)
+          if (!bytesRead) break
+          if ((rest -= bytesRead) < 0) throw new Error('another file')
+          await to.appendFile(buf.subarray(0, bytesRead))
+        }
+      } finally {
+        await to.close()
+      }
+    } finally {
+      await from.close()
+    }
+    // the finished copy itself is read once more: what counts is what is in it, not what was meant to be written
+    await readPrint(mine.path, signal, f.size)
+    const p = prints.get(mine.path)
+    prints.delete(mine.path)
+    if (signal.aborted || p?.hash !== f.hash) throw new Error('another content')
+    const same = (): boolean => {
+      try {
+        const s = lstatSync(mine.path, { bigint: true })
+        return s.isFile() && nodeOf(s) === mine.node && idOf(s) === p.id && nodeOf(lstatSync(mine.dir, { bigint: true })) === mine.dirNode
+      } catch {
+        return false
+      }
+    }
+    if (!same()) throw new Error('another file')
+    return { path: mine.path, same, drop: () => remove(mine) }
   } catch {
-    /* told by the check */
+    if (l) await remove(l)
+    return null
+  }
+}
+
+/** a model with very many animations has a .meta of some MB */
+const META_MAX = 16 * 1024 * 1024
+const guidIn = (meta: string): string => /^guid: ([0-9a-f]{32})\s*$/m.exec(meta)?.[1] ?? ''
+
+/** Where an asset really lies now, which state of which file it is, and the guid in the .meta right beside it ('' = none, or
+ *  it is somewhere else). Waits for the disk without holding up the app, so a time limit works. */
+async function placed(project: string, asset: string): Promise<{ file: string; id: string; size: bigint; guid: string }> {
+  const base = await realpath(project)
+  const root = await realpath(join(base, 'Assets'))
+  const file = await realpath(join(root, ...asset.split('/').slice(1)))
+  if (!within(root, base) || !within(file, root)) throw new Outside()
+  const meta = `${file}.meta`
+  let guid = ''
+  if ((await realpath(meta)) === meta) {
+    const h = await open(meta, 'r')
+    try {
+      const m = await h.stat()
+      if (m.isFile() && m.size <= META_MAX) guid = guidIn(await h.readFile('utf8'))
+    } finally {
+      await h.close()
+    }
+  }
+  const s = await stat(file, { bigint: true })
+  return { file, id: idOf(s), size: s.size, guid }
+}
+
+/** Looked at after the program said it is done (tried again a moment later: it may still be open there). */
+export async function unityProved(project: string, p: FileProof, guid: string, signal: AbortSignal): Promise<boolean> {
+  for (let i = 0; i < 5 && !signal.aborted; i++) {
+    try {
+      const now = await placed(project, p.path)
+      if (now.file !== p.real || !guid || now.guid !== guid) return false
+      let id = now.id
+      if ('was' in p) {
+        if (guid !== p.guid || id === p.was) return false
+      } else {
+        if (now.size !== BigInt(p.size)) return false
+        await readPrint(now.file, signal, p.size)
+        const read = prints.get(now.file)
+        if (signal.aborted || read?.hash !== p.hash) return false
+        id = read.id
+      }
+      // while that was looked at, the folder may have been led elsewhere or the file replaced: the path must still end at the
+      // very file that was read
+      const after = await placed(project, p.path)
+      if (after.file !== p.real || after.guid !== guid) return false
+      if (after.id === id) return !signal.aborted
+    } catch (e) {
+      if (e instanceof Outside) return false
+    }
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  return false
+}
+
+/** The file of the open scene that is saved in place. */
+function sceneInPlace(project: string, path: string): { id: string; real: string; guid: string; key: string } | { problem: string } {
+  if (!path) return { problem: '한 번도 저장하지 않은 새 장면이라 저장할 파일이 없어요. 사용자에게 Unity 에서 Ctrl+S 로 이름과 위치를 정해 먼저 저장해 달라고 하세요.' }
+  if (assetPathProblem(path) || !/\.unity$/i.test(path) || hasUnseen(path)) return { problem: '프로젝트의 Assets 폴더 안에 있는 장면만 저장할 수 있어요.' }
+  try {
+    const root = assetsOf(project)
+    const real = realAsset(project, path, root)
+    const s = statSync(real, { bigint: true })
+    if (!s.isFile()) return { problem: UNREADABLE }
+    const f = known(root, real, '')
+    if ('problem' in f) return { problem: '장면 파일의 .meta 를 확인하지 못해 저장하지 않았어요. 잠시 뒤 다시 해 주세요.' }
+    // Unity would ask in a window of its own and answer nobody
+    if (!(s.mode & 0o222n)) return { problem: '장면 파일이 읽기 전용으로 잠겨 있어 저장하지 않았어요. 사용자에게 파일의 읽기 전용을 풀어 달라고 하세요.' }
+    return { id: idOf(s), real, guid: f.guid, key: f.key }
+  } catch (e) {
+    return problemOf(e, '장면 파일을 확인하지 못해 저장하지 않았어요. 사용자에게 Unity 에서 직접 저장해 달라고 하세요.')
   }
 }
 
 interface AssetFile {
+  /** where it really lies */
+  file: string
   /** another one with another file, content, guid or import settings */
   key: string
+  hash: string
+  /** bytes */
+  size: number
   guid: string
   meta: string
 }
@@ -125,10 +344,12 @@ function known(root: string, file: string, hash: string): AssetFile | { problem:
   // the .meta may not lead out of the project either: Unity would read and write it there
   const at = realpathSync.native(`${file}.meta`)
   if (!within(at, root)) throw new Outside()
+  const s = statSync(at)
+  if (!s.isFile() || s.size > META_MAX) return { problem: `그 파일의 설정 파일(.meta)을 읽을 수 없거나 너무 커서(${sizeText(META_MAX)} 초과) 실행하지 않았어요.` }
   const meta = readFileSync(at, 'utf8')
-  const guid = /^guid: ([0-9a-f]{32})\s*$/m.exec(meta)?.[1]
+  const guid = guidIn(meta)
   if (!guid) return { problem: 'Unity 가 아직 가져오지 않은 파일이라 놓지 않았어요. 잠시 뒤 다시 해 주세요.' }
-  return { key: JSON.stringify([file, guid, hash, sha(meta)]), guid, meta }
+  return { file, key: JSON.stringify([file, guid, hash, sha(meta)]), hash, size: 0, guid, meta }
 }
 
 /** The asset a change names. Only stats it: the content was read by unityPrepare, and must still be in that state. */
@@ -141,7 +362,7 @@ export function assetFile(project: string, asset: string): (AssetFile & { script
     const p = prints.get(file)
     if (p?.id !== idOf(s)) return { problem: MOVING }
     const f = known(root, file, p.hash)
-    return 'problem' in f ? f : { ...f, scripts: p.scripts }
+    return 'problem' in f ? f : { ...f, size: Number(s.size), scripts: p.scripts }
   } catch (e) {
     return problemOf(e, UNREADABLE)
   }
@@ -149,11 +370,14 @@ export function assetFile(project: string, asset: string): (AssetFile & { script
 
 /**
  * A place for a new file: nothing is there yet (Unity's tool would replace it without a word), and every folder on the way
- * is really inside Assets. folder = the first folder that will be made ('' = all are there).
+ * is really inside Assets. folder = the first folder that will be made ('' = all are there); real = where the file will lie.
  * Accepted limit: prefab_create itself has no "only when new" option, so a file that appears after the last check, while
  * Unity works on the request, is replaced. That check is the last thing before the request is sent (../hub.ts send).
+ * asset_import and asset_copy refuse an existing file themselves, but not a lone .meta that appears in that moment: importing
+ * uses it, copying replaces it (both tried, 6000.3). A file the app puts there itself (only when new) is no way out: only
+ * asset_refresh makes Unity see it, and that reads the whole project again and may start a compile.
  */
-export function newFile(project: string, asset: string): { key: string; folder: string } | { problem: string; taken?: boolean } {
+export function newFile(project: string, asset: string): { key: string; folder: string; real: string } | { problem: string; taken?: boolean } {
   try {
     const root = assetsOf(project)
     const parts = asset.split('/').slice(1)
@@ -163,15 +387,15 @@ export function newFile(project: string, asset: string): { key: string; folder: 
       if (!there(next)) {
         // of the folders that will be made only this one can have a .meta already: the others would lie inside it
         if (there(`${next}.meta`)) return { problem: '새로 만들 폴더의 .meta 파일이 이미 있어 만들지 않았어요. 이미 있는 폴더 안의 경로로 하세요.' }
-        return { key: JSON.stringify([asset, at, i]), folder: ['Assets', ...parts.slice(0, i + 1)].join('/') }
+        return { key: JSON.stringify([asset, at, i]), folder: ['Assets', ...parts.slice(0, i + 1)].join('/'), real: join(at, ...parts.slice(i)) }
       }
       at = realpathSync.native(next)
-      if (projectKey(at) !== projectKey(root) && !within(at, root)) return { problem: OUTSIDE }
+      if (at !== root && !within(at, root)) return { problem: OUTSIDE }
       if (!statSync(at).isDirectory()) return { problem: '경로의 폴더 자리에 파일이 있어 만들 수 없어요. 다른 경로로 하세요.' }
     }
     const file = join(at, parts[parts.length - 1])
     if (there(file) || there(`${file}.meta`)) return { problem: '그 경로에 이미 파일(또는 .meta)이 있어요. 덮어쓰지 않으니 다른 이름으로 하세요.', taken: true }
-    return { key: JSON.stringify([asset, at]), folder: '' }
+    return { key: JSON.stringify([asset, at]), folder: '', real: file }
   } catch (e) {
     return problemOf(e, '그 경로를 확인하지 못해 만들지 않았어요. 다른 경로로 하세요.')
   }
@@ -222,8 +446,26 @@ function belongs(o: PinnedObject | undefined): 'free' | 'part' | 'unknown' {
 const UNKNOWN = '어느 프리팹에 속한 물체인지 확인하지 못해 실행하지 않았어요. 장면을 저장한 뒤 다시 해 달라고 사용자에게 알려 주세요.'
 const PART = '프리팹이나 모델에 연결된 부품이라 따로 떼거나 저장할 수 없어요. 먼저 맨 위 물체를 prefab_unpack 하세요. 모델의 부품이면 completely 를 true 로 하세요.'
 
-export function unityCheck(w: CardWords): ExtProgram['check'] {
-  return (def, args, targets, project): Checked => {
+/** Does the editor hold unsaved changes of this scene file, whatever path it was opened by? null = not certain */
+function unsavedOf(project: string, file: string, open: readonly { path: string; dirty: boolean | null }[]): boolean | null {
+  let sure = true
+  for (const o of open) {
+    if (!o.path || o.dirty === false) continue // never saved: no file yet
+    try {
+      const other = realpathSync.native(join(project, o.path))
+      if (other !== file && nodeOf(statSync(other, { bigint: true })) !== nodeOf(statSync(file, { bigint: true }))) continue
+      if (o.dirty) return true
+      sure = false
+    } catch {
+      sure = false
+    }
+  }
+  return sure ? false : null
+}
+
+export function unityCheck(w: CardWords, importMax: number): ExtProgram['check'] {
+  return (def, args, targets, place, scene): Checked => {
+    const { project } = place
     const notes: ExtCardInfo['values'] = []
     const note = (label: string, value: string): unknown => notes.push({ label, value })
     const first = targets[def.refs?.[0] ?? '']
@@ -283,6 +525,51 @@ export function unityCheck(w: CardWords): ExtProgram['check'] {
       note(w.file, f.folder ? w.fileNewFolder.replace('{folder}', () => f.folder) : w.fileNew)
       note(w.undo, w.undoCreate)
       return { key: [f.key], notes }
+    }
+    if (def.name === 'gameobject_delete') {
+      const i = first?.inside
+      if (!i) return { problem: '안에 무엇이 있는지 확인하지 못해 지우지 않았어요.' }
+      if (i.count) {
+        const more = i.count - i.names.length
+        note(w.inside, w.deleteInside.replace('{n}', String(i.count)).replace('{names}', () => `${i.names.map((n) => quoted(n)).join(', ')}${more > 0 ? w.deleteMore.replace('{n}', String(more)) : ''}`))
+      }
+      if (i.link && i.link !== '0') note(w.file, w.fileKept)
+      note(w.undo, w.undoYes)
+    }
+    if (def.name === 'asset_import') {
+      const s = sourceFile(place, String(args.source), String(args.path), importMax)
+      if ('problem' in s) return s
+      const f = newFile(project, String(args.path))
+      if ('problem' in f) return f
+      if (s.real) note(w.sourceReal, s.real)
+      note(w.size, sizeText(s.size))
+      note(w.file, f.folder ? w.importNewFolder.replace('{folder}', () => f.folder) : w.importNew)
+      note(w.undo, w.undoCreate)
+      return { key: [JSON.stringify([s.file, s.hash]), f.key], notes, source: { file: s.file, hash: s.hash, size: s.size }, proof: { path: String(args.path), real: f.real, hash: s.hash, size: s.size } }
+    }
+    if (def.name === 'asset_copy') {
+      const from = String(args.asset)
+      const s = assetFile(project, from)
+      if ('problem' in s) return s
+      const f = newFile(project, String(args.destination))
+      if ('problem' in f) return f
+      const unsaved = unsavedOf(project, s.file, scene.open)
+      if (unsaved !== false) note(w.code, unsaved ? w.copyUnsaved : w.copyUnsure)
+      note(w.file, f.folder ? w.copyNewFolder.replace('{folder}', () => f.folder) : w.copyNew)
+      note(w.undo, w.undoCreate)
+      return { key: [s.key, f.key], notes, proof: { path: String(args.destination), real: f.real, hash: s.hash, size: s.size } }
+    }
+    if (def.name === 'scene_save') {
+      const f = sceneInPlace(project, scene.path)
+      if ('problem' in f) return f
+      // Unity would write the file again all the same, maybe in a newer form
+      const dirty = scene.open.find((o) => o.path === scene.path)?.dirty
+      if (dirty === false) return { problem: '활성 장면에 저장할 변경이 없어요. 이미 저장돼 있어요.' }
+      if (dirty !== true || !scene.whole) return { problem: '장면에 저장하지 않은 변경이 있는지 확인하지 못해 저장하지 않았어요. 사용자에게 Unity 에서 직접 저장해 달라고 하세요.' }
+      note(w.saveFile, scene.path)
+      note(w.code, scene.count > 1 ? `${w.saveAll} ${w.saveOne}` : w.saveAll)
+      note(w.undo, w.undoSave)
+      return { key: [JSON.stringify([scene.path, f.id]), f.key, scene.whole], notes, send: { path: scene.path }, proof: { path: scene.path, real: f.real, was: f.id, guid: f.guid } }
     }
     return { key: [], notes }
   }
