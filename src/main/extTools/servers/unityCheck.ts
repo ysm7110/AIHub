@@ -26,8 +26,9 @@ const MOVING = '그 파일이 방금 바뀌었거나 아직 다 확인하지 못
 /** Both as the disk itself spells them (realpathSync.native): letter by letter, because in some folders "Room" and "room" are
  *  two folders. */
 const within = (real: string, folder: string): boolean => real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
-/** which file or folder it is, whatever its name and content */
-const nodeOf = (s: BigIntStats): string => `${s.dev}:${s.ino}`
+/** which file or folder it is, whatever its name and content (with when it was made: some disks give the number of a removed
+ *  file to the next one) */
+const nodeOf = (s: BigIntStats): string => `${s.dev}:${s.ino}:${s.birthtimeNs}`
 const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException | null)?.code ?? ''
 const sha = (x: Buffer | string): string => createHash('sha256').update(x).digest('hex')
 /** also a link that leads nowhere counts as being there; throws when the disk does not tell */
