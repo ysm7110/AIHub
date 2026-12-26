@@ -1,6 +1,6 @@
 // [cc/ext] What the relay (resources/aihub-tools-mcp.cjs) and the gate say to each other: one JSON object per line.
 //   relay -> gate: hello{ticket}  list  call{id, tool, args}  cancel{id}
-//   gate -> relay: ready  tools{tools}  result{id, text, isError}  refused{id, reason, text}  changed
+//   gate -> relay: ready  tools{tools}  result{id, text, isError, image?}  refused{id, reason, text}  changed
 // Anything else, a line that is too long or a call id that does not go up = the connection is closed.
 
 export const LINE_MAX = 256 * 1024
@@ -14,7 +14,8 @@ export type RelayMsg =
 export type GateMsg =
   | { t: 'ready' }
   | { t: 'tools'; tools: unknown[] }
-  | { t: 'result'; id: number; text: string; isError: boolean }
+  /** image = base64 of a PNG, checked by the gate */
+  | { t: 'result'; id: number; text: string; isError: boolean; image?: string }
   | { t: 'refused'; id: number; reason: string; text: string }
   | { t: 'changed' }
 

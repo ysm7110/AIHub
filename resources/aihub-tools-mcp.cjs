@@ -4,6 +4,7 @@
 // values, permission, approval and the project are all looked up by the app from the one-time ticket. Without a working
 // ticket (used, expired, run ended, app closed) there are no tools. Nothing is logged.
 'use strict'
+const fs = require('node:fs')
 const net = require('node:net')
 
 const pipe = process.env.AIHUB_EXT_PIPE || ''
@@ -21,18 +22,83 @@ const MAX_CALLS = 32
 const MAX_LISTS = 8
 /** bytes the gate has not taken yet: past this it does not read any more */
 const MAX_WAITING_BYTES = 8 * 1024 * 1024
+/** bytes the AI has not taken yet: past this a new call is refused; past twice this it surely does not read any more */
+const MAX_UNREAD_BYTES = 8 * 1024 * 1024
+/** … and past this nothing more is taken from the gate until all is read */
+const PAUSE_BYTES = 64 * 1024
+const UNREAD = '[AI Hub: 실행하지 않음] 앞에 보낸 답이 아직 읽히지 않아 새 요청을 받지 않았어요. 잠시 뒤 다시 해 주세요.'
 const TOO_MANY = '[AI Hub: 실행하지 않음] 한꺼번에 너무 많이 요청했어요. 앞 요청이 끝난 뒤 다시 해 주세요.'
 const LOST = '[AI Hub: 실행하지 않음] AI Hub 와의 연결이 없어요. (작업이 끝났거나 앱이 닫혔어요)'
 /** a call the gate already had: a change may have been made (the relay does not know which tools change something) */
 const UNSURE = '[AI Hub: 확인 필요] 요청을 넘긴 뒤 AI Hub 와의 연결이 끊겨 결과를 받지 못했어요. 바꾸는 요청이었다면 됐을 수도 있으니 다시 보내지 말고 먼저 조회해서 확인하세요.'
 
-const out = (m) => process.stdout.write(`${JSON.stringify(m)}\n`)
+let sock = null
+/** what the AI has not taken yet, in order; the first one is being written */
+const unread = []
+let unreadBytes = 0
+/** … written in pieces, to see whether the AI still reads */
+const PIECE = 16 * 1024
+/** the AI's side closed: what is left is still handed over while it reads; not a piece taken for this long, or not done
+ *  after the longest time = it does not read any more */
+const END_IDLE_MS = 3000
+const END_MAX_MS = 30_000
+let idle
+let ending = false
+/** process.stdout is not used: on Windows it stops this whole program until the AI has read everything, and a cancel or the
+ *  end of the run would not be seen meanwhile. fs.write waits outside of it. */
+function writeNext() {
+  const b = unread[0]
+  fs.write(1, b, 0, Math.min(b.length, PIECE), null, (e, n) => {
+    if (e && e.code === 'EAGAIN') return void setTimeout(writeNext, 20)
+    if (e) return quit(1)
+    unreadBytes -= n
+    if (n < b.length) unread[0] = b.subarray(n)
+    else unread.shift()
+    if (ending) waitEnd()
+    if (unread.length) return writeNext()
+    if (ending) quit(0)
+    else if (sock) sock.resume()
+  })
+}
+/** While the AI does not read, nothing more is taken from the gate either (it has its own limit); requests, a cancel and the
+ *  end of the run still come in. */
+function out(m) {
+  const b = Buffer.from(`${JSON.stringify(m)}\n`)
+  unreadBytes += b.length
+  if (unreadBytes > 2 * MAX_UNREAD_BYTES) return quit(1)
+  unread.push(b)
+  if (sock && unreadBytes > PAUSE_BYTES) sock.pause()
+  if (unread.length === 1) writeNext()
+}
+/** (an ordinary exit waits for a write that nobody reads) */
+function quit(code) {
+  if (unread.length) process.kill(process.pid, 'SIGKILL')
+  else process.exit(code)
+}
+function waitEnd() {
+  clearTimeout(idle)
+  idle = setTimeout(quit, END_IDLE_MS, 0)
+}
+/** the AI's side closed: the gate is told at once (it takes waiting cards back) */
+function end() {
+  if (ending) return
+  ending = true
+  if (sock) sock.destroy()
+  if (!unread.length) return quit(0)
+  waitEnd()
+  setTimeout(quit, END_MAX_MS, 0)
+}
 const answer = (id, result) => out({ jsonrpc: '2.0', id, result })
 const finish = (id, result) => {
   asked.delete(id)
   answer(id, result)
 }
 const textResult = (text, isError) => ({ content: [{ type: 'text', text }], isError })
+/** a picture the gate checked and made small (base64 of a PNG) comes after its text */
+const withPicture = (r, image) => {
+  if (typeof image === 'string' && image) r.content.push({ type: 'image', data: image, mimeType: 'image/png' })
+  return r
+}
 
 /** splits a stream into lines; a line past the limit (in bytes, finished or not) ends it */
 function lines(onLine, onTooLong) {
@@ -62,7 +128,6 @@ function lines(onLine, onTooLong) {
 
 // ---------- the gate ----------
 
-let sock = null
 let ready = false
 let lost = false
 /** tools/list answers waiting, in order */
@@ -116,7 +181,7 @@ else {
       if (!calls.has(m.id)) return
       const id = calls.get(m.id)
       calls.delete(m.id)
-      finish(id, textResult(String(m.text), m.t === 'refused' || m.isError === true))
+      finish(id, withPicture(textResult(String(m.text), m.t === 'refused' || m.isError === true), m.t === 'result' ? m.image : undefined))
     }
   }, lose))
 }
@@ -148,6 +213,7 @@ async function request(m) {
     case 'tools/call': {
       // the same request number while the first one is still open: one of them could not be told from the other
       if (asked.has(m.id)) return out({ jsonrpc: '2.0', id: m.id, error: { code: -32600, message: 'duplicate request id' } })
+      if (unreadBytes > MAX_UNREAD_BYTES) return answer(m.id, textResult(UNREAD, true))
       if (asked.size >= MAX_CALLS) return answer(m.id, textResult(TOO_MANY, true))
       const mine = { n: 0, cancelled: false }
       asked.set(m.id, mine)
@@ -184,6 +250,6 @@ process.stdin.on('data', lines((l) => {
     calls.delete(mine.n)
     if (!lost) send({ t: 'cancel', id: mine.n })
   }
-}, () => process.exit(1)))
-process.stdin.on('end', () => process.exit(0))
-process.stdin.on('close', () => process.exit(0))
+}, () => quit(1)))
+process.stdin.on('end', end)
+process.stdin.on('close', end)

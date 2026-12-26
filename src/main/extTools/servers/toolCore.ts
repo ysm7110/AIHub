@@ -36,9 +36,9 @@ export interface ExtToolDef {
   needsOneScene?: boolean
   /** filled in when the AI leaves them out: the card and the call then say them */
   fill?: ExtArgs
-  /** values the server knows and we never send (the AI is not told about them), with what the server must say it does
-   *  then (its default; null = it names none) */
-  withheld?: Readonly<Record<string, false | null>>
+  /** values the server knows and the AI is neither told about nor can set (the app may fill one in itself), with what the
+   *  server must say it does without them (its default; null = it names none) */
+  withheld?: Readonly<Record<string, boolean | number | null>>
   /** the server calls it destructive; offered all the same because what it could destroy is refused by our own checks
    *  (./unityCheck.ts) */
   destructive?: boolean
@@ -58,6 +58,12 @@ export interface ExtToolDef {
   gives?: string
   /** the object of `about` is gone afterwards */
   removes?: boolean
+  /** its answer is one picture. The server calls it a change only because it could also write the picture to a file: that
+   *  value (output-path) is in `withheld`, so the AI cannot, and the app itself only names a file of its own
+   *  (./unityCheck.ts unityPicture) */
+  picture?: boolean
+  /** starts / stops the game in the editor (../hub.ts startPlay, stopPlay) */
+  play?: 'start' | 'stop'
   /** arguments the SERVER calls required (its schema must say exactly this) */
   serverRequired: readonly string[]
 }
@@ -170,7 +176,7 @@ function sameField(f: ExtField, p: unknown): boolean {
  *    we do not know, another or broken required list): not offered
  *  - 'read' / 'change': the stricter of our class and the server's marks. A tool of ours the server does not call
  *    read-only counts as a change; a change the server calls destructive is not offered, unless we know it
- *    (ExtToolDef.destructive).
+ *    (ExtToolDef.destructive). The one exception is ExtToolDef.picture, whose only way to change something is withheld.
  */
 export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
   if (!isObj(tool) || tool.name !== def.name || !isObj(tool.inputSchema)) return null
@@ -186,6 +192,7 @@ export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
   const req: unknown[] = s.required ?? []
   if (req.length !== def.serverRequired.length || !def.serverRequired.every((k) => req.includes(k))) return null
   const a = isObj(tool.annotations) ? tool.annotations : {}
+  if (def.picture) return def.kind === 'read' && own(def.withheld ?? {}, 'output-path') ? 'read' : null
   if (a.destructiveHint === true && !def.destructive) return null
   return def.kind === 'read' && a.readOnlyHint === true ? 'read' : 'change'
 }

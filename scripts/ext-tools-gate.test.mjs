@@ -2,14 +2,15 @@
 // 판정·표·값 검사·잠금·실행 직전 재검사·규칙 순서, 그리고 창구 + 파이프 + 전달 프로그램을 이은 흐름(가짜 Unity)
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs, { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { registerHooks, syncBuiltinESMExports } from 'node:module'
-import { connect } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
 
 /** 이 시험만 쓰는 임시 폴더: 켜져 있는 앱의 사본(aihub-import-…)을 건드리지 않게, os.tmpdir() 가 여기를 가리키게 함 */
 const OWN_TMP = realpathSync.native(mkdtempSync(join(tmpdir(), 'ext-test-')))
@@ -37,10 +38,10 @@ const hooks = registerHooks({
 const gate = await import('../src/main/extTools/gateCore.ts')
 const tool = await import('../src/main/extTools/servers/toolCore.ts')
 const unity = await import('../src/main/extTools/servers/unityCore.ts')
-const { unityCheck, unityPrepare, unityProved, unityStage } = await import('../src/main/extTools/servers/unityCheck.ts')
+const { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityStage } = await import('../src/main/extTools/servers/unityCheck.ts')
 const srv = await import('../src/main/extTools/serverCore.ts')
 const wire = await import('../src/main/extTools/wire.ts')
-const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS } = await import('../src/main/extTools/hub.ts')
+const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS, PLAY_CALL_MS, PLAY_WAIT_MS } = await import('../src/main/extTools/hub.ts')
 const { ExtPipe } = await import('../src/main/extTools/pipe.ts')
 const { UnityLink } = await import('../src/main/extTools/servers/unityLink.ts')
 const { NotSent, StdioClient } = await import('../src/main/extTools/servers/stdioClient.ts')
@@ -93,9 +94,9 @@ await test('거절 사유: 그 순간의 상태로', () => {
 })
 
 // ---------- 값 검사 ----------
-await test('도구 19개: 보기 7, 바꾸기 12, C# 실행·에셋 지우기·장면 열기는 없음', () => {
-  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save'])
-  assert.equal(unity.UNITY_TOOLS.length, 19)
+await test('도구 23개: 보기 9, 바꾸기 14, C# 실행·에셋 지우기·장면 열기는 없음', () => {
+  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save', 'editor_playmode_start', 'editor_playmode_stop'])
+  assert.equal(unity.UNITY_TOOLS.length, 23)
   assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|eval|asset_delete|remove|scene_open|undo|package|job|script/i.test(t.name)))
 })
 const check = (name, args) => tool.checkArgs(def(name), args)
@@ -141,9 +142,9 @@ await test('카드 값: 한국어 이름표와 고정한 값', () => {
   ])
 })
 /** 서버가 주는 도구 모양(우리가 아는 그대로) */
-const serverTool = (d, annotations = { readOnlyHint: d.kind === 'read', destructiveHint: !!d.destructive }) => {
+const serverTool = (d, annotations = { readOnlyHint: d.kind === 'read' && !d.picture, destructiveHint: !!d.destructive || !!d.picture }) => {
   const s = tool.inputSchema(d)
-  return { name: d.name, inputSchema: { type: 'object', properties: { ...s.properties, ...Object.fromEntries(Object.entries(d.withheld ?? {}).map(([k, v]) => [k, v === null ? { type: 'string' } : { type: 'boolean', default: v }])) }, ...(d.serverRequired.length ? { required: [...d.serverRequired] } : {}) }, annotations }
+  return { name: d.name, inputSchema: { type: 'object', properties: { ...s.properties, ...Object.fromEntries(Object.entries(d.withheld ?? {}).map(([k, v]) => [k, v === null ? { type: 'string' } : { type: typeof v === 'number' ? 'integer' : 'boolean', default: v }])) }, ...(d.serverRequired.length ? { required: [...d.serverRequired] } : {}) }, annotations }
 }
 await test('서버 표시: 더 엄한 쪽, 모양이 다르면 뺌', () => {
   for (const d of unity.SERVER_TOOLS) assert.equal(tool.serverVerdict(d, serverTool(d)), d.kind, d.name)
@@ -350,7 +351,9 @@ await test('작업실 문구: 외부 도구 승인 기다림', () => {
 const SESSION = { runId: 'run1', roomId: 'room1', serverId: 'unity', ai: 'Claude', project: gate.projectKey(root), target: root, cwd: root, folder: root, ceiling: 'ask' }
 const signal = () => new AbortController().signal
 const IMPORT_MAX = 6 * 1024 * 1024
-const program = { name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved }
+const CONFIG = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8'))
+const PICTURE_MAX = 200 * 1024
+const program = { picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved }
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
 const DONE = doneText('5')
@@ -434,10 +437,10 @@ await test('승인을 기다리는 동안 바뀐 것은 모두 실행 직전에 
 await test('읽기만 방: 목록에 없고 불러도 거절, 카드도 없음', async () => {
   const w = world({ state: live({}, { permission: 'read' }) })
   assert.ok(!w.hub.list(SESSION).some((t) => t.name.startsWith('gameobject_create') || t.name === 'gameobject_set_transform'))
-  assert.equal(w.hub.list(SESSION).length, 7)
+  assert.equal(w.hub.list(SESSION).length, 9)
   const r = await w.hub.call(SESSION, ...CREATE, signal())
   assert.deepEqual([r.reason, w.cards.length, w.calls.length], ['read-only', 0, 0])
-  assert.equal(world().hub.list(SESSION).length, 19)
+  assert.equal(world().hub.list(SESSION).length, 23)
   assert.equal(world({ state: live({}, { on: false }) }).hub.list(SESSION).length, 0)
 })
 await test('모르는 도구·틀린 값·모양이 다른 도구는 프로그램에 닿지 않음', async () => {
@@ -529,7 +532,7 @@ await test('전달 프로그램: 목록·보기·바꾸기, 취소하면 카드�
   const ticket = tickets.issue(SESSION, Date.now())
   const a = relay(envOf(pipe, ticket))
   assert.equal((await a.rpc('initialize', {})).serverInfo.name, 'aihub-tools')
-  assert.equal((await a.rpc('tools/list')).tools.length, 19)
+  assert.equal((await a.rpc('tools/list')).tools.length, 23)
   assert.equal((await a.rpc('tools/call', { name: 'editor_status', arguments: {} })).content[0].text, '한글 답')
   assert.equal((await a.rpc('tools/call', { name: CREATE[0], arguments: CREATE[1] })).isError, false)
   const b = relay(envOf(pipe, ticket)) // 써 버린 표
@@ -611,6 +614,25 @@ await test('파이프: 표 없이 온 줄은 바로 끊고, 같은 번호는 두
 
 const gidText = `GlobalObjectId_V1-2-${'ab'.repeat(16)}-`
 // ---------- UnityLink + 가짜 unity mcp (프로젝트 폴더의 world.json 이 에디터의 지금 상태) ----------
+const chunkOf = (type, data) => {
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+  const out = Buffer.alloc(body.length + 8)
+  out.writeUInt32BE(data.length, 0)
+  body.copy(out, 4)
+  out.writeUInt32BE(crc32(body), body.length + 4)
+  return out
+}
+const pngWith = (...chunks) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), ...chunks])
+const headOf = (w, h, rest = [8, 2, 0, 0, 0]) => {
+  const head = Buffer.alloc(13)
+  head.writeUInt32BE(w, 0)
+  head.writeUInt32BE(h, 4)
+  head.set(rest, 8)
+  return chunkOf('IHDR', head)
+}
+const END = chunkOf('IEND', Buffer.alloc(0))
+/** 진짜 PNG (w×h, extra = 덧붙일 바이트) */
+const pngOf = (w, h, extra = 0) => pngWith(headOf(w, h), ...(extra ? [chunkOf('teXt', Buffer.alloc(extra, 65))] : []), chunkOf('IDAT', deflateSync(Buffer.alloc((w * 3 + 1) * h))), END)
 const FAKE = `
 const fs = require('fs')
 // 시험이 파일을 쓰는 도중에 읽으면 다시 읽음
@@ -650,6 +672,24 @@ async function answer(m) {
     return o ? text(tree(o.scene, [o])) : text("Error: Pipeline server returned 400 Bad Request: Not Found. Could not resolve 'root': No loaded object with instanceId " + a.root + '.', true)
   }
   const id = (o) => ({ globalId: o.global, assetPath: null, guid: null, fileId: null, instanceId: o.id, hierarchyPath: o.path, type: 'GameObject' })
+  if (name === 'editor_playmode_start') {
+    if (w.error) return text(w.error, true)
+    const { frameCount: _f, ...st } = w.status
+    if (!w.noPlay) save({ status: { ...st, status: 'playing', playMode: 'playing', codeLoadCount: st.codeLoadCount + (w.noReload ? 0 : 1), frameCount: 5 }, ...(w.reloading ? { outage: w.reloading } : {}) })
+    if (w.dropOnPlay) process.exit(3)
+    return text('null')
+  }
+  if (name === 'editor_playmode_stop') {
+    const { frameCount: _f, ...st } = w.status
+    if (!w.keepsPlaying) save({ status: { ...st, status: 'ready', playMode: 'stopped' } })
+    return text('null')
+  }
+  if (a['output-path'] && !w.pictureError) {
+    if (fs.readFileSync(a['output-path'], 'latin1') !== '') return text('Error: not empty', true)
+    fs.writeFileSync(a['output-path'], 'tiny')
+    return text({ width: a.width, height: a.height, savedPath: a['output-path'], ...(w.view ? { gameViewWidth: w.view[0], gameViewHeight: w.view[1] } : {}) })
+  }
+  if (name.startsWith('capture_')) return w.pictureError ? text(w.pictureError, true) : say({ content: w.pictures ?? [], isError: false })
   if (name === 'asset_write_text') {
     if (w.writeSay) return text(w.writeSay.text, w.writeSay.isError)
     if (fs.existsSync(a.path)) return text('Error: Pipeline server returned 400 Bad Request: exists', true)
@@ -775,6 +815,10 @@ function desk(e, over = {}) {
     busyWaitMs: over.busyWaitMs ?? 1000,
     busyStepMs: 30,
     proofMs: over.proofMs,
+    playWaitMs: over.playWaitMs ?? 6000,
+    playQuietMs: over.playQuietMs ?? 400,
+    playStepMs: 30,
+    stillPlaying: (s, sure) => (k.still ??= []).push([s.roomId, s.runId, sure]),
     ask: async (_s, _t, card, sig) => (k.cards.push(card), k.answer(card, sig)),
     record: (r) => k.records.push(r),
     lockChanged: () => undefined
@@ -2985,6 +3029,730 @@ await test('[1나 재검토 새 4] 바뀐 것이 없음이 확실한 거절만 �
     assert.equal(r.reason ?? (r.isError ? 'ERR' : 'ok'), stays ? 'ok' : 'changed-meanwhile', name)
     e.link.dispose()
   }
+})
+
+// ---------- 묶음 2: 게임 실행·정지, 화면 캡처 ----------
+/** 캡처용 임시 폴더가 남아 있나 */
+const shots = () => readdirSync(tmpdir()).filter((f) => f.startsWith('aihub-shot-'))
+const START = ['editor_playmode_start', {}]
+const STOP = ['editor_playmode_stop', {}]
+const game = (over = {}, deskOver = {}) => {
+  const e = editor(over)
+  const k = desk(e, deskOver)
+  const s = { ...SESSION, target: e.dir }
+  return { e, k, s, call: (c, who = s) => k.hub.call(who, ...c, signal()) }
+}
+const how = (r) => (r.ok ? (r.isError ? (r.text.includes(srv.UNSURE_MARK) ? 'unsure' : 'fail') : 'ok') : r.reason)
+/** 사람이 Unity 에서 재생을 켬 (끄고 다시 켜면 스크립트를 한 번 더 읽음) */
+const personPlays = (e, over = {}) => {
+  e.set({})
+  e.set({ status: { ...e.world.status, status: 'playing', playMode: 'playing', codeLoadCount: e.world.status.codeLoadCount + 1, frameCount: 50, ...over } })
+}
+const personStops = (e) => {
+  e.set({})
+  const { frameCount: _f, ...st } = e.world.status
+  e.set({ status: { ...st, status: 'ready', playMode: 'stopped' } })
+}
+
+await test('[2-1] 시작·정지의 확인까지 AI 쪽이 기다리는 시간 안에 끝남', () => {
+  assert.ok(SEND_BY_MS + PLAY_CALL_MS + PLAY_WAIT_MS < srv.EXT_TIMEOUT_SEC * 1000)
+})
+await test('[2-1] 게임 실행: 카드(코드·저장 안 된 장면·되돌리기) 뒤에 시작하고 재생 중인 것을 다시 봐야 됐다고 함', async () => {
+  const g = game({ scenes: [{ name: 'S', path: 'Assets/S.unity', isDirty: true }, { name: 'T', path: 'Assets/T.unity', isDirty: false }, { name: 'U', path: 'Assets/U.unity' }] })
+  const r = await g.call(START)
+  assert.equal(how(r), 'ok')
+  assert.match(r.text, /재생 중인 것을 확인했어요/)
+  assert.equal(g.k.cards.length, 1)
+  assert.equal(line(g.k, '주의'), '프로젝트 코드가 돌아요. 재생 중 바꾼 것은 정지하면 사라져요.')
+  const unsaved = g.k.cards[0].values.filter((v) => v.label === '저장 안 된 장면').map((v) => v.value)
+  assert.equal(unsaved.length, 2)
+  assert.match(unsaved[0], /S\.unity.*저장하지 않은 변경이 있어요/)
+  assert.match(unsaved[1], /U\.unity.*확인하지 못했어요/)
+  assert.deepEqual(g.e.calls('editor_playmode_start'), ['editor_playmode_start {}'])
+  assert.deepEqual(g.k.records.map((x) => [x.decision, x.outcome]), [['allowed', 'ok']])
+  g.e.link.dispose()
+  const clean = game()
+  await clean.call(START)
+  clean.e.link.dispose()
+})
+await test('[2-1] 재생을 시작하며 연결이 끊겨도(스크립트 다시 읽기) 다시 연결해서 확인', async () => {
+  for (const over of [{ reloading: RELOADING }, { dropOnPlay: true }, { reloading: GONE, dropOnPlay: true }]) {
+    for (const wanted of [true, false]) {
+      const g = game(over)
+      g.e.why = 'busy'
+      g.e.wanted = wanted
+      const p = g.call(START)
+      await waitFor(() => g.e.calls('editor_playmode_start').length, '시작 요청')
+      await sleep(300)
+      g.e.set({ outage: undefined })
+      assert.equal(how(await p), 'ok', JSON.stringify([over, wanted]))
+      assert.equal(g.e.calls('editor_playmode_start').length, 1) // 두 번 보내지 않음
+      assert.equal(how(await g.call(STOP)), 'ok')
+      assert.equal(g.k.cards.length, 2)
+      g.e.link.dispose()
+    }
+  }
+})
+await test('[2-1] 시작을 확인하지 못하면 확인 필요, Unity 가 거절하면 실패 (다시 보내지 않음)', async () => {
+  const g = game({ noPlay: true }) // 컴파일 오류: 성공처럼 답하고 시작하지 않음
+  const r = await g.call(START)
+  assert.equal(how(r), 'unsure')
+  assert.equal(g.k.records.at(-1).outcome, 'unsure')
+  assert.equal(g.k.hub.using(), 'unsure')
+  assert.equal(g.e.calls('editor_playmode_start').length, 1)
+  // 다시 본 뒤에는 다른 바꾸기가 됨
+  assert.equal(how(await g.call(['editor_status', {}])), 'ok')
+  assert.equal(g.k.hub.using(), null)
+  g.e.link.dispose()
+  const f = game({ error: 'Error: Pipeline server returned 400 Bad Request: Command Execution Failed. Cannot enter play mode while scripts have compile errors.\n  at Secret.Stack' })
+  const no = await f.call(START)
+  assert.equal(how(no), 'fail')
+  assert.match(no.text, /compile errors/)
+  assert.ok(!no.text.includes('Secret.Stack'))
+  f.e.link.dispose()
+  // 에디터가 재생하다 꺼짐
+  const d = game({ dropOnPlay: true, reloading: GONE }, { playWaitMs: 1500 })
+  d.e.why = 'closed'
+  assert.equal(how(await d.call(START)), 'unsure')
+  d.e.link.dispose()
+  // 확인하는 사이 다른 에디터가 됨
+  const o = game({ reloading: RELOADING })
+  o.e.why = 'busy'
+  const p = o.call(START)
+  await waitFor(() => o.e.calls('editor_playmode_start').length, '시작 요청')
+  o.e.mark = 'E2'
+  o.e.set({ outage: undefined })
+  assert.equal(how(await p), 'unsure')
+  o.e.link.dispose()
+})
+await test('[2-1] 이미 재생 중·컴파일 중·프리팹 편집 중이면 카드 없이 거절, 카드 뒤에 그렇게 돼도 거절, 카드 거절이면 0건', async () => {
+  const S = (o) => ({ status: { ...STATE, ...o } })
+  for (const [over, why] of [
+    [S({ playMode: 'playing', status: 'playing' }), /이미 재생 중/],
+    [S({ playMode: 'paused', status: 'playing' }), /이미 재생 중/],
+    [S({ compiling: true, status: 'compiling' }), /컴파일/],
+    [{ stage: [obj('500', '/편집 중')] }, /프리팹 편집/]
+  ]) {
+    const e = editor()
+    e.set({ ...over, ...(over.status ? { status: { ...over.status, projectPath: e.dir } } : {}) })
+    const k = desk(e, { busyWaitMs: 60 })
+    const r = await k.hub.call({ ...SESSION, target: e.dir }, ...START, signal())
+    assert.equal(r.reason, 'editor-busy')
+    assert.match(r.text, why)
+    assert.deepEqual([k.cards.length, e.calls('editor_playmode_start').length], [0, 0])
+    e.link.dispose()
+  }
+  const g = game({}, { answer: async () => (personPlays(g.e), { ok: true }) })
+  assert.equal((await g.call(START)).reason, 'editor-busy')
+  assert.equal(g.e.calls('editor_playmode_start').length, 0)
+  g.e.link.dispose()
+  const no = game({}, { answer: async () => ({ ok: false, why: 'denied' }) })
+  assert.equal((await no.call(START)).reason, 'denied')
+  assert.equal(no.e.calls('editor_playmode_start').length, 0)
+  no.e.link.dispose()
+})
+await test('[2-2] 정지는 누가 켠 재생이든 매번 카드: 방금 AI 가 켠 것, 같은 방의 다음 실행, 사람이 켠 것, 일시정지', async () => {
+  const cases = {
+    'AI 가 방금 켬': async (g) => void (await g.call(START)),
+    '같은 방의 다음 실행': async (g) => (await g.call(START), g.k.hub.runEnded('run1'), { ...g.s, runId: 'run2' }),
+    '사람이 켬': async (g) => void personPlays(g.e),
+    일시정지: async (g) => void personPlays(g.e, { playMode: 'paused' })
+  }
+  for (const [name, f] of Object.entries(cases)) {
+    const g = game()
+    const who = (await f(g)) ?? g.s
+    g.k.cards.length = 0
+    const r = await g.call(STOP, who)
+    assert.equal(g.k.cards.length, 1, name)
+    // 누가 켰는지는 확실하지 않으니 말하지 않음
+    assert.deepEqual(g.k.cards[0].values.map((v) => v.value), ['지금 재생 중인 게임을 멈춰요.', '재생 중 바꾼 것은 사라져요.'], name)
+    assert.equal(how(r), 'ok', name)
+    assert.match(r.text, /멈춘 것을 확인했어요/)
+    assert.deepEqual([g.k.records.at(-1).decision, g.k.records.at(-1).outcome], ['allowed', 'ok'], name)
+    // 이미 멈춰 있으면 카드도 보내는 것도 없음
+    const again = await g.call(STOP, who)
+    assert.match(again.text, /이미 멈춰 있어서/)
+    assert.deepEqual([how(again), g.k.cards.length, g.e.calls('editor_playmode_stop').length], ['ok', 1, 1])
+    g.e.link.dispose()
+  }
+})
+await test('[2-2] 시작이 되지 않은 뒤 사람이 켠 재생도, 거절했던 재생도 카드 없이 멈추지 않음', async () => {
+  // 시작 요청은 성공처럼 답했지만 시작되지 않고, 확인하는 사이 사람이 켬
+  const g = game({ noPlay: true }, { playQuietMs: 3000 })
+  const p = g.call(START)
+  await waitFor(() => g.e.calls('editor_playmode_start').length, '시작 요청')
+  await sleep(200)
+  personPlays(g.e)
+  await p
+  g.k.answer = async () => ({ ok: false, why: 'denied' })
+  assert.equal((await g.call(STOP)).reason, 'denied')
+  g.e.link.dispose()
+  // 일시정지했을 때 거절 → 재생을 이어 감 → 다시 요청
+  const d = game()
+  await d.call(START)
+  d.k.answer = async () => ({ ok: false, why: 'denied' })
+  d.e.set({})
+  d.e.set({ status: { ...d.e.world.status, playMode: 'paused' } })
+  assert.equal((await d.call(STOP)).reason, 'denied')
+  d.e.set({ status: { ...d.e.world.status, playMode: 'playing' } })
+  assert.equal((await d.call(STOP)).reason, 'denied')
+  assert.equal(d.e.calls('editor_playmode_stop').length, 0)
+  d.e.link.dispose()
+})
+await test('[2-2] 정지한 실행도 끝날 때까지 프로젝트를 잡고 있음 (다른 바꾸기와 같음)', async () => {
+  const g = game()
+  await g.call(START)
+  g.k.hub.runEnded('run1')
+  const next = { ...g.s, runId: 'run2' }
+  assert.equal(how(await g.call(STOP, next)), 'ok')
+  assert.equal(g.k.hub.locks.holder(g.s.project)?.runId, 'run2')
+  assert.equal((await g.call(START, { ...g.s, roomId: 'room2', runId: 'run3' })).reason, 'locked')
+  g.k.hub.runEnded('run2')
+  assert.equal(g.k.hub.locks.holder(g.s.project), null)
+  g.e.link.dispose()
+})
+await test('[2-2] 정지 카드가 뜬 사이 다른 재생이 됐거나 그럴 수 있으면 보내지 않음', async () => {
+  const run = async (answer, over = {}) => {
+    const g = game({ beatMs: 40, ...over }, { answer: async () => answer(g) })
+    personPlays(g.e, { frameCount: 5 })
+    const r = await g.call(STOP)
+    const got = [how(r), g.e.calls('editor_playmode_stop').length]
+    g.e.link.dispose()
+    return got
+  }
+  /** 스크립트를 다시 읽지 않는 설정: 횟수는 그대로 */
+  const same = (g, over) => (g.e.set({}), g.e.set({ status: { ...g.e.world.status, status: 'playing', playMode: 'playing', ...over } }))
+  assert.deepEqual(await run(() => ({ ok: false, why: 'denied' })), ['denied', 0])
+  assert.deepEqual(await run(() => ({ ok: true })), ['ok', 1])
+  assert.deepEqual(await run(async (g) => (same(g, { frameCount: 900 }), await sleep(200), { ok: true })), ['ok', 1]) // 그대로 이어짐
+  const NO = ['changed-meanwhile', 0]
+  assert.deepEqual(await run((g) => (personStops(g.e), personPlays(g.e), { ok: true })), NO) // 읽은 횟수
+  assert.deepEqual(await run((g) => ((g.e.mark = 'E2'), { ok: true })), NO) // 다른 에디터
+  assert.deepEqual(await run((g) => (same(g, { frameCount: 1 }), { ok: true })), NO) // 프레임이 줆
+  // 멈춘 것을 한 번 봄: 새 재생의 프레임이 더 커도
+  assert.deepEqual(await run(async (g) => (personStops(g.e), await sleep(300), same(g, { frameCount: 50 }), { ok: true })), NO)
+  // 카드 때보다는 크지만 그사이 본 것보다 줆
+  assert.deepEqual(await run(async (g) => (same(g, { frameCount: 900 }), await sleep(300), same(g, { frameCount: 50 }), { ok: true })), NO)
+  // 그사이 컴파일하거나 다시 읽는 것을 봄
+  assert.deepEqual(await run(async (g) => (same(g, { compiling: true }), await sleep(300), same(g, { compiling: false }), { ok: true })), NO)
+  // 지금 컴파일 중
+  assert.deepEqual(await run((g) => (same(g, { compiling: true }), { ok: true })), ['editor-busy', 0])
+  assert.deepEqual(await run((g) => (same(g, { domainReloadInProgress: true }), { ok: true })), ['editor-busy', 0])
+  // 그사이 멈췄고 그대로면 할 일이 없음
+  assert.deepEqual(await run(async (g) => (personStops(g.e), await sleep(200), { ok: true })), ['ok', 0])
+})
+await test('[2-2] 정지 카드: 다른 요청이 본 상태도, 확인하지 못한 순간도 그 카드를 무효로 함', async () => {
+  const same = (g, over) => (g.e.set({}), g.e.set({ status: { ...g.e.world.status, status: 'playing', playMode: 'playing', ...over } }))
+  // beatMs 를 길게: 정기 확인 없이
+  const run = async (between, over = {}, deskOver = {}) => {
+    const g = game({ beatMs: 60_000, ...over }, { ...deskOver, answer: async () => (await between(g), { ok: true }) })
+    personPlays(g.e, { frameCount: 5 })
+    const r = await g.call(STOP)
+    const got = [how(r), g.e.calls('editor_playmode_stop').length]
+    g.e.link.dispose()
+    return got
+  }
+  const NO = ['changed-meanwhile', 0]
+  const others = {
+    '다른 정지 요청': (g) => g.call(STOP),
+    'AI 의 상태 보기': (g) => g.call(['editor_status', {}]),
+    '연결 테스트': async (g) => { const up = await g.e.link.ensure(); await g.e.link.look(up.gen) }
+  }
+  for (const [name, look] of Object.entries(others)) {
+    assert.deepEqual(await run(async (g) => (personStops(g.e), await look(g), same(g, { frameCount: 50 }))), NO, name)
+    if (name !== '다른 정지 요청') {
+      assert.deepEqual(await run(async (g) => (same(g, { frameCount: 900 }), await look(g), same(g, { frameCount: 50 }))), NO, `${name}: 프레임`)
+      assert.deepEqual(await run(async (g) => (same(g, { compiling: true }), await look(g), same(g, { compiling: false }))), NO, `${name}: 컴파일`)
+      assert.deepEqual(await run(async (g) => (same(g, { frameCount: 900 }), await look(g))), ['ok', 1], `${name}: 그대로`)
+    }
+  }
+  // 정기 확인이 실패(답을 읽을 수 없음)한 사이는 모르는 것
+  assert.deepEqual(await run(async (g) => {
+    g.e.set({})
+    const { status } = g.e.world
+    g.e.set({ status: '?' })
+    await sleep(300)
+    g.e.set({ status })
+  }, { beatMs: 40 }), NO)
+  // 답이 늦어도 온 것이면 그대로
+  assert.deepEqual(await run(async (g) => (g.e.set({ slow: { editor_status: 300 } }), await sleep(500), g.e.set({ slow: undefined }), await sleep(400)), { beatMs: 40 }), ['ok', 1])
+  // 승인 뒤 첫 확인이 너무 느려 버려져도 거기서 본 정지는 셈
+  let late = 0
+  const at = () => Date.now() + late
+  assert.deepEqual(await run(async (g) => {
+    personStops(g.e)
+    const look = g.e.link.look.bind(g.e.link)
+    let n = 0
+    g.e.link.look = async (...a) => {
+      const r = await look(...a)
+      if (!n++) (late += 60_000), same(g, { frameCount: 50 })
+      return r
+    }
+  }, {}, { clock: at }), NO)
+})
+await test('[2-2] 정지할 것이 없었다면 앞 변경의 확인 필요는 그대로, 장면까지 읽혀야 풀림', async () => {
+  const g = game({ raw: { nothing: true } })
+  g.e.set({ raw: { content: [{ type: 'text', text: 'ok' }], isError: false } })
+  assert.equal(how(await g.call(['gameobject_create', { name: 'a' }])), 'unsure')
+  g.k.hub.runEnded('run1')
+  assert.equal(g.k.hub.using(), 'unsure')
+  const next = { ...g.s, runId: 'run2' }
+  g.e.set({ bad: 'scene_list_open' })
+  await g.call(STOP, next)
+  g.e.set({ bad: undefined })
+  assert.match((await g.call(STOP, next)).text, /이미 멈춰 있어서/)
+  assert.equal(g.k.hub.locks.holder(g.s.project), null)
+  assert.equal(g.k.hub.using(), 'unsure')
+  g.e.link.dispose()
+  // 재생 중이고 장면까지 읽히면 이 실행은 확인한 것: 정지할 수 있음
+  const p = game({ noPlay: true })
+  assert.equal(how(await p.call(START)), 'unsure')
+  personPlays(p.e)
+  assert.equal(how(await p.call(STOP)), 'ok')
+  assert.equal(p.k.hub.using(), null)
+  p.e.link.dispose()
+})
+await test('[2-2] 재생을 구별할 값을 받지 못하면 카드 없이 거절하고 직접 멈추라고 안내, 멈추지 않으면 확인 필요', async () => {
+  for (const over of [{ frameCount: undefined }, { codeLoadCount: undefined }]) {
+    const g = game()
+    personPlays(g.e, over)
+    const r = await g.call(STOP)
+    assert.deepEqual([r.reason, g.k.cards.length, g.e.calls('editor_playmode_stop').length], ['editor-busy', 0, 0], JSON.stringify(over))
+    assert.match(r.text, /직접/)
+    g.e.link.dispose()
+  }
+  const g = game({ keepsPlaying: true })
+  await g.call(START)
+  assert.equal(how(await g.call(STOP)), 'unsure')
+  g.e.link.dispose()
+})
+await test('[2-2] 읽기만·계획 모드·차단된 방은 실행도 정지도 못 하고 목록에도 없음, 캡처는 됨', async () => {
+  for (const now of [{ permission: 'read' }, { planMode: true }]) {
+    const g = game()
+    personPlays(g.e)
+    g.k.state = live({}, now)
+    const names = g.k.hub.list(g.s).map((t) => t.name)
+    assert.ok(names.includes('capture_game_view') && names.includes('capture_scene_view'))
+    assert.ok(!names.some((x) => x.startsWith('editor_playmode')))
+    for (const c of [START, STOP]) assert.equal((await g.call(c)).reason, 'read-only')
+    g.e.set({ pictures: [{ type: 'image', mimeType: 'image/png', data: pngOf(64, 36).toString('base64') }] })
+    assert.equal(how(await g.call(['capture_game_view', {}])), 'ok')
+    assert.deepEqual([g.k.cards.length, g.e.calls('editor_playmode').length], [0, 0])
+    g.e.link.dispose()
+  }
+  const b = game()
+  b.k.state = live({}, { blocked: true })
+  for (const c of [START, STOP, ['capture_game_view', {}]]) assert.equal((await b.call(c)).reason, 'blocked')
+  assert.equal(b.e.calls().length, 0)
+  b.e.link.dispose()
+})
+await test('[2-2] 실행이 끝나거나 차단된 뒤에도 재생 중이면 멈추지 않고 방에 한 번 알림', async () => {
+  // 끝남
+  const g = game()
+  await g.call(START)
+  g.k.hub.runEnded('run1')
+  await waitFor(() => g.k.still?.length, '알림')
+  g.k.hub.withdraw('room1')
+  g.k.hub.runEnded('run1')
+  await sleep(200)
+  assert.deepEqual(g.k.still, [['room1', 'run1', true]])
+  assert.equal(g.e.calls('editor_playmode_stop').length, 0)
+  g.e.link.dispose()
+  // 차단
+  const b = game()
+  await b.call(START)
+  b.k.state = live({}, { blocked: true })
+  b.k.hub.withdraw('room1')
+  await waitFor(() => b.k.still?.length, '알림')
+  assert.deepEqual(b.k.still, [['room1', 'run1', true]])
+  b.e.link.dispose()
+  // 이미 멈췄으면 알리지 않음
+  for (const f of [(x) => personStops(x.e), async (x) => x.call(STOP)]) {
+    const x = game()
+    await x.call(START)
+    await f(x)
+    x.k.hub.runEnded('run1')
+    await sleep(300)
+    assert.equal(x.k.still, undefined)
+    x.e.link.dispose()
+  }
+  // 누가 켠 재생인지는 말하지 않음
+  for (const t of Object.values(CONFIG.play)) assert.ok(/재생 중/.test(t) && !/AI 가 시작/.test(t), t)
+  // 확인하지 못하면 그렇다고
+  const u = game()
+  await u.call(START)
+  u.e.set({ outage: GONE })
+  u.k.hub.runEnded('run1')
+  await waitFor(() => u.k.still?.length, '알림')
+  assert.deepEqual(u.k.still, [['room1', 'run1', false]])
+  u.e.link.dispose()
+})
+await test('[2-2] 시작하는 사이 실행이 중지돼도 끝까지 확인하고 알림, 잠금도 그때 풀림', async () => {
+  const g = game({ reloading: RELOADING })
+  g.e.why = 'busy'
+  const ctl = new AbortController()
+  const p = g.k.hub.call(g.s, ...START, ctl.signal)
+  await waitFor(() => g.e.calls('editor_playmode_start').length, '시작 요청')
+  g.k.state = live({ live: false })
+  ctl.abort()
+  g.k.hub.runEnded('run1')
+  assert.equal(g.k.hub.locks.holder(g.s.project)?.runId, 'run1')
+  g.e.set({ outage: undefined })
+  await p
+  await waitFor(() => g.k.still?.length, '알림')
+  assert.deepEqual(g.k.still, [['room1', 'run1', true]])
+  assert.equal(g.k.hub.locks.holder(g.s.project), null)
+  assert.equal(g.e.calls('editor_playmode_stop').length, 0)
+  g.e.link.dispose()
+})
+await test('[2-3] 재생 중·일시정지 중에는 바꾸는 도구가 모두 거절(카드 0, 보낸 것 0), 카드 뒤에 재생이 돼도 거절', async () => {
+  const ARGS = {
+    gameobject_create: { name: 'x' },
+    gameobject_set_transform: { target: '/Root', position: [1, 2, 3] },
+    prefab_instantiate: { prefab: 'Assets/P.prefab' },
+    prefab_unpack: { instance: '/놓은것' },
+    gameobject_set_parent: { target: '/Root/Player' },
+    gameobject_set_active: { target: '/Root', active: false },
+    prefab_create: { source: '/Root', path: 'Assets/N.prefab' },
+    model_place: { model: 'Assets/M.fbx' },
+    asset_import: { source: 'm/로봇.fbx', path: 'Assets/N.fbx' },
+    gameobject_delete: { target: '/Root' },
+    asset_copy: { asset: 'Assets/S.unity', destination: 'Assets/N.unity' },
+    scene_save: {}
+  }
+  const changes = unity.UNITY_TOOLS.filter((t) => t.kind === 'change' && !t.play).map((t) => t.name)
+  assert.deepEqual(Object.keys(ARGS).sort(), [...changes].sort()) // 새 도구가 생기면 여기에도
+  const cwd = roomDir()
+  const make = (over) => {
+    const g = game({ ...DIRTY(), objects: [obj('10', '/Root'), obj('11', '/Root/Player'), obj('12', '/놓은것', 0, LINK(12))] }, over)
+    for (const [p, t] of [['Assets/P.prefab', YAML], ['Assets/S.unity', YAML]]) asset(g.e, p, t)
+    asset(g.e, 'Assets/M.fbx', 'FBX')
+    writeFileSync(at(g.e, 'Assets/M.fbx.meta'), `fileFormatVersion: 2\nguid: ${GUID}\nModelImporter:\n`)
+    g.s = { ...g.s, cwd, folder: cwd }
+    return g
+  }
+  const lookOnly = (e) => e.calls().every((l) => /^(editor_status|scene_list_open|scene_get_hierarchy|gameobject_find) /.test(l))
+  for (const name of changes) {
+    for (const playMode of ['playing', 'paused']) {
+      const g = make()
+      personPlays(g.e, { playMode })
+      const r = await g.call([name, ARGS[name]], g.s)
+      assert.deepEqual([r.reason, g.k.cards.length, lookOnly(g.e)], ['editor-busy', 0, true], `${name} ${playMode}`)
+      assert.match(r.text, /재생/)
+      g.e.link.dispose()
+    }
+    const g = make({ answer: async () => (personPlays(g.e, { codeLoadCount: STATE.codeLoadCount }), { ok: true }) })
+    const r = await g.call([name, ARGS[name]], g.s)
+    assert.deepEqual([r.reason, g.k.cards.length, lookOnly(g.e)], ['editor-busy', 1, true], `${name} 카드 뒤 ${r.text}`)
+    g.e.link.dispose()
+  }
+})
+await test('[2-3] 재생 중에도 보기 도구는 됨, 우리가 켠 재생에서도 바꾸기는 막힘', async () => {
+  const g = game({ pictures: [{ type: 'image', mimeType: 'image/png', data: pngOf(640, 360).toString('base64') }] })
+  await g.call(START)
+  for (const c of [['editor_status', {}], ['scene_list_open', {}], ['scene_get_hierarchy', {}], ['console_get', {}], ['capture_game_view', {}], ['capture_scene_view', {}]]) assert.equal(how(await g.call(c)), 'ok', c[0])
+  assert.equal((await g.call(['scene_save', {}])).reason, 'editor-busy')
+  assert.equal(g.k.cards.length, 1)
+  g.e.link.dispose()
+})
+await test('[2-4] 캡처: 우리가 정한 값만 보냄(경로 없음, 데스크톱·창을 읽는 방식 없음), AI 는 아무 값도 못 정함', async () => {
+  const image = [{ type: 'image', mimeType: 'image/png', data: pngOf(640, 360).toString('base64') }]
+  const g = game({ pictures: image })
+  const before = readdirSync(g.e.dir).sort()
+  g.e.set({ view: [1920, 1080] })
+  const a = await g.call(['capture_game_view', {}])
+  const b = await g.call(['capture_scene_view', {}])
+  assert.equal(a.image, image[0].data)
+  assert.equal(b.image, image[0].data)
+  // 경로는 앱의 무작위 임시 폴더에 앱이 먼저 만든 빈 파일 하나, 크기를 알아낸 뒤 바로 지움
+  const probe = JSON.parse(g.e.calls('capture_')[0].slice('capture_game_view '.length))
+  assert.deepEqual({ ...probe, 'output-path': '' }, { width: 16, height: 9, source: 'screen', 'output-path': '' })
+  assert.equal(realpathSync.native(dirname(dirname(probe['output-path']))), realpathSync.native(tmpdir()))
+  assert.match(basename(dirname(probe['output-path'])), /^aihub-shot-/)
+  assert.match(basename(probe['output-path']), /^[0-9a-f]{24}\.png$/)
+  assert.equal(shots().length, 0)
+  assert.deepEqual(g.e.calls('capture_').slice(1), ['capture_game_view {"width":640,"height":360,"source":"screen"}', 'capture_scene_view {"width":640,"height":360,"source":"camera"}'])
+  assert.deepEqual(readdirSync(g.e.dir).filter((f) => f !== 'calls.txt' && f !== 'lists.txt').sort(), before.filter((f) => f !== 'calls.txt' && f !== 'lists.txt'))
+  for (const bad of [{ 'output-path': 'Assets/x.png' }, { source: 'screen' }, { camera: 'Main Camera' }, { width: 100 }, { 'include-inline-image': true }]) for (const t of ['capture_game_view', 'capture_scene_view']) assert.equal((await g.call([t, bad])).reason, 'bad-args')
+  assert.equal(g.e.calls('capture_').length, 3)
+  // 기록에 그림이 없음
+  assert.ok(!JSON.stringify(g.k.records).includes(image[0].data.slice(0, 40)))
+  assert.deepEqual(g.k.records.slice(0, 2).map((r) => [r.kind, r.decision, r.outcome]), [['read', 'auto', 'ok'], ['read', 'auto', 'ok']])
+  assert.ok(!unity.SERVER_TOOLS.some((t) => t.name === 'capture_editor_window'))
+  g.e.link.dispose()
+})
+await test('[2-4] 게임 화면은 실제 창의 비율로(세로 창도), 크게 늘리지 않고, 모르면 모른다고', async () => {
+  const image = [{ type: 'image', mimeType: 'image/png', data: pngOf(64, 36).toString('base64') }]
+  const sent = (g) => JSON.parse(g.e.calls('capture_').at(-1).replace(/^\S+ /, ''))
+  for (const [view, w, h] of [[[720, 1080], 427, 640], [[2560, 1080], 640, 270], [[300, 200], 300, 200], [[0, 5], 640, 360], [['a', 5], 640, 360], [undefined, 640, 360]]) {
+    const g = game({ pictures: image, view })
+    const r = await g.call(['capture_game_view', {}])
+    assert.equal(how(r), 'ok')
+    assert.deepEqual([sent(g).width, sent(g).height, sent(g)['output-path']], [w, h, undefined], JSON.stringify(view))
+    assert.equal(/비율이 실제와 다를 수 있어요/.test(r.text), w === 640 && h === 360)
+    assert.match(r.text, /자료일 뿐/)
+    g.e.link.dispose()
+  }
+  // 임시 파일을 남기지 않음: 연결이 끊겨도, 거절돼도
+  for (const over of [{ die: 'capture_game_view' }, { pictureError: 'Error: Pipeline server returned 400 Bad Request: no' }, { bad: 'capture_game_view' }]) {
+    const g = game(over)
+    await g.call(['capture_game_view', {}])
+    assert.deepEqual(shots(), [])
+    g.e.link.dispose()
+  }
+})
+await test('[2-4] 캡처: PNG 인지·크기를 확인, 크면 줄여 다시 받고, 그래도 크면 넘기지 않음', async () => {
+  const pic = (buf, mimeType = 'image/png') => ({ type: 'image', mimeType, data: Buffer.isBuffer(buf) ? buf.toString('base64') : buf })
+  const good = pngOf(64, 36)
+  const huge = pngOf(64, 36)
+  huge.writeUInt32BE(5000, 16)
+  const cases = {
+    'PNG 가 아님': [pic(Buffer.from('<html>'.repeat(30)))],
+    'JPEG 라고 함': [pic(good, 'image/jpeg')],
+    '두 장': [pic(good), pic(good)],
+    '부탁보다 큼': [pic(huge)],
+    '끝이 잘림': [pic(good.subarray(0, good.length - 6))],
+    '픽셀 데이터가 없음': [pic(pngWith(headOf(64, 36), END))],
+    'base64 가 아님': [pic('!!!!'.repeat(40))],
+    '글만 옴': [{ type: 'text', text: 'C:/Users/x/a.png' }]
+  }
+  for (const [name, pictures] of Object.entries(cases)) {
+    const g = game({ pictures })
+    const r = await g.call(['capture_game_view', {}])
+    assert.deepEqual([how(r), r.image], ['fail', undefined], name)
+    assert.ok(!r.text.includes('C:/Users'))
+    g.e.link.dispose()
+  }
+  const big = game({ pictures: [pic(pngOf(64, 36, 300 * 1024))] })
+  const r = await big.call(['capture_game_view', {}])
+  assert.deepEqual([how(r), r.image], ['fail', undefined])
+  assert.deepEqual(big.e.calls('capture_').slice(1).map((l) => JSON.parse(l.slice(l.indexOf('{'))).width), [640, 448, 314, 220])
+  big.e.link.dispose()
+  // Unity 의 오류는 첫 줄만
+  const no = game({ pictureError: 'Error: Pipeline server returned 400 Bad Request: No active Scene View to capture.\n  at Stack' })
+  const x = await no.call(['capture_scene_view', {}])
+  assert.equal(how(x), 'fail')
+  assert.ok(/No active Scene View/.test(x.text) && !x.text.includes('Stack'))
+  no.e.link.dispose()
+})
+await test('[2-4] PNG 검사: 바이트 상한은 정확히, 구조·검사값·픽셀 데이터까지 확인', () => {
+  const read = (buf, max = 1e6, args = { width: 64, height: 36 }) => unity.parsePicture([{ mimeType: 'image/png', data: buf.toString('base64') }], args, max)
+  // 끝의 채움 글자(=)가 0·1·2개일 때 모두: 상한과 같으면 되고 1바이트라도 크면 안 됨
+  for (const extra of [1000, 1001, 1002]) {
+    const png = pngOf(64, 36, extra)
+    assert.deepEqual([read(png, png.length)?.width, read(png, png.length - 1), read(png, png.length - 2)], [64, 'big', 'big'], String(extra))
+  }
+  const pixels = (row = 64 * 3 + 1, rows = 36, first = 0) => deflateSync(Buffer.alloc(row * rows, first))
+  const data = (d) => chunkOf('IDAT', d)
+  const head = headOf(64, 36)
+  const plain = pixels()
+  assert.ok(read(pngWith(head, data(plain), END)).width === 64)
+  assert.ok(read(pngWith(head, chunkOf('gAMA', Buffer.alloc(4)), data(plain.subarray(0, 10)), data(plain.subarray(10)), chunkOf('tEXt', Buffer.from('a')), END)).width === 64)
+  const wrong = (c, at) => { const b = Buffer.from(c); b[at] ^= 1; return b }
+  const bad = {
+    '픽셀 데이터 없음': [head, END],
+    '빈 픽셀 데이터': [head, data(Buffer.alloc(0)), END],
+    '픽셀 데이터의 검사값이 틀림': [head, wrong(data(plain), 12), END],
+    '머리의 검사값이 틀림': [wrong(head, 24), data(plain), END],
+    '머리가 두 번': [head, head, data(plain), END],
+    '픽셀 데이터 사이에 다른 것': [head, data(plain.subarray(0, 10)), chunkOf('tEXt', Buffer.from('a')), data(plain.subarray(10)), END],
+    '모르는 필수 부분': [head, chunkOf('ABCD', Buffer.alloc(3)), data(plain), END],
+    '끝 뒤에 더 있음': [head, data(plain), END, Buffer.from('<html>')],
+    '끝이 두 번': [head, data(plain), END, END],
+    '길이가 파일보다 큼': [head, (() => { const b = Buffer.from(data(plain)); b.writeUInt32BE(0xfffffff0, 0); return b })(), END],
+    '압축이 깨짐': [head, data(Buffer.from('not zlib at all')), END],
+    '픽셀이 모자람': [head, data(pixels(64 * 3 + 1, 35)), END],
+    '픽셀이 넘침(압축 폭탄)': [head, data(deflateSync(Buffer.alloc(50 * 1024 * 1024))), END],
+    '없는 줄 방식': [head, data(pixels(undefined, undefined, 9)), END],
+    // Unity 의 캡처는 늘 8비트 RGB
+    '색상표 방식인데 색상표가 없음': [headOf(64, 36, [8, 3, 0, 0, 0]), data(pixels(65)), END],
+    회색: [headOf(64, 36, [8, 0, 0, 0, 0]), data(pixels(65)), END],
+    '투명도 있음': [headOf(64, 36, [8, 6, 0, 0, 0]), data(pixels(64 * 4 + 1)), END],
+    '16비트': [headOf(64, 36, [16, 2, 0, 0, 0]), data(pixels(64 * 6 + 1)), END],
+    '없는 색 방식': [headOf(64, 36, [8, 5, 0, 0, 0]), data(plain), END],
+    '모르는 압축 방식': [headOf(64, 36, [8, 2, 1, 0, 0]), data(plain), END]
+  }
+  for (const [name, chunks] of Object.entries(bad)) assert.equal(read(pngWith(...chunks)), null, name)
+})
+await test('[2-4] 서버 모양이 다르면 캡처를 주지 않음, 경로를 막지 않은 정의는 보기로 치지 않음', () => {
+  const d = def('capture_game_view')
+  assert.equal(tool.serverVerdict(d, serverTool(d)), 'read')
+  const more = serverTool(d)
+  more.inputSchema.properties.folder = { type: 'string' }
+  assert.equal(tool.serverVerdict(d, more), null)
+  const other = serverTool(d)
+  other.inputSchema.properties['include-inline-image'].default = true
+  assert.equal(tool.serverVerdict(d, other), null)
+  const { 'output-path': _o, ...rest } = d.withheld
+  const open = { ...d, withheld: rest }
+  assert.equal(tool.serverVerdict(open, serverTool(open)), null)
+})
+await test('[2-4] 그림이 전달 프로그램을 지나 MCP 그림으로 나감 (글 먼저), 여덟 장이 한꺼번에 와도 끊기지 않음', async () => {
+  const data = Buffer.alloc(1500 * 1024, 7).toString('base64')
+  const w = world({ reply: async () => ({ text: '', isError: false }) })
+  w.hub.call = async (_s, t) => (t === 'editor_status' ? { ok: true, text: '글', isError: false } : { ok: true, text: '그림이에요', isError: false, image: data })
+  const tickets = new gate.Tickets()
+  const pipe = pipeFor(w, tickets)
+  await pipe.start()
+  const a = relay(envOf(pipe, tickets.issue(SESSION, Date.now())))
+  const all = await Promise.all(Array.from({ length: MAX_AT_ONCE }, () => a.rpc('tools/call', { name: 'capture_game_view', arguments: {} })))
+  for (const r of all) {
+    assert.equal(r.isError, false)
+    assert.deepEqual(r.content.map((c) => c.type), ['text', 'image'])
+    assert.deepEqual([r.content[1].mimeType, r.content[1].data === data], ['image/png', true])
+  }
+  assert.equal((await a.rpc('tools/call', { name: 'editor_status', arguments: {} })).content.length, 1)
+  await a.end()
+  pipe.dispose()
+})
+
+/** 앱 대신 답하는 창구 + 그 표를 받은 전달 프로그램 (AI 쪽은 시험이 읽을 때만 읽음) */
+const slowReader = async () => {
+  const path = process.platform === 'win32' ? `\\\\.\\pipe\\aihub-test-${randomBytes(8).toString('hex')}` : join(tmpdir(), `${randomBytes(8).toString('hex')}.sock`)
+  const got = []
+  let sock
+  const server = createServer((c) => {
+    sock = c
+    let buf = ''
+    c.on('error', () => undefined)
+    c.on('data', (d) => {
+      buf += d
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const m = JSON.parse(buf.slice(0, i))
+        buf = buf.slice(i + 1)
+        got.push(m)
+        if (m.t === 'hello') c.write('{"t":"ready"}\n')
+      }
+    })
+  })
+  await new Promise((r) => server.listen(path, r))
+  const c = spawn(process.execPath, [SCRIPT], { env: { ...process.env, ...srv.extEnv({ pipe: path, ticket: 't' }) }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = new Promise((r) => c.once('exit', (code) => r(code)))
+  const say = (m) => c.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`)
+  const call = (id) => say({ id, method: 'tools/call', params: { name: 'capture_game_view', arguments: {} } })
+  const calls = () => got.filter((m) => m.t === 'call').length
+  return { got, c, say, call, calls, exited, sock: () => sock, close: () => (c.kill(), server.close()) }
+}
+await test('[2-4] AI 쪽이 읽지 않으면 전달 프로그램은 그만 받고(쌓지 않음) 취소·종료는 그대로 받음, 다시 읽으면 모두 온전히', async () => {
+  const COUNT = 24
+  const image = Buffer.alloc(1500 * 1024, 7).toString('base64')
+  const x = await slowReader()
+  for (let i = 1; i <= COUNT + 1; i++) x.call(i)
+  await waitFor(() => x.calls() === COUNT + 1, '요청')
+  for (let i = 1; i <= COUNT; i++) x.sock().write(`${JSON.stringify({ t: 'result', id: i, text: `글${i}`, isError: false, image })}\n`)
+  await sleep(700)
+  // 48MB 의 대부분은 앱 쪽에 그대로 남아 있음 (앱 쪽에는 상한이 있음)
+  assert.ok(x.sock().writableLength > (COUNT - 4) * image.length, `남은 것 ${x.sock().writableLength}`)
+  // 취소는 지금 앱으로 감
+  x.say({ method: 'notifications/cancelled', params: { requestId: COUNT + 1 } })
+  await waitFor(() => x.got.some((m) => m.t === 'cancel' && m.id === COUNT + 1), '취소')
+  // 다시 읽음
+  const answers = []
+  let buf = ''
+  x.c.stdout.setEncoding('utf8').on('data', (d) => {
+    buf += d
+    let i
+    while ((i = buf.indexOf('\n')) >= 0) {
+      answers.push(JSON.parse(buf.slice(0, i)))
+      buf = buf.slice(i + 1)
+    }
+  })
+  await waitFor(() => answers.length === COUNT, '밀린 답')
+  assert.deepEqual(answers.map((a) => [a.id, a.result.content[0].text, a.result.content[1].data === image]), Array.from({ length: COUNT }, (_, i) => [i + 1, `글${i + 1}`, true]))
+  x.close()
+  // 입력이 닫혀도 AI 쪽이 읽고 있으면 끝까지 보냄 (천천히 읽어도)
+  const z = await slowReader()
+  z.call(1)
+  await waitFor(() => z.calls() === 1, '요청')
+  z.sock().write(`${JSON.stringify({ t: 'result', id: 1, text: '', isError: false, image })}\n`)
+  await sleep(200)
+  let whole = ''
+  const all = new Promise((r) => z.c.stdout.once('end', r))
+  z.c.stdout.on('data', (d) => {
+    if (!whole) z.c.stdin.end()
+    whole += d
+    z.c.stdout.pause()
+    setTimeout(() => z.c.stdout.resume(), 30)
+  })
+  await all
+  assert.equal(JSON.parse(whole).result.content[1].data === image, true)
+  assert.notEqual(await Promise.race([z.exited, sleep(3000).then(() => 'late')]), 'late')
+  z.close()
+  // 전혀 읽지 않으면 조금 기다리다 끝남
+  const y = await slowReader()
+  for (let i = 1; i <= 4; i++) y.call(i)
+  await waitFor(() => y.calls() === 4, '요청')
+  for (let i = 1; i <= 4; i++) y.sock().write(`${JSON.stringify({ t: 'result', id: i, text: '', isError: false, image })}\n`)
+  await sleep(200)
+  y.c.stdin.end()
+  assert.notEqual(await Promise.race([y.exited, sleep(6000).then(() => 'late')]), 'late')
+  y.close()
+})
+await test('[2-4] 전달 프로그램에 쌓인 답이 상한을 넘으면 새 요청만 한국어 오류로 거절, 끝없이 쌓이면 스스로 끝남', async () => {
+  const x = await slowReader()
+  const long = (n) => `${n}${'x'.repeat(1024 * 1024)}` // 답에 그대로 돌아오는 요청 번호
+  for (let i = 0; i < 9; i++) x.say({ id: long(i), method: 'ping' })
+  await sleep(500)
+  x.call('넘침')
+  await sleep(500)
+  assert.equal(x.calls(), 0) // 앱에 보내지 않음
+  let text = ''
+  x.c.stdout.setEncoding('utf8').on('data', (d) => (text += d))
+  await waitFor(() => text.includes('"id":"넘침"') && text.endsWith('\n'), '거절')
+  const no = JSON.parse(text.trim().split('\n').at(-1))
+  assert.equal(no.result.isError, true)
+  assert.match(no.result.content[0].text, /실행하지 않음.*[가-힣]/)
+  // 비워진 뒤에는 다시 됨
+  x.call('다음')
+  await waitFor(() => x.calls() === 1, '다시 됨')
+  x.close()
+  const y = await slowReader()
+  y.c.stdin.on('error', () => undefined)
+  for (let i = 0; i < 20; i++) y.say({ id: long(i), method: 'ping' })
+  assert.notEqual(await Promise.race([y.exited, sleep(5000).then(() => 'late')]), 'late')
+  y.close()
+})
+await test('[2-4] 앱 쪽: 받는 쪽이 느려 그림이 너무 쌓이면 그 그림만 한국어 오류로, 연결과 나머지는 그대로', async () => {
+  const image = Buffer.alloc(1500 * 1024, 7).toString('base64')
+  const w = world({ reply: async () => ({ text: '', isError: false }) })
+  w.hub.call = async (_s, t) => (t === 'editor_status' ? { ok: true, text: '글', isError: false } : { ok: true, text: '그림이에요', isError: false, image })
+  const tickets = new gate.Tickets()
+  const pipe = pipeFor(w, tickets)
+  await pipe.start()
+  const s = connect(pipe.path)
+  let closed = false
+  s.on('close', () => (closed = true))
+  s.write(`${JSON.stringify({ t: 'hello', ticket: tickets.issue(SESSION, Date.now()) })}\n`)
+  // 읽지 않고 하나씩 계속 부탁
+  s.pause()
+  for (let i = 1; i <= 20; i++) {
+    s.write(`${JSON.stringify({ t: 'call', id: i, tool: 'capture_game_view', args: {} })}\n`)
+    await sleep(20)
+  }
+  s.write(`${JSON.stringify({ t: 'call', id: 21, tool: 'editor_status', args: {} })}\n`)
+  await sleep(100)
+  const got = []
+  let buf = ''
+  s.setEncoding('utf8').on('data', (d) => {
+    buf += d
+    let i
+    while ((i = buf.indexOf('\n')) >= 0) {
+      got.push(JSON.parse(buf.slice(0, i)))
+      buf = buf.slice(i + 1)
+    }
+  })
+  s.resume()
+  await waitFor(() => closed || got.some((m) => m.id === 21), '모든 답')
+  assert.equal(closed, false)
+  const answers = got.filter((m) => m.t === 'result')
+  assert.equal(answers.length, 21)
+  const without = answers.filter((m) => m.id <= 20 && !m.image)
+  assert.ok(without.length > 5 && answers[0].image === image, String(without.length))
+  for (const m of without) assert.ok(m.isError && /그림.*다시/.test(m.text), m.text)
+  assert.equal(answers.at(-1).text, '글')
+  s.destroy()
+  pipe.dispose()
 })
 
 for (const d of projects) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

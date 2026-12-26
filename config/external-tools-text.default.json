@@ -36,7 +36,7 @@
     "oldHint": "예전 AI 안내: 켜짐"
   },
   "card": {
-    "title": "{ai} 가 {program} 를 바꾸려고 해요",
+    "title": "{ai} 가 {program} 에서 이 일을 하려고 해요",
     "action": "할 일",
     "room": "방",
     "project": "프로젝트",
@@ -130,6 +130,22 @@
     "scene_save": [
       "Unity 장면 저장하기",
       "Unity 장면 저장하는 중"
+    ],
+    "capture_game_view": [
+      "Unity 게임 화면 보기",
+      "Unity 게임 화면 보는 중"
+    ],
+    "capture_scene_view": [
+      "Unity 장면 화면 보기",
+      "Unity 장면 화면 보는 중"
+    ],
+    "editor_playmode_start": [
+      "Unity 게임 실행하기",
+      "Unity 게임 실행하는 중"
+    ],
+    "editor_playmode_stop": [
+      "Unity 게임 정지하기",
+      "Unity 게임 정지하는 중"
     ]
   }
 }

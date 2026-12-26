@@ -7,13 +7,13 @@ import { lstat, mkdtemp, open, realpath, rmdir, stat, unlink } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import type { ExtCardInfo } from '../../../shared/ipc'
-import { projectKey } from '../gateCore'
+import { firstLine, projectKey } from '../gateCore'
 import type { Checked, ExtPlace, ExtProgram, FileProof, SourceFile, Staged } from '../hub'
 import { hasUnseen, quoted } from './toolCore'
-import { assetPathProblem, importType, mayRunCode, modelPrefab, type PinnedObject } from './unityCore'
+import { assetPathProblem, captureArgs, importType, mayRunCode, modelPrefab, parsePicture, parseSize, sizeArgs, type PinnedObject, type Size } from './unityCore'
 
 export type CardWords = Record<
-  'undo' | 'undoYes' | 'undoUnpack' | 'undoCreate' | 'code' | 'codeScript' | 'codeUnsure' | 'parent' | 'parentTop' | 'inside' | 'insideCount' | 'file' | 'fileKept' | 'fileNew' | 'fileNewFolder' | 'modelFile' | 'modelNew' | 'modelAgain' | 'undoModel' | 'deleteInside' | 'deleteMore' | 'size' | 'sourceReal' | 'importNew' | 'importNewFolder' | 'copyNew' | 'copyNewFolder' | 'copyUnsaved' | 'copyUnsure' | 'saveFile' | 'saveAll' | 'saveOne' | 'undoSave',
+  'undo' | 'undoYes' | 'undoUnpack' | 'undoCreate' | 'code' | 'codeScript' | 'codeUnsure' | 'parent' | 'parentTop' | 'inside' | 'insideCount' | 'file' | 'fileKept' | 'fileNew' | 'fileNewFolder' | 'modelFile' | 'modelNew' | 'modelAgain' | 'undoModel' | 'deleteInside' | 'deleteMore' | 'size' | 'sourceReal' | 'importNew' | 'importNewFolder' | 'copyNew' | 'copyNewFolder' | 'copyUnsaved' | 'copyUnsure' | 'saveFile' | 'saveAll' | 'saveOne' | 'undoSave' | 'playCode' | 'playRefresh' | 'playUnsavedLabel' | 'playUnsaved' | 'playUnsure' | 'playNoName' | 'undoPlay' | 'stopNow' | 'stopLost',
   string
 >
 
@@ -253,6 +253,68 @@ export async function unityStage(f: SourceFile, signal: AbortSignal): Promise<St
   }
 }
 
+// ---------- pictures ----------
+
+/** a picture with too many bytes is asked for again this much smaller, this many times in all */
+const SMALLER = 0.7
+const PICTURE_TRIES = 4
+const NO_PICTURE = 'Unity 가 준 그림을 읽을 수 없어 넘기지 않았어요. 잠시 뒤 다시 해 보세요.'
+const BIG_PICTURE = '그림이 줄여도 너무 커서 넘기지 않았어요.'
+
+/** An empty file of ours in a new folder, both with names nobody can know before. It is there before the program writes into
+ *  it, so exactly this file can be removed again. */
+async function pictureFile(): Promise<Left | null> {
+  let l: Left | null = null
+  try {
+    const dir = await mkdtemp(join(realpathSync.native(tmpdir()), 'aihub-shot-'))
+    const d = lstatSync(dir, { bigint: true })
+    if (!d.isDirectory()) return null
+    l = { dir, dirNode: nodeOf(d), path: join(dir, `${randomBytes(12).toString('hex')}.png`), node: '' }
+    const h = await open(l.path, 'wx', 0o600)
+    try {
+      l.node = nodeOf(await h.stat({ bigint: true }))
+    } finally {
+      await h.close()
+    }
+    return l
+  } catch {
+    if (l) await remove(l)
+    return null
+  }
+}
+
+export interface PictureWords {
+  game: string
+  gameUnsure: string
+  scene: string
+}
+/** One picture for the AI. It goes from the program's answer to the AI's and is kept nowhere. */
+export const unityPicture =
+  (w: PictureWords, maxEdge: number, maxBytes: number): ExtProgram['picture'] =>
+  async (tool, call) => {
+    const isGame = tool === 'capture_game_view'
+    let view: Size | null = null
+    const file = isGame ? await pictureFile() : null
+    if (file) {
+      try {
+        const a = await call(sizeArgs(tool, file.path))
+        if (a.isError) return { text: firstLine(a.text), isError: true }
+        view = parseSize(a.text)
+      } finally {
+        await remove(file)
+      }
+    }
+    for (let i = 0, edge = maxEdge; i < PICTURE_TRIES; i++, edge = Math.round(edge * SMALLER)) {
+      const args = captureArgs(tool, edge, view)
+      const a = await call(args)
+      if (a.isError) return { text: firstLine(a.text), isError: true }
+      const got = parsePicture(a.pictures, args, maxBytes)
+      if (!got) return { text: NO_PICTURE, isError: true }
+      if (got !== 'big') return { text: (!isGame ? w.scene : view ? w.game : w.gameUnsure).replace('{size}', `${got.width}×${got.height}`), isError: false, image: got.data }
+    }
+    return { text: BIG_PICTURE, isError: true }
+  }
+
 /** a model with very many animations has a .meta of some MB */
 const META_MAX = 16 * 1024 * 1024
 const guidIn = (meta: string): string => /^guid: ([0-9a-f]{32})\s*$/m.exec(meta)?.[1] ?? ''
@@ -326,6 +388,12 @@ function sceneInPlace(project: string, path: string): { id: string; real: string
     return problemOf(e, '장면 파일을 확인하지 못해 저장하지 않았어요. 사용자에게 Unity 에서 직접 저장해 달라고 하세요.')
   }
 }
+
+/** Who started the game is not known for certain, so the card does not say it. */
+export const stopNotes = (w: CardWords): ExtCardInfo['values'] => [
+  { label: w.code, value: w.stopNow },
+  { label: w.undo, value: w.stopLost }
+]
 
 interface AssetFile {
   /** where it really lies */
@@ -571,6 +639,12 @@ export function unityCheck(w: CardWords, importMax: number): ExtProgram['check']
       note(w.code, scene.count > 1 ? `${w.saveAll} ${w.saveOne}` : w.saveAll)
       note(w.undo, w.undoSave)
       return { key: [JSON.stringify([scene.path, f.id]), f.key, scene.whole], notes, send: { path: scene.path }, proof: { path: scene.path, real: f.real, was: f.id, guid: f.guid } }
+    }
+    if (def.name === 'editor_playmode_start') {
+      note(w.code, w.playCode)
+      for (const o of scene.open) if (o.dirty !== false) note(w.playUnsavedLabel, `${o.path ? quoted(o.path, 200) : w.playNoName}: ${o.dirty ? w.playUnsaved : w.playUnsure}`)
+      note(w.file, w.playRefresh)
+      note(w.undo, w.undoPlay)
     }
     return { key: [], notes }
   }

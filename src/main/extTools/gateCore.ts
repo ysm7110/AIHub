@@ -380,6 +380,9 @@ export const claudeServerPart = (name: string): string => name.replace(/[^A-Za-z
 
 // ---------- results ----------
 
+/** what the program says why, without where in its code */
+export const firstLine = (text: string): string => text.slice(0, 2000).split('\n')[0].slice(0, 300)
+
 export const RESULT_MAX = 40_000
 export const cutResult = (text: string): string =>
   text.length > RESULT_MAX ? `${text.slice(0, RESULT_MAX)}\n[... ${text.length - RESULT_MAX}자 더 있음. 범위를 좁혀 다시 물어보세요]` : text

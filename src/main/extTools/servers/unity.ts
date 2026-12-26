@@ -8,13 +8,16 @@ import { detectCwd, editorStatus, findExe, holdUnity, pipelineOf, unityEnv, unit
 import { realFolder } from '../../claudeCode/roomHelpers'
 import { projectKey } from '../gateCore'
 import type { ExtProgram } from '../hub'
-import { unityCheck, unityPrepare, unityProved, unityStage } from './unityCheck'
+import { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityStage } from './unityCheck'
 import { UNITY_TOOLS, busyText, isUntouched, parseChange, parseMade, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
 import { UnityLink } from './unityLink'
 
 /** bytes of one imported file at most */
 const IMPORT_MAX = defaults.importMaxMb * 1024 * 1024
-export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(defaults.cards, IMPORT_MAX), untouched: isUntouched, stage: unityStage, proved: unityProved }
+/** The longest side (pixels) and the size of a picture for the AI. The gate sends at most 2 MB in one line (../pipe.ts). */
+const within = (v: unknown, min: number, max: number, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : or)
+const picture = unityPicture(defaults.capture, within(defaults.capture.maxEdge, 256, 1568, 1024), within(defaults.capture.maxKb, 64, 1500, 1024) * 1024)
+export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(defaults.cards, IMPORT_MAX), untouched: isUntouched, stage: unityStage, proved: unityProved, picture, stopNotes: stopNotes(defaults.cards) }
 
 /** cause and what to do, one line each */
 const say = (t: UnityTrouble | 'again'): string => defaults.problems[t].join('\n')

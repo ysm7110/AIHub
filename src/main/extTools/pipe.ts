@@ -12,8 +12,12 @@ import { Lines, parseRelay, type GateMsg } from './wire'
 const LISTS_A_MINUTE = 60
 const HELLO_MS = 10_000
 const MAX_CONNECTIONS = 64
-/** answers a relay does not read pile up only this far (a full tool list is about 6 KB, a result at most ~160 KB) */
-const MAX_WAITING_BYTES = 4 * 1024 * 1024
+/** answers a relay does not read pile up only this far (a full tool list is about 8 KB, a text result at most ~160 KB, a
+ *  picture at most 2 MB: MAX_AT_ONCE of those at the same time are still fine) */
+const MAX_WAITING_BYTES = 20 * 1024 * 1024
+/** … past this a picture is left out, so that the connection and the other answers stay */
+const MAX_PICTURE_BYTES = 16 * 1024 * 1024
+const NO_PICTURE = '앞에 보낸 그림을 아직 다 읽지 않아 이 그림은 보내지 못했어요. 잠시 뒤 다시 요청해 주세요.'
 
 export interface PipeDeps<S> {
   redeem: (ticket: string) => S | null
@@ -112,7 +116,8 @@ export class ExtPipe<S extends { runId: string }> {
           void this.d.call(session, m.tool, m.args, ctl.signal).then(
             (r) => {
               calls.delete(id)
-              send(r.ok ? { t: 'result', id, text: r.text, isError: r.isError } : { t: 'refused', id, reason: r.reason, text: r.text })
+              if (r.ok && r.image && sock.writableLength + r.image.length > MAX_PICTURE_BYTES) return send({ t: 'result', id, text: NO_PICTURE, isError: true })
+              send(r.ok ? { t: 'result', id, text: r.text, isError: r.isError, ...(r.image ? { image: r.image } : {}) } : { t: 'refused', id, reason: r.reason, text: r.text })
             },
             () => {
               calls.delete(id)

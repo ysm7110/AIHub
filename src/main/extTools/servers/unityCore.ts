@@ -2,6 +2,7 @@
 // Everything else of `unity mcp` (193 tools: C# execution, jobs, deleting, files, settings, packages …) is not offered,
 // whatever the approval says. Offering another tool = a new entry here (code), never a config file.
 import type { CcUnityEditorState } from '../../../shared/ipc'
+import { crc32, inflateSync } from 'node:zlib'
 import type { ExtRefuse } from '../gateCore'
 import { HIDDEN_RE, hasUnseen, type ExtArgs, type ExtToolDef } from './toolCore'
 
@@ -306,6 +307,42 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     makes: 'path',
     gives: 'SceneAsset',
     serverRequired: []
+  },
+  {
+    name: 'capture_game_view',
+    kind: 'read',
+    desc: 'A picture of what the Game view of the editor shows, also while the game is playing.',
+    fields: {},
+    withheld: { width: 1280, height: 720, camera: null, 'output-path': null, 'include-inline-image': false, 'max-resolution': 0, source: null, overlay: null },
+    picture: true,
+    serverRequired: []
+  },
+  {
+    name: 'capture_scene_view',
+    kind: 'read',
+    desc: 'A picture of the scene as the Scene view of the editor looks at it (the scene only: no grid, handles or toolbars), also while the game is playing.',
+    fields: {},
+    withheld: { width: 1280, height: 720, 'output-path': null, 'include-inline-image': false, 'max-resolution': 0, source: null },
+    picture: true,
+    serverRequired: []
+  },
+  {
+    name: 'editor_playmode_start',
+    kind: 'change',
+    desc: "Start the game in the editor (play mode). Runs the project's code. While it plays nothing can be changed; look with the capture tools, console_get and the other reading tools. What the game changes in the scene is gone when it stops. Stop it with editor_playmode_stop when you are done. The user approves every call.",
+    fields: {},
+    withheld: { 'run-in-background': true },
+    closer: true,
+    play: 'start',
+    serverRequired: []
+  },
+  {
+    name: 'editor_playmode_stop',
+    kind: 'change',
+    desc: 'Stop the game that plays in the editor. What the game changed in the scene is gone then. The user approves every call.',
+    fields: {},
+    play: 'stop',
+    serverRequired: []
   }
 ]
 
@@ -345,6 +382,94 @@ export function parseMade(a: { text: string; isError: boolean }, path: string): 
  *  other refusal may have come half way. */
 export const isUntouched = (a: { text: string; isError: boolean }): boolean => a.isError && /^Error: Pipeline server returned 400 [\w ]+: (?:Parameter Validation Failed|Not Found)\./.test(a.text)
 
+// ---------- pictures ----------
+
+/**
+ * What a capture is asked for: a picture that comes back in the answer itself, without a path, so it is never written to the
+ * disk. The sources are named, and both only read what Unity drew itself (seen in com.unity.pipeline 1.2.0): 'screen' of the
+ * GAME view is that view's own render target, 'camera' of the SCENE view draws its camera off-screen. Never used: 'screen' of
+ * the scene view and capture_editor_window, which copy an editor window as it stands on the screen.
+ */
+const captureSource = (tool: string): string => (tool === 'capture_game_view' ? 'screen' : 'camera')
+export interface Size {
+  width: number
+  height: number
+}
+/** view = the real size of what is shown (else 16:9): Unity stretches the picture to the size asked for. Never made bigger. */
+export function captureArgs(tool: string, edge: number, view: Size | null): ExtArgs {
+  const v = view ?? { width: 16_000, height: 9000 }
+  const f = Math.min(1, edge / Math.max(v.width, v.height))
+  return { width: Math.max(1, Math.round(v.width * f)), height: Math.max(1, Math.round(v.height * f)), source: captureSource(tool) }
+}
+/** The only call with a path (a new file of ours: ./unityCheck.ts unityPicture): a tiny picture, whose answer tells the size of
+ *  the Game view. Nothing else tells it (seen on 1.2.0). */
+export const sizeArgs = (tool: string, path: string): ExtArgs => ({ width: 16, height: 9, source: captureSource(tool), 'output-path': path })
+export function parseSize(text: string): Size | null {
+  const j = json(text)
+  if (!isObj(j)) return null
+  const ok = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0 && (v as number) <= 32_768
+  return ok(j.gameViewWidth) && ok(j.gameViewHeight) ? { width: j.gameViewWidth, height: j.gameViewHeight } : null
+}
+
+const PNG_START = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+/** Reads a PNG to its last byte: every part with its checksum, the pixels in one row of IDAT parts and unpacked to exactly as
+ *  many bytes as its size asks for (never more). Extra parts that a reader may skip are fine. Only the
+ *  kind every capture of Unity is (com.unity.pipeline 1.2.0: EncodeToPNG of RGB24): 8 bits, RGB, not interlaced.
+ *  About 15 ms for 1024x1024. most = no bigger than this. */
+function pngSize(png: Buffer, most: Size): Size | null {
+  if (!png.subarray(0, 8).equals(PNG_START)) return null
+  const pixels: Buffer[] = []
+  let size: Size | null = null
+  let row = 0
+  let before = ''
+  for (let at = 8; ; ) {
+    if (at + 12 > png.length) return null
+    const length = png.readUInt32BE(at)
+    const end = at + 12 + length
+    if (end > png.length || crc32(png.subarray(at + 4, end - 4)) !== png.readUInt32BE(end - 4)) return null
+    const type = png.toString('latin1', at + 4, at + 8)
+    const data = png.subarray(at + 8, end - 4)
+    if (!/^[A-Za-z]{4}$/.test(type) || (type === 'IHDR') !== (at === 8)) return null
+    if (type === 'IHDR') {
+      if (length !== 13) return null
+      size = { width: data.readUInt32BE(0), height: data.readUInt32BE(4) }
+      if (!size.width || !size.height || size.width > most.width || size.height > most.height) return null
+      if (data[8] !== 8 || data[9] !== 2 || data[10] || data[11] || data[12]) return null
+      row = 1 + size.width * 3
+    } else if (type === 'IDAT') {
+      if (pixels.length && before !== 'IDAT') return null
+      pixels.push(data)
+    } else if (type === 'IEND') {
+      if (length || end !== png.length || !size) return null
+      const all = row * size.height
+      try {
+        const raw = inflateSync(Buffer.concat(pixels), { maxOutputLength: all })
+        if (raw.length !== all) return null
+        for (let i = 0; i < all; i += row) if (raw[i] > 4) return null
+      } catch {
+        return null
+      }
+      return size
+    } else if (/^[A-Z]/.test(type)) return null // needed for reading it, and not known
+    before = type
+    at = end
+  }
+}
+export interface Picture extends Size {
+  /** base64 of a PNG */
+  data: string
+}
+/** The one PNG of an answer, no bigger than asked for. 'big' = too many bytes, null = not such a picture. */
+export function parsePicture(pictures: readonly { data: string; mimeType: string }[] | undefined, args: ExtArgs, maxBytes: number): Picture | 'big' | null {
+  const p = pictures?.length === 1 ? pictures[0] : undefined
+  if (p?.mimeType !== 'image/png' || !p.data || p.data.length % 4) return null
+  // its size is looked at before anything is read of it
+  if ((p.data.length / 4) * 3 - (p.data.endsWith('==') ? 2 : p.data.endsWith('=') ? 1 : 0) > maxBytes) return 'big'
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(p.data)) return null
+  const size = pngSize(Buffer.from(p.data, 'base64'), { width: args.width as number, height: args.height as number })
+  return size && { data: p.data, ...size }
+}
+
 /** the editor answered that it refused the request */
 const REFUSED_RE = /^Error: Pipeline server returned 4(?!08)\d\d\b/
 
@@ -365,7 +490,11 @@ export interface UnityState {
   loads: number
   /** an open scene has unsaved changes. null = not told: nothing is changed then */
   dirty: boolean | null
+  /** frames of the game that plays, from 0 at its start. -1 = not told, or nothing plays */
+  frame: number
 }
+/** the game plays, also when it is paused */
+export const isPlaying = (s: UnityState): boolean => s.playMode !== 'stopped'
 
 function json(text: string): unknown {
   try {
@@ -388,7 +517,8 @@ export function parseState(text: string): UnityState | null {
     playMode: j.playMode,
     ready: j.status === 'ready',
     loads: Number.isInteger(j.codeLoadCount) && (j.codeLoadCount as number) >= 0 ? (j.codeLoadCount as number) : -1,
-    dirty: typeof j.sceneDirty === 'boolean' ? j.sceneDirty : null
+    dirty: typeof j.sceneDirty === 'boolean' ? j.sceneDirty : null,
+    frame: Number.isInteger(j.frameCount) && (j.frameCount as number) >= 0 ? (j.frameCount as number) : -1
   }
 }
 
@@ -589,6 +719,8 @@ export function pinObject(handle: string, found: { id: string; global: string; p
 export function parseChange(a: { text: string; isError: boolean }, sent?: { def: ExtToolDef; args: ExtArgs }): { done: true; id: string; guid?: string; odd?: true } | { done: false } | null {
   if (a.isError) return REFUSED_RE.test(a.text) ? { done: false } : null
   const j = json(a.text)
+  // no object to name: the state of the editor tells whether it did it (../hub.ts)
+  if (sent?.def.play) return a.text.trim() === 'null' ? { done: true, id: '' } : null
   if (sent?.def.makes) {
     // the answer names the file; the object it was made of (when there is one) stands for the scene
     const file = sent.args[sent.def.makes]

@@ -159,8 +159,15 @@ const hub = new ExtHub({
       reason: r.reason,
       ms: r.ms
     }),
+  stillPlaying: tellStillPlaying,
   lockChanged: projectChanged
 })
+
+/** One line in the room: the game its AI started goes on (it is never stopped by the app: ./hub.ts tellPlaying). */
+function tellStillPlaying(s: ExtSession, sure: boolean): void {
+  if (closed || !rooms.getRoom(s.roomId)) return
+  persist(s.roomId, 'system', sure ? defaults.play.still : defaults.play.maybe)
+}
 
 const pipe = new ExtPipe<ExtSession>({
   redeem: (t) => tickets.redeem(t, Date.now()),

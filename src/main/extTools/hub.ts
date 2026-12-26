@@ -7,6 +7,7 @@ import {
   Locks,
   currentAccess,
   cutResult,
+  firstLine,
   refusal,
   refusalDetail,
   refuseText,
@@ -20,7 +21,7 @@ import { UNSURE_MARK } from './serverCore'
 import type { McpAnswer } from './servers/stdioClient'
 import { cardValues, checkArgs, inputSchema, type ExtArgs, type ExtKind, type ExtToolDef } from './servers/toolCore'
 import { LinkLost, LinkSlow, NotSent } from './servers/stdioClient'
-import type { PinnedObject } from './servers/unityCore'
+import { isPlaying, type PinnedObject } from './servers/unityCore'
 import type { LinkFail, LinkHold, StateNow } from './servers/unityLink'
 
 const READ_MS = 60_000
@@ -34,6 +35,19 @@ export const MAX_AT_ONCE = 8
 /** an editor that only compiles or loads is looked at again this long before a change is refused (never after the card) */
 const BUSY_WAIT_MS = 40_000
 const BUSY_STEP_MS = 2000
+/** the answer to a start / stop itself; its state is what counts. SEND_BY_MS + this + PLAY_WAIT_MS stay below what the AI's
+ *  side waits (./serverCore.ts EXT_TIMEOUT_SEC) */
+export const PLAY_CALL_MS = 60_000
+/** after the game was told to start / stop, its state is looked at again this long (starting reloads the scripts: the
+ *  connection is gone meanwhile) … */
+export const PLAY_WAIT_MS = 2 * 60_000
+/** … but no longer than this while the editor does nothing at all (e.g. a compile error kept the game from starting) */
+const PLAY_QUIET_MS = 15_000
+const PLAY_STEP_MS = 1000
+/** this many times in a row no connection: the editor is gone */
+const PLAY_MISSES = 5
+/** the look whether a game is still playing after its run */
+const LEFT_MS = 30_000
 
 /** one run with external tools (made when the run starts, found again by its ticket) */
 export interface ExtSession {
@@ -64,7 +78,7 @@ export interface ExtLink {
   gone(gen: number, id: string): Promise<boolean>
   /** go = asked right before it is sent */
   call(gen: number, tool: string, args: ExtArgs, timeoutMs: number, go?: () => boolean): Promise<McpAnswer>
-  hold(gen: number, lost: () => void): LinkHold
+  hold(gen: number, lost: () => void, seen?: (s: StateNow['state'] | null, late: boolean) => void): LinkHold
 }
 
 /** A change that needs a file of ours first. key = that file (content, guid and .meta) when it is there already with exactly
@@ -123,6 +137,10 @@ export interface ExtProgram {
   proved: (project: string, p: FileProof, guid: string, signal: AbortSignal) => Promise<boolean>
   /** the answer of FileFirst.write: 'odd' = the file is there but is not what it should be, 'no' = nothing was written */
   made: (a: McpAnswer, path: string) => 'made' | 'odd' | 'no' | null
+  /** ExtToolDef.picture: asks the program (call) until there is one checked picture, small enough. image = base64 of a PNG */
+  picture: (tool: string, call: (args: ExtArgs) => Promise<McpAnswer>) => Promise<McpAnswer & { image?: string }>
+  /** the card of ExtToolDef.play 'stop' */
+  stopNotes: ExtCardInfo['values']
   /** what else this change must meet (files, the object's place): before the card and again right before it is sent, so it
    *  waits for nothing. targets = the objects of def.refs that were given, by field;
    *  scene = the open scenes as just read */
@@ -150,14 +168,20 @@ export interface HubDeps {
   label: (tool: string) => string
   ask: (s: ExtSession, tool: string, card: ExtCardInfo, signal: AbortSignal) => Promise<CardAnswer>
   record: (r: CallRecord) => void
+  /** a game plays although the run that started one is over or may not use the program any more; sure = just seen */
+  stillPlaying?: (s: ExtSession, sure: boolean) => void
   lockChanged: (project: string) => void
   clock?: () => number
   busyWaitMs?: number
   busyStepMs?: number
   proofMs?: number
+  playWaitMs?: number
+  playQuietMs?: number
+  playStepMs?: number
 }
 
-export type Reply = { ok: true; text: string; isError: boolean } | { ok: false; reason: ExtRefuse; text: string }
+/** image = base64 of a PNG */
+export type Reply = { ok: true; text: string; isError: boolean; image?: string } | { ok: false; reason: ExtRefuse; text: string }
 
 const UNSURE = `${UNSURE_MARK} 실행하던 중에 연결이 끊기거나 답이 늦어, 바뀌었는지 알 수 없어요. 다시 보내지 말고 먼저 조회해서 됐는지 확인하세요.`
 const ELSEWHERE = `${UNSURE_MARK} 바꾸기는 보냈지만, 결과가 승인한 장면의 물체인지 확인하지 못했어요. 다시 보내지 말고 먼저 조회해서 어디에 됐는지 확인하고 사용자에게 알려 주세요.`
@@ -203,6 +227,13 @@ const oddFile = (path: string): string =>
 const fileUnsure = (path: string): string =>
   `${UNSURE_MARK} 장면에는 아무것도 놓지 않았어요. 모델을 가리키는 파일(${path})이 만들어졌는지는 알 수 없어요. 다시 보내지 말고 먼저 asset_find 로 확인하세요.`
 const CARD_LOST = '승인을 기다리는 동안 프로그램과의 연결이 끊겨 실행하지 않았어요. 바뀐 것은 없어요. 지금 상태를 다시 확인한 뒤 필요하면 다시 요청하세요.'
+const STARTED = '게임을 시작했고, 재생 중인 것을 확인했어요. 재생 중에는 바꾸는 도구를 쓸 수 없어요. 볼 일이 끝나면 editor_playmode_stop 으로 멈추세요.'
+const START_UNSURE = `${UNSURE_MARK} 게임을 시작하라고 보냈지만 재생 중인 것을 확인하지 못했어요. 컴파일 오류가 있으면 시작되지 않아요. 다시 보내지 말고 먼저 editor_status 와 console_get 으로 확인하세요.`
+const STOPPED = '게임을 멈췄고, 멈춘 것을 확인했어요. 재생 중에 장면에서 바뀐 것은 사라졌어요.'
+const STOP_UNSURE = `${UNSURE_MARK} 게임을 멈추라고 보냈지만 멈춘 것을 확인하지 못했어요. 다시 보내지 말고 먼저 editor_status 로 확인하세요.`
+const NOT_PLAYING = '게임이 재생 중이 아니에요. 이미 멈춰 있어서 아무것도 하지 않았어요.'
+const NO_MARKS = '지금 재생을 다른 재생과 구별할 정보를 받지 못해 멈추지 않았어요. 사용자에게 Unity 에서 재생(▶) 버튼을 다시 눌러 직접 멈춰 달라고 하세요.'
+const PLAYING = '게임이 이미 재생 중이라 새로 시작하지 않았어요. 사용자가 켠 것일 수 있어요. 지금 화면을 보려면 capture_game_view 를 쓰세요.'
 const SLOW = 'Unity 의 답이 느려 지금 상태를 확실히 알 수 없어서 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 
 class Refused extends Error {
@@ -232,6 +263,10 @@ interface Req {
 
 type Rec = Omit<CallRecord, 'ms'>
 type Base = { base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs; notes: ExtCardInfo['values']; file?: FileFirst; source?: SourceFile; proof?: FileProof; turn: number }
+
+/** Can this still be the game seen before? (late = asked for before that one was: its frames tell nothing) */
+const samePlay = (was: StateNow['state'], now: StateNow['state'], late: boolean): boolean =>
+  isPlaying(now) && !now.compiling && !now.reloading && now.loads === was.loads && (late || now.frame >= was.frame)
 const placeOf = (s: ExtSession): ExtPlace => ({ project: s.target, cwd: s.cwd, folder: s.folder })
 
 export class ExtHub {
@@ -243,6 +278,8 @@ export class ExtHub {
    *  being sent. A card made meanwhile keeps the odd number, which is never right again. */
   private turns = new Map<string, number>()
   private live = new Set<Req>()
+  /** project -> the run that told the game to start last, until it was seen stopped or its room was told that it goes on */
+  private plays = new Map<string, ExtSession>()
 
   private d: HubDeps
 
@@ -258,6 +295,7 @@ export class ExtHub {
   withdraw(roomId: string): void {
     this.epochs.set(roomId, this.epoch(roomId) + 1)
     for (const r of [...this.live]) if (r.s.roomId === roomId) r.ctl.abort()
+    this.tellPlaying((s) => s.roomId === roomId)
   }
   private epoch(roomId: string): number {
     return this.epochs.get(roomId) ?? 0
@@ -372,10 +410,14 @@ export class ExtHub {
       this.check(r, kind) // the connection took a moment
       if (kind === 'change') {
         this.claim(r)
-        let first: Base
+        let first: Base | undefined
+        let play: StateNow | undefined
         try {
-          await this.prepare(r, def, args)
-          first = await this.base(r, def, args, link, up.gen)
+          if (def.play === 'stop') play = await this.seePlay(r, link, up.gen)
+          else {
+            await this.prepare(r, def, args)
+            first = await this.base(r, def, args, link, up.gen)
+          }
         } catch (e) {
           // the connection was lost before there was a card: only looked so far, so once more over the new one
           if (!again && e instanceof Refused && e.why === 'not-connected') {
@@ -389,12 +431,13 @@ export class ExtHub {
           }
           throw e
         }
-        return this.change(r, def, args, first, link, up.gen, rec)
+        return first ? this.change(r, def, args, first, link, up.gen, rec) : this.stopPlay(r, def, play as StateNow, link, up.gen, rec)
       }
       rec.decision = 'auto'
-      let a: McpAnswer
+      const ask = (x: ExtArgs): Promise<McpAnswer> => link.call(up.gen, def.name, x, READ_MS, () => !r.ctl.signal.aborted)
+      let a: McpAnswer & { image?: string }
       try {
-        a = await link.call(up.gen, def.name, args, READ_MS, () => !r.ctl.signal.aborted)
+        a = await (def.picture ? this.d.program(r.s.serverId).picture(def.name, (x) => ask(x)) : ask(args))
       } catch (e) {
         this.check(r, kind)
         // reading twice changes nothing; what was too slow would only be slow again
@@ -410,7 +453,7 @@ export class ExtHub {
       this.check(r, kind) // blocked or stopped meanwhile: what was read is not handed over
       if (!a.isError && this.locks.open(s0) === 'unsure') await this.lookAfter(s0, link, up.gen, () => !r.ctl.signal.aborted)
       this.check(r, kind)
-      return { ok: true, text: cutResult(a.text), isError: a.isError }
+      return { ok: true, text: cutResult(a.text), isError: a.isError, ...(a.image ? { image: a.image } : {}) }
     }
   }
 
@@ -438,7 +481,7 @@ export class ExtHub {
   async lookAfter(project: string, link: ExtLink, gen: number, go: () => boolean): Promise<StateNow | LinkFail> {
     const mark = this.locks.mark()
     const now = await link.look(gen, [], go)
-    if (!('ok' in now) && now.scene && now.editor && now.state.ready) this.locks.looked(project, mark)
+    if (!('ok' in now) && now.scene && now.editor && (now.state.ready || isPlaying(now.state))) this.locks.looked(project, mark)
     return now
   }
 
@@ -452,6 +495,7 @@ export class ExtHub {
     this.check(r, 'change')
     if ('ok' in now) throw new Refused(now.why, now.text)
     const program = this.d.program(s.serverId)
+    if (def.play && isPlaying(now.state)) throw new Refused('editor-busy', PLAYING)
     const busy = program.busy(now.state)
     if (busy) {
       const e = new Refused('editor-busy', busy)
@@ -493,27 +537,208 @@ export class ExtHub {
     })
     try {
       this.check(r, 'change')
-      const card: ExtCardInfo = {
-        serverId: s.serverId,
-        program: program.name,
-        ai: s.ai,
-        roomName: this.d.now(s).roomName,
-        project: s.target.split(/[\\/]/).filter(Boolean).pop() ?? s.target,
-        target: s.target,
-        scene: first.scene,
-        action: this.d.label(def.name),
-        values: [...cardValues(def, first.shown, program.word), ...first.notes]
-      }
-      this.locks.cardShown(s.project, s.runId)
-      const answer = await this.d.ask(s, def.name, card, r.ctl.signal)
-      if (!answer.ok) {
-        if (answer.why === 'cancelled') this.check(r, 'change') // the exact reason, when there is one
-        throw new Refused(answer.why, answer.text)
-      }
-      return await this.inTurn(s.project, () => this.send(r, def, args, first, link, gen, rec))
+      await this.askCard(r, def, first.scene, [...cardValues(def, first.shown, program.word), ...first.notes])
+      return await this.inTurn(s.project, () => this.send(r, def, args, first, link, gen, rec, hold))
     } finally {
       hold.release()
     }
+  }
+
+  /** Shows the card; comes back only when it was allowed. */
+  private async askCard(r: Req, def: ExtToolDef, scene: string, values: ExtCardInfo['values']): Promise<void> {
+    const { s } = r
+    const card: ExtCardInfo = {
+      serverId: s.serverId,
+      program: this.d.program(s.serverId).name,
+      ai: s.ai,
+      roomName: this.d.now(s).roomName,
+      project: s.target.split(/[\\/]/).filter(Boolean).pop() ?? s.target,
+      target: s.target,
+      scene,
+      action: this.d.label(def.name),
+      values
+    }
+    this.locks.cardShown(s.project, s.runId)
+    const answer = await this.d.ask(s, def.name, card, r.ctl.signal)
+    if (answer.ok) return
+    if (answer.why === 'cancelled') this.check(r, 'change') // the exact reason, when there is one
+    throw new Refused(answer.why, answer.text)
+  }
+
+  // ---------- the game in the editor ----------
+
+  /**
+   * Looks again and again until `done`, over new connections too: starting the game ends the old one. null = not seen in
+   * time, or the editor is gone or does nothing. Goes on when the run is stopped meanwhile: what was sent cannot be taken back,
+   * and the room must be told right.
+   */
+  private async watch(link: ExtLink, done: (now: StateNow) => boolean, gaveUp: (now: StateNow) => boolean): Promise<StateNow | null> {
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), this.d.playWaitMs ?? PLAY_WAIT_MS)
+    let quiet = 0
+    let misses = 0
+    try {
+      while (!ctl.signal.aborted && misses < PLAY_MISSES) {
+        const up = await link.ensure(ctl.signal)
+        const now = up.ok ? await link.look(up.gen, [], () => !ctl.signal.aborted) : up
+        if ('ok' in now) {
+          if (now.why === 'ended') return null
+          if (!up.ok) misses++
+          quiet = 0
+        } else {
+          misses = 0
+          if (done(now)) return now
+          quiet = gaveUp(now) ? quiet || Date.now() : 0
+          if (quiet && Date.now() - quiet >= (this.d.playQuietMs ?? PLAY_QUIET_MS)) return null
+        }
+        await new Promise((next) => setTimeout(next, this.d.playStepMs ?? PLAY_STEP_MS))
+      }
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The start itself, right after every check of sendNow(). known = seen playing, or surely refused. */
+  private async startPlay(r: Req, def: ExtToolDef, link: ExtLink, gen: number, was: Base, rec: Rec): Promise<{ reply: Reply; known: boolean }> {
+    const { s } = r
+    this.plays.delete(s.project) // an old one is over: it did not play a moment ago
+    try {
+      const a = await link.call(gen, def.name, {}, PLAY_CALL_MS)
+      const got = this.d.program(s.serverId).result(a, { def, args: {} })
+      if (got && !got.done) {
+        rec.outcome = 'fail'
+        return { reply: { ok: true, text: `Unity 가 시작을 거절했어요. 게임은 시작되지 않았어요. (${firstLine(a.text)})`, isError: true }, known: true }
+      }
+    } catch (e) {
+      if (e instanceof NotSent) throw e
+      // the scripts are reloaded and the editor does not answer: its state tells
+    }
+    const now = await this.watch(link, (n) => isPlaying(n.state) && !n.state.compiling && !n.state.reloading, (n) => !n.state.compiling && !n.state.reloading)
+    const same = !!now && now.editor === was.base.editor
+    this.plays.set(s.project, s)
+    // the run ended, or the room was blocked, while it started: nobody else says that it plays
+    if (currentAccess(this.d.now(s).state) !== 'ask') this.tellPlaying((x) => x === s)
+    rec.outcome = same ? 'ok' : 'unsure'
+    return { reply: { ok: true, text: same ? STARTED : START_UNSURE, isError: !same }, known: same }
+  }
+
+  /** The state for a stop: no scene is needed and nothing in it is compared (a game changes it all the time). */
+  private async seePlay(r: Req, link: ExtLink, gen: number): Promise<StateNow> {
+    const mark = this.locks.mark()
+    const now = await link.look(gen, [], () => !r.ctl.signal.aborted)
+    this.check(r, 'change')
+    if ('ok' in now) throw new Refused(now.why, now.text)
+    if (isPlaying(now.state) ? now.state.compiling || now.state.reloading : this.d.program(r.s.serverId).passing(now.state)) {
+      // stopped: maybe it is about to start
+      const e = new Refused('editor-busy', 'Unity 가 스크립트를 컴파일하거나 불러오는 중이에요. 끝난 뒤 다시 해 주세요.')
+      e.passing = true
+      throw e
+    }
+    if (!isPlaying(now.state)) return now // nothing is sent, so nothing an earlier change left open is settled by this
+    if (now.state.loads < 0 || now.state.frame < 0) throw new Refused('editor-busy', NO_MARKS)
+    if (!now.editor) throw new Refused('editor-busy', '어느 에디터인지 확인하지 못해 멈추지 않았어요. 잠시 뒤 다시 해 주세요.')
+    if (now.scene) this.locks.stateRead(r.s.project, r.s.runId, mark) // as complete as before any other change
+    return now
+  }
+
+  /**
+   * Always asked for: who started the game cannot be known for certain. The card stands for the game that plays now, so
+   * the card is worth nothing (`other`) once anybody saw that one stopped, or it may be another one, or a look at the state
+   * failed: what happened meanwhile is not known then. A slow answer is an answer; none within the link's 15 seconds is a
+   * failed look (the editor answers in well under a second while it plays, and a card can be asked for again). What stays: in
+   * a project that does not reload its scripts on play, a game that is stopped and started again between two looks (the link
+   * looks every few seconds) and has more frames by the next one looks like the same.
+   */
+  private async stopPlay(r: Req, def: ExtToolDef, first: StateNow, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
+    const { s } = r
+    const stopped = (): Reply => {
+      this.plays.delete(s.project)
+      rec.decision = 'auto'
+      rec.outcome = 'ok'
+      return { ok: true, text: NOT_PLAYING, isError: false }
+    }
+    if (!isPlaying(first.state)) return stopped()
+    const turn = this.turns.get(s.project) ?? 0
+    let last = first.state
+    let other = false
+    const lost = (): void => {
+      r.lost = true
+      r.ctl.abort()
+    }
+    const hold = link.hold(gen, lost, (now, late) => {
+      other ||= !now || !samePlay(last, now, late)
+      if (now && !late) last = now
+    })
+    try {
+      this.check(r, 'change')
+      await this.askCard(r, def, first.scene?.label ?? '', this.d.program(s.serverId).stopNotes)
+      return await this.inTurn(s.project, async () => {
+        this.check(r, 'change')
+        const look = async (): Promise<StateNow | null> => {
+          const from = this.clock()
+          const now = await this.seePlay(r, link, gen)
+          return this.clock() - from <= FRESH_MS ? now : null
+        }
+        const now = (await look()) ?? (await look())
+        if (!now) throw new Refused('editor-busy', SLOW)
+        if (!isPlaying(now.state)) return stopped()
+        if (other || now.editor !== first.editor || !samePlay(last, now.state, false) || (this.turns.get(s.project) ?? 0) !== turn) throw new Refused('changed-meanwhile')
+        if (!this.lock(s.project, () => this.locks.sending(s.project, s.runId))) throw new Refused('changed-meanwhile')
+        this.turns.set(s.project, turn + 1)
+        let known = false
+        let sent = true
+        try {
+          rec.decision = 'allowed'
+          hold.release()
+          try {
+            await link.call(gen, def.name, {}, PLAY_CALL_MS)
+          } catch (e) {
+            if (e instanceof NotSent) {
+              sent = false
+              known = true
+              throw new Refused('not-connected')
+            }
+          }
+          known = !!(await this.watch(link, (n) => !isPlaying(n.state) && n.editor === now.editor, (n) => isPlaying(n.state)))
+          if (known) this.plays.delete(s.project)
+          rec.outcome = known ? 'ok' : 'unsure'
+          return { ok: true, text: known ? STOPPED : STOP_UNSURE, isError: !known }
+        } finally {
+          this.turns.set(s.project, sent ? turn + 2 : turn)
+          this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
+        }
+      })
+    } finally {
+      hold.release()
+    }
+  }
+
+  /**
+   * A run is over, or its room may not use the program any more, and the game it started may still play. It is never stopped by
+   * the app: the person may be playing it right now, and stopping throws away what was changed while it played. The room is
+   * told once, without saying who started what plays now: the person may have stopped it and started another one.
+   */
+  private tellPlaying(whose: (s: ExtSession) => boolean): void {
+    for (const [project, s] of [...this.plays]) {
+      if (!whose(s)) continue
+      this.plays.delete(project)
+      void this.playsNow(s)
+        .catch(() => null)
+        .then((yes) => {
+          if (yes !== false) this.d.stillPlaying?.(s, yes === true)
+        })
+        .catch(() => undefined)
+    }
+  }
+  /** null = not known */
+  private async playsNow(s: ExtSession): Promise<boolean | null> {
+    const link = this.d.link(s)
+    return bounded(LEFT_MS, new AbortController().signal, async (signal) => {
+      const up = await link.ensure(signal)
+      const now = up.ok ? await link.look(up.gen, [], () => !signal.aborted) : up
+      return 'ok' in now ? null : isPlaying(now.state)
+    })
   }
 
   /**
@@ -522,9 +747,9 @@ export class ExtHub {
    * can press play, edit or change scenes in that short time (only Unity itself could check and change in one step); a
    * change that landed in another scene is seen afterwards and told.
    */
-  private async send(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
+  private async send(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec, hold: LinkHold): Promise<Reply> {
     this.check(r, 'change') // withdrawn while waiting its turn: the program is not even asked
-    if (!first.source) return this.sendNow(r, def, args, first, link, gen, rec, null)
+    if (!first.source) return this.sendNow(r, def, args, first, link, gen, rec, null, hold)
     // the program copies the file itself a moment later: it is given a copy nobody else knows of, made from the content on
     // the card, so changing the file in the room's folder after the last check changes nothing
     const from = first.source
@@ -533,13 +758,13 @@ export class ExtHub {
     try {
       this.check(r, 'change')
       if (!copy) throw new Refused('changed-meanwhile')
-      return await this.sendNow(r, def, args, first, link, gen, rec, copy)
+      return await this.sendNow(r, def, args, first, link, gen, rec, copy, hold)
     } finally {
       await drop(copy)
     }
   }
 
-  private async sendNow(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec, copy: Staged | null): Promise<Reply> {
+  private async sendNow(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec, copy: Staged | null, hold: LinkHold): Promise<Reply> {
     const { s } = r
     const changed = (): Refused => new Refused('changed-meanwhile', def.whole ? SCENE_MOVED : '')
     const look = async (): Promise<Base | null> => {
@@ -566,6 +791,12 @@ export class ExtHub {
     try {
       // nothing is waited for between the checks inside base() (files last) and the first request sent here
       rec.decision = 'allowed'
+      if (def.play) {
+        hold.release() // the connection may end now without anything being wrong
+        const got = await this.startPlay(r, def, link, gen, again, rec)
+        known = got.known
+        return got.reply
+      }
       let tool = def.name
       let args1: ExtArgs = copy ? { ...again.fixed, source: copy.path } : again.fixed
       const f = again.file
@@ -698,6 +929,7 @@ export class ExtHub {
   }
 
   runEnded(runId: string): void {
+    this.tellPlaying((s) => s.runId === runId)
     const projects = new Set([...this.live].filter((r) => r.s.runId === runId).map((r) => r.s.project))
     for (const r of [...this.live]) if (r.s.runId === runId) r.ctl.abort()
     for (const p of this.locks.runEnded(runId)) projects.add(p)

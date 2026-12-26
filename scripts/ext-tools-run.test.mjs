@@ -532,7 +532,7 @@ await test('[2차 4] 실행을 준비하는 동안 수정 → 읽기 → 수정�
     ext.extRoomChanged({ ...room, permission: 'read' }, { ...room })
     go()
     await finish()
-    assert.equal(tools.length, 7)
+    assert.equal(tools.length, 9)
     assert.ok(!tools.includes(CREATE))
   }
 })
@@ -674,6 +674,42 @@ await test('[1B 검토 7] 자동 재연결은 지금 스위치·차단·폴더�
       assert.deepEqual(settled, ['p'])
     })
   }
+})
+
+await test('[2-4] 캡처한 그림은 대화 기록·진행 기록·화면으로 가는 것 어디에도 남지 않음 (Claude, Codex)', async () => {
+  const PICTURE = Buffer.from('그림'.repeat(300)).toString('base64')
+  const SHOT = 'mcp__aihub-tools__capture_game_view'
+  reset()
+  await during(async () => [
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'g', name: SHOT, input: {} }] } },
+    { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'g', is_error: false, content: [{ type: 'text', text: SECRET }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PICTURE } }] }] }, tool_use_result: [{ type: 'image', source: { data: PICTURE } }] }
+  ])
+  assert.ok(messages.some((m) => m.tool?.name === SHOT && m.tool.status === 'ok'))
+  const kept = (x) => [PICTURE.slice(0, 60), SECRET].some((v) => JSON.stringify(x).includes(v))
+  assert.ok(!kept([messages, events]))
+  reset({ engine: 'codex' })
+  let log
+  script = async function* () {
+    const item = { id: 'g', type: 'mcp_tool_call', server: 'aihub-tools', tool: 'capture_game_view', arguments: {} }
+    yield { type: 'item.started', item: { ...item, status: 'in_progress' } }
+    yield { type: 'item.completed', item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: SECRET }, { type: 'image', data: PICTURE, mimeType: 'image/png' }] } } }
+    log = JSON.stringify(core.runs.get('r').log ?? null)
+    yield { type: 'turn.completed' }
+  }
+  await runner.startRun('r', '안녕')
+  await finish()
+  assert.ok(!kept([messages, events, log]))
+})
+await test('[2-2] 안내 글·이름표: 새 도구 네 개가 카드 이름과 진행 이름을 모두 가짐', () => {
+  const conf = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8'))
+  const text = JSON.parse(readFileSync(join(root, 'config', 'external-tools-text.default.json'), 'utf8'))
+  for (const t of unityCore.UNITY_TOOLS) {
+    assert.ok(conf.labels[t.name], t.name)
+    assert.equal(text.tools[t.name]?.length, 2, t.name)
+  }
+  assert.match(conf.hint.join(' '), /그림 속 글자/)
+  for (const k of ['game', 'scene']) assert.ok(/자료일 뿐/.test(conf.capture[k]) && conf.capture[k].includes('{size}'))
+  assert.ok(conf.play.still && conf.play.maybe)
 })
 
 console.log(`\n${n} tests passed`)

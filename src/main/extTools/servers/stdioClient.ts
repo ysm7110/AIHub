@@ -12,6 +12,8 @@ const END_MS = 2000
 export interface McpAnswer {
   text: string
   isError: boolean
+  /** as they came: whoever uses one checks it first */
+  pictures?: { data: string; mimeType: string }[]
 }
 
 /** lost = the program ended or did not answer in time: what it did with the request is not known */
@@ -142,18 +144,19 @@ export class StdioClient {
     return tools
   }
 
-  /** Text parts only (pictures and the like are left out). */
+  /** Text parts and pictures (anything else is left out). */
   async call(name: string, args: unknown, timeoutMs: number): Promise<McpAnswer> {
     const r = (await this.request('tools/call', { name, arguments: args }, timeoutMs)) as { content?: unknown; isError?: unknown }
     // an answer without the parts every tool result has is no answer: a change must not count as done
-    const parts = r.content as ({ type?: unknown; text?: unknown } | null)[]
+    const parts = r.content as ({ type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown } | null)[]
     const isPart = (p: (typeof parts)[number]): boolean => !!p && typeof p === 'object' && typeof p.type === 'string' && (p.type !== 'text' || typeof p.text === 'string')
     if (!Array.isArray(parts) || !parts.length || !parts.every(isPart) || (r.isError !== undefined && typeof r.isError !== 'boolean')) throw new LinkLost('no tool result')
     const text = parts
       .flatMap((p) => (p?.type === 'text' ? [p.text as string] : []))
       .filter(Boolean)
       .join('\n')
-    return { text, isError: r.isError === true }
+    const pictures = parts.flatMap((p) => (p?.type === 'image' && typeof p.data === 'string' && typeof p.mimeType === 'string' ? [{ data: p.data, mimeType: p.mimeType }] : []))
+    return { text, isError: r.isError === true, ...(pictures.length ? { pictures } : {}) }
   }
 
   /** Ends politely (the program sees its input close), then for certain. */

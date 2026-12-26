@@ -43,6 +43,9 @@ export interface StateNow {
   /** the objects asked for, in order */
   targets: PinnedObject[]
 }
+/** The editor's state while a card waits, whoever asked for it (null = asked, but not known). late = a later question was
+ *  answered already */
+export type Seen = (s: UnityState | null, late: boolean) => void
 export interface LinkHold {
   release: () => void
 }
@@ -130,7 +133,10 @@ export class UnityLink {
   private procs = new Set<StdioClient>()
   /** requests inside ensure() */
   private asking = 0
-  private holds = new Set<{ lost: () => void }>()
+  private holds = new Set<{ lost: () => void; seen?: Seen }>()
+  /** questions about the state: how many were asked, and the newest one that was answered */
+  private asks = 0
+  private told = 0
   private verdicts = new Map<string, ExtKind | null>()
   private idle: NodeJS.Timeout | undefined
   private busy = 0
@@ -235,8 +241,8 @@ export class UnityLink {
   }
 
   /** A card waits: the connection is not ended for being idle; lost = it is gone (called once). */
-  hold(gen: number, lost: () => void): LinkHold {
-    const h = { lost }
+  hold(gen: number, lost: () => void, seen?: Seen): LinkHold {
+    const h = { lost, seen }
     if (gen !== this.gen || !this.client?.alive) {
       lost()
       return { release: () => undefined }
@@ -485,9 +491,22 @@ export class UnityLink {
     return this.raw(c, tool, args, timeoutMs)
   }
   private async raw(c: StdioClient, tool: string, args: ExtArgs, timeoutMs: number): Promise<McpAnswer> {
-    const a = await c.call(tool, args, timeoutMs)
-    if (isOutage(a)) throw new LinkLost('the editor does not answer')
-    return a
+    const mine = tool === 'editor_status' && this.client === c ? { n: ++this.asks, waiting: [...this.holds] } : null
+    let state: UnityState | null = null
+    try {
+      const a = await c.call(tool, args, timeoutMs)
+      if (isOutage(a)) throw new LinkLost('the editor does not answer')
+      if (mine && !a.isError) state = parseState(a.text)
+      return a
+    } finally {
+      if (mine) this.tell(mine, state)
+    }
+  }
+  /** Every state anybody reads is told to the cards that waited when it was asked for (a later one knows a newer state). */
+  private tell(q: { n: number; waiting: readonly { seen?: Seen }[] }, state: UnityState | null): void {
+    const late = q.n < this.told
+    this.told = Math.max(this.told, q.n)
+    for (const h of q.waiting) h.seen?.(state, late)
   }
 
   /** While the tools are being checked nothing is sent. Waits for it; the connection must have passed. */
