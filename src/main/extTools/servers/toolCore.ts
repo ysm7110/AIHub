@@ -3,7 +3,7 @@
 // server: what the AI is shown (description + input schema), which values are let through, and read / change.
 // The server's own tool list is only used to make things STRICTER (./toolCore.ts serverVerdict).
 
-/** read = looks only (runs at once), change = changes something in the program (always asks) */
+/** read = looks only (runs at once), change = changes something in the program (asks, but for ExtToolDef.auto) */
 export type ExtKind = 'read' | 'change'
 
 export type ExtField = {
@@ -79,6 +79,9 @@ export interface ExtToolDef {
   calls?: boolean
   /** starts / stops the game in the editor (../hub.ts startPlay, stopPlay) */
   play?: 'start' | 'stop'
+  /** may go without a card in a room with 일부 자동 허용 (../autoCore.ts): it makes one basic object, with none of `refs` given ·
+   *  it only moves the first of `refs`, and that one was made by this very run */
+  auto?: 'make' | 'move'
   /** arguments the SERVER calls required (its schema must say exactly this) */
   serverRequired: readonly string[]
 }

@@ -1,7 +1,7 @@
 // [cc/ext] What a NEW room takes over of 외부 도구 (pure; docs/plans/2026-12-26-external-tools-stage2.md 4절 + 검토 반영). Called
 // only for a room a person makes (./index.ts extInherit); meeting, compare and app-made rooms never come here.
 import type { CcEngine } from '../../shared/ipc'
-import { isLower, lower, type ExtAccess } from './gateCore'
+import { TOP, isLower, lower, type ExtAccess } from './gateCore'
 
 /** unsaved = nothing was stored to compare with · unread = the project's own id could not be read now */
 export type GuidState = 'same' | 'other' | 'unsaved' | 'unread'
@@ -21,7 +21,7 @@ export interface ExtPast {
  * that it goes up again together with the others; what is only left in the run (lifted since) and what was the room's own does.
  */
 export function heldBack(past: ExtPast, now: ExtPast, sameAi: boolean): ExtAccess {
-  const left = (k: 'ai' | 'shared'): ExtAccess => (isLower(past[k], now[k]) ? past[k] : 'ask')
+  const left = (k: 'ai' | 'shared'): ExtAccess => (isLower(past[k], now[k]) ? past[k] : TOP)
   return lower(lower(past.own, now.own), lower(sameAi ? left('ai') : lower(past.ai, now.ai), left('shared')))
 }
 
@@ -45,6 +45,8 @@ export interface InheritAsk {
   from: InheritFrom | null
   /** what the new room could do with the level of the same AI's room before (its own permission may be another one) */
   could: ExtAccess
+  /** the new room's AI has 일부 자동 허용 in the project, and "일부 자동 허용도 새 방에 넘기기" is off: 매번 승인 at most */
+  askOnly: boolean
   guid: () => GuidState
   /** every directly registered connection can be switched off for certain */
   directOff: () => boolean
@@ -59,12 +61,17 @@ export interface Inherited {
   no: InheritNo
 }
 
+/** a room's level for the most it may do. 'auto' is never stored in a room: it is what the project gives */
+const levelFor = (cap: ExtAccess): string => (cap === 'auto' ? 'project' : cap === 'ask' ? 'ask' : 'read')
+
 export function inherit(a: InheritAsk): Inherited {
   const f = a.from
   const blocked = !!f?.blocked
   // never more than the room before can do. The same AI keeps its level as it is where that is so anyway
-  const level = !f ? 'project' : f.sameAi ? (f.cap !== 'none' && isLower(f.cap, a.could) ? 'read' : f.level) : f.cap === 'ask' ? 'ask' : 'read'
-  const off = (no: InheritNo = ''): Inherited => ({ on: false, blocked, level, no })
+  const top = !f ? 'project' : f.sameAi && !(f.cap !== 'none' && isLower(f.cap, a.could)) ? f.level : levelFor(f.cap)
+  const level = top === 'project' && a.askOnly ? 'ask' : top
+  // a new room that stays off has nothing to keep
+  const off = (no: InheritNo = ''): Inherited => ({ on: false, blocked, level: f ? level : 'project', no })
   const wanted = !f ? a.newRooms : f.on && (f.sameAi || a.newRooms)
   if (!wanted || !a.project || a.target === 'antigravity') return off()
   if (f?.cap === 'none') return off('low')

@@ -3,8 +3,9 @@
 // ./unityCheck.ts. Unity answers a change it only half did with success (a value it does not take, a name it does not know),
 // so what was changed is always read again.
 import type { ExtCardInfo } from '../../../shared/ipc'
+import type { Plain } from '../autoCore'
 import { quoted, type ExtArgs, type ExtToolDef } from './toolCore'
-import { MENU_TOOL, DRAWS, FLAT, FLAT_KINDS, RENDERER_KINDS, SOLID, SOLID_KINDS, mayRunCode, parseFound, parseTree, words } from './unityCore'
+import { MENU_TOOL, DRAWS, FLAT, FLAT_KINDS, RENDERER_KINDS, SOLID, SOLID_KINDS, mayRunCode, parentPath, parseFound, parseTree, words } from './unityCore'
 
 export interface Query {
   tool: string
@@ -372,6 +373,53 @@ export function slotChange(got: readonly Answer[], material: string, guid: strin
           : { ok: false, text: `재질 칸이 보낸 대로 되지 않았어요. 지금: ${now.slots.map((s, i) => `${i} = ${slotText(s)}`).join(', ')}. 이 사실을 사용자에게 알려 주세요.` }
       }
     }
+  }
+}
+
+// ---------- an object this run made (../autoCore.ts) ----------
+
+/** What Unity puts on each basic shape (seen on 6000.3), the empty object ('') included. Anything more is not one any more. */
+export const SHAPE_PARTS: Readonly<Record<string, readonly string[]>> = {
+  '': ['Transform'],
+  cube: ['Transform', 'MeshFilter', 'BoxCollider', 'MeshRenderer'],
+  sphere: ['Transform', 'MeshFilter', 'SphereCollider', 'MeshRenderer'],
+  capsule: ['Transform', 'MeshFilter', 'CapsuleCollider', 'MeshRenderer'],
+  cylinder: ['Transform', 'MeshFilter', 'CapsuleCollider', 'MeshRenderer'],
+  plane: ['Transform', 'MeshFilter', 'MeshCollider', 'MeshRenderer'],
+  quad: ['Transform', 'MeshFilter', 'MeshCollider', 'MeshRenderer']
+}
+/** the tools `reads` needs. (component_get_properties does not tell how an object is turned: "<unsupported:Quaternion>") */
+const OWN_TOOLS = ['scene_get_hierarchy', 'component_get_fields', 'gameobject_find']
+
+export const unityOwn = {
+  tools: OWN_TOOLS,
+  reads: (id: string): Queries =>
+    inOrder({ tool: 'scene_get_hierarchy', args: { root: id, 'include-components': true } }, { tool: 'component_get_fields', args: { target: id, component: 'UnityEngine.Transform' } }, SCRIPTS),
+  /** The object as it is now. null = that cannot be told, or it is not (any more) the plain thing gameobject_create makes with these
+   *  values: at the top of the scene `place`, nothing in it, exactly the parts of its shape and no script */
+  look: (got: readonly Answer[], id: string, place: string, made: ExtArgs): Plain | null => {
+    const [a, f, s] = got
+    const tree = a && !a.isError ? parseTree(a.text) : null
+    const j = json(a)
+    if (!tree?.active || JSON.stringify([tree.name, tree.path]) !== place || tree.roots.length !== 1 || tree.roots[0].id !== id || !isObj(j)) return null
+    const { path } = tree.roots[0]
+    const node = (j.roots as Record<string, unknown>[])[0]
+    const parts = node.components
+    const shape = made.primitive === undefined ? '' : String(made.primitive)
+    const want = Object.prototype.hasOwnProperty.call(SHAPE_PARTS, shape) ? SHAPE_PARTS[shape] : null
+    if (!path || parentPath(path) || !Array.isArray(node.children) || node.children.length || node.childCount) return null
+    if (!want || !Array.isArray(parts) || !parts.every((c) => typeof c === 'string') || JSON.stringify([...parts].sort()) !== JSON.stringify([...want].sort())) return null
+    // the names above are short ones: a script may be called BoxCollider
+    if (!noScripts(s, path)) return null
+    const fields = json(f)
+    const value = (name: string, keys: string): number[] | undefined => {
+      const x = Array.isArray(fields) ? fields.filter((y) => isObj(y) && y.name === name) : []
+      return x.length === 1 ? vector(x[0].value, keys.split('')) : undefined
+    }
+    const position = value('m_LocalPosition', 'xyz')
+    const rotation = value('m_LocalRotation', 'xyzw')
+    const scale = value('m_LocalScale', 'xyz')
+    return position && rotation && scale ? { node: JSON.stringify(node), position, rotation, scale } : null
   }
 }
 

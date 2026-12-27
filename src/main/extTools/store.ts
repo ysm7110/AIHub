@@ -1,5 +1,5 @@
 // [cc/ext] ext_rooms (a room's switch) and ext_calls (what was called), see migrations/0027_ext_tools.sql; ext_menus (the
-// menus the person picked), see 0028_ext_menus.sql; ext_projects (per project) and ext_common (all rooms), see 0029_ext_stage2.sql.
+// menus the person picked), see 0028_ext_menus.sql; ext_projects (per project) and ext_common (all rooms), see 0029_ext_stage2.sql and 0030_ext_auto.sql.
 // Permission values come out as they are stored: ./gateCore.ts judge() decides what an unknown one means.
 import type { CcEngine, ExtServerId } from '../../shared/ipc'
 import { getDb } from '../storage/db'
@@ -95,14 +95,16 @@ export interface ProjectRow {
   guid: string
   /** null = nobody decided yet */
   newRooms: boolean | null
+  /** "일부 자동 허용도 새 방에 넘기기". A trigger of 0030 puts it back to off */
+  autoNewRooms: boolean
   /** as stored */
   ai: Record<CcEngine, string>
 }
 export function getProject(serverId: ExtServerId, project: string): ProjectRow {
-  const r = getDb().prepare('SELECT guid, new_rooms, ai_claude, ai_codex, ai_antigravity FROM ext_projects WHERE server_id = ? AND project = ?').get(serverId, project) as
-    | { guid: string; new_rooms: number | null; ai_claude: string; ai_codex: string; ai_antigravity: string }
+  const r = getDb().prepare('SELECT guid, new_rooms, auto_new_rooms, ai_claude, ai_codex, ai_antigravity FROM ext_projects WHERE server_id = ? AND project = ?').get(serverId, project) as
+    | { guid: string; new_rooms: number | null; auto_new_rooms: number; ai_claude: string; ai_codex: string; ai_antigravity: string }
     | undefined
-  return { guid: r?.guid ?? '', newRooms: r?.new_rooms == null ? null : r.new_rooms === 1, ai: { claude: r?.ai_claude ?? 'ask', codex: r?.ai_codex ?? 'ask', antigravity: r?.ai_antigravity ?? 'read' } }
+  return { guid: r?.guid ?? '', newRooms: r?.new_rooms == null ? null : r.new_rooms === 1, autoNewRooms: r?.auto_new_rooms === 1, ai: { claude: r?.ai_claude ?? 'ask', codex: r?.ai_codex ?? 'ask', antigravity: r?.ai_antigravity ?? 'read' } }
 }
 const AI_COLUMN = { claude: 'ai_claude', codex: 'ai_codex' } as const
 export function setAi(serverId: ExtServerId, project: string, ai: keyof typeof AI_COLUMN, level: string): void {
@@ -117,6 +119,11 @@ export function setNewRooms(serverId: ExtServerId, project: string, on: boolean,
        ON CONFLICT (server_id, project) DO UPDATE SET new_rooms = excluded.new_rooms, guid = CASE WHEN excluded.new_rooms = 1 THEN excluded.guid ELSE guid END`
     )
     .run(serverId, project, guid, on ? 1 : 0)
+}
+
+/** (the project has a row: it is only offered where something was set) */
+export function setAutoNewRooms(serverId: ExtServerId, project: string, on: boolean): void {
+  getDb().prepare('UPDATE ext_projects SET auto_new_rooms = ? WHERE server_id = ? AND project = ?').run(on ? 1 : 0, serverId, project)
 }
 
 /** anything but 0 = paused */
@@ -184,6 +191,7 @@ export interface RecentCall {
   ai: string
   tool: string
   kind: string
+  decision: string
   outcome: string
   reason: string
 }
@@ -191,7 +199,7 @@ export interface RecentCall {
 export const recentCalls = (serverId: ExtServerId, project: string, key: string, max: number): RecentCall[] =>
   getDb()
     .prepare(
-      `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.tool, c.kind, c.outcome, c.reason
+      `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.tool, c.kind, c.decision, c.outcome, c.reason
          FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) ORDER BY c.id DESC LIMIT ?`
     )
     .all(serverId, project, key, max) as RecentCall[]

@@ -28,12 +28,19 @@ export const extRunOk = (t: ExtTarget): boolean =>
 
 // ---------- what a room may do ----------
 
-export type ExtAccess = 'none' | 'read' | 'ask'
-const RANK: Record<ExtAccess, number> = { none: 0, read: 1, ask: 2 }
+/** ask = every change has its card · auto = some have none (ExtToolDef.auto, ./autoCore.ts) */
+export type ExtAccess = 'none' | 'read' | 'ask' | 'auto'
+const RANK: Record<ExtAccess, number> = { none: 0, read: 1, ask: 2, auto: 3 }
+/** what has nothing against it: "no limit from here", never "may change something" (that is canChange) */
+export const TOP: ExtAccess = 'auto'
 export const lower = (a: ExtAccess, b: ExtAccess): ExtAccess => (RANK[a] <= RANK[b] ? a : b)
 export const isLower = (a: ExtAccess, b: ExtAccess): boolean => RANK[a] < RANK[b]
-/** a stored permission; a value this app does not know allows nothing */
-export const asAccess = (v: unknown): ExtAccess => (v === 'read' || v === 'ask' ? v : 'none')
+/** may ask for changes at all */
+export const canChange = (a: ExtAccess): boolean => !isLower(a, 'ask')
+/** a value that can only keep a room lower */
+const atMost = (v: unknown): ExtAccess => (v === 'read' || v === 'ask' ? v : 'none')
+/** what a project gives an AI, as stored; a value this app does not know allows nothing. (Only here is 'auto' one) */
+export const asAccess = (v: unknown): ExtAccess => (v === 'auto' ? v : atMost(v))
 
 export interface ExtNow {
   /** the switch is on, for the project it was switched on for */
@@ -52,25 +59,25 @@ export interface ExtNow {
 }
 
 /** what an AI can do at most. Antigravity: not yet (it has no approval card, and its ticket could be seen by others) */
-const ENGINE_MAX: Partial<Record<CcEngine, ExtAccess>> = { claude: 'ask', codex: 'ask' }
+const ENGINE_MAX: Partial<Record<CcEngine, ExtAccess>> = { claude: TOP, codex: TOP }
 
 /**
  * THE permission of a room: the lowest of everything that has a say. The tool list, the card, the check right before a
- * change, picking a menu and the screen all ask here. Every AI looks at once and changes only after a card ('ask').
+ * change, picking a menu and the screen all ask here. 'auto' needs both: the AI has it in the project, and the room is 수정 허용.
  * why = the first one, in this order, that keeps it this low ('' = nothing does).
  */
 export function judge(n: ExtNow): { access: ExtAccess; why: ExtWhy } {
   const say: [ExtAccess, ExtWhy][] = [
-    [n.blocked ? 'none' : 'ask', 'blocked'],
-    [n.on ? 'ask' : 'none', 'off'],
-    [n.paused ? 'none' : 'ask', 'paused'],
+    [n.blocked ? 'none' : TOP, 'blocked'],
+    [n.on ? TOP : 'none', 'off'],
+    [n.paused ? 'none' : TOP, 'paused'],
     [ENGINE_MAX[n.engine] ?? 'none', 'engine'],
-    [n.permission === 'edit' ? 'ask' : asAccess(n.permission), 'permission'],
-    [n.planMode ? 'read' : 'ask', 'plan'],
-    [n.level === 'project' ? 'ask' : asAccess(n.level), 'level'],
+    [n.permission === 'edit' ? TOP : atMost(n.permission), 'permission'],
+    [n.planMode ? 'read' : TOP, 'plan'],
+    [n.level === 'project' ? TOP : atMost(n.level), 'level'],
     [asAccess(n.ai), 'ai']
   ]
-  let out: { access: ExtAccess; why: ExtWhy } = { access: 'ask', why: '' }
+  let out: { access: ExtAccess; why: ExtWhy } = { access: TOP, why: '' }
   for (const [access, why] of say) if (isLower(access, out.access)) out = { access, why }
   return out
 }
@@ -90,7 +97,7 @@ export const readWhy = (why: ExtWhy | 'lowered', inWindow = false): string =>
   READ_WHY[(why in READ_WHY ? why : 'lowered') as keyof typeof READ_WHY] + (HERE.has(why) && !inWindow ? ' Unity 창에서 바꿀 수 있어요.' : '')
 
 /** everything that keeps the room at looking, not only the first: raising one of two changes nothing (방 권한 + 보기만) */
-const RAISED: Partial<Record<ExtWhy, Partial<ExtNow>>> = { permission: { permission: 'edit' }, plan: { planMode: false }, level: { level: 'project' }, ai: { ai: 'ask' } }
+const RAISED: Partial<Record<ExtWhy, Partial<ExtNow>>> = { permission: { permission: 'edit' }, plan: { planMode: false }, level: { level: 'project' }, ai: { ai: TOP } }
 export function readWhys(n: ExtNow, inWindow = false): string {
   const out: string[] = []
   let now = n
@@ -99,6 +106,12 @@ export function readWhys(n: ExtNow, inWindow = false): string {
     now = { ...now, ...RAISED[j.why] }
   }
   return out.join(' 그리고 ') || readWhy('lowered', inWindow)
+}
+
+/** Its AI has 'auto' in this project, but this room asks every time: everything that keeps it there. [] = that is not so */
+export function askWhys(n: ExtNow): ('permission' | 'level')[] {
+  if (n.ai !== 'auto' || judge(n).access !== 'ask') return []
+  return [...(n.permission === 'edit' ? [] : ['permission' as const]), ...(n.level === 'project' ? [] : ['level' as const])]
 }
 
 // ---------- refusals ----------
@@ -128,6 +141,7 @@ export type ExtRefuse =
   | 'withdrawn'
   | 'expired'
   | 'target'
+  | 'helper'
 
 const TEXT: Record<ExtRefuse, string> = {
   ended: '이 작업은 이미 끝났거나 중지됐어요.',
@@ -153,7 +167,8 @@ const TEXT: Record<ExtRefuse, string> = {
   'changed-meanwhile': '승인을 기다리는 동안 상태가 바뀌어 실행하지 않았어요. 지금 상태를 다시 확인한 뒤 필요하면 다시 요청하세요.',
   withdrawn: '요청한 뒤에 사용자가 이 방의 설정(차단·스위치·권한·폴더)을 바꿔서 실행하지 않았어요.',
   expired: '요청한 지 너무 오래돼 실행하지 않았어요. 바뀐 것은 없어요. 필요하면 다시 요청하세요.',
-  target: '바꿀 물체를 하나로 정할 수 없어 실행하지 않았어요.'
+  target: '바꿀 물체를 하나로 정할 수 없어 실행하지 않았어요.',
+  helper: '도우미가 코드를 고치는 중이라 바꾸지 않았어요. 끝난 뒤 다시 해 주세요.'
 }
 /** refusals the AI must not try to get around */
 const FINAL = new Set<ExtRefuse>(['off', 'blocked', 'paused', 'no-access', 'lowered', 'read-only', 'denied', 'unknown-tool'])
@@ -187,7 +202,7 @@ export function refusal(s: CallState, kind: ExtKind): ExtRefuse | null {
   if (now.access === 'none') return now.why === 'paused' ? 'paused' : 'no-access'
   const a = currentAccess(s)
   if (a === 'none') return 'lowered'
-  return kind === 'change' && a !== 'ask' ? 'read-only' : null
+  return kind === 'change' && !canChange(a) ? 'read-only' : null
 }
 /** the exact reason of a 'read-only' */
 export const readOnlyDetail = (s: CallState): string => {
@@ -271,7 +286,7 @@ export interface LockHolder {
 interface Lock extends LockHolder {
   /** requests of this run that are being worked on */
   holds: number
-  /** a card was shown: the run keeps the project until it ends */
+  /** a card was shown, or a change went without one: the run keeps the project until it ends */
   used: boolean
   ended: boolean
   /** a change was sent and its answer is not here yet: nobody else gets the project, also when the run has ended */
@@ -302,14 +317,15 @@ export class Locks {
     this.map.set(project, { ...who, holds: 1, used: false, ended: false, sending: false, unsure: !!cur, looked: !!cur?.looked, since: cur?.since ?? 0 })
     return { ok: true }
   }
-  /** one request of the run is over; a claim that never got as far as a card is given back */
+  /** one request of the run is over; a claim that never got as far as a card (or a change) is given back */
   leave(project: string, runId: string): void {
     const cur = this.own(project, runId)
     if (!cur) return
     cur.holds--
     this.tidy(project, cur)
   }
-  cardShown(project: string, runId: string): void {
+  /** right before a card, or before a change without one */
+  keep(project: string, runId: string): void {
     const cur = this.own(project, runId)
     if (cur) cur.used = true
   }

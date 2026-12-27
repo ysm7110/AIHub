@@ -13,6 +13,9 @@
 //    aihub-agents EXACTLY for this app (exe, script, data folder), the Claude rooms 0025 marked (not AI 회의, not
 //    읽기만, no helpers, not changed by the person since) and the person's Claude templates made before 도우미 existed get
 //    Codex (+ Antigravity when its helper was on) as helpers, so what worked before keeps working.
+//  - helperGuard (../extTools/helperGuard.ts): the server also asks the app itself right before it starts a helper that may
+//    edit; lookHelper() is what is known about it here. A Unity change of another room is no reason to lower a run at its
+//    start: it is short, and the call itself is refused with that reason.
 // Not covered (known limit, same as the Codex helper before): a 수정 맡기기 call that already started is not stopped when
 // another room starts in the same folder; only the next call sees it.
 import { randomBytes } from 'node:crypto'
@@ -42,6 +45,7 @@ import {
 } from '../codex/collabCore'
 import { codexConfigTexts } from '../codex/winSandbox'
 import { hubEvents } from '../events'
+import { helperGuard, type HelperAsk, type RoomSide } from '../extTools/helperGuard'
 import { claudeCollabAuthProblem } from './review'
 import * as rooms from './rooms'
 import { persist, runs, type Run } from './runCore'
@@ -59,6 +63,15 @@ export const realFolder = (p: string): string => {
     return realpathSync.native(p)
   } catch {
     return p
+  }
+}
+
+/** the same, but null when it cannot be told for certain */
+const sureFolder = (p: string): string | null => {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return null
   }
 }
 
@@ -111,7 +124,7 @@ export function writeLive(): void {
         ? [{ id: o.id, cwd: realFolder(o.cwd), permission: o.permission, helpers: o.helpers, delegate: o.delegate ?? ('advice' as const) }]
         : []
     })
-    saveLive(p, liveText(live, running, Date.now()), liveFs, `${process.pid}-${randomBytes(6).toString('hex')}`)
+    saveLive(p, liveText(live, running, Date.now(), helperGuard.address()), liveFs, `${process.pid}-${randomBytes(6).toString('hex')}`)
   } catch {
     if (p) saveLive(p, null, liveFs, 'x')
   }
@@ -130,14 +143,28 @@ export interface HelperRun {
 /** the same reason is told once per room in this app session (not before every message) */
 const told = new Set<string>()
 
-/** 수정 맡기기: another room that is running now and may change files in this room's folder */
-function otherWriter(run: Run, cwd: string): string | null {
+/** 수정 맡기기: another room that is running now and may change files in this room's folder (links resolved). but = not these */
+function otherWriter(roomId: string, folder: string, but: readonly string[] = []): string | null {
   const running = [...runs.values()].flatMap((r) => {
-    const o = r.roomId === run.roomId ? null : rooms.getRoom(r.roomId)
+    const o = r.roomId === roomId || but.includes(r.roomId) ? null : rooms.getRoom(r.roomId)
     return o ? [{ roomId: r.roomId, name: o.name, cwd: realFolder(r.cwd ?? o.cwd), permission: r.permission }] : []
   })
-  return writerInFolder(run.roomId, realFolder(cwd), running)?.name ?? null
+  return writerInFolder(roomId, folder, running)?.name ?? null
 }
+
+/** May this helper edit now? What the asker says is only which run it is: the rest is as the app knows it, when the run began
+ *  and now. */
+function lookHelper(a: HelperAsk): ReturnType<RoomSide['look']> {
+  const run = runs.get(a.room)
+  const room = rooms.getRoom(a.room)
+  if (!room || !run || run.runId !== a.run || run.stopping || !run.helpers?.includes(a.helper) || !room.helpers?.includes(a.helper)) return { ok: false, why: 'ended' }
+  if (run.collab !== 'dev' || run.permission !== 'edit' || room.permission !== 'edit' || room.delegate !== 'edit') return { ok: false, why: 'permission' }
+  const folder = sureFolder(run.cwd ?? room.cwd)
+  const now = sureFolder(room.cwd)
+  if (!folder || !now) return { ok: false, why: 'path' }
+  return folder === now ? { ok: true, folder, limitMs: subagentOptions().timeoutMin * 60_000 } : { ok: false, why: 'ended' }
+}
+helperGuard.bindRooms({ look: lookHelper, writer: (roomId, folder) => otherWriter(roomId, folder) !== null, real: sureFolder })
 
 /** The reserved names in the Codex config files a run in `cwd` reads (../codex/collabCore.ts codexReserved). */
 export function codexReservedFor(cwd: string): ReturnType<typeof codexReserved> {
@@ -236,9 +263,12 @@ export async function prepareHelpers(run: Run, room: CcRoom): Promise<HelperRun 
   else for (const k of [...told]) if (k.startsWith(`${run.roomId}\n`)) told.delete(k) // works again: tell anew next time
   if (!helpers.length) return undefined
   let mode: CollabMode = plan.mode === 'dev' && helpers.some((h) => h !== 'antigravity') ? 'dev' : 'review'
+  if (mode === 'dev') await helperGuard.start() // without it a call that should edit is refused with the reason
+  if (run.stopping) return undefined
   // checked last (after the waits above), right before the CLI starts. Rooms that start later are not stopped (the
   // server checks again on every call).
-  const busy = mode === 'dev' ? otherWriter(run, room.cwd) : null
+  const folder = realFolder(room.cwd)
+  const busy = mode === 'dev' ? otherWriter(run.roomId, folder, helperGuard.changers(folder)) : null
   if (busy !== null) {
     mode = 'review'
     persist(run.roomId, 'system', collabBusyLine(busy))

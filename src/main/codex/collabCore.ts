@@ -161,7 +161,7 @@ export const collabBusyLine = (name: string): string =>
 // ---------- <userData>/rooms.live.json (read by the server on every call) ----------
 
 /** must equal LIVE_VERSION / LIVE_MAX_AGE_MS in resources/aihub-agents-mcp.cjs */
-export const LIVE_VERSION = 2
+export const LIVE_VERSION = 3
 /** older than this = refused by the server; main rewrites it every LIVE_BEAT_MS while a run with helpers goes on */
 export const LIVE_MAX_AGE_MS = 5 * 60_000
 export const LIVE_BEAT_MS = 60_000
@@ -189,11 +189,12 @@ export interface LiveRun {
 
 /**
  * The file's text: every running run (for 'other room in the same folder') and, of the rooms, only those that are
- * running now with helpers (nothing else is ever asked about). null = too big (the caller then invalidates the file).
+ * running now with helpers (nothing else is ever asked about). guard = where a helper that may edit is asked for right before
+ * it starts (../extTools/helperGuard.ts; '' = nowhere, so none may). null = too big (the caller then invalidates the file).
  */
-export function liveText(rooms: readonly LiveRoom[], running: readonly LiveRun[], now: number): string | null {
+export function liveText(rooms: readonly LiveRoom[], running: readonly LiveRun[], now: number, guard = ''): string | null {
   const ids = new Set(running.map((r) => r.id))
-  const text = `${JSON.stringify({ version: LIVE_VERSION, at: now, rooms: rooms.filter((r) => r.helpers.length && ids.has(r.id)), running })}\n`
+  const text = `${JSON.stringify({ version: LIVE_VERSION, at: now, guard, rooms: rooms.filter((r) => r.helpers.length && ids.has(r.id)), running })}\n`
   return Buffer.byteLength(text, 'utf8') > LIVE_MAX_BYTES ? null : text
 }
 
@@ -683,7 +684,7 @@ export function collabCallFailed(status: unknown, errorMessage: unknown, answer:
   return status === 'failed' || !!errorMessage || answer.startsWith(failMark(tool))
 }
 
-export type CollabFailKind = 'off' | 'limit' | 'notAllowed' | 'busy' | 'input' | 'login' | 'usage' | 'timeout' | 'cancelled' | 'connect'
+export type CollabFailKind = 'off' | 'limit' | 'notAllowed' | 'busy' | 'unity' | 'guard' | 'input' | 'login' | 'usage' | 'timeout' | 'cancelled' | 'connect'
 
 /** resources/aihub-agents-mcp.cjs ends a failed answer with exactly this when the tool it ran said the sign-in is
  *  lost (judged there with the same words as ../cliSetup/authCore.ts). Must equal LOGIN_MARK there. */
@@ -720,6 +721,8 @@ export function collabFailKind(text: string): CollabFailKind {
   if (/collab call limit/i.test(t)) return 'limit'
   if (/collab not allowed|outside the room folder/i.test(t)) return 'notAllowed'
   if (/one call at a time/i.test(t)) return 'busy'
+  if (/Unity 를 바꾸는 중이라 도우미에게 맡기지/.test(t)) return 'unity'
+  if (/helper guard:/i.test(t)) return 'guard'
   if (/prompt is (required|too long)|prompt contains|cwd must be/i.test(t)) return 'input'
   // a lost sign-in is never read from the text: collabOutcome takes it from the script's _meta
   if (/usage limit|rate limit|hit your limit|limit reached|quota|too many requests|사용량/i.test(t)) return 'usage'
@@ -741,6 +744,8 @@ const FAIL_LINE: Record<CollabFailKind, (who: string) => string> = {
   limit: (who) => `이번 턴의 도우미 호출 한도에 닿아 ${who} 에게 보내지 않았어요. 더 필요하면 다음 메시지에서 이어서 요청해 주세요.`,
   notAllowed: (who) => `이 방(폴더)에서는 ${who} 를 부를 수 없게 되어 요청을 보내지 않았어요. 방 설정 → AI 협업을 확인해 주세요.`,
   busy: (who) => `도우미가 이미 일하는 중이라 ${who} 에게 보낸 겹친 요청은 받지 않았어요.`,
+  unity: (who) => `Unity 를 바꾸는 중이라 ${who} 에게 고치기를 맡기지 않았어요. 끝난 뒤 다시 맡겨 주세요.`,
+  guard: (who) => `앱에서 지금 고쳐도 되는지 확인하지 못해 ${who} 에게 고치기를 맡기지 않았거나 도중에 멈췄어요. 계속 같으면 AI Hub 를 껐다 켜 주세요.`,
   input: (who) => `요청 형식이 맞지 않아 ${who} 에게 보내지 않았어요. (글이 비었거나 너무 길어요)`,
   // the room's one sentence for a lost sign-in (config/error-explain.default.json notices.loginLost; collabFailLine)
   login: (who) => `${who} ${LOGIN_LINE}`,

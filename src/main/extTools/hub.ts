@@ -1,10 +1,13 @@
 // [cc/ext] The gate: every external tool call of every room passes here, in the app's main process. For each call it
 // looks up the room by the ticket's session (never by what the relay says), checks tool, values and the room's
 // permission of this very moment, asks the person for a change, checks everything again and only then calls the program.
+// (일부 자동 허용: some changes of a run need no card. What may, and up to when: ./autoCore.ts; everything else about them is the same.)
 // The app's side (rooms, cards, database) comes in as HubDeps, so the whole flow runs in tests without the app.
 import type { ExtCardInfo, ExtServerId } from '../../shared/ipc'
+import { AutoRun, movedOnly, unchanged, type AutoDone, type Plain } from './autoCore'
 import {
   Locks,
+  canChange,
   currentAccess,
   cutResult,
   firstLine,
@@ -48,6 +51,8 @@ const PLAY_QUIET_MS = 15_000
 const PLAY_STEP_MS = 1000
 /** this many times in a row no connection: the editor is gone */
 const PLAY_MISSES = 5
+/** reading an object that was just made or moved. Later than this = not known, so the next change of it has a card */
+const OWN_MS = 15_000
 /** the look whether a game is still playing after its run */
 const LEFT_MS = 30_000
 
@@ -142,6 +147,9 @@ export interface ExtProgram {
   result: (a: McpAnswer, sent: { def: ExtToolDef; args: ExtArgs }) => { done: true; id: string; guid?: string; odd?: true } | { done: false } | null
   /** what the program is asked for `check`, when that is more than the objects. id = the first of def.refs */
   reads: (def: ExtToolDef, args: ExtArgs, id: string) => Queries | undefined
+  /** 일부 자동 허용: an object a run made (its number `id`), as it is. tools = what `reads` asks with (without them nothing is moved
+   *  by itself) · look = null when that is not certain, or it is more than what `made` (the values of ExtToolDef.auto 'make') gives */
+  own?: { tools: readonly string[]; reads: (id: string) => Queries; look: (got: readonly McpAnswer[], id: string, place: string, made: ExtArgs) => Plain | null }
   /** reads what `check` needs and must not wait for (whole files). Never throws; takes as long as it takes */
   prepare: (def: ExtToolDef, args: ExtArgs, place: ExtPlace, signal: AbortSignal) => Promise<void>
   /** the program refused before it did anything: surely nothing is changed (when in doubt: false) */
@@ -199,6 +207,12 @@ export interface HubDeps {
   /** a game plays although the run that started one is over or may not use the program any more; sure = just seen */
   stillPlaying?: (s: ExtSession, sure: boolean) => void
   lockChanged: (project: string) => void
+  /** a run is over that changed something without a card: what it did, told once, with the last answer that was still on its way */
+  autoDone?: (s: ExtSession, done: AutoDone) => void
+  /** why a helper that edits files in or around the project keeps it from being changed ('' = none does). Waits for nothing */
+  helper?: (project: string) => string
+  /** the card's words why there is one again */
+  askWhy?: (why: 'unsure' | 'limit') => string
   clock?: () => number
   busyWaitMs?: number
   busyStepMs?: number
@@ -270,6 +284,8 @@ const NO_MARKS = '지금 재생을 다른 재생과 구별할 정보를 받지 �
 const PLAYING = '게임이 이미 재생 중이라 새로 시작하지 않았어요. 사용자가 켠 것일 수 있어요. 지금 화면을 보려면 capture_game_view 를 쓰세요.'
 const SLOW = 'Unity 의 답이 느려 지금 상태를 확실히 알 수 없어서 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 
+/** not without a card after all. Nothing was sent or counted */
+class NeedsCard extends Error {}
 class Refused extends Error {
   readonly why: ExtRefuse
   readonly detail: string
@@ -296,10 +312,14 @@ interface Req {
   menu: string
   taken: string
   claimed: boolean
+  /** stops the game: a helper that edits code never stands in its way, nor it in a helper's */
+  stop: boolean
+  /** without a card: it was counted, so it never goes a second time */
+  sent: boolean
 }
 
 type Rec = Omit<CallRecord, 'ms'>
-type Base = { base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs; notes: ExtCardInfo['values']; file?: FileFirst; source?: SourceFile; proof?: FileProof; after?: After; saved?: SavedFile; turn: number }
+type Base = { ids: string[]; reads: readonly McpAnswer[]; base: CardBase; scene: string; place: string; fixed: ExtArgs; shown: ExtArgs; notes: ExtCardInfo['values']; file?: FileFirst; source?: SourceFile; proof?: FileProof; after?: After; saved?: SavedFile; turn: number }
 
 /** Can this still be the game seen before? (late = asked for before that one was: its frames tell nothing) */
 const samePlay = (was: StateNow['state'], now: StateNow['state'], late: boolean): boolean =>
@@ -320,6 +340,9 @@ export class ExtHub {
   private live = new Set<Req>()
   /** project -> the run that told the game to start last, until it was seen stopped or its room was told that it goes on */
   private plays = new Map<string, ExtSession>()
+
+  /** run -> what it did and may still do without a card. Only of runs that go on, or have an answer on its way */
+  private autos = new Map<string, AutoRun<ExtSession>>()
 
   private d: HubDeps
 
@@ -359,7 +382,7 @@ export class ExtHub {
       const seen = link.verdict(t.name)
       if (seen === null) return []
       const kind = seen ?? t.kind
-      if (kind === 'change' && a !== 'ask') return []
+      if (kind === 'change' && !canChange(a)) return []
       return [
         {
           name: t.name,
@@ -376,7 +399,7 @@ export class ExtHub {
     const t0 = this.clock()
     const def = this.d.program(s.serverId).tools.find((t) => t.name === tool)
     const rec: Rec = { session: s, tool: def ? tool : '?', kind: def?.kind ?? 'change', decision: 'refused', outcome: '', reason: '' }
-    const r: Req = { s, epoch: this.epoch(s.roomId), ctl: new AbortController(), until: t0 + SEND_BY_MS, lost: false, menu: '', taken: '', claimed: false }
+    const r: Req = { s, epoch: this.epoch(s.roomId), ctl: new AbortController(), until: t0 + SEND_BY_MS, lost: false, menu: '', taken: '', claimed: false, stop: def?.play === 'stop', sent: false }
     const gone = (): void => r.ctl.abort()
     if (signal.aborted) gone()
     else signal.addEventListener('abort', gone, { once: true })
@@ -397,6 +420,25 @@ export class ExtHub {
       } catch {
         /* the record never decides anything */
       }
+      const auto = this.autos.get(s.runId)
+      if (auto && def?.auto && rec.decision === 'auto') {
+        if (rec.outcome === 'ok') auto.done[def.auto]++
+        else if (rec.outcome === 'unsure') auto.done.unsure++
+      }
+      this.autoOver(s.runId)
+    }
+  }
+
+  /** The run is over and nothing of it is on its way any more: what it did without a card is told, and forgotten. */
+  private autoOver(runId: string): void {
+    const a = this.autos.get(runId)
+    if (!a?.ended || [...this.live].some((r) => r.s.runId === runId)) return
+    this.autos.delete(runId)
+    if (!a.done.make && !a.done.move && !a.done.unsure) return
+    try {
+      this.d.autoDone?.(a.session, a.done)
+    } catch {
+      /* only a line in the room */
     }
   }
 
@@ -409,6 +451,13 @@ export class ExtHub {
     const { state } = this.d.now(r.s)
     const why = refusal(state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) || r.taken ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
     if (why) throw new Refused(why, why === 'read-only' ? readOnlyDetail(state) : why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s.roomId) ? r.taken : '')
+    const helper = kind === 'change' && !r.stop ? this.d.helper?.(r.s.target) : ''
+    if (helper) throw new Refused('helper', helper)
+  }
+  /** The rooms with a change on its way, from the moment it was asked for until its result was looked at, in a project that `hits`.
+   *  Looking at a project, or keeping it after a change, is none. (./helperGuard.ts; check() and claim() are one step.) */
+  changing(hits: (project: string) => boolean): string[] {
+    return [...new Set([...this.live].flatMap((r) => (r.claimed && !r.stop && hits(r.s.target) ? [r.s.roomId] : [])))]
   }
 
   /** a step of the project lock; tells when who holds it is another one now */
@@ -461,15 +510,22 @@ export class ExtHub {
       this.check(r, kind) // the connection took a moment
       if (kind === 'change') {
         this.claim(r)
+        if (!this.autos.has(r.s.runId)) this.autos.set(r.s.runId, new AutoRun(r.s)) // the run goes on: check() just said so
         let first: Base | undefined
         let play: StateNow | undefined
         try {
           if (def.play === 'stop') play = await this.seePlay(r, link, up.gen)
           else {
+            const done = this.mayAuto(r, def, args, link) ? await this.inTurn(s0, () => this.sendAuto(r, def, args, link, up.gen, rec)) : null
+            if (done) return done
+            // a card stands for the scene as it is: not as it is before what goes without one
+            if (currentAccess(this.d.now(r.s).state) === 'auto' && this.queue.has(s0)) await this.inTurn(s0, async () => undefined)
+            this.check(r, kind)
             await this.prepare(r, def, args)
             first = await this.base(r, def, args, link, up.gen)
           }
         } catch (e) {
+          if (r.sent) throw e
           // the connection was lost before there was a card: only looked so far, so once more over the new one
           if (!again && e instanceof Refused && e.why === 'not-connected') {
             again = true
@@ -548,20 +604,24 @@ export class ExtHub {
   }
 
   /** The program's state for a change, or a refusal. */
-  private async base(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number): Promise<Base> {
+  private async base(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number, auto = false): Promise<Base> {
     const { s } = r
     const program = this.d.program(s.serverId)
     const refs = (def.refs ?? []).filter((k) => typeof args[k] === 'string')
     const mark = this.locks.mark()
     const turn = this.turns.get(s.project) ?? 0
     let no = ''
+    let seen = ''
     const more = (t: readonly PinnedObject[]): Queries | undefined => {
-      const next = program.reads(def, args, t[0]?.id ?? '')
+      const id = t[0]?.id ?? ''
+      seen = id
+      const next = !auto || !id ? program.reads(def, args, id) : this.autos.get(s.runId)?.own.has(id) ? program.own?.reads(id) : undefined
       return next && ((got) => ((no = program.refuse(def, args, placeOf(s))) ? null : next(got)))
     }
     // the scripts were read before this look began: whether they still are the same is asked as late as can be
     const last = def.calls ? (): Promise<void> => this.prepare(r, def, args) : undefined
     const now = await link.look(gen, refs.map((k) => args[k] as string), () => !r.ctl.signal.aborted, def.closer, def.whole, more, last)
+    if (auto && def.auto === 'move' && 'ok' in now) this.autos.get(s.runId)?.forget(seen, String(args[refs[0]]))
     this.check(r, 'change')
     if ('ok' in now) throw new Refused(now.why, now.text)
     if (def.play && isPlaying(now.state)) throw new Refused('editor-busy', PLAYING)
@@ -586,6 +646,8 @@ export class ExtHub {
     this.locks.stateRead(s.project, s.runId, mark)
     const pinned = (f: (i: number) => string): ExtArgs => ({ ...args, ...Object.fromEntries(refs.map((k, i) => [k, f(i)])) })
     return {
+      ids: now.targets.map((t) => t.id),
+      reads: now.reads ?? [],
       turn,
       base: { link: gen, editor: now.editor, scene: now.scene.key, roots: now.scene.roots, dirty: now.state.dirty === true, loads: now.state.loads, targets: [...now.targets.map((t) => t.key), ...checked.key] },
       scene: now.scene.label,
@@ -601,6 +663,55 @@ export class ExtHub {
     }
   }
 
+  // ---------- without a card (./autoCore.ts) ----------
+
+  /** Worth a turn? What really decides is asked there (sendNow). */
+  private mayAuto(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink): boolean {
+    const a = this.autos.get(r.s.runId)
+    if (!def.auto || !a || a.over || currentAccess(this.d.now(r.s).state) !== 'auto') return false
+    if (def.auto === 'make') return !(def.refs ?? []).some((k) => args[k] !== undefined)
+    const own = this.d.program(r.s.serverId).own
+    // the object may just be on its way
+    return !!own && own.tools.every((t) => link.verdict(t) === 'read') && (a.own.size > 0 || this.queue.has(r.s.project))
+  }
+  /** Is this one of the changes that need no card in this room? null = no · '' = yes, now · else why it needs one from now on */
+  private autoWhy(r: Req, def: ExtToolDef, b: Base): null | '' | 'unsure' | 'limit' {
+    const a = this.autos.get(r.s.runId)
+    if (!def.auto || !a || currentAccess(this.d.now(r.s).state) !== 'auto') return null
+    if (def.auto === 'make' ? b.ids.length : !a.own.has(b.ids[0])) return null
+    return a.over
+  }
+  /** In its turn: the state is only read now, after everything before it. null = it needs a card (which never waits in a turn). */
+  private async sendAuto(r: Req, def: ExtToolDef, args: ExtArgs, link: ExtLink, gen: number, rec: Rec): Promise<Reply | null> {
+    this.check(r, 'change')
+    try {
+      return await this.sendNow(r, def, args, null, link, gen, rec, null, { release: () => undefined })
+    } catch (e) {
+      if (e instanceof NeedsCard) return null
+      throw e
+    }
+  }
+  /** After an object was made (also with a card), or moved without one: from here on it may be moved without a card, when everything
+   *  about it is certain. Else it never may again in this run. was = as it was before it was moved */
+  private async keepOwn(r: Req, def: ExtToolDef, args: ExtArgs, id: string, b: Base, was: Plain | null, made: ExtArgs, link: ExtLink, gen: number): Promise<void> {
+    const { s } = r
+    const own = this.d.program(s.serverId).own
+    const a = this.autos.get(s.runId)
+    a?.own.delete(id)
+    // (also after the last one without a card: then it is one of these, and its next card says why)
+    if (!own || !a || a.stopped || a.ended || currentAccess(this.d.now(s).state) !== 'auto') return
+    // made: at the top, and not one that was there before
+    if (def.auto === 'make' ? b.ids.length || b.base.roots.includes(id) : !was) return
+    if (own.tools.some((t) => link.verdict(t) !== 'read')) return
+    const look = await bounded(OWN_MS, r.ctl.signal, async (signal) => {
+      const next = own.reads(id)
+      const got: McpAnswer[] = []
+      for (let q = next(got); q; q = next(got)) got.push(await link.call(gen, q.tool, q.args, OWN_MS, () => !signal.aborted))
+      return own.look(got, id, b.place, made)
+    })
+    if (look && !a.ended && (!was || movedOnly(was, look, args))) a.own.set(id, { look, made, editor: b.base.editor, loads: b.base.loads, place: b.place })
+  }
+
   /** first = the state the card stands for. From here on nothing is ever asked or sent again over another connection. */
   private async change(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec): Promise<Reply> {
     const { s } = r
@@ -611,7 +722,8 @@ export class ExtHub {
     })
     try {
       this.check(r, 'change')
-      await this.askCard(r, def, first.scene, [...cardValues(def, first.shown, program.word), ...first.notes])
+      const why = this.autoWhy(r, def, first)
+      await this.askCard(r, def, first.scene, [...cardValues(def, first.shown, program.word), ...first.notes], why ? this.d.askWhy?.(why) : '')
       return await this.inTurn(s.project, () => this.send(r, def, args, first, link, gen, rec, hold))
     } finally {
       hold.release()
@@ -619,7 +731,7 @@ export class ExtHub {
   }
 
   /** Shows the card; comes back only when it was allowed. */
-  private async askCard(r: Req, def: ExtToolDef, scene: string, values: ExtCardInfo['values']): Promise<void> {
+  private async askCard(r: Req, def: ExtToolDef, scene: string, values: ExtCardInfo['values'], why = ''): Promise<void> {
     const { s } = r
     const card: ExtCardInfo = {
       serverId: s.serverId,
@@ -630,9 +742,10 @@ export class ExtHub {
       target: s.target,
       scene,
       action: this.d.label(def.name),
-      values
+      values,
+      ...(why ? { why } : {})
     }
-    this.locks.cardShown(s.project, s.runId)
+    this.locks.keep(s.project, s.runId)
     const answer = await this.d.ask(s, def.name, card, r.ctl.signal)
     if (answer.ok) return
     if (answer.why !== 'no-answer') this.check(r, 'change') // the exact reason, when there is one: a card that was taken back is no refusal of the person
@@ -677,6 +790,7 @@ export class ExtHub {
   private async startPlay(r: Req, def: ExtToolDef, link: ExtLink, gen: number, was: Base, rec: Rec): Promise<{ reply: Reply; known: boolean }> {
     const { s } = r
     this.plays.delete(s.project) // an old one is over: it did not play a moment ago
+    this.autos.get(s.runId)?.own.clear() // the scene is another one while it plays, and loaded again after it
     try {
       const a = await link.call(gen, def.name, {}, PLAY_CALL_MS)
       const got = this.d.program(s.serverId).result(a, { def, args: {} })
@@ -692,7 +806,7 @@ export class ExtHub {
     const same = !!now && now.editor === was.base.editor
     this.plays.set(s.project, s)
     // the run ended, or the room was blocked, while it started: nobody else says that it plays
-    if (currentAccess(this.d.now(s).state) !== 'ask') this.tellPlaying((x) => x === s)
+    if (!canChange(currentAccess(this.d.now(s).state))) this.tellPlaying((x) => x === s)
     rec.outcome = same ? 'ok' : 'unsure'
     return { reply: { ok: true, text: same ? STARTED : START_UNSURE, isError: !same }, known: same }
   }
@@ -779,6 +893,7 @@ export class ExtHub {
           rec.outcome = known ? 'ok' : 'unsure'
           return { ok: true, text: known ? STOPPED : STOP_UNSURE, isError: !known }
         } finally {
+          this.autoStop(s, !known)
           this.turns.set(s.project, sent ? turn + 2 : turn)
           this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
         }
@@ -838,35 +953,62 @@ export class ExtHub {
     }
   }
 
-  private async sendNow(r: Req, def: ExtToolDef, args: ExtArgs, first: Base, link: ExtLink, gen: number, rec: Rec, copy: Staged | null, hold: LinkHold): Promise<Reply> {
+  /** first = null: without a card (sendAuto). Then this one look decides whether that may be, and is what the change goes by. */
+  private async sendNow(r: Req, def: ExtToolDef, args: ExtArgs, first: Base | null, link: ExtLink, gen: number, rec: Rec, copy: Staged | null, hold: LinkHold): Promise<Reply> {
     const { s } = r
+    const program = this.d.program(s.serverId)
     const changed = (): Refused => new Refused('changed-meanwhile', def.whole ? SCENE_MOVED : '')
     const look = async (): Promise<Base | null> => {
       await this.prepare(r, def, args)
       const from = this.clock()
-      const b = await this.base(r, def, args, link, gen).catch((e: unknown) => {
+      const b = await this.base(r, def, args, link, gen, !first).catch((e: unknown) => {
+        if (!first) throw e
         // the object the card named is gone or is another one now
         throw e instanceof Refused && e.why === 'target' ? changed() : e
       })
       return this.clock() - from <= FRESH_MS ? b : null
     }
     const again = (await look()) ?? (await look())
+    const auto = this.autos.get(s.runId)
+    if (!again && !first && def.auto === 'move') auto?.forget('', String(args[(def.refs ?? [])[0]]))
     if (!again) throw new Refused('editor-busy', SLOW)
-    // the file of ours is the very one the card stands for, or still not there
-    if (!sameBase(first.base, again.base) || first.file?.key !== again.file?.key || (copy && !copy.same())) throw changed()
-    // a card about the whole scene stands for it as it was: any other change since then is not on the card, seen or not
-    if ((def.whole || def.calls) && first.turn !== again.turn) throw changed()
-    if (first.turn < (this.wild.get(s.project) ?? 0)) throw changed()
+    /** what is moved without a card, as it is now */
+    let was: Plain | null = null
+    let made = args
+    if (first) {
+      // the file of ours is the very one the card stands for, or still not there
+      if (!sameBase(first.base, again.base) || first.file?.key !== again.file?.key || (copy && !copy.same())) throw changed()
+      // a card about the whole scene stands for it as it was: any other change since then is not on the card, seen or not
+      if ((def.whole || def.calls) && first.turn !== again.turn) throw changed()
+      if (first.turn < (this.wild.get(s.project) ?? 0)) throw changed()
+    } else {
+      if (!auto || this.autoWhy(r, def, again) !== '') throw new NeedsCard()
+      if (def.auto === 'move') {
+        const [id] = again.ids
+        const o = auto.own.get(id)
+        // whatever comes now, it is only one of these again when that was seen afterwards (keepOwn)
+        auto.own.delete(id)
+        if (!o) throw new NeedsCard()
+        made = o.made
+        was = program.own?.look(again.reads, id, again.place, made) ?? null
+        if (!unchanged(o, { look: was, editor: again.base.editor, loads: again.base.loads, place: again.place })) throw new NeedsCard()
+      }
+      this.locks.keep(s.project, s.runId)
+    }
     if (!this.lock(s.project, () => this.locks.sending(s.project, s.runId))) throw new Refused('changed-meanwhile')
     let known = true
     /** nothing was sent, or the program surely did nothing: open cards about the scene stay good */
     let untouched = false
-    const more = def.calls ? ` ${this.d.program(s.serverId).calls?.unsure}` : ''
+    const more = def.calls ? ` ${program.calls?.unsure}` : ''
     const turn = this.turns.get(s.project) ?? 0
     this.turns.set(s.project, turn + 1)
     try {
       // nothing is waited for between the checks inside base() (files last) and the first request sent here
-      rec.decision = 'allowed'
+      rec.decision = first ? 'allowed' : 'auto'
+      if (!first && auto) {
+        auto.sent++
+        r.sent = true
+      }
       if (def.play) {
         hold.release() // the connection may end now without anything being wrong
         const got = await this.startPlay(r, def, link, gen, again, rec)
@@ -896,7 +1038,6 @@ export class ExtHub {
         untouched = !!f.key
         return this.left(f, new Refused('not-connected'), rec)
       }
-      const program = this.d.program(s.serverId)
       const got = program.result(a, { def, args: args1 })
       // (when a file was made for it just before, that is a change)
       untouched = !!got && !got.done && (!f || !!f.key) && program.untouched(a)
@@ -936,6 +1077,7 @@ export class ExtHub {
         return { ok: true, text: oddImport(String(args1[def.makes ?? ''])), isError: true }
       }
       rec.outcome = got.done ? 'ok' : 'fail'
+      if (got.done && (def.auto === 'make' || was)) await this.keepOwn(r, def, args, got.id, again, was, made, link, gen).catch(() => undefined) // it is done, whatever comes of this
       return { ok: true, text: cutResult(a.text), isError: !got.done }
     } catch (e) {
       if (e instanceof NotSent) {
@@ -947,10 +1089,17 @@ export class ExtHub {
       rec.outcome = 'unsure'
       return { ok: true, text: `${UNSURE}${more}`, isError: true }
     } finally {
+      // before anybody else has a turn
+      this.autoStop(s, !known || (!!def.calls && !untouched))
       if (def.calls && !untouched) this.wild.set(s.project, turn + 2)
       this.turns.set(s.project, untouched ? turn : turn + 2)
       this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
     }
+  }
+
+  private autoStop(s: ExtSession, stop: boolean): void {
+    const a = this.autos.get(s.runId)
+    if (a && stop) a.stopped = true
   }
 
   /** Is the file as it should be, and (a saved scene) does the program say that nothing is unsaved any more? Too slow, or the
@@ -1048,5 +1197,8 @@ export class ExtHub {
     for (const r of [...this.live]) if (r.s.runId === runId) r.ctl.abort()
     for (const p of this.locks.runEnded(runId)) projects.add(p)
     for (const p of projects) this.tell(p)
+    const auto = this.autos.get(runId)
+    if (auto) auto.ended = true
+    this.autoOver(runId)
   }
 }

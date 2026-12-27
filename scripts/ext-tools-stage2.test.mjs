@@ -1,5 +1,5 @@
-// 외부 도구 2단계 2A 시험, 앱·AI·Unity 없이: node scripts/ext-tools-stage2.test.mjs (Node 22.18+). ONLY=글자 TIMES=20 도 됨
-// 진짜 판정·계승 규칙, 진짜 방·저장 코드와 0001~0029 표(node:sqlite), 진짜 실행기·창구·파이프. AI 와 Unity 만 가짜.
+// 외부 도구 2단계(2A 권한·계승, 2B-1 일부 자동 허용) 시험, 앱·AI·Unity 없이: node scripts/ext-tools-stage2.test.mjs (Node 22.18+). ONLY=글자 TIMES=20 도 됨
+// 진짜 판정·계승 규칙, 진짜 방·저장 코드와 0001~0030 표(node:sqlite), 진짜 실행기·창구·파이프. AI 와 Unity 만 가짜.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -26,7 +26,7 @@ const hooks = registerHooks({
 const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
 const ipc = { ...(await import('../src/shared/ipc/cc.ts')), ...(await import('../src/shared/ipc/ext.ts')) }
 const pure = {}
-for (const p of ['extTools/gateCore', 'extTools/folder', 'extTools/inheritCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'extTools/servers/unityMenus', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/reviewCore', 'claudeCode/unityCheckCore', 'claudeCode/helperMoveCore']) pure[p.split('/').at(-1)] = await real(p)
+for (const p of ['extTools/gateCore', 'extTools/folder', 'extTools/inheritCore', 'extTools/hub', 'extTools/pipe', 'extTools/helperGuard', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'extTools/servers/unityMenus', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/reviewCore', 'claudeCode/unityCheckCore', 'claudeCode/helperMoveCore']) pure[p.split('/').at(-1)] = await real(p)
 hooks.deregister()
 const { gateCore: gate, inheritCore, unityCore } = pure
 
@@ -173,7 +173,7 @@ const ext = load('extTools/index', {
     unityLink: (folder) => ({
       ensure: async () => (link.asked++, { ok: true, gen: link.gen }),
       verdict: (t) => unityCore.UNITY_TOOLS.find((x) => x.name === t)?.kind ?? null,
-      look: () => link.look(),
+      look: async (_g, handles = []) => ({ ...(await link.look()), targets: handles.map((path) => ({ id: '7', path, key: path })) }),
       where: async () => 'S',
       menus: () => link.menus(),
       call: async (_g, tool) => {
@@ -295,41 +295,44 @@ const EVERY = {
   on: [true, false],
   paused: [false, true],
   engine: ['claude', 'codex', 'antigravity', 'gemini'],
-  permission: ['read', 'ask', 'edit', 'free'],
+  permission: ['read', 'ask', 'edit', 'free', 'auto'],
   planMode: [false, true],
-  level: ['project', 'ask', 'read', 'none', 'edit', '', null],
-  ai: ['none', 'read', 'ask', 'edit', 'auto', '', undefined]
+  level: ['project', 'ask', 'read', 'none', 'edit', 'auto', '', null],
+  ai: ['none', 'read', 'ask', 'auto', 'edit', 'all', '', undefined]
 }
 const combos = Object.entries(EVERY).reduce((all, [k, vs]) => all.flatMap((o) => vs.map((v) => ({ ...o, [k]: v }))), [{}])
 await test('권한 표 전체: 가장 낮은 것, 모르는 값은 접근 불가, 이유가 그 낮은 것을 가리킴', () => {
   /** 기획서 3절의 표를 따로 적은 것 */
   const most = {
-    blocked: { false: 2, true: 0 },
-    on: { true: 2, false: 0 },
-    paused: { false: 2, true: 0 },
-    engine: { claude: 2, codex: 2 },
-    permission: { read: 1, ask: 2, edit: 2 },
-    planMode: { false: 2, true: 1 },
-    level: { project: 2, ask: 2, read: 1 },
-    ai: { none: 0, read: 1, ask: 2 }
+    blocked: { false: 3, true: 0 },
+    on: { true: 3, false: 0 },
+    paused: { false: 3, true: 0 },
+    engine: { claude: 3, codex: 3 },
+    permission: { read: 1, ask: 2, edit: 3 },
+    planMode: { false: 3, true: 1 },
+    level: { project: 3, ask: 2, read: 1 },
+    ai: { none: 0, read: 1, ask: 2, auto: 3 }
   }
-  const NAME = ['none', 'read', 'ask']
+  const NAME = ['none', 'read', 'ask', 'auto']
   const FIELD = { blocked: 'blocked', off: 'on', paused: 'paused', engine: 'engine', permission: 'permission', plan: 'planMode', level: 'level', ai: 'ai' }
   const rank = (k, v) => most[k][String(v)] ?? 0
-  assert.equal(combos.length, 2 * 2 * 2 * 4 * 4 * 2 * 7 * 7)
+  assert.equal(combos.length, 2 * 2 * 2 * 4 * 5 * 2 * 8 * 8)
   for (const c of combos) {
     const want = Math.min(...Object.keys(most).map((k) => rank(k, c[k])))
     const { access, why } = gate.judge(c)
     assert.equal(access, NAME[want], JSON.stringify(c))
     assert.equal(gate.accessOf(c), access)
-    assert.equal(why === '' ? 2 : rank(FIELD[why], c[FIELD[why]]), want, JSON.stringify(c))
+    assert.equal(why === '' ? 3 : rank(FIELD[why], c[FIELD[why]]), want, JSON.stringify(c))
     // 부를 때의 거절도 같은 값에서
-    const s = { live: true, ceiling: 'ask', sameProject: true, now: c }
+    const s = { live: true, ceiling: 'auto', sameProject: true, now: c }
     assert.equal(gate.refusal(s, 'read') === null, want > 0)
-    assert.equal(gate.refusal(s, 'change') === null, want === 2)
+    assert.equal(gate.refusal(s, 'change') === null, want >= 2)
+    assert.equal(gate.canChange(access), want >= 2)
+    // 이유를 덧붙이는 것은 AI 값이 자동인데 승인에 머무는 때만
+    assert.deepEqual(gate.askWhys(c), c.ai === 'auto' && want === 2 ? [...(c.permission === 'ask' ? ['permission'] : []), ...(c.level === 'ask' ? ['level'] : [])] : [], JSON.stringify(c))
     for (const ceiling of NAME) assert.equal(gate.currentAccess({ ...s, ceiling }), NAME[Math.min(want, NAME.indexOf(ceiling))])
     // 1A 에서 켠 방 (줄이 없음): 전과 똑같은 값
-    if (c.level === 'project' && c.ai === 'ask' && !c.paused && ['claude', 'codex'].includes(c.engine) && c.permission !== 'free') assert.equal(access, !c.on || c.blocked ? 'none' : c.permission === 'read' || c.planMode ? 'read' : 'ask')
+    if (c.level === 'project' && c.ai === 'ask' && !c.paused && ['claude', 'codex'].includes(c.engine) && !['free', 'auto'].includes(c.permission)) assert.equal(access, !c.on || c.blocked ? 'none' : c.permission === 'read' || c.planMode ? 'read' : 'ask')
   }
 })
 await test('거절 이유: 멈춤·접근 불가·보기만의 까닭·도중에 낮춤', () => {
@@ -345,7 +348,7 @@ await test('거절 이유: 멈춤·접근 불가·보기만의 까닭·도중에
 
 // ---------- 계승 규칙 ----------
 await test('계승 표 전체', () => {
-  const NAME = ['none', 'read', 'ask']
+  const NAME = ['none', 'read', 'ask', 'auto']
   let count = 0
   const froms = [null]
   for (const sameAi of [true, false]) for (const on of [true, false]) for (const blocked of [true, false]) for (const level of ['project', 'ask', 'read', 'x']) for (const cap of NAME) froms.push({ sameAi, on, blocked, level, cap })
@@ -354,10 +357,10 @@ await test('계승 표 전체', () => {
       for (const isProject of [true, false])
         for (const newRooms of [true, false])
           for (const guid of ['same', 'other', 'unsaved', 'unread'])
-            for (const off of [true, false]) for (const could of from?.sameAi ? NAME : ['none']) {
+            for (const askOnly of [true, false]) for (const off of [true, false]) for (const could of from?.sameAi ? NAME : ['none']) {
               count++
-              const r = inheritCore.inherit({ target, project: isProject, newRooms, from, could, guid: () => guid, directOff: () => off })
-              const why = JSON.stringify({ from, could, target, isProject, newRooms, guid, off, r })
+              const r = inheritCore.inherit({ target, project: isProject, newRooms, from, could, askOnly, guid: () => guid, directOff: () => off })
+              const why = JSON.stringify({ from, could, target, isProject, newRooms, guid, off, askOnly, r })
               // 차단은 늘 따라감, 없던 차단은 안 생김
               assert.equal(r.blocked, !!from?.blocked, why)
               const wanted = from ? from.on && (from.sameAi || newRooms) : newRooms
@@ -367,11 +370,13 @@ await test('계승 표 전체', () => {
               assert.equal(r.on, wanted && can && !low && known && (off || r.blocked), why)
               // 이유는 켜질 것이었는데 안 켜진 때만
               assert.equal(r.no, !wanted || !can || r.on ? '' : low ? 'low' : guid === 'other' ? 'other' : !known ? 'unread' : 'direct', why)
-              if (!from) assert.equal(r.level, 'project')
-              else if (from.sameAi) assert.equal(r.level, !low && NAME.indexOf(from.cap) < NAME.indexOf(could) ? 'read' : from.level, why)
-              else assert.ok(r.level !== 'project' && gate.accessOf({ on: true, blocked: false, paused: false, permission: 'edit', planMode: false, level: r.level, ai: 'ask', engine: 'codex' }) === (from.cap === 'ask' ? 'ask' : 'read'), why)
+              // 원래 방이 상한, 넘기기가 꺼져 있으면 매번 승인까지. 방에 auto 를 적는 일은 없음
+              const least = { none: 'read', read: 'read', ask: 'ask', auto: 'project' }
+              const kept = !from ? 'project' : from.sameAi && (low || NAME.indexOf(from.cap) >= NAME.indexOf(could)) ? from.level : least[from.cap]
+              assert.equal(r.level, askOnly && kept === 'project' && (from || r.on) ? 'ask' : kept, why)
+              if (from && !from.sameAi && !low) assert.ok(NAME.indexOf(gate.accessOf({ on: true, blocked: false, paused: false, permission: 'edit', planMode: false, level: r.level, ai: 'auto', engine: 'codex' })) <= NAME.indexOf(askOnly ? 'ask' : from.cap), why)
             }
-  assert.equal(count, (1 + 48 + 48 * 3) * 3 * 2 * 2 * 4 * 2)
+  assert.equal(count, (1 + 64 + 64 * 4) * 3 * 2 * 2 * 4 * 2 * 2)
   assert.deepEqual([['', ''], ['a', ''], ['', 'a'], ['a', 'a'], ['a', 'b']].map((x) => inheritCore.guidState(...x)), ['unread', 'unread', 'unsaved', 'same', 'other'])
 })
 await test('productGUID: 하나로 확실할 때만', () => {
@@ -401,9 +406,11 @@ await test('0028 까지의 자료에 0029: 예전 방·기록·메뉴가 그대�
   migrate(old, '0029', '0030')
   assert.deepEqual([dump(), roomRows()], before)
   assert.deepEqual([...new Set(old.prepare('SELECT level FROM ext_rooms').all().map((r) => r.level))], ['project'])
+  migrate(old, '0030', '0031')
+  assert.deepEqual([dump(), roomRows()], before)
   const s = load('extTools/store', { ...shared, db: { getDb: () => old } })
   assert.equal(s.isPaused('unity'), false)
-  assert.deepEqual(s.getProject('unity', 'c:/g'), { guid: '', newRooms: null, ai: { claude: 'ask', codex: 'ask', antigravity: 'read' } })
+  assert.deepEqual(s.getProject('unity', 'c:/g'), { guid: '', newRooms: null, autoNewRooms: false, ai: { claude: 'ask', codex: 'ask', antigravity: 'read' } })
   for (const r of all) {
     const row = s.getRow(r.id, 'unity')
     assert.deepEqual([row.on, row.blocked, row.level], [r.on, r.blocked, 'project'])
@@ -411,7 +418,7 @@ await test('0028 까지의 자료에 0029: 예전 방·기록·메뉴가 그대�
     assert.equal(gate.accessOf(now), !r.on || r.blocked ? 'none' : r.permission === 'read' ? 'read' : 'ask', r.id)
   }
   // 1A 에서 켠 방뿐인 프로젝트: 새 방은 켜지지 않음
-  assert.equal(inheritCore.inherit({ target: 'claude', project: true, newRooms: !!s.getProject('unity', 'c:/g').newRooms, from: null, could: 'none', guid: () => 'same', directOff: () => true }).on, false)
+  assert.equal(inheritCore.inherit({ target: 'claude', project: true, newRooms: !!s.getProject('unity', 'c:/g').newRooms, from: null, could: 'none', askOnly: false, guid: () => 'same', directOff: () => true }).on, false)
 })
 
 // ---------- 앱의 길을 따라 ----------
@@ -614,7 +621,7 @@ await test('[계승] 새 방: 처음 켤 때 "새 방에도 켜기"가 켜지고
   const dir = project()
   const first = await newRoom(dir)
   assert.deepEqual([rowOf(first.id), lines(first.id)], [OFF, []])
-  assert.deepEqual((await state(first.id)).project, { name: 'Game', ai: { claude: 'ask', codex: 'ask' }, rooms: { claude: 0, codex: 0 }, newRooms: { on: false, problem: '' } })
+  assert.deepEqual((await state(first.id)).project, { name: 'Game', ai: { claude: 'ask', codex: 'ask' }, rooms: { claude: 0, codex: 0 }, newRooms: { on: false, problem: '' }, autoNewRooms: null })
   let v = await setRoom(first.id, 'read')
   assert.deepEqual([v.project.newRooms, v.project.rooms, v.level], [{ on: true, problem: '' }, { claude: 1, codex: 0 }, 'read'])
   const second = await newRoom(dir)
@@ -935,7 +942,7 @@ await test('[검토 6] 대소문자만 다른 두 프로젝트: 권한·새 방�
   const [a, b] = [await newRoom(A), await newRoom(B)]
   await setRoom(a.id, 'project')
   await setAi(a.id, 'codex', 'read')
-  assert.deepEqual([(await state(b.id)).project, rowOf((await newRoom(B)).id)], [{ name: 'game', ai: { claude: 'ask', codex: 'ask' }, rooms: { claude: 0, codex: 0 }, newRooms: { on: false, problem: '' } }, OFF])
+  assert.deepEqual([(await state(b.id)).project, rowOf((await newRoom(B)).id)], [{ name: 'game', ai: { claude: 'ask', codex: 'ask' }, rooms: { claude: 0, codex: 0 }, newRooms: { on: false, problem: '' }, autoNewRooms: null }, OFF])
   assert.equal(rowOf((await newRoom(A)).id).on, true)
   const r = await begin(a.id)
   await r.tool('editor_status')
@@ -1150,7 +1157,7 @@ await test('[재검토 5] 문구: 올린 권한은 "지금 하는 작업이 끝�
   assert.match(gate.readWhy('lowered'), /지금 하는 작업이 끝난 뒤 보내는 메시지부터/)
 })
 await test('[재검토 화면] 늦은 답·다른 폴더의 답은 그리지 않음, Codex 직접 명령 안내는 해당할 때만', async () => {
-  const { codexDirectNote, newerView } = await import('../src/renderer/ClaudeCode/extShown.ts')
+  const { codexDirectNote, newerView, roomUse, roomUses } = await import('../src/renderer/ClaudeCode/extShown.ts')
   const v = (rev, cwd = 'A') => ({ serverId: 'unity', rev, cwd })
   const room = { id: 'r', cwd: 'A' }
   for (const [name, had, from, view, ok] of [
@@ -1163,9 +1170,16 @@ await test('[재검토 화면] 늦은 답·다른 폴더의 답은 그리지 않
   ]) assert.equal(newerView(room, had, from, view), ok, name)
   const e = (codex, more = {}) => ({ project: { ai: { claude: 'ask', codex } }, blocked: false, paused: false, ...more })
   for (const [engine, x, ok] of [
-    ['codex', null, false], ['codex', e('ask'), false], ['codex', e('none'), true], ['codex', e('read'), true], ['codex', e('ask', { paused: true }), true], ['codex', e('ask', { blocked: true }), true], ['codex', e('none', { paused: true, blocked: true }), true],
+    ['codex', null, false], ['codex', e('ask'), false], ['codex', e('auto'), false], ['claude', e('auto'), false], ['codex', e('auto', { paused: true }), true], ['codex', e('none'), true], ['codex', e('read'), true], ['codex', e('ask', { paused: true }), true], ['codex', e('ask', { blocked: true }), true], ['codex', e('none', { paused: true, blocked: true }), true],
     ['claude', e('ask', { paused: true, blocked: true }), false], ['claude', e('none'), true], ['codex', { ...e('ask', { paused: true }), project: null }, false]
   ]) assert.equal(codexDirectNote(engine, x), ok, JSON.stringify([engine, x]))
+  // "이 방에서": 매번 승인은 그 방 AI 가 일부 자동 허용일 때만
+  const r = (claude, level, on = true) => ({ project: { ai: { claude, codex: 'ask' } }, on, level })
+  assert.deepEqual([roomUses('claude', r('auto', 'project')), roomUses('claude', r('ask', 'ask')), roomUses('codex', r('auto', 'ask')), roomUses('claude', null)], [['off', 'read', 'ask', 'project'], ...Array(3).fill(['off', 'read', 'project'])])
+  for (const [engine, x, use] of [
+    ['claude', null, ''], ['claude', r('auto', 'ask', false), 'off'], ['claude', r('auto', 'ask'), 'ask'], ['claude', r('ask', 'ask'), 'project'], ['claude', r('read', 'ask'), 'project'],
+    ['codex', r('auto', 'ask'), 'project'], ['claude', r('auto', 'project'), 'project'], ['claude', r('auto', 'read'), 'read'], ['claude', r('auto', 'unknown'), ''], ['claude', { ...r('auto', 'ask'), project: null }, 'project']
+  ]) assert.equal(roomUse(engine, x), use, JSON.stringify([engine, x]))
   // 화면에서 그 문구는 한 곳에만
   assert.equal(readFileSync(join(root, 'src/renderer/ClaudeCode/Unity.tsx'), 'utf8').split('codexDirect}').length, 2)
 })
@@ -1193,7 +1207,7 @@ await test('IPC: 방·프로젝트·값을 main 이 다시 검사, 그 사이 �
   let v = await state(a.id)
   assert.deepEqual([v.level, v.access, v.why], ['unknown', 'none', 'level'])
   await setRoom(a.id, 'project')
-  store.setAi('unity', B, 'claude', 'auto')
+  store.setAi('unity', B, 'claude', 'all')
   v = await state(a.id)
   assert.deepEqual([v.project.ai.claude, v.access, v.why], ['none', 'none', 'ai'])
 })
@@ -1221,6 +1235,221 @@ await test('cc:extChanged: 프로젝트 설정·멈춤·새 방·지운 방이 �
   await told(() => pause(a1.id, false), [a1.id, a2.id, b1.id])
   assert.deepEqual((await told(() => call('cc:deleteRoom', { id: a1.id }), [a2.id]))(a2.id).project.rooms, { claude: 0, codex: 0 })
 })
+// ---------- 2B-1 일부 자동 허용 ----------
+const setAutoNew = async (id, on) => call('cc:extSetAutoNewRooms', at(id, { target: (await state(id)).target, on }))
+/** 자동인 방: AI 권한 auto + 방 권한 수정 허용 */
+const autoRoom = async (dir, engine = 'claude') => {
+  const { id } = await newRoom(dir, engine, { permission: 'edit' })
+  await setRoom(id, 'project')
+  await setAi(id, engine, 'auto')
+  return id
+}
+const over = async (r) => (r.end(), until(() => !core.runs.size, '끝'))
+await test('[자동] 권한 한 줄과 이유: 방이 수정 허용일 때만, 이 방에서 매번 승인·보기만이 이김', async () => {
+  const dir = project()
+  for (const engine of ['claude', 'codex']) {
+    const id = await autoRoom(dir, engine)
+    const see = async () => {
+      const v = await state(id)
+      return [v.access, v.why, v.accessText]
+    }
+    const auto = await see()
+    assert.deepEqual(auto.slice(0, 2), ['auto', ''])
+    assert.match(auto[2], /^지금 권한: 일부 자동 허용\. 기본 물체 만들기·옮기기는 바로/)
+    if (engine === 'claude') {
+      await update(id, { permission: 'ask' })
+      const [a, why, text] = await see()
+      assert.deepEqual([a, why], ['ask', 'permission'])
+      assert.equal(text, "지금 권한: 매번 승인. 방 권한이 '수정 허용'이 아니라서 자동 허용은 쓰지 않아요.")
+      await setRoom(id, 'ask')
+      assert.match((await see())[2], /자동 허용은 쓰지 않아요\. 이 방은 '매번 승인'/)
+      await update(id, { permission: 'edit' })
+    } else await setRoom(id, 'ask')
+    assert.deepEqual((await see()).slice(0, 2), ['ask', 'level'])
+    assert.equal((await state(id)).level, 'ask')
+    await setRoom(id, 'read')
+    assert.deepEqual((await see()).slice(0, 2), ['read', 'level'])
+    await setRoom(id, 'project')
+    assert.deepEqual(await see(), auto)
+    // AI 값이 매번 승인이면 이유를 붙이지 않음 (전과 같음)
+    await setAi(id, engine, 'ask')
+    assert.deepEqual((await see()).slice(0, 2), ['ask', ''])
+    // 메뉴 고르기·연결 테스트도 바꿀 수 있는 방
+    await setAi(id, engine, 'auto')
+    assert.equal((await call('cc:extMenus', at(id))).status, 'unread') // Assets 가 없는 프로젝트일 뿐, '읽기 전용'이 아님
+    assert.equal((await call('cc:extTest', at(id))).tools, ALL)
+  }
+})
+await test('[자동] 만들기는 카드 없이, 나머지는 카드. 끝나면 한 줄, 기록에 묻지 않음', async () => {
+  const dir = project()
+  for (const engine of ['claude', 'codex']) {
+    const id = await autoRoom(dir, engine)
+    const r = await begin(id)
+    assert.equal((await r.list()).length, ALL)
+    const all = await Promise.all(Array.from({ length: 5 }, (_, i) => r.tool('gameobject_create', { name: `상자${i}`, primitive: 'cube' })))
+    assert.deepEqual(all.map((x) => x.t), Array(5).fill('result'))
+    assert.equal(r.run.pending.size, 0)
+    // 부모를 정하면·다른 도구는 카드
+    for (const c of [['gameobject_create', { name: 'x', parent: '/A' }], ['gameobject_set_transform', { target: '/A', position: [1, 2, 3] }], ['gameobject_delete', { target: '/A' }]]) {
+      const p = r.tool(...c)
+      runner.answerPermission(id, await r.card(), 'deny', true)
+      assert.equal((await p).reason, 'denied')
+    }
+    assert.equal(lines(id).filter((t) => /승인 없이/.test(t)).length, 0) // 끝나기 전에는 없음
+    await over(r)
+    assert.deepEqual(lines(id).filter((t) => /승인 없이/.test(t)), ['승인 없이 만들기 5개를 했어요.'])
+    const list = await call('cc:extCalls', at(id))
+    assert.deepEqual(list.slice(0, 8).map((c) => [c.auto, c.result]), [...Array(3).fill([false, 'refused']), ...Array(5).fill([true, 'ok'])])
+    // 자동으로 아무것도 안 했으면 줄이 없음
+    await over(await begin(id))
+    assert.equal(lines(id).filter((t) => /승인 없이/.test(t)).length, 1)
+    link.changed.length = 0
+    await tidy()
+  }
+})
+await test('[자동] 도는 중 낮추면 바로 카드·거절, 다시 올려도 그 실행은 끝까지 매번 승인. 올린 것은 다음 메시지부터', async () => {
+  const dir = project()
+  const cases = {
+    'AI 를 매번 승인으로': [(id) => setAi(id, 'claude', 'ask'), (id) => setAi(id, 'claude', 'auto'), 'ask'],
+    '이 방을 매번 승인으로': [(id) => setRoom(id, 'ask'), (id) => setRoom(id, 'project'), 'ask'],
+    '방 권한을 매번 묻기로': [(id) => update(id, { permission: 'ask' }), (id) => update(id, { permission: 'edit' }), 'ask'],
+    'AI 읽기 전용': [(id) => setAi(id, 'claude', 'read'), (id) => setAi(id, 'claude', 'auto'), 'read'],
+    '모든 방 멈춤': [(id) => pause(id), (id) => pause(id, false), 'none'],
+    '이 방 차단': [(id) => call('cc:extSetBlocked', at(id, { blocked: true })), (id) => call('cc:extSetBlocked', at(id, { blocked: false })), 'none']
+  }
+  for (const [name, [down, up, low]] of Object.entries(cases)) {
+    const id = await autoRoom(dir)
+    const r = await begin(id)
+    assert.equal((await r.tool(...CREATE)).t, 'result', name)
+    // 상태를 읽는 사이에 낮춤: 이미 허락된 자동 요청도 보내지 않음
+    const n = link.changed.length
+    let go
+    link.look = () => new Promise((ok) => (go = () => ok(LOOK)))
+    const p = r.tool(...CREATE)
+    await until(() => go, '읽는 중')
+    await down(id)
+    link.look = async () => LOOK
+    go()
+    assert.equal((await p).t, 'refused', name)
+    assert.equal(link.changed.length, n, name)
+    for (const back of [false, true]) {
+      if (back) await up(id)
+      const v = await state(id)
+      assert.deepEqual([v.access, v.runAccess], back ? ['auto', low] : [low, null], name)
+      const q = r.tool(...CREATE)
+      if (low === 'ask') {
+        r.allow(await r.card())
+        assert.equal((await q).t, 'result', name)
+      } else assert.equal((await q).t, 'refused', name)
+    }
+    await over(r)
+    const next = await begin(id)
+    assert.equal((await next.tool(...CREATE)).t, 'result')
+    assert.equal(next.run.pending.size, 0, name)
+    // 올린 것은 다음 메시지부터: 승인으로 시작한 실행
+    await setAi(id, 'claude', 'ask')
+    await over(next)
+    const later = await begin(id)
+    await setAi(id, 'claude', 'auto')
+    assert.deepEqual([(await state(id)).access, (await state(id)).runAccess], ['auto', 'ask'])
+    const q = later.tool(...CREATE)
+    r.allow(await later.card())
+    assert.equal((await q).t, 'result')
+    await over(later)
+  }
+})
+await test('[자동] 작업에 끼어든 메시지는 30번을 되돌리지 않음, 카드에 묻는 이유. 다음 메시지는 새로 셈', async () => {
+  const id = await autoRoom(project())
+  const r = await begin(id)
+  for (let i = 0; i < 30; i++) assert.equal((await r.tool(...CREATE)).t, 'result')
+  assert.equal(runner.steerRun(id, '계속해').ok, true)
+  assert.equal(core.runs.get(id), r.run)
+  const p = r.tool(...CREATE)
+  const rid = await r.card()
+  assert.match(r.run.pending.get(rid).request.ext.why, /30번을 다 써서/)
+  r.allow(rid)
+  assert.equal((await p).t, 'result')
+  await over(r)
+  assert.equal(lines(id).filter((t) => t === '승인 없이 만들기 30개를 했어요.').length, 1)
+  const next = await begin(id)
+  assert.equal((await next.tool(...CREATE)).t, 'result')
+  assert.equal(next.run.pending.size, 0)
+})
+await test('[자동] 새 방: 넘기기를 끄면 매번 승인, 켜면 자동. 이어 온 방은 원래 방이 상한, 방에 auto 를 적지 않음', async () => {
+  const dir = project()
+  const edit = { permission: 'edit' }
+  const base = await autoRoom(dir)
+  await setAi(base, 'codex', 'auto')
+  const to = async (from, engine) => {
+    const { id } = (await handoff(from, engine, engine === rooms.getRoom(from).engine)).room
+    await update(id, edit)
+    return [rowOf(id).level, (await state(id)).access]
+  }
+  assert.equal((await state(base)).project.autoNewRooms, false)
+  const fresh = await newRoom(dir, 'claude', edit)
+  assert.deepEqual([rowOf(fresh.id), (await state(fresh.id)).access], [{ on: true, blocked: false, level: 'ask' }, 'ask'])
+  assert.match(lines(fresh.id)[0], /지금 권한: 매번 승인\. 이 방은 '매번 승인'.* Unity 창에서 바꿀 수 있어요\.$/)
+  for (const e of ['claude', 'codex']) assert.deepEqual(await to(base, e), ['ask', 'ask'], e)
+  assert.equal((await setAutoNew(base, true)).project.autoNewRooms, true)
+  assert.deepEqual(await to(base, 'claude'), ['project', 'auto'])
+  assert.deepEqual(await to(base, 'codex'), ['project', 'auto'])
+  const second = await newRoom(dir, 'claude', edit)
+  assert.deepEqual([rowOf(second.id).level, (await state(second.id)).access], ['project', 'auto'])
+  // 원래 방의 실제 권한이 상한
+  for (const [set, level] of [[(id) => update(id, { permission: 'ask' }), 'ask'], [(id) => setRoom(id, 'ask'), 'ask'], [(id) => setRoom(id, 'read'), 'read'], [(id) => update(id, { permission: 'read' }), 'read']]) {
+    const from = await newRoom(dir, 'claude', edit)
+    await set(from.id)
+    assert.equal((await to(from.id, 'codex'))[0], level)
+    const same = await newRoom(dir, 'claude', { ...edit, copyFrom: from.id })
+    assert.deepEqual([rowOf(same.id).level, (await state(same.id)).access], [level, level])
+  }
+  // 도는 실행에서 낮췄다 올린 방을 이으면 그 실행의 값까지
+  const run = await begin(second.id)
+  await setAi(base, 'claude', 'ask')
+  await setAi(base, 'claude', 'auto')
+  assert.equal((await to(second.id, 'claude'))[0], 'ask')
+  await over(run)
+  assert.ok(db.prepare("SELECT COUNT(*) AS n FROM ext_rooms WHERE level = 'auto'").get().n === 0)
+})
+await test('[자동] 넘기기는 조용히 되살아나지 않음: 새 방 끄기·자동 AI 가 없어짐·다른 프로젝트, 옛 앱이 바꿔도', async () => {
+  const dir = project()
+  const id = await autoRoom(dir)
+  const saved = () => db.prepare('SELECT auto_new_rooms AS n FROM ext_projects WHERE project = ?').get(dir).n
+  const newRooms = (on) => call('cc:extSetNewRooms', at(id, { target: dir, on }))
+  const cases = [
+    [() => newRooms(false), () => newRooms(true)],
+    [() => setAi(id, 'claude', 'ask'), () => setAi(id, 'claude', 'auto')],
+    // 옛 앱(0.9.19)이 하던 저장 그대로
+    [() => db.prepare("INSERT INTO ext_projects (server_id, project, ai_claude) VALUES ('unity', ?, 'ask') ON CONFLICT (server_id, project) DO UPDATE SET ai_claude = excluded.ai_claude").run(dir), () => setAi(id, 'claude', 'auto')],
+    [() => db.prepare("INSERT INTO ext_projects (server_id, project, guid, new_rooms) VALUES ('unity', ?, '', 0) ON CONFLICT (server_id, project) DO UPDATE SET new_rooms = excluded.new_rooms").run(dir), () => newRooms(true)],
+    [() => (setGuid(dir, GUID.B), newRooms(true)), () => (setGuid(dir, GUID.A), newRooms(true))]
+  ]
+  for (const [off, back] of cases) {
+    await setAutoNew(id, true)
+    assert.equal(saved(), 1)
+    await off()
+    assert.equal(saved(), 0)
+    await back()
+    assert.deepEqual([saved(), (await state(id)).project.autoNewRooms], [0, false])
+  }
+  // 남은 AI 가 자동이면 그대로
+  await setAi(id, 'codex', 'auto')
+  await setAutoNew(id, true)
+  await setAi(id, 'claude', 'read')
+  assert.deepEqual([saved(), (await state(id)).project.autoNewRooms], [1, true])
+  // 켤 수 없는 때
+  await setAi(id, 'codex', 'ask')
+  assert.equal((await state(id)).project.autoNewRooms, null)
+  await assert.rejects(setAutoNew(id, true), /'일부 자동 허용'인 AI/)
+  await setAi(id, 'codex', 'auto')
+  await newRooms(false)
+  assert.equal((await state(id)).project.autoNewRooms, null)
+  await assert.rejects(setAutoNew(id, true), /'새 방에도 켜기'/)
+  await setAutoNew(id, false)
+  await newRooms(true)
+  for (const bad of [{ on: 1, target: dir }, { on: true, target: 'C:/x' }, { on: true }]) await assert.rejects(call('cc:extSetAutoNewRooms', at(id, bad)))
+  assert.equal(saved(), 0)
+})
 await test('최근 기록: 이 프로젝트의 최근 20줄, 한국어 이름과 이유, 보낸 값 없음', async () => {
   const [A, B] = [project(), project()]
   const [a, b, c] = [await newRoom(A, 'claude', { name: '가' }), await newRoom(A, 'codex', { name: '나' }), await newRoom(B)]
@@ -1233,7 +1462,12 @@ await test('최근 기록: 이 프로젝트의 최근 20줄, 한국어 이름과
   const add = (roomId, dir, over) => store.addCall({ roomId, runId: 'x', ai: 'Codex', serverId: 'unity', project: dir, tool: 'scene_save', kind: 'change', decision: 'allowed', outcome: 'ok', reason: '', ms: 1, ...over })
   add(c.id, B, {})
   let list = await call('cc:extCalls', at(b.id))
-  assert.deepEqual(list.map((x) => [x.room, x.here, x.ai, x.what, x.change, x.result, x.reason]), [['가', false, 'Claude', '기본 물체 만들기', true, 'refused', '사용자가 거절함'], ['가', false, 'Claude', '에디터 상태 보기', false, 'ok', '']])
+  assert.deepEqual(list.map((x) => [x.room, x.here, x.ai, x.what, x.change, x.auto, x.result, x.reason]), [['가', false, 'Claude', '기본 물체 만들기', true, false, 'refused', '사용자가 거절함'], ['가', false, 'Claude', '에디터 상태 보기', false, false, 'ok', '']])
+  // 이미 멈춘 게임·보내지 못한 것은 '묻지 않음'이 아님
+  for (const [over, auto] of [[{ tool: 'editor_playmode_stop' }, false], [{ tool: 'gameobject_create', outcome: '', reason: 'not-connected' }, false], [{ tool: 'gameobject_set_transform', outcome: 'unsure' }, true], [{ tool: 'gameobject_create' }, true]]) {
+    add(b.id, A, { decision: 'auto', ...over })
+    assert.equal((await call('cc:extCalls', at(b.id)))[0].auto, auto)
+  }
   assert.ok(!JSON.stringify(list).includes('7319'))
   add(b.id, A, { outcome: 'called', tool: 'menu_run' })
   add(b.id, A, { outcome: 'unsure' })
@@ -1278,6 +1512,45 @@ await test('멈춘 동안: 테스트도 하지 않음, 꺼진 방의 메뉴는 �
   go()
   link.look = async () => LOOK
   assert.equal((await late).ok, false)
+})
+
+await test('도우미가 고치는 동안: 창의 한 줄·거절 글·최근 기록, 끝나면 사라짐. 겹치지 않는 프로젝트는 그대로', async () => {
+  const guard = pure.helperGuard.helperGuard
+  const [dir, far] = [project(), project()]
+  const [a, b, c] = [(await newRoom(dir)).id, (await newRoom(far)).id, (await newRoom(dir)).id]
+  for (const id of [a, b]) await setRoom(id, 'project')
+  assert.equal((await state(a)).helperBusy, '')
+  guard.bindRooms({ look: () => ({ ok: true, folder: dirname(dir), limitMs: 60_000 }), writer: () => false, real: (p) => realpathSync.native(p) })
+  assert.equal(await guard.start(), true)
+  const r = await begin(a)
+  views.length = 0
+  const sock = connect(guard.path)
+  sock.on('error', noop)
+  const said = new Promise((ok) => sock.once('data', (d) => ok(String(d))))
+  sock.write(`${JSON.stringify({ t: 'ask', room: a, run: r.run.runId, helper: 'codex', by: process.pid })}\n`)
+  assert.equal(await said, '{"t":"ok"}\n')
+  assert.equal((await state(a)).helperBusy, '도우미가 코드를 고치는 중이라 끝날 때까지 바꿀 수 없어요.')
+  assert.equal((await state(b)).helperBusy, '')
+  await until(() => views.some((v) => v.roomId === a && v.view.helperBusy), '화면에 알림')
+  const no = await r.tool(...CREATE)
+  assert.deepEqual([no.t, no.reason], ['refused', 'helper'])
+  assert.match(no.text, /도우미가 코드를 고치는 중이라 바꾸지 않았어요\. 끝난 뒤 다시 해 주세요\./)
+  assert.equal((await call('cc:extCalls', at(a)))[0].reason, '도우미가 코드를 고치는 중')
+  assert.equal(r.run.pending.size, 0)
+  views.length = 0
+  const stop = new Promise((ok) => sock.once('data', (d) => ok(String(d))))
+  // Unity 를 끈 방의 창에도 (열어 둔 창에 '막힘'이 남지 않게)
+  await setRoom(c, 'off')
+  assert.ok((await state(c)).helperBusy)
+  await sleep(20)
+  views.length = 0
+  r.end() // 실행이 끝나면 멈추라고 하고, 도우미가 끝났다고 해야 풀림
+  assert.equal(await stop, '{"t":"stop"}\n')
+  assert.ok((await state(a)).helperBusy)
+  sock.write('{"t":"free"}\n')
+  await until(() => sock.destroyed, '끊김')
+  assert.equal((await state(a)).helperBusy, '')
+  for (const id of [a, c]) await until(() => views.findLast((v) => v.roomId === id)?.view.helperBusy === '', `화면에 알림 ${id === c ? '꺼 둔 방' : ''}`)
 })
 
 console.log(`\n${n} tests passed`)

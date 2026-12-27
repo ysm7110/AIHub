@@ -165,7 +165,7 @@ export const UNITY_TOOLS: ExtToolDef[] = [
   {
     name: 'gameobject_create',
     kind: 'change',
-    desc: 'Create an empty GameObject or a basic shape in the active scene. Its parent must be in the active scene; without a parent only one scene may be open. The user approves every call. It is created at the origin; move it with gameobject_set_transform.',
+    desc: 'Create an empty GameObject or a basic shape in the active scene. Its parent must be in the active scene; without a parent only one scene may be open. The user may be asked to approve it. It is created at the origin; move it with gameobject_set_transform.',
     fields: {
       name: { type: 'string', max: 100, test: objectName, required: true, label: '이름', desc: 'Name of the new GameObject.' },
       primitive: { type: 'string', max: 10, oneOf: PRIMITIVES, label: '모양', desc: 'Basic shape. Omit for an empty GameObject.' },
@@ -173,12 +173,13 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     },
     refs: ['parent'],
     needsOneSceneWithout: 'parent',
+    auto: 'make',
     serverRequired: []
   },
   {
     name: 'gameobject_set_transform',
     kind: 'change',
-    desc: 'Set the local position, rotation (Euler degrees) and / or scale of a GameObject in the active scene. Omitted ones stay. The user approves every call.',
+    desc: 'Set the local position, rotation (Euler degrees) and / or scale of a GameObject in the active scene. Omitted ones stay. The user may be asked to approve it.',
     fields: {
       target: { type: 'string', max: 500, test: sceneHandle, required: true, label: '물체', desc: 'hierarchyPath or globalId of the GameObject.' },
       position: { type: 'vec3', limit: NUMBER_LIMIT, label: '위치', desc: 'Local position [x, y, z].' },
@@ -187,6 +188,7 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     },
     anyOf: ['position', 'rotation', 'scale'],
     refs: ['target'],
+    auto: 'move',
     serverRequired: ['target']
   },
   {

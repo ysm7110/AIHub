@@ -191,7 +191,7 @@ await test('잠금: 먼저 요청한 실행만, 카드까지 못 간 요청은 �
   l.leave('p', 'a')
   assert.equal(l.holder('p'), null)
   assert.equal(l.claim('p', b).ok, true) // 풀렸음
-  l.cardShown('p', 'b')
+  l.keep('p', 'b')
   l.leave('p', 'b')
   assert.equal(l.claim('p', a).ok, false) // 카드가 나온 실행은 끝날 때까지
   l.runEnded('b')
@@ -366,7 +366,7 @@ const CONFIG = JSON.parse(readFileSync(join(root, 'config', 'external-tools.defa
 const PICTURE_MAX = 200 * 1024
 /** 고른 메뉴 (프로젝트 -> 줄들): 앱에서는 ext_menus 표 */
 const picks = new Map()
-const plain = { shorten: (t, x) => (t === 'console_get' ? unity.shortConsole(x) : null), calls: CONFIG.menu.run, picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, reads: unityReads, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: unity.failureOf }
+const plain = { shorten: (t, x) => (t === 'console_get' ? unity.shortConsole(x) : null), calls: CONFIG.menu.run, picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), own: values.unityOwn, name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, reads: unityReads, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: unity.failureOf }
 const program = menus.withMenus(plain, CONFIG.cards, CONFIG.menu.say, (project) => picks.get(project) ?? [])
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
@@ -652,6 +652,7 @@ const fs = require('fs')
 // 시험이 파일을 쓰는 도중에 읽으면 다시 읽음
 const world = () => { for (let i = 0; ; i++) try { return JSON.parse(fs.readFileSync('world.json', 'utf8')) } catch (e) { if (i > 1000) throw e } }
 const TOOLS = ${JSON.stringify(unity.SERVER_TOOLS.map((d) => serverTool(d)))}
+const SHAPES = ${JSON.stringify(values.SHAPE_PARTS)}
 let buf = ''
 process.stdin.on('end', () => process.exit(0))
 process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); if (m.id !== undefined) void answer(m) } })
@@ -744,6 +745,13 @@ async function answer(m) {
     if (!w.noFile) setTimeout(() => fs.writeFileSync(a.material, '%YAML 1.1\\n--- !u!21 &2100000\\nMaterial:\\n' + Object.entries(w.fileSays ?? want).map(([k, v]) => '    - ' + k + ': ' + line(v) + '\\n').join('')), w.lateFile ?? 0)
     return matText(a.material, { shader: m.shader, applied, unknown: w.unknown ?? [] })
   }
+  const t0 = (o) => o.t ?? { p: [0, 0, 0], r: [0, 0, 0, 1], s: [1, 1, 1] }
+  if (name === 'component_get_fields' && a.component === 'UnityEngine.Transform') {
+    const o = w.objects.find((x) => x.id === a.target)
+    if (!o || w.noFields) return NOT('Not Found. x')
+    const xyz = (v) => Object.fromEntries(v.map((n, i) => ['xyzw'[i], n]))
+    return text([['m_LocalRotation', 'Quaternion', t0(o).r], ['m_LocalPosition', 'Vector3', t0(o).p], ['m_LocalScale', 'Vector3', t0(o).s]].map(([n, propertyType, v]) => ({ name: n, path: n, propertyType, isArray: false, arrayLength: null, value: xyz(v) })))
+  }
   const comps = w.comps ?? {}
   const compOf = (t, type) => (comps[t] ? [t] : Object.keys(comps).filter((c) => comps[c].owner === t && (!type || comps[c].type === type.split('.').pop() && (!type.startsWith('UnityEngine.') || !comps[c].mine))))
   const who = (c) => ({ ...w.whoIs, globalId: 'g', assetPath: null, guid: null, fileId: null, instanceId: c, hierarchyPath: w.objects.find((o) => o.id === comps[c].owner).path, type: comps[c].type })
@@ -814,9 +822,13 @@ async function answer(m) {
   }
   if (name.startsWith('gameobject_')) {
     const up = w.objects.find((o) => o.id === a.parent)
-    const o = name === 'gameobject_create' ? { id: String(-1000 - w.objects.length), path: (up?.path ?? '') + '/' + a.name, scene: w.active, global: '${gidText}' + (1000 + w.objects.length) + '-0' } : w.objects.find((x) => x.id === a.target)
+    const o = name === 'gameobject_create' ? { id: String(-1000 - w.objects.length), path: (up?.path ?? '') + '/' + a.name, scene: w.active, global: '${gidText}' + (1000 + w.objects.length) + '-0', comps: [...SHAPES[a.primitive ?? ''], ...(w.adds ?? [])] } : w.objects.find((x) => x.id === a.target)
     if (!o) return text('Error: Pipeline server returned 400 Bad Request: Not Found.', true)
-    save({ status: { ...w.status, sceneDirty: true }, ...(name === 'gameobject_create' ? { objects: [...w.objects, o] } : {}) })
+    save({ status: { ...w.status, sceneDirty: true }, ...(name === 'gameobject_create' ? { objects: [...w.objects, o, ...(w.addsChild ? [{ ...o, id: '78', path: o.path + '/안' }] : [])] } : {}) })
+    if (name === 'gameobject_set_transform') {
+      const t = t0(o), f = (v) => v && v.map(Math.fround)
+      save({ objects: w.objects.map((x) => (x === o ? { ...x, t: { p: w.snaps ?? f(a.position) ?? t.p, r: a.rotation ? [0, a.rotation[1], 0, 1].map(Math.fround) : t.r, s: f(a.scale) ?? t.s } } : x)) })
+    }
     return text({ globalId: o.global, assetPath: null, guid: null, fileId: null, instanceId: o.id, hierarchyPath: o.path, type: 'GameObject' })
   }
   return text('data')
@@ -890,6 +902,8 @@ function desk(e, over = {}) {
     playWaitMs: over.playWaitMs ?? 6000,
     playQuietMs: over.playQuietMs ?? 400,
     playStepMs: 30,
+    autoDone: (s, done) => (k.done ??= []).push([s.runId, { ...done }]),
+    askWhy: (why) => `이유:${why}`,
     stillPlaying: (s, sure) => (k.still ??= []).push([s.roomId, s.runId, sure]),
     ask: async (_s, _t, card, sig) => (k.cards.push(card), k.answer(card, sig)),
     record: (r) => k.records.push(r),
@@ -5031,6 +5045,337 @@ await test('[메뉴] Unity 의 메뉴 목록: 경로 없이 묻기만, 컴파일
   assert.equal(tool.serverVerdict(inner, t), null)
 })
 
+// ---------- 일부 자동 허용 (2B-1) ----------
+const autoState = (over = {}, now = {}) => live({ ceiling: 'auto', ...over }, { permission: 'edit', ai: 'auto', ...now })
+const BOX = ['Transform', 'MeshFilter', 'BoxCollider', 'MeshRenderer']
+/** 자동인 방의 창구 + 가짜 에디터. make / move = 부르고 답 */
+function auto(world = {}, over = {}) {
+  const e = editor({ objects: [{ ...obj('10', '/Root'), comps: BOX }], ...world })
+  const k = desk(e, { state: autoState(), ...over })
+  const s = { ...SESSION, ceiling: 'auto', runId: over.runId ?? 'run1' }
+  const call = (t, a, who = s) => k.hub.call(who, t, a, signal())
+  return {
+    e, k, s, call,
+    make: (name, more = {}) => call('gameobject_create', { name, primitive: 'cube', ...more }),
+    move: (path, more = { position: [1, 2, 3] }) => call('gameobject_set_transform', { target: path, ...more }),
+    one: (path) => (e.set({}), e.world.objects.find((o) => o.path === path)),
+    /** 사람이 Unity 에서 그 물체를 바꿈 */
+    touch: (path, f) => (e.set({}), e.set({ objects: e.world.objects.flatMap((o) => (o.path === path ? f(o) : [o])) }))
+  }
+}
+const sentNow = (g) => g.e.calls('gameobject_create').length + g.e.calls('gameobject_set_transform').length
+await test('[자동] 기본 물체 만들기와 만든 것 옮기기는 카드 없이, 보낸 값 그대로. 원래 있던 물체·부모 정하기·다른 도구는 카드', async () => {
+  const g = auto()
+  for (const primitive of [undefined, ...unity.PRIMITIVES]) {
+    const name = primitive ?? '빈물체'
+    assert.equal(how(await g.call('gameobject_create', { name, ...(primitive ? { primitive } : {}) })), 'ok')
+    assert.equal(how(await g.move(`/${name}`)), 'ok', name)
+    assert.equal(how(await g.move(`/${name}`, { rotation: [0, 45, 0], scale: [0.1, 2, 0.3] })), 'ok', name)
+    assert.equal(how(await g.move(`/${name}`, { position: [0.1, -5, 1e-3] })), 'ok', name)
+  }
+  assert.equal(g.k.cards.length, 0)
+  assert.deepEqual(g.one('/cube').t.p, [0.1, -5, 1e-3].map(Math.fround))
+  assert.deepEqual(new Set(g.k.records.map((r) => `${r.decision} ${r.outcome}`)), new Set(['auto ok']))
+  // 자동으로만 바꿔도 프로젝트는 실행이 끝날 때까지 이 방의 것
+  assert.equal((await g.call(...CREATE, { ...g.s, runId: 'run2', roomId: 'room2' })).reason, 'locked')
+  let n = 0
+  for (const c of [['gameobject_set_transform', { target: '/Root', position: [1, 1, 1] }], ['gameobject_create', { name: '안', parent: '/Root' }], ['gameobject_create', { name: '안2', parent: '/cube' }], ['gameobject_set_active', { target: '/cube', active: false }], ['gameobject_delete', { target: '/sphere' }]]) {
+    assert.equal(how(await g.call(...c)), 'ok', c.join())
+    assert.equal(g.k.cards.length, ++n, c[0])
+    assert.equal(g.k.cards.at(-1).why, undefined) // 원래 카드가 필요한 것에는 '묻는 이유'가 없음
+    assert.equal(g.k.records.at(-1).decision, 'allowed')
+  }
+  // 승인받아 옮긴 원래 물체, 부모 안에 만든 물체는 다시 옮길 때도 카드
+  for (const p of ['/Root', '/Root/안']) {
+    await g.move(p, { position: [4, 4, 4] })
+    assert.equal(g.k.cards.length, ++n, p)
+  }
+  g.k.hub.runEnded('run1')
+  assert.equal(how(await g.call(...CREATE, { ...g.s, runId: 'run2', roomId: 'room2' })), 'ok')
+})
+await test('[자동] 매번 승인·낮춘 실행에서는 전과 똑같이 카드이고 더 읽지도 않음', async () => {
+  for (const [state, ceiling] of [[live(), 'ask'], [autoState({ ceiling: 'ask' }), 'auto'], [autoState({}, { permission: 'ask' }), 'auto'], [autoState({}, { level: 'ask' }), 'auto'], [autoState({}, { ai: 'ask' }), 'auto']]) {
+    const g = auto({}, { state })
+    assert.equal(how(await g.call(...CREATE, { ...g.s, ceiling })), 'ok')
+    assert.deepEqual([g.k.cards.length, g.k.cards[0].why, g.e.calls('component_get_fields').length, g.k.records[0].decision], [1, undefined, 0, 'allowed'])
+  }
+})
+await test('[자동] 한꺼번에 8개, 이어서 2개, 만들기와 옮기기를 함께: 차례대로 모두 됨. 함께 온 카드도 그 뒤의 장면으로', async () => {
+  const g = auto()
+  const eight = await Promise.all(Array.from({ length: MAX_AT_ONCE }, (_, i) => g.make(`상자${i}`)))
+  const two = await Promise.all([g.make('상자8'), g.make('상자9')])
+  assert.deepEqual([...eight, ...two].map(how), Array(10).fill('ok'))
+  assert.equal(g.k.cards.length, 0)
+  const both = await Promise.all([g.make('새것'), g.move('/새것'), g.move('/상자1'), g.call('gameobject_delete', { target: '/상자2' })])
+  assert.deepEqual(both.map(how), Array(4).fill('ok'))
+  assert.deepEqual(g.k.cards.map((c) => c.action), ['gameobject_delete'])
+})
+await test('[자동] 30번까지, 31번째는 이유가 적힌 카드. 실패해도 셈, 새 실행은 0부터', async () => {
+  const g = auto()
+  for (let i = 0; i < 27; i++) assert.equal(how(await g.make(`n${i}`)), 'ok')
+  // Unity 가 거절한 것도 한 번
+  g.e.set({ error: 'Error: Pipeline server returned 400 Bad Request: Parameter Validation Failed. x' })
+  assert.equal(how(await g.make('거절')), 'fail')
+  g.e.set({ error: '' })
+  // 두 번 남았을 때 한꺼번에 넷
+  const four = await Promise.all(['a', 'b', 'c', 'd'].map((x) => g.make(x)))
+  assert.equal(four.filter((r) => how(r) === 'ok').length, 3) // 카드 둘은 같은 장면을 가리켜 하나만 (전과 같음)
+  assert.deepEqual(g.k.cards.map((c) => c.why), ['이유:limit', '이유:limit'])
+  await g.move('/n0')
+  assert.equal(g.k.cards.at(-1).why, '이유:limit')
+  await g.move('/Root')
+  assert.equal(g.k.cards.at(-1).why, undefined)
+  const n = g.k.cards.length
+  g.k.hub.runEnded('run1')
+  assert.deepEqual(g.k.done, [['run1', { make: 29, move: 0, unsure: 0 }]])
+  const next = { ...g.s, runId: 'run2' }
+  assert.equal(how(await g.call('gameobject_create', { name: '새 실행' }, next)), 'ok')
+  assert.equal(g.k.cards.length, n)
+  await g.call('gameobject_set_transform', { target: '/n1', position: [1, 1, 1] }, next) // 앞 실행이 만든 물체는 카드
+  assert.equal(g.k.cards.length, n + 1)
+})
+await test('[자동] 보내기 직전에 연결이 끊겨도 한 번만 세고 다시 보내지 않음', async () => {
+  const g = auto()
+  assert.equal(how(await g.make('a')), 'ok')
+  const real = g.e.link.call.bind(g.e.link)
+  let tries = 0
+  g.e.link.call = async (gen, t, ...rest) => {
+    if (t === 'gameobject_create') throw (tries++, new NotSent('x'))
+    return real(gen, t, ...rest)
+  }
+  for (let i = 0; i < 29; i++) assert.equal((await g.make(`x${i}`)).reason, 'not-connected')
+  assert.equal(tries, 29)
+  g.e.link.call = real
+  await g.make('b')
+  assert.equal(g.k.cards.at(-1).why, '이유:limit')
+  g.k.hub.runEnded('run1')
+  assert.deepEqual(g.k.done, [['run1', { make: 1, move: 0, unsure: 0 }]])
+})
+await test('[자동] 결과를 모르는 변경 뒤로는 끝까지 카드 (카드로 한 변경도, 줄 서 있던 것도, 다시 읽어도)', async () => {
+  const LOST = 'Error: Pipeline server returned 504 Gateway Timeout'
+  for (const [name, spoil] of Object.entries({
+    '자동 만들기': (g) => g.make('모름'),
+    '자동 옮기기': (g) => g.move('/첫째'),
+    '카드로 한 변경': (g) => g.call('gameobject_delete', { target: '/Root' })
+  })) {
+    const g = auto()
+    assert.equal(how(await g.make('첫째')), 'ok')
+    g.e.set({ error: LOST })
+    const bad = spoil(g)
+    const waits = g.make('줄 선 것')
+    assert.equal(how(await bad), 'unsure', name)
+    g.e.set({ error: '' })
+    await waits
+    const n = g.k.cards.length
+    await g.call('editor_status', {})
+    g.e.set({ error: '' })
+    assert.equal(how(await g.make('다음')), 'ok')
+    assert.deepEqual([g.k.cards.length, g.k.cards.at(-1).why], [n + 1, '이유:unsure'], name)
+    assert.equal(how(await g.move('/첫째')), 'ok')
+    assert.equal(g.k.cards.length, n + 2)
+  }
+})
+await test('[자동] 메뉴를 실제로 불렀거나 모르면 그 뒤로 카드, 거절했거나 확실히 안 보냈으면 그대로', async () => {
+  const M = '하늘마을/연구소 장면 만들기'
+  for (const [name, world, answer, stops] of [
+    ['불렀음', {}, { ok: true }, true],
+    ['결과 모름', { menuSays: 'Error: Pipeline server returned 504 Gateway Timeout' }, { ok: true }, true],
+    ['사람이 거절', {}, { ok: false, why: 'denied' }, false],
+    ['Unity 가 거절', { menuSays: 'Error: Pipeline server returned 400 Bad Request: Not Found. x' }, { ok: true }, false]
+  ]) {
+    const g = auto({ menus: [M], ...world })
+    mkdirSync(join(g.e.dir, 'Assets', 'Editor'), { recursive: true })
+    writeFileSync(join(g.e.dir, 'Assets', 'Editor', 'M.cs'), `class M {\n[MenuItem("${M}")] static void F() {}\n}`)
+    const found = (await menus.scanMenus(g.e.dir, signal())).menus.get(M)
+    g.s.target = g.s.cwd = g.s.folder = g.e.dir
+    picks.set(g.e.dir, [{ id: 1, path: M, file: found.file, hash: found.hash }])
+    assert.equal(how(await g.make('첫째')), 'ok')
+    g.k.answer = async () => answer
+    const r = await g.call('menu_run', { path: M })
+    assert.equal(g.k.cards.length, 1, `${name} ${r.text}`)
+    g.k.answer = async () => ({ ok: true })
+    await g.make('다음')
+    assert.deepEqual([g.k.cards.length, g.k.cards.at(-1).why], stops ? [2, '이유:unsure'] : [1, undefined], name)
+  }
+})
+await test('[자동] 만든 물체가 달라졌으면 카드이고, 되돌려 놓거나 승인받아 옮겨도 다시 자동이 되지 않음', async () => {
+  const cases = {
+    '옮김': (o) => [{ ...o, t: { ...o.t, p: [9, 9, 9] } }],
+    '돌림': (o) => [{ ...o, t: { ...o.t, r: [0, 1, 0, 0] } }],
+    '크기': (o) => [{ ...o, t: { ...o.t, s: [2, 1, 1] } }],
+    '컴포넌트를 붙임': (o) => [{ ...o, comps: [...o.comps, 'Rigidbody'] }],
+    '컴포넌트를 뗌': (o) => [{ ...o, comps: ['Transform'] }],
+    '안에 물체를 넣음': (o) => [o, obj('77', `${o.path}/안`)],
+    '컴포넌트 순서': (o) => [{ ...o, comps: [...o.comps].reverse() }]
+  }
+  for (const [name, f] of Object.entries(cases)) {
+    const g = auto()
+    await g.make('상자')
+    assert.equal(how(await g.move('/상자')), 'ok')
+    const before = g.one('/상자')
+    g.touch('/상자', f)
+    assert.equal(how(await g.move('/상자', { position: [5, 5, 5] })), 'ok')
+    assert.equal(g.k.cards.length, 1, name)
+    // 처음 모습 그대로 되돌림
+    g.e.set({ objects: [...g.e.world.objects.filter((o) => !o.path.startsWith('/상자')), before] })
+    await g.move('/상자', { position: [6, 6, 6] })
+    assert.equal(g.k.cards.length, 2, name)
+    assert.equal(g.k.cards[1].why, undefined)
+  }
+  // 물체는 그대로인데 둘레가 달라짐
+  for (const [name, f] of Object.entries({
+    '같은 이름의 다른 물체로 바뀜': (g) => g.touch('/상자', (o) => [{ ...o, id: '-9999', global: gid(9999) }]),
+    '스크립트를 다시 부름': (g) => g.e.set({ status: { ...g.e.world.status, codeLoadCount: g.e.world.status.codeLoadCount + 1 } }),
+    '에디터를 다시 켬': (g) => (g.e.mark = 'E2'),
+    '장면 이름이 다름': (g) => g.e.set({ scenes: [{ name: 'T', path: 'Assets/T.unity' }] }),
+    '같은 이름의 스크립트가 붙음': (g) => g.e.set({ scripts: ['/상자'] }),
+    '위치를 못 읽음': (g) => g.e.set({ noFields: true }),
+    '스크립트를 못 읽음': (g) => g.e.set({ noScripts: 'Error: x' })
+  })) {
+    const g = auto()
+    await g.make('상자')
+    g.e.set({})
+    f(g)
+    await g.move('/상자')
+    assert.equal(g.k.cards.length, 1, name)
+  }
+  // 위치를 읽는 도구가 보기로 표시되지 않으면 옮기기는 자동이 아님
+  const g = auto({ noMark: 'component_get_fields' })
+  assert.equal(how(await g.make('상자')), 'ok')
+  assert.equal(how(await g.move('/상자')), 'ok')
+  assert.equal(g.k.cards.length, 1)
+})
+await test('[검토] 옮기기 직전 조회가 실패한 물체는 다시 연결돼도 카드 (경로로도 번호로도), 다른 물체는 그대로 자동', async () => {
+  for (const how1 of ['물체를 알기 전에 끊김', '물체를 읽다가 끊김', '너무 느림', '전역 번호로']) {
+    const g = auto()
+    for (const n of ['상자', '다른']) assert.equal(how(await g.make(n)), 'ok')
+    const real = g.e.link.look.bind(g.e.link)
+    let failed = 0
+    g.e.link.look = async (gen, handles, go, closer, whole, more, last) => {
+      if (!handles.length || failed) return real(gen, handles, go, closer, whole, more, last)
+      if (how1 === '너무 느림') return (await real(gen, handles, go, closer, whole, more, last), failed++, { ok: false, why: 'editor-busy', text: '느림' })
+      if (how1 === '물체를 읽다가 끊김') await real(gen, handles, go, closer, whole, more, last)
+      failed++
+      return { ok: false, why: 'not-connected', text: '끊김' }
+    }
+    const target = how1 === '전역 번호로' ? g.one('/상자').global : '/상자'
+    await g.move(target)
+    assert.equal(failed, 1, how1)
+    const n = g.k.cards.length
+    assert.equal(how(await g.move('/상자', { position: [5, 5, 5] })), 'ok')
+    assert.equal(g.k.cards.length, n + 1, how1)
+    assert.equal(how(await g.move('/다른')), 'ok')
+    assert.equal(g.k.cards.length, n + 1 + (how1 === '전역 번호로' ? 1 : 0), how1) // 어느 것인지 모르면 모두
+  }
+})
+await test('[검토] 30번째로 자동으로 옮긴(만든) 물체를 다시 옮길 때도 카드에 30번 이유, 원래 물체에는 없음', async () => {
+  for (const last of ['move', 'make']) {
+    const g = auto()
+    for (let i = 0; i < 29; i++) assert.equal(how(await g.make(`n${i}`)), 'ok')
+    assert.equal(how(await (last === 'move' ? g.move('/n3') : g.make('끝'))), 'ok')
+    assert.equal(g.k.cards.length, 0)
+    const p = last === 'move' ? '/n3' : '/끝'
+    for (const x of [7, 8]) assert.equal(how(await g.move(p, { position: [x, 0, 0] })), 'ok')
+    assert.deepEqual(g.k.cards.map((c) => c.why), ['이유:limit', '이유:limit'], last)
+    await g.move('/Root')
+    assert.equal(g.k.cards.at(-1).why, undefined)
+  }
+})
+await test('[자동] 만든 직후 기준과 다르면 처음부터 자동 대상이 아님: 스크립트·안의 물체·다른 컴포넌트·읽기 실패', async () => {
+  const back = { adds: undefined, addsChild: undefined, scripts: undefined, noFields: false, noScripts: undefined }
+  for (const [name, world] of Object.entries({
+    '스크립트가 붙음': { adds: ['Spawner'] },
+    '기본 컴포넌트가 하나 더': { adds: ['BoxCollider'] },
+    '이름만 같은 스크립트': { scripts: ['/상자'] },
+    '안에 물체가 있음': { addsChild: true },
+    '위치를 못 읽음': { noFields: true },
+    '스크립트를 확인 못 함': { noScripts: 'Error: x' }
+  })) {
+    const g = auto(world)
+    assert.equal(how(await g.make('상자')), 'ok')
+    assert.equal(g.k.cards.length, 0)
+    // 그 뒤 멀쩡해져도
+    g.e.set(back)
+    g.touch('/상자', (o) => [{ ...o, comps: BOX }])
+    g.e.set({ objects: g.e.world.objects.filter((o) => o.path !== '/상자/안') })
+    await g.move('/상자')
+    assert.equal(g.k.cards.length, 1, name)
+  }
+  // 옮긴 결과가 보낸 값과 다르면(프로젝트 코드가 끌어다 놓음) 그 뒤로 카드
+  const g = auto({ snaps: [0, 0, 0] })
+  await g.make('상자')
+  assert.equal(how(await g.move('/상자')), 'ok')
+  await g.move('/상자')
+  assert.equal(g.k.cards.length, 1)
+})
+await test('[자동] 기준 판정: 모양마다 정확한 컴포넌트, 맨 위, 활성 장면, 값의 모양', () => {
+  const place = JSON.stringify(['S', 'Assets/S.unity'])
+  const tree = (node, more = {}) => ({ isError: false, text: JSON.stringify({ sceneName: 'S', scenePath: 'Assets/S.unity', isActive: true, roots: [{ name: 'A', instanceId: '5', hierarchyPath: '/A', activeSelf: true, components: BOX, children: [], ...node }], ...more }) })
+  const v = (name, x) => ({ name, path: name, propertyType: '', isArray: false, value: x })
+  const F = [v('m_LocalRotation', { x: 0, y: 0, z: 0, w: 1 }), v('m_LocalPosition', { x: 1, y: 2, z: 3 }), v('m_LocalScale', { x: 1, y: 1, z: 1 })]
+  const fields = (l = F) => ({ isError: false, text: JSON.stringify(l) })
+  const none = { isError: false, text: 'null' }
+  const look = (a, b = fields(), c = none, made = { primitive: 'cube' }) => values.unityOwn.look([a, b, c], '5', place, made)
+  assert.deepEqual([look(tree({})).position, look(tree({})).rotation], [[1, 2, 3], [0, 0, 0, 1]])
+  assert.ok(look(tree({ components: [...BOX].reverse() })))
+  for (const [shape, parts] of Object.entries(values.SHAPE_PARTS)) {
+    const made = shape ? { primitive: shape } : {}
+    assert.ok(look(tree({ components: parts }), undefined, undefined, made), shape)
+    for (const [other, p] of Object.entries(values.SHAPE_PARTS)) assert.equal(!!look(tree({ components: p }), undefined, undefined, made), JSON.stringify(p) === JSON.stringify(parts), `${shape} ${other}`)
+  }
+  assert.deepEqual(Object.keys(values.SHAPE_PARTS).sort(), ['', ...unity.PRIMITIVES].sort())
+  for (const bad of [tree({ instanceId: '6' }), tree({ hierarchyPath: '/B/A' }), tree({ children: [{}] }), tree({ childCount: 1 }), tree({ children: undefined }), tree({ components: undefined }), tree({ components: [...BOX, null] }), tree({}, { isActive: false }), tree({}, { sceneName: 'T' }), tree({}, { assetPath: 'x' }), tree({}, { roots: [] }), { ...tree({}), isError: true }, undefined]) assert.equal(look(bad), null)
+  for (const bad of [fields([]), fields([...F, F[0]]), fields([v('m_LocalRotation', '<unsupported:Quaternion>'), F[1], F[2]]), fields({}), { ...fields(), isError: true }, undefined]) assert.equal(values.unityOwn.look([tree({}), bad, none], '5', place, { primitive: 'cube' }), null)
+  assert.equal(look(tree({}), fields(), { isError: true, text: 'x' }), null)
+  assert.equal(look(tree({}), fields(), none, { primitive: 'constructor' }), null)
+})
+await test('[자동] 읽는 동안 멈추거나 차단하면 보내지 않음, 상태가 나쁘면 카드도 없이 전과 같은 거절', async () => {
+  const g = auto()
+  await g.make('상자')
+  for (const [state, why] of [[autoState({}, { paused: true }), 'paused'], [autoState({}, { blocked: true }), 'blocked'], [autoState({ live: false }), 'ended']]) {
+    const n = sentNow(g)
+    g.e.set({ slow: { component_get_fields: 150 } })
+    const p = g.move('/상자')
+    await sleep(80)
+    g.k.state = state
+    assert.equal((await p).reason, why)
+    assert.equal(sentNow(g), n)
+    g.k.state = autoState()
+    g.e.set({ slow: {} })
+    await g.make(`상자 ${why}`)
+  }
+  assert.equal(g.k.cards.length, 0)
+  const n = sentNow(g)
+  g.e.set({ status: { ...g.e.world.status, playMode: 'playing' } })
+  assert.equal((await g.make('x')).reason, 'editor-busy')
+  g.e.set({ status: { ...g.e.world.status, playMode: 'stopped' }, scenes: [...g.e.world.scenes, { name: 'U', path: 'Assets/U.unity' }] })
+  assert.equal((await g.make('x')).reason, 'target') // 어느 장면에 만들지 모름
+  assert.deepEqual([sentNow(g), g.k.cards.length], [n, 0])
+})
+await test('[자동] 끝난 뒤 온 결과까지 기다려 한 번만 알림', async () => {
+  const g = auto()
+  await g.make('a')
+  await g.move('/a')
+  g.e.set({ slow: { gameobject_create: 300 } })
+  const p = g.make('b')
+  await waitFor(() => g.e.calls('gameobject_create').length === 2, '전송')
+  const waits = g.make('c') // 줄만 선 것
+  g.k.hub.runEnded('run1')
+  assert.equal(g.k.done, undefined)
+  assert.equal(how(await p), 'ok')
+  assert.equal((await waits).ok, false)
+  assert.deepEqual(g.k.done, [['run1', { make: 2, move: 1, unsure: 0 }]])
+  // 결과를 모르는 것도
+  const h = auto({ error: 'Error: Pipeline server returned 504 Gateway Timeout' })
+  await h.make('a')
+  h.k.hub.runEnded('run1')
+  h.k.hub.runEnded('run1')
+  assert.deepEqual(h.k.done, [['run1', { make: 0, move: 0, unsure: 1 }]])
+})
+
+// 가짜 프로그램이 정말 끝난 뒤에 폴더를 지움
+for (const e of editors) e.link.dispose()
+await Promise.all(editors.map((e) => e.link.rest()))
 for (const d of projects) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 console.log(`\n${n} tests passed`)
 process.exit(0)

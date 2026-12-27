@@ -21,15 +21,17 @@ export type ExtBlockReason =
   | 'direct-server'
 
 /**
- * What a room / an AI may do. Shown as: none 접근 불가 · read 읽기 전용(보기만) · ask 실행 전 승인(매번 승인).
- * The lowest of everything that has a say counts (main: gateCore.ts judge). "일부 자동 허용" (2B) does not exist yet.
+ * What a room / an AI may do, from low to high. Shown as: none 접근 불가 · read 읽기 전용(보기만) · ask 실행 전 승인(매번 승인) · auto 일부 자동 허용
+ * (making basic objects, and moving the ones this very run made, up to 30 per run; everything else still has its card).
+ * The lowest of everything that has a say counts (main: gateCore.ts judge). 'auto' also needs the room's own permission 수정 허용.
  */
-export type ExtLevel = 'none' | 'read' | 'ask'
+export type ExtLevel = 'none' | 'read' | 'ask' | 'auto'
 
 /**
- * What keeps the room this low ('' = nothing, it is 'ask'). The first one in this order:
+ * What keeps the room this low ('' = nothing to tell: it is 'auto', or 'ask' because its AI has no more). For 'ask' it is only
+ * 'permission' or 'level', when its AI has 'auto' and this room does not get it. The first one in this order:
  * blocked 이 방 차단 · off 이 방에서 안 쓰기 · paused 모든 방 멈춤 · engine this AI cannot (Antigravity) · permission 방 권한이 읽기만 ·
- * plan 계획 승인 전 · level 이 방에서 "보기만" · ai 이 프로젝트의 AI별 권한
+ * plan 계획 승인 전 · level 이 방에서 "보기만" / "매번 승인" · ai 이 프로젝트의 AI별 권한
  */
 export type ExtWhy = '' | 'blocked' | 'off' | 'paused' | 'engine' | 'permission' | 'plan' | 'level' | 'ai'
 
@@ -37,11 +39,12 @@ export type ExtWhy = '' | 'blocked' | 'off' | 'paused' | 'engine' | 'permission'
  *  choice: 아직 쓸 수 없음 + why) */
 export type ExtAi = 'claude' | 'codex'
 export const EXT_AIS: ExtAi[] = ['claude', 'codex']
-export const EXT_LEVELS: ExtLevel[] = ['none', 'read', 'ask']
+export const EXT_LEVELS: ExtLevel[] = ['none', 'read', 'ask', 'auto']
 
-/** "이 방에서": off 안 쓰기 · read 보기만 · project 프로젝트 설정대로 */
-export type ExtRoomUse = 'off' | 'read' | 'project'
-export const EXT_ROOM_USES: ExtRoomUse[] = ['off', 'read', 'project']
+/** "이 방에서": off 안 쓰기 · read 보기만 · ask 매번 승인 (offered only while the room's AI has 'auto' in this project; else the same as
+ *  project) · project 프로젝트 설정대로 */
+export type ExtRoomUse = 'off' | 'read' | 'ask' | 'project'
+export const EXT_ROOM_USES: ExtRoomUse[] = ['off', 'read', 'ask', 'project']
 
 /** What is set for the project of this room: the same in every room of it. */
 export interface ExtProjectView {
@@ -54,6 +57,9 @@ export interface ExtProjectView {
   /** "새 방에도 켜기" as it really works now. problem = why it is off although it was switched on (another project lies in the
    *  folder now, or that could not be read): show it at the box; switching it on again settles it ('' = none) */
   newRooms: { on: boolean; problem: string }
+  /** "일부 자동 허용도 새 방에 넘기기" (cc:extSetAutoNewRooms). null = not shown: 새 방에도 켜기 is off, or no AI has 'auto'. Off = a new
+   *  room starts with 매번 승인 */
+  autoNewRooms: boolean | null
 }
 
 export interface ExtRoomView {
@@ -64,8 +70,8 @@ export interface ExtRoomView {
   cwd: string
   /** the room's switch (ext_rooms); applies from a message sent after the run that goes on. false = "안 쓰기" */
   on: boolean
-  /** which of "이 방에서" is marked. 'ask' = "프로젝트 설정대로", but never more than 매번 승인 (a room that went on from another AI's
-   *  room): shown as 'project'. 'unknown' = stored by a newer app, nothing is allowed: mark none, any choice settles it */
+  /** which of "이 방에서" is marked. 'ask' = never more than 매번 승인 (chosen, or a new room that did not take 'auto' over): shown as
+   *  'project' unless project.ai[the room's AI] is 'auto'. 'unknown' = stored by a newer app, nothing is allowed: mark none, any choice settles it */
   level: 'project' | 'ask' | 'read' | 'unknown'
   /** why `access` is not higher */
   why: ExtWhy
@@ -82,7 +88,7 @@ export interface ExtRoomView {
   blocked: boolean
   /** null = the switch may be turned on */
   cannot: { reason: ExtBlockReason; text: string } | null
-  /** what the room may really do now (from a message sent after the run that goes on): for the chip "매번 승인" / "보기만" / "차단됨" */
+  /** what the room may really do now (from a message sent after the run that goes on): for the chip "일부 자동" / "매번 승인" / "보기만" / "차단됨" */
   access: ExtLevel
   link: ExtLinkState
   /** plain-Korean cause and what to do ('' = none) */
@@ -92,6 +98,9 @@ export interface ExtRoomView {
   target: string
   /** name of the room whose run is changing this project now ('' = nobody, or this room) */
   lockedBy: string
+  /** a helper (수정 맡기기) edits files in or around this project, so nothing can be changed: one ready Korean line for the place of
+   *  `lockedBy` ('' = none) */
+  helperBusy: string
 }
 
 /** One line of "최근 기록": 시각 · 방 · AI · 한 일 · 결과. What was sent and what came back is never stored. */
@@ -107,6 +116,8 @@ export interface ExtCallView {
   /** plain-Korean name of the tool */
   what: string
   change: boolean
+  /** "묻지 않음": this change was sent without a card (일부 자동 허용). Never for looking */
+  auto: boolean
   /** ok 됐어요 · fail 실패 · refused 거절(실행하지 않음) · unsure 확인 필요 */
   result: 'ok' | 'fail' | 'refused' | 'unsure'
   /** plain-Korean reason ('' = none needed) */
@@ -139,6 +150,9 @@ export interface ExtCardInfo {
   action: string
   /** the values in plain Korean, in order */
   values: { label: string; value: string }[]
+  /** "묻는 이유": one ready Korean line, only when a change that went without a card before needs one now (30 used up, or a change
+   *  whose result is not known) */
+  why?: string
 }
 
 // ---------- picked menus ("AI 가 실행을 요청할 수 있는 메뉴", docs/plans/2026-12-26-unity-custom-menu.md) ----------
@@ -217,13 +231,15 @@ export interface ExtInvoke {
   // Everything that sets something: lowering counts at once, also in a run that is going on (its open cards are taken back; a
   // change that was already sent to Unity stays), raising from a message sent after that run. The answer is the room's new view; every other
   // room it concerns gets cc:extChanged. When it cannot be done the call fails with a Korean sentence.
-  /** "이 방에서" 안 쓰기 / 보기만 / 프로젝트 설정대로. While `cannot` is set a room that is off stays off (the view says why).
+  /** "이 방에서" 안 쓰기 / 보기만 / 매번 승인 / 프로젝트 설정대로. While `cannot` is set a room that is off stays off (the view says why).
    *  target = view.target, also when it is '' */
   'cc:extSetRoom': { req: { roomId: string; serverId: ExtServerId; target: string; use: ExtRoomUse }; res: ExtRoomView }
   /** "이 프로젝트의 AI별 권한". target = view.target */
   'cc:extSetAi': { req: { roomId: string; serverId: ExtServerId; target: string; ai: ExtAi; level: ExtLevel }; res: ExtRoomView }
   /** "새 방에도 켜기". Rooms that are there already are not touched. target = view.target */
   'cc:extSetNewRooms': { req: { roomId: string; serverId: ExtServerId; target: string; on: boolean }; res: ExtRoomView }
+  /** "일부 자동 허용도 새 방에 넘기기". on: true only while project.autoNewRooms is not null. target = view.target */
+  'cc:extSetAutoNewRooms': { req: { roomId: string; serverId: ExtServerId; target: string; on: boolean }; res: ExtRoomView }
   /** [모든 방 멈춤] / [다시 쓰기]: every room of every project. roomId = the room the window belongs to. No target: this and
    *  cc:extSetBlocked always work */
   'cc:extSetPaused': { req: { roomId: string; serverId: ExtServerId; paused: boolean }; res: ExtRoomView }

@@ -24,8 +24,8 @@ const hooks = registerHooks({
 })
 const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
 const ipc = { ...(await import('../src/shared/ipc/cc.ts')), ...(await import('../src/shared/ipc/ext.ts')) }
-const [gateCore, hub, pipe, serverCore, toolCore, unityCore, collabCore, rules, summarize, board, unityCliCore, unityUpdateCore, unityMenus, unityLink] = await Promise.all(
-  ['extTools/gateCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/unityCore', 'claudeCode/unityUpdateCore', 'extTools/servers/unityMenus', 'extTools/servers/unityLink'].map(real)
+const [gateCore, hub, pipe, helperGuard, serverCore, toolCore, unityCore, collabCore, rules, summarize, board, unityCliCore, unityUpdateCore, unityMenus, unityLink] = await Promise.all(
+  ['extTools/gateCore', 'extTools/hub', 'extTools/pipe', 'extTools/helperGuard', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/unityCore', 'claudeCode/unityUpdateCore', 'extTools/servers/unityMenus', 'extTools/servers/unityLink'].map(real)
 )
 hooks.deregister()
 
@@ -78,6 +78,7 @@ const query = ({ prompt, options }) => {
 }
 const shared = {
   ipc,
+  helperGuard,
   events: { hubEvents },
   rooms: {
     getRoom: (id) => (id === room.id ? room : null),

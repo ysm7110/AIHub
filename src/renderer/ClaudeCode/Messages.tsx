@@ -463,6 +463,12 @@ export function ExternalCard({
             {EXT_CARD.title.replace('{ai}', () => x.ai).replace('{program}', () => x.program)}
           </div>
           <dl className="cc-ext-dl">
+            {x.why && (
+              <>
+                <dt>{EXT_CARD.why}</dt>
+                <ExtValue text={x.why} />
+              </>
+            )}
             <dt>{EXT_CARD.action}</dt>
             <dd>
               <b>{x.action}</b>

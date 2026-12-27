@@ -33,6 +33,10 @@
 //    call at a time and at most AIHUB_COLLAB_MAX calls per process (= one turn); API key / other provider variables
 //    are removed from the child's env (subscription login only). Bad room values = every call refused. Without that
 //    env nothing here changes.
+//  - 도우미와 부딪히지 않기 (room mode, ask_claude / ask_codex that may edit): right before it starts, the app is asked on the
+//    pipe named in rooms.live.json (src/main/extTools/helperGuard.ts), one connection per call, kept until the helper is
+//    really gone. No answer / a Unity change going on = the call is refused with the reason and not counted; an answer
+//    never makes a read-only call an editing one. When that connection ends, the helper is stopped.
 //  - Antigravity rooms (--for antigravity, registered ONCE by AI Hub in Antigravity's own MCP config through
 //    `agy mcp add`, src/main/antigravity/roomServer.ts; no --data in it): tools ask_claude / ask_codex only, never
 //    ask_antigravity. NO tools at all unless AI Hub gave this agy run AIHUB_COLLAB_ROOM + AIHUB_COLLAB_RUN +
@@ -43,6 +47,7 @@
 'use strict'
 const { spawn, execFile } = require('node:child_process')
 const fs = require('node:fs')
+const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -513,6 +518,8 @@ function childEnv(env, depth, collab) {
       if (COLLAB_ENV_STRIP.includes(up) || up.startsWith('AIHUB_COLLAB_')) delete e[k]
     }
   }
+  // the 외부 도구 ticket and pipe of the room's own run are never a helper's
+  for (const k of Object.keys(e)) if (k.toUpperCase().startsWith('AIHUB_EXT_')) delete e[k]
   e.AIHUB_SUBAGENT_DEPTH = String(depth + 1)
   e.NO_COLOR = '1'
   return e
@@ -539,6 +546,11 @@ const COLLAB_TEXT = {
   busy: '도우미가 이미 일하는 중이에요. 끝난 뒤 한 번에 하나씩 요청하세요. (one call at a time)',
   limit: (max) => `이번 턴의 도우미 호출 한도(${max}번)에 닿았어요. 더 부르지 말고 지금까지의 결과와 남은 일을 사용자에게 보고하세요. (collab call limit reached)`,
   login: `Claude Code 로그인이 풀렸어요. 다시 부르지 말고 사용자에게 AI Hub 설정 > 서비스에서 [로그인 창 열기]를 눌러 달라고 하세요. (login required)`,
+  unity: 'Unity 를 바꾸는 중이라 도우미에게 맡기지 않았어요. 끝난 뒤 다시 맡겨 주세요.',
+  path: '이 방 폴더의 실제 위치를 확인하지 못해 도우미에게 고치기를 맡기지 않았어요. 사용자에게 방의 작업 폴더를 확인해 달라고 알리세요. (helper guard: folder)',
+  offline: '지금 고쳐도 되는지 앱에 물어보지 못해 도우미에게 고치기를 맡기지 않았어요. 잠시 뒤 다시 해 보고, 그래도 같으면 사용자에게 AI Hub 를 껐다 켜 달라고 알리세요. (helper guard: no answer)',
+  lost: '도우미가 일하는 중에 앱과의 연결이 끊겨 멈췄어요. 이미 바뀐 파일이 있을 수 있으니 확인하세요. (helper guard: connection lost)',
+  cancelled: '도우미를 시작하기 전에 취소했어요. (cancelled)',
   usage: 'Claude 사용량 한도에 닿았어요. 다시 부르지 말고 사용자에게 알리세요. (usage limit)',
   /** put before the answer when 수정 맡기기 was lowered for one call */
   readOnly: {
@@ -626,7 +638,7 @@ function foldersOverlap(a, b) {
 }
 
 /** rooms.live.json: must equal LIVE_VERSION / LIVE_MAX_AGE_MS in src/main/codex/collabCore.ts */
-const LIVE_VERSION = 2
+const LIVE_VERSION = 3
 const LIVE_MAX_AGE_MS = 5 * 60 * 1000
 
 /**
@@ -656,6 +668,98 @@ function liveCheck(live, collab, helper, folder, now = Date.now()) {
     (r) => r && typeof r === 'object' && r.id !== collab.room && r.permission !== 'read' && typeof r.cwd === 'string' && foldersOverlap(r.cwd, folder)
   )
   return other ? { ok: true, edit: false, why: 'busy' } : { ok: true, edit: true, why: '' }
+}
+
+// ---------- 도우미와 부딪히지 않기: src/main/extTools/helperGuard.ts ----------
+
+/** the only addresses the app makes */
+const GUARD_RE = process.platform === 'win32' ? /^\\\\\.\\pipe\\aihub-guard-[0-9a-f]{32}$/ : /^\/.*\/aihub-guard-[0-9a-f]{32}\.sock$/
+const GUARD_MS = 10 * 1000
+const GUARD_NO = ['unity', 'busy', 'permission', 'ended', 'path']
+
+/**
+ * Asks the app for "this helper edits the room's folder now". slot = the call ({ cancelled, cancel }): cancel() while it waits
+ * ends it. Resolves { why } ('offline' = no answer) or { hold }: kept until free(), which is called when the helper is gone
+ * or was never started. onLost = the app wants it to end, or its side ended first.
+ */
+function askGuard(address, ask, slot, ms = GUARD_MS) {
+  return new Promise((resolve) => {
+    if (typeof address !== 'string' || !GUARD_RE.test(address)) return resolve({ why: 'offline' })
+    const sock = net.connect(address)
+    let over = false
+    let freed = false
+    let answered = false
+    let stop = false // the app wants the helper to end; what is said to it still counts
+    let buf = ''
+    const waiting = []
+    const hold = {
+      onLost: null,
+      started: false,
+      there: () => !over && !stop,
+      pid(n) {
+        hold.started = true
+        if (!over) sock.write(`${JSON.stringify({ t: 'pid', pid: n })}\n`)
+      },
+      free() {
+        if (freed) return
+        freed = true
+        if (!over) sock.end('{"t":"free"}\n')
+      },
+      /** the app has heard that it is free (at most `most` ms); not waited for while the helper is still there */
+      settled: (most) =>
+        new Promise((done) => {
+          if (over || !freed) return done()
+          waiting.push(done)
+          setTimeout(done, most).unref()
+        })
+    }
+    const answer = (v) => {
+      if (answered) return
+      answered = true
+      clearTimeout(timer)
+      if (!v.hold && !over) {
+        // the app may have said yes at this very moment: it must hear that nothing was started
+        freed = true
+        sock.end('{"t":"free"}\n')
+        setTimeout(() => sock.destroy(), 2000).unref()
+      }
+      resolve(v)
+    }
+    const timer = setTimeout(() => answer({ why: 'offline' }), ms)
+    slot.cancel = () => {
+      slot.cancelled = true
+      answer({ why: 'cancelled' })
+    }
+    sock.setEncoding('utf8')
+    sock.on('error', () => {})
+    sock.on('data', (s) => {
+      buf += s
+      for (let i; (i = buf.indexOf('\n')) >= 0; ) {
+        let m = null
+        try {
+          m = JSON.parse(buf.slice(0, i))
+        } catch {
+          /* not an answer */
+        }
+        buf = buf.slice(i + 1)
+        if (!answered) {
+          if (m && m.t === 'ok') answer({ hold })
+          else answer({ why: m && m.t === 'no' && GUARD_NO.includes(m.why) ? m.why : 'offline' })
+        } else if (m && m.t === 'stop' && !stop) {
+          stop = true
+          if (!freed && hold.onLost) hold.onLost()
+        }
+      }
+      if (buf.length > 1000) sock.destroy()
+    })
+    sock.on('close', () => {
+      over = true
+      answer({ why: 'offline' })
+      for (const f of waiting) f()
+      if (!freed && hold.onLost) hold.onLost()
+    })
+    sock.write(`${JSON.stringify({ t: 'ask', room: ask.room, run: ask.run, helper: ask.helper, by: process.pid })}\n`)
+  })
 }
 
 /** The folder to run in, with links resolved (the very path that was checked, never the one as written), when
@@ -807,7 +911,7 @@ function main() {
   const dataDir = agySide
     ? agyBase && !agyBase.error ? agyBase.data : ''
     : cli.data && path.isAbsolute(cli.data) ? cli.data : ''
-  const running = new Map() // request id -> cancel()
+  const running = new Map() // request id -> { cancelled, cancel() }
   // 방 도우미: null = off (everything below is as before). Claude / Codex side: fixed from env. Antigravity side:
   // read from rooms.live.json again for tools/list and every call (refresh); its truthiness never changes.
   let collab = agySide ? (agyBase ? { error: true } : null) : collabOf(process.env, cli.for)
@@ -851,21 +955,26 @@ function main() {
   const toolText = (id, text, isError, meta) =>
     reply(id, { content: [{ type: 'text', text }], isError: !!isError, ...(meta ? { _meta: { [HELPER_META_KEY]: meta } } : {}) })
 
-  /** Run one child; resolves { code, stdout, stderr, timedOut, cancelled }. */
-  function runChild(id, command, args, { cwd, stdin, timeoutMs }) {
+  /** Run one child; resolves { code, stdout, stderr, timedOut, cancelled, lost }. slot = this call in `running`; hold = the app's
+   *  leave to edit (askGuard), given back when the child is really gone, however the call itself ended. */
+  function runChild(command, args, { cwd, stdin, timeoutMs }, { slot, hold }) {
+    // asked right before the start: nothing is waited for after this
+    if (slot.cancelled || (hold && !hold.there())) {
+      return Promise.resolve({ code: -1, stdout: '', stderr: '', timedOut: false, cancelled: true, lost: !slot.cancelled })
+    }
     return new Promise((resolve) => {
       let stdout = ''
       let stderr = ''
       let timedOut = false
       let cancelled = false
+      let lost = false
       let settled = false
       let child
       const finish = (code) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        running.delete(id)
-        resolve({ code, stdout, stderr, timedOut, cancelled })
+        resolve({ code, stdout, stderr, timedOut, cancelled: cancelled || lost, lost })
       }
       try {
         child = spawn(command, args, {
@@ -876,8 +985,12 @@ function main() {
           stdio: ['pipe', 'pipe', 'pipe']
         })
       } catch {
-        resolve({ code: -1, stdout: '', stderr: 'could not start the program', timedOut: false, cancelled: false })
+        resolve({ code: -1, stdout: '', stderr: 'could not start the program', timedOut: false, cancelled: false, lost: false })
         return
+      }
+      if (hold && child.pid) {
+        hold.pid(child.pid)
+        child.on('exit', () => hold.free())
       }
       const kill = () => {
         if (!child.pid || child.exitCode !== null) return
@@ -892,10 +1005,17 @@ function main() {
         timedOut = true
         kill()
       }, timeoutMs)
-      running.set(id, () => {
+      slot.cancel = () => {
         cancelled = true
         kill()
-      })
+      }
+      if (hold) {
+        hold.onLost = () => {
+          if (cancelled || timedOut || child.exitCode !== null || child.signalCode !== null) return
+          lost = true
+          kill()
+        }
+      }
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
       child.stdout.on('data', (s) => {
@@ -917,19 +1037,20 @@ function main() {
   const fallbackCwd = () => (isDir(process.cwd()) ? process.cwd() : os.homedir())
 
   function failText(name, r, opts) {
+    if (r.lost) return COLLAB_TEXT.lost
     if (r.cancelled) return `${name} 실행을 취소했어요. (cancelled)`
     if (r.timedOut) return `${name} 가 ${opts.timeoutMin}분 안에 끝나지 않아 멈췄어요. (timed out; split the task into smaller parts)`
     const why = tail(r.stderr || r.stdout, 600)
     return `${name} 실행이 실패했어요. (failed${r.code !== null && r.code !== undefined ? `, exit ${r.code}` : ''})${why ? `\n${why}` : ''}`
   }
 
-  async function askClaude(id, input, opts) {
+  async function askClaude(input, opts) {
     const exe = checkExe(runtime().claudeExe)
     if (!exe) return ['Claude Code(claude.exe)를 찾지 못했어요. AI Hub 에서 연결을 다시 해 주세요. (claude.exe not found)', true]
     // room mode: this call's own mode (opts.allowEdits was set from the live check)
     const args = claudeArgs(opts, opts.claudeEffort === 'default' ? null : readJson('models.cache.json'), collab ? (opts.allowEdits ? 'dev' : 'review') : undefined)
     assertSafe(args, -1)
-    const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 })
+    const r = await runChild(exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 }, input)
     const j = parseClaudeJson(r.stdout)
     // a success = exit code 0 AND an explicit success result
     if (j && j.ok && r.code === 0 && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
@@ -945,7 +1066,7 @@ function main() {
     return [failText('Claude Code', r, opts), true]
   }
 
-  async function askCodex(id, input, opts) {
+  async function askCodex(input, opts) {
     const exe = checkExe(runtime().codexExe)
     if (!exe) return ['Codex(codex.exe)를 찾지 못했어요. AI Hub 에서 연결을 다시 해 주세요. (codex.exe not found)', true]
     // the person's ~/.codex/config.toml and every .codex/config.toml in / above the folder: a server named
@@ -963,7 +1084,7 @@ function main() {
     // 한글 깨짐 안내 (Windows read-only): the app's default text, the person's subagents.json over it, read live
     const hint = winReadOnlyHint(process.platform, codexSandboxMode(opts), runtime().defaults, readJson('subagents.json'))
     try {
-      const r = await runChild(id, exe, args, { cwd: input.cwd, stdin: withLead(withRole(input.prompt, opts.codexRole), hint), timeoutMs: opts.timeoutMin * 60000 })
+      const r = await runChild(exe, args, { cwd: input.cwd, stdin: withLead(withRole(input.prompt, opts.codexRole), hint), timeoutMs: opts.timeoutMin * 60000 }, input)
       let last = ''
       try {
         last = fs.readFileSync(lastFile, 'utf8')
@@ -981,7 +1102,7 @@ function main() {
     }
   }
 
-  async function askAgy(id, input, opts) {
+  async function askAgy(input, opts) {
     if (!agyHelperOn(opts)) return [AGY_OFF_TEXT, true]
     const sp = checkAgySpawn(runtime().agy)
     if (!sp) {
@@ -991,7 +1112,7 @@ function main() {
     assertSafe(flags, 1)
     assertAgyHelperFlags(flags)
     if (!agyHelperOn(options())) return [AGY_OFF_TEXT, true] // checked again right before the spawn
-    const r = await runChild(id, sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 })
+    const r = await runChild(sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 }, input)
     const j = parseAgyStream(r.stdout)
     if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
     // the result's error and agy's stderr (the answer is only in the JSON lines of stdout, never looked at)
@@ -1022,6 +1143,9 @@ function main() {
     const input = checkInput(params.arguments, opts, collab ? collab.cwd : fallbackCwd(), name === 'ask_antigravity' ? AGY_MAX_PROMPT : 0)
     if (input.error) return toolText(id, `${mark}${input.error}`, true)
     let note = ''
+    // the place is taken before anything is waited for: another request finds it taken, and a cancel or the end finds this one
+    const slot = { cancelled: false, cancel: () => (slot.cancelled = true) }
+    input.slot = slot
     if (collab) {
       const cwd = collabCwd(collab.cwd, input.cwd)
       if (!cwd) return toolText(id, `${mark}${COLLAB_TEXT.outside}`, true)
@@ -1034,23 +1158,52 @@ function main() {
         return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
       }
       const helperName = Object.keys(HELPER_TOOL).find((h) => HELPER_TOOL[h] === name)
-      const live = liveCheck(readJson('rooms.live.json'), collab, helperName, folder)
+      let file = readJson('rooms.live.json')
+      let live = liveCheck(file, collab, helperName, folder)
       if (!live.ok) return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
+      // 'busy' is asked about as well: when that other room is changing Unity, the reason is Unity
+      if (live.edit || live.why === 'busy') {
+        const busy = !live.edit
+        running.set(id, slot)
+        const got = await askGuard(file.guard, { room: collab.room, run: collab.run, helper: helperName }, slot)
+        const no = got.why === 'ended' ? COLLAB_TEXT.notAllowed : ['unity', 'path', 'offline', 'cancelled'].includes(got.why) ? COLLAB_TEXT[got.why] : ''
+        if (no) {
+          running.delete(id)
+          return toolText(id, `${mark}${no}`, true)
+        }
+        // the room as it is after that wait. The answer only ever takes away: 'busy' / 'permission' = read-only
+        refresh()
+        file = readJson('rooms.live.json')
+        live = collab.error || !collab.tools.includes(name) ? { ok: false } : liveCheck(file, collab, helperName, folder)
+        if (got.why && live.ok && live.edit) live = { ok: true, edit: false, why: got.why }
+        // that other room may be done by now: what was read-only at first stays so
+        if (busy && live.ok && live.edit) live = { ok: true, edit: false, why: 'busy' }
+        if (got.hold && !live.edit) got.hold.free()
+        else input.hold = got.hold
+        if (!live.ok) {
+          running.delete(id)
+          return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
+        }
+      }
       opts = { ...opts, allowEdits: live.edit }
       note = live.why ? COLLAB_TEXT.readOnly[live.why] || '' : ''
       collabCalls++ // counted from here on, whether the run succeeds or fails
     }
-    running.set(id, () => {}) // reserve before the first await
+    running.set(id, slot) // before the first await
     const startedAt = Date.now()
     try {
       const [text, isError, login] =
         name === 'ask_codex'
-          ? await askCodex(id, input, opts)
+          ? await askCodex(input, opts)
           : name === 'ask_claude'
-            ? await askClaude(id, input, opts)
+            ? await askClaude(input, opts)
             : name === 'ask_antigravity'
-              ? await askAgy(id, input, opts)
+              ? await askAgy(input, opts)
               : ['이 도우미는 쓸 수 없어요. (not available)', true]
+      if (input.hold) {
+        if (!input.hold.started) input.hold.free()
+        await input.hold.settled(2000) // so that a Unity change right after this answer finds the project free
+      }
       // the sign-in mark only at the end of a real lost sign-in (AI Hub main reads nothing else)
       toolText(id, isError ? `${mark}${login ? text : withoutLoginMark(text)}` : note ? `${note}\n\n${text}` : text, isError, {
         ok: !isError,
@@ -1060,6 +1213,7 @@ function main() {
     } catch {
       toolText(id, `${mark}도우미를 실행하지 못했어요. (internal error)`, true)
     } finally {
+      if (input.hold && !input.hold.started) input.hold.free()
       running.delete(id)
     }
   }
@@ -1084,7 +1238,7 @@ function main() {
         return void callTool(id, params || {})
       case 'notifications/cancelled': {
         const c = params && running.get(params.requestId)
-        if (c) c()
+        if (c) c.cancel()
         return
       }
       default:
@@ -1117,7 +1271,7 @@ function main() {
     }
   })
   const shutdown = () => {
-    for (const c of running.values()) c()
+    for (const c of running.values()) c.cancel()
     setTimeout(() => process.exit(0), 3500).unref()
   }
   process.stdin.on('end', shutdown)
@@ -1148,6 +1302,7 @@ module.exports = {
   agyCollabFrom,
   collabCwd,
   liveCheck,
+  askGuard,
   LIVE_VERSION,
   LIVE_MAX_AGE_MS,
   sameFolder,

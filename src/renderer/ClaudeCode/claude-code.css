@@ -5016,7 +5016,7 @@
 }
 .cc-unity-ai {
   display: grid;
-  grid-template-columns: 84px 120px minmax(0, 1fr);
+  grid-template-columns: 84px 148px minmax(0, 1fr);
   align-items: center;
   gap: 2px var(--space-2);
 }
@@ -5026,9 +5026,6 @@
 .cc-unity-calls small {
   font-size: var(--font-sm);
   color: var(--text-dim);
-}
-.cc-unity-ai small b {
-  color: var(--text);
 }
 .cc-unity-ai small.wide {
   grid-column: 2 / -1;
@@ -5042,6 +5039,10 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px var(--space-2);
+}
+/* '새 방에도 켜기'에 딸린 것 */
+.cc-unity-new.sub {
+  padding-left: 19px;
 }
 @media (max-width: 460px) {
   .cc-unity-ai {

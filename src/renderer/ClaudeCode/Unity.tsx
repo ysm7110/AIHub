@@ -8,7 +8,6 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react
 import {
   EXT_AIS,
   EXT_LEVELS,
-  EXT_ROOM_USES,
   type ExtAi,
   type ExtCallView,
   type ExtLevel,
@@ -28,7 +27,7 @@ import type {
 import { Boxes, X } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import { setPrefill } from './drafts'
-import { codexDirectNote, newerView } from './extShown'
+import { codexDirectNote, newerView, roomUse, roomUses } from './extShown'
 import { Ic } from './icons'
 import extText from '../../../config/external-tools-text.default.json'
 
@@ -37,6 +36,8 @@ const R = extText.room
 const P = extText.project
 const S = extText.stop
 const L = extText.calls
+/** the run that is going on may do less than the room (ExtRoomView.runAccess) */
+const RUN: Record<ExtLevel, string> = { none: R.runNone, read: R.runRead, ask: R.runAsk, auto: '' }
 
 /** main's reason when it is a Korean sentence, else one plain line (a missing channel answers in English) */
 const extWhy = (e: unknown): string => {
@@ -183,7 +184,7 @@ export function UnityChip({ room, onOpen }: { room: CcRoom; onOpen: () => void }
   // what the room may really do, in a word; off = no word (the plain chip as before)
   const word = !ext || (!ext.on && !ext.blocked) ? '' : ext.access !== 'none' ? C[ext.access] : ext.why === 'blocked' || ext.why === 'paused' || ext.why === 'ai' ? C[ext.why] : C.cannot
   const use = !ext ? C.unknown : word ? ext.accessText : C.off
-  const run = ext?.runAccess ? `\n${ext.runAccess === 'read' ? R.runRead : R.runNone}` : ''
+  const run = ext?.runAccess ? `\n${RUN[ext.runAccess]}` : ''
   const oldHint = room.unityHint && !ext?.on ? `\n${C.oldHint}` : ''
   // the green "connected" light would say the opposite of 차단됨 / 멈춤
   const light = word && ext?.access === 'none' && st?.cls === ' on' ? '' : (st?.cls ?? '')
@@ -196,7 +197,7 @@ export function UnityChip({ room, onOpen }: { room: CcRoom; onOpen: () => void }
     >
       <Ic icon={Boxes} size="xs" />
       Unity
-      {/* 좁은 머리줄: 평소의 '매번 승인'만 줄인다. 낮은 권한은 늘 보인다 */}
+      {/* 좁은 머리줄: 평소의 '매번 승인'만 줄인다. 낮은 권한과 묻지 않고 바뀌는 '일부 자동'은 늘 보인다 */}
       {word && <span className={ext?.access === 'ask' ? 'cc-chip-long' : undefined}> · {word}</span>}
     </button>
   )
@@ -303,7 +304,8 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
   }, [room.id])
 
   // read when it is unfolded, and again when what this room may do changed meanwhile
-  const may = `${room.permission} ${ext?.access ?? ''} ${ext?.why ?? ''} ${ext?.cannot?.reason ?? ''}`
+  const can = ext?.access === 'ask' || ext?.access === 'auto' ? 'change' : `${ext?.access ?? ''} ${ext?.why ?? ''}`
+  const may = `${room.permission} ${can} ${ext?.cannot?.reason ?? ''}`
   useEffect(() => {
     if (open) void read()
   }, [open, may, read])
@@ -535,6 +537,7 @@ function UnityCalls({ room }: { room: CcRoom }): React.JSX.Element {
                   </small>
                   <span>
                     {c.what} <b className={c.result}>{L.results[c.result]}</b>
+                    {c.auto && <small> · {L.auto}</small>}
                     {c.reason && <small> {c.reason}</small>}
                   </span>
                 </li>
@@ -565,7 +568,7 @@ const AI_NAME: Record<ExtAi, string> = { claude: 'Claude', codex: 'Codex' }
 type Stop = 'block' | 'pause'
 /** what is being saved: where it was pressed, and the value that is shown there meanwhile */
 interface Saving {
-  at: 'room' | 'new' | ExtAi
+  at: 'room' | 'new' | 'autoNew' | ExtAi
   value: string
 }
 
@@ -809,9 +812,8 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
 
   const waiting = !!saving || stops.block || stops.pause
   const project = ext?.project
-  /** marked in "이 방에서" ('' = none: a value this app does not know) */
-  const roomUse: ExtRoomUse | '' = !ext ? '' : !ext.on ? 'off' : ext.level === 'unknown' ? '' : ext.level === 'read' ? 'read' : 'project'
-  const markedUse = saving?.at === 'room' ? saving.value : roomUse
+  const use = roomUse(room.engine, ext)
+  const markedUse = saving?.at === 'room' ? saving.value : use
   const useText = (use: ExtRoomUse): string => {
     const level = room.engine === 'antigravity' ? undefined : project?.ai[room.engine]
     return use === 'project' && level ? R.projectNow.replace('{level}', P.levels[level]) : R[use]
@@ -824,7 +826,7 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
       </p>
     ) : null
   }
-  const nowMark = !ext ? '' : ext.access !== 'none' ? 'may' : (ext.cannot && ext.on) || roomUse === '' ? 'bad' : 'no'
+  const nowMark = !ext ? '' : ext.access !== 'none' ? 'may' : (ext.cannot && ext.on) || use === '' ? 'bad' : 'no'
 
   return (
     <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -945,7 +947,7 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
               <small>{R.next}</small>
             </div>
             <div className="cc-unity-uses">
-              {EXT_ROOM_USES.map((use) => {
+              {roomUses(room.engine, ext).map((use) => {
                 const off = !ext || (!!ext.cannot && !ext.on && use !== 'off')
                 return (
                   <label key={use} className={off ? 'off' : ''}>
@@ -967,9 +969,10 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
             <div id={`${ids}-now`} className={`cc-unity-now ${nowMark}`} role="status">
               {!ext && <p>{extError ? lines(extError) : T.loading}</p>}
               {ext && <p>{lines(ext.accessText)}</p>}
-              {ext?.runAccess && <p>{ext.runAccess === 'read' ? R.runRead : R.runNone}</p>}
+              {ext?.runAccess && <p>{RUN[ext.runAccess]}</p>}
               {ext?.paused && ext.why !== 'paused' && <p>{R.alsoPaused}</p>}
               {ext?.lockedBy && <p>{T.lockedBy.replace('{room}', () => ext.lockedBy)}</p>}
+              {ext?.helperBusy && <p>{lines(ext.helperBusy)}</p>}
             </div>
             {ext && extError && <p className="cx-warn">{lines(extError)}</p>}
             {ext?.cannot && ext.cannot.text !== ext.accessText && <p className="cx-warn">{lines(ext.cannot.text)}</p>}
@@ -977,6 +980,7 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
             {/* its own place is gone with the project */}
             {ext && !project && EXT_AIS.map((ai) => <Fragment key={ai}>{noteAt(ai)}</Fragment>)}
             {ext && !project && noteAt('new')}
+            {ext && !project && noteAt('autoNew')}
             {ext?.access === 'read' && room.permission !== 'read' && <p className="cx-hint">{R.viaFiles}</p>}
             {room.unityHint && !ext?.on && (
               <div className="cc-unity-row">
@@ -1014,11 +1018,15 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
                     </select>
                     <small id={`${ids}-${ai}-note`}>
                       {project.rooms[ai] ? P.rooms.replace('{n}', String(project.rooms[ai])) : P.noRooms}
-                      {ext.why === 'ai' && room.engine === ai && <b> · {P.decides}</b>}
                     </small>
                     {noteAt(ai)}
                   </div>
                 ))}
+                {EXT_AIS.some((ai) => project.ai[ai] === 'auto') && (
+                  <div className="cc-unity-ai">
+                    <p className="cx-hint">{P.autoNote}</p>
+                  </div>
+                )}
                 {codexDirectNote(room.engine, ext) && (
                   <div className="cc-unity-ai">
                     <p className="cx-warn">{P.codexDirect}</p>
@@ -1047,6 +1055,25 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
               </div>
               {project.newRooms.problem && !noteAt('new') && <p className="cx-warn">{lines(project.newRooms.problem)}</p>}
               {noteAt('new')}
+              {project.autoNewRooms !== null && (
+                <div className="cc-unity-new sub">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={saving?.at === 'autoNew' ? saving.value === 'on' : project.autoNewRooms}
+                      aria-disabled={waiting}
+                      aria-describedby={`${ids}-auto-new`}
+                      onChange={(e) => {
+                        const on = e.target.checked
+                        void save({ at: 'autoNew', value: on ? 'on' : 'off' }, () => window.hub.invoke('cc:extSetAutoNewRooms', { ...extReq, target: ext.target, on }))
+                      }}
+                    />
+                    {P.autoNewRooms}
+                  </label>
+                  <small id={`${ids}-auto-new`}>{P.autoNewRoomsNote}</small>
+                </div>
+              )}
+              {noteAt('autoNew')}
             </section>
           )}
 

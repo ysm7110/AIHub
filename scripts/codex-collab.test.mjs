@@ -453,6 +453,9 @@ try {
     assert.equal(kind(helper.COLLAB_TEXT.notAllowed), 'notAllowed')
     assert.equal(kind(helper.COLLAB_TEXT.outside), 'notAllowed')
     assert.equal(kind(helper.COLLAB_TEXT.busy), 'busy')
+    assert.equal(kind(helper.COLLAB_TEXT.unity), 'unity')
+    for (const k of ['path', 'offline', 'lost']) assert.equal(kind(helper.COLLAB_TEXT[k]), 'guard')
+    assert.equal(kind(helper.COLLAB_TEXT.cancelled), 'cancelled')
     // 로그인은 글이 아니라 스크립트가 따로 붙인 _meta 로만 (collabOutcome)
     assert.notEqual(kind(helper.COLLAB_TEXT.login), 'login')
     assert.equal(core.collabOutcome('completed', undefined, `${core.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.login}`, 'ask_claude', { ok: false, login: true }).kind, 'login')
@@ -464,7 +467,7 @@ try {
     assert.equal(kind('Claude Code(claude.exe)를 찾지 못했어요. AI Hub 에서 연결을 다시 해 주세요. (claude.exe not found)'), 'connect')
     assert.equal(kind('MCP startup failed'), 'connect')
     assert.equal(kind(''), 'connect')
-    for (const k of ['off', 'limit', 'notAllowed', 'busy', 'input', 'login', 'usage', 'timeout', 'cancelled', 'connect']) {
+    for (const k of ['off', 'limit', 'notAllowed', 'busy', 'unity', 'guard', 'input', 'login', 'usage', 'timeout', 'cancelled', 'connect']) {
       for (const h of ['claude', 'antigravity']) {
         assert.ok(core.collabFailLine(k, h).length > 5)
         assert.doesNotMatch(core.collabFailLine(k, h), /\n/)
@@ -528,6 +531,7 @@ try {
     assert.deepEqual(c(null), { ok: false }) // 파일 없음
     assert.deepEqual(c({ version: 0 }), { ok: false }) // 무효 표시된 파일
     assert.deepEqual(c(live(me(), [mine()], { version: 1 })), { ok: false }) // 옛 모양
+    assert.deepEqual([core.LIVE_VERSION, c(live(me(), [mine()], { version: 2 }))], [3, { ok: false }]) // 통로가 없던 때
     assert.deepEqual(c(live(me(), [mine()], { at: NOW - core.LIVE_MAX_AGE_MS - 1 })), { ok: false }) // 오래됨
     assert.deepEqual(c(live(me(), [mine()], { at: NOW + 5 * 60_000 })), { ok: false }) // 앞날
     assert.deepEqual(c(live(me(), [mine()], { at: '1' })), { ok: false })
@@ -558,7 +562,7 @@ try {
     const room = (id, helpers = ['codex']) => ({ id, cwd: roomDir, permission: 'edit', helpers, delegate: 'edit' })
     const run = (id) => ({ id, run: `${id}-run`, cwd: roomDir, permission: 'edit' })
     const j = JSON.parse(core.liveText([room('a'), room('b'), room('c', [])], [run('a'), run('c')], 5))
-    assert.deepEqual(j, { version: core.LIVE_VERSION, at: 5, rooms: [room('a')], running: [run('a'), run('c')] }) // 쉬는 방 b, 도우미 없는 c 는 빠짐
+    assert.deepEqual(j, { version: core.LIVE_VERSION, at: 5, guard: '', rooms: [room('a')], running: [run('a'), run('c')] }) // 쉬는 방 b, 도우미 없는 c 는 빠짐
     const many = Array.from({ length: 3000 }, (_, i) => run(`r${i}`))
     assert.equal(core.liveText([], many, 1), null) // 너무 크면 쓰지 않음(무효로)
     // 가짜 파일 함수: 어느 단계에서 실패하는지 고름
@@ -651,15 +655,17 @@ try {
       CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_FOUNDRY: '1',
       OPENAI_API_KEY: 'o', codex_api_key: 'c', OPENAI_BASE_URL: 'b', GEMINI_API_KEY: 'g', GOOGLE_API_KEY: 'g2', AZURE_OPENAI_API_KEY: 'a',
       AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3', AIHUB_COLLAB_ROOM: ROOM, AIHUB_COLLAB_HELPERS: 'claude',
-      CLAUDECODE: '1', ELECTRON_RUN_AS_NODE: '1', OTHER: 'keep'
+      CLAUDECODE: '1', ELECTRON_RUN_AS_NODE: '1', OTHER: 'keep', AIHUB_EXT_PIPE: 'p', Aihub_Ext_Token: 't'
     }
     assert.deepEqual(helper.childEnv(env, 0, true), { Path: 'x', OTHER: 'keep', AIHUB_SUBAGENT_DEPTH: '1', NO_COLOR: '1' })
     const plain = { ...env, AIHUB_SUBAGENT_DEPTH: '1', NO_COLOR: '1' }
     delete plain.CLAUDECODE
     delete plain.ELECTRON_RUN_AS_NODE
+    delete plain.AIHUB_EXT_PIPE // 외부 도구의 표는 어느 때도 물려주지 않음
+    delete plain.Aihub_Ext_Token
     assert.deepEqual(helper.childEnv(env, 0), plain) // 방 모드가 아니면 지금과 같음
     assert.deepEqual(helper.childEnv(env, 0, false), plain)
-    assert.equal(Object.keys(env).length, 21) // 원본은 건드리지 않음
+    assert.equal(Object.keys(env).length, 23) // 원본은 건드리지 않음
   })
 
   await test('스크립트: Claude 실패 글 분류 (로그인은 앱과 같은 낱말: config/cli-setup.default.json authWords)', () => {
