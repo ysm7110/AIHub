@@ -7,39 +7,16 @@ import {
   CC_TEMPLATE_NAME_MAX,
   type CcEngine,
   type CcReviewMode,
-  type CcRoom,
   type CcRoomTemplate,
   type CcRoomTemplateInput,
   type CcTemplateList
 } from '../../shared/ipc'
 import { BookmarkPlus, Check, LayoutTemplate, Pencil, Trash2, X } from 'lucide-react'
 import { Ic } from './icons'
-import { upsertRoom } from './store'
 import { helperName, helperWords } from './helperWords'
 import './extras.css'
 
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
-
-/** What a template sets that is not part of the create request (applied right after the room is made). */
-export interface TemplateExtras {
-  unityHint: boolean
-}
-
-/**
- * After cc:createRoom: turn on Unity AI 안내. Best effort: a folder that
- * is not a Unity project just leaves AI 안내 off. Returns the room as it is now.
- */
-export async function applyTemplateExtras(room: CcRoom, extras: TemplateExtras | null): Promise<CcRoom> {
-  if (!extras) return room
-  let cur = room
-  const both = room.engine === 'claude' || room.engine === 'codex'
-  if (both && extras.unityHint) {
-    const det = await window.hub.invoke('cc:unityDetect', { roomId: room.id }).catch(() => null)
-    if (det?.isUnity) cur = await window.hub.invoke('cc:unitySetHint', { roomId: room.id, on: true }).catch(() => cur)
-  }
-  if (cur !== room) upsertRoom(cur)
-  return cur
-}
 
 const REVIEW_LABEL: Record<CcReviewMode, string> = { auto: '자동 검토: 기본값 따르기', on: '자동 검토: 항상', off: '자동 검토: 안 함' }
 
@@ -54,7 +31,6 @@ function summary(t: CcRoomTemplate): string {
     t.planFirst && '계획 먼저',
     t.concise && '간결 답변',
     t.trimOutput && '긴 결과 줄이기',
-    t.unityHint && 'Unity 안내',
     (t.engine === 'claude' || t.engine === 'codex') && t.reviewMode !== 'auto' && REVIEW_LABEL[t.reviewMode],
     !!t.helpers?.length && `도우미 ${t.helpers.map(helperName).join('·')}${t.delegate === 'edit' ? ` (${helperWords()('delegateEdit')})` : ''}`,
     t.engine === 'claude' && t.quotaNote && !t.helpers?.length && '잔여량 안내'
@@ -236,7 +212,7 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
           <button className="cx-btn primary" disabled={busy || !name.trim()} onClick={() => void save()}>
             저장
           </button>
-          <small className="cx-hint">같은 이름이 있으면 지금 설정으로 바꿔요. 모델·권한·토큰 절약·Unity 안내·자동 검토·도우미 설정이 함께 저장돼요.</small>
+          <small className="cx-hint">같은 이름이 있으면 지금 설정으로 바꿔요. 모델·권한·토큰 절약·자동 검토·도우미 설정이 함께 저장돼요.</small>
         </div>
       )}
       {manage && (

@@ -78,7 +78,7 @@ await test('사람이 보낸 일반 Claude·Codex 방 실행만', () => {
   for (const k of ['appMade', 'scheduled', 'claudeReviewOnce', 'compacting', 'keepAlive', 'teamRoom', 'compareRoom']) assert.equal(gate.extRunOk({ ...ok, [k]: true }), false, k)
 })
 
-const NOW = { on: true, blocked: false, permission: 'ask', planMode: false }
+const NOW = { on: true, blocked: false, permission: 'ask', planMode: false, paused: false, level: 'project', ai: 'ask', engine: 'claude' }
 const live = (over = {}, now = {}) => ({ live: true, ceiling: 'ask', sameProject: true, ...over, now: { ...NOW, ...now } })
 await test('권한: 읽기 방·계획 모드는 보기만, 자동 수정 방도 매번 묻기', () => {
   assert.equal(gate.accessOf(NOW), 'ask')

@@ -3,13 +3,16 @@
 //    are off for it, or why it must not start
 //  - the approval card of a change: a kind 'external' entry of run.pending, answered on the card in the room only
 //  - cc:ext* IPC: the renderer sends a room id and a switch; folder, project, permission and program are looked up here
+//  - what a room may do: nowFor() collects everything that has a say, ./gateCore.ts judge() decides, and nobody else does.
+//    Every setting is changed through change(): what gets lower is taken back at once, also from the run that goes on
+//  - extInherit(): what a new room takes over
 // Rules: ./gateCore.ts · the gate: ./hub.ts · pipe: ./pipe.ts · Unity: ./servers/ · relay: resources/aihub-tools-mcp.cjs
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import defaults from '../../../config/external-tools.default.json'
-import { EXT_SERVER_IDS, type CcPermission, type CcRoom, type ExtCardInfo, type ExtMenuPickResult, type ExtMenuRow, type ExtMenusStatus, type ExtMenusView, type ExtRoomView, type ExtServerId, type ExtTestResult } from '../../shared/ipc'
+import { EXT_AIS, EXT_LEVELS, EXT_ROOM_USES, EXT_SERVER_IDS, type CcEngine, type CcPermission, type CcRoom, type ExtAi, type ExtCallView, type ExtCardInfo, type ExtMenuPickResult, type ExtMenuRow, type ExtMenusStatus, type ExtMenusView, type ExtProjectView, type ExtRoomView, type ExtServerId, type ExtTestResult, type ExtWhy } from '../../shared/ipc'
 import * as rooms from '../claudeCode/rooms'
 import { emitRoom, logAdd, persist, resolvePending, runs, send, type Run } from '../claudeCode/runCore'
 import { paths as helperPaths } from '../claudeCode/subagents'
@@ -18,8 +21,10 @@ import { bindExtSide } from '../claudeCode/unity'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
 import { directServers } from './direct'
-import { Tickets, accessOf, claudeServerPart, extRunOk, type DirectServers, type ExtAccess } from './gateCore'
+import { Tickets, accessOf, asAccess, claudeServerPart, currentAccess, extRunOk, isLower, judge, lower, projectKey, readWhy, readWhys, refusalDetail, type CallState, type DirectServers, type ExtAccess, type ExtNow, type ExtRefuse } from './gateCore'
 import { ExtHub, type CardAnswer, type ExtSession } from './hub'
+import { sameFolder } from './folder'
+import { guidState, heldBack, inherit, type ExtPast } from './inheritCore'
 import { ExtPipe } from './pipe'
 import { EXT_SCRIPT, EXT_SERVER, EXT_TOOL_PREFIX, extToolNames, type ExtPaths, type ExtSecret } from './serverCore'
 import { HIDDEN_RE, quoted } from './servers/toolCore'
@@ -31,6 +36,7 @@ import {
   settleUnityLink,
   unityLink,
   unityLinkState,
+  unityGuid,
   unityLinksUsed,
   unityNotReady,
   unityProgram,
@@ -66,30 +72,134 @@ function label(tool: string): string {
   return plain
 }
 
-const lead = (project: string, access: ExtAccess): string =>
-  [...defaults.hint, ...(access === 'read' ? defaults.hintRead : defaults.hintAsk)].join('\n').replace(/\{project\}/g, () => project)
+/** why = what keeps it at 'read', in words */
+const lead = (project: string, access: ExtAccess, why: string): string =>
+  [...defaults.hint, ...(access === 'read' ? defaults.hintRead : defaults.hintAsk)].join('\n').replace(/\{(project|why)\}/g, (_, k) => (k === 'project' ? project : why))
+
+/** "지금 실제 권한" */
+const closedLine = (why: ExtWhy): string => (defaults.access as Record<string, string>)[why] ?? defaults.access.level
+const accessLine = (now: ExtNow, inWindow = true): string => {
+  const { access, why } = judge(now)
+  return access === 'ask' ? defaults.access.ask : access === 'read' ? `${defaults.access.read} ${readWhys(now, inWindow)}` : closedLine(why)
+}
 
 // ---------- the gate ----------
 
-const sendView = (roomId: string): void => {
-  void viewOf(roomId)
-    .then((view) => {
+/** one event per room; what the rooms of one folder have in common is looked up once */
+async function sendViews(ids: readonly string[]): Promise<void> {
+  const seen: Seen = { projects: new Map(), cannot: new Map() }
+  for (const roomId of ids) {
+    try {
+      const view = await viewOf(roomId, seen)
       const w = getMainWindow()
-      if (view && w && !w.isDestroyed()) w.webContents.send('cc:extChanged', { roomId, view })
-    })
-    .catch(() => undefined)
+      if (!closed && view && w && !w.isDestroyed()) w.webContents.send('cc:extChanged', { roomId, view })
+    } catch {
+      /* the next room */
+    }
+  }
 }
+const sendView = (roomId: string): void => void sendViews([roomId])
+/** the link or lock of a project: only its switched-on rooms show it */
 const projectChanged = (key: string): void => {
   if (closed) return
   try {
-    for (const id of store.roomsOfProject(UNITY, key)) sendView(id)
+    void sendViews(store.roomsOn(UNITY).filter((id) => projectKey(store.getRow(id, UNITY).project) === key))
   } catch {
     /* the database is closing */
   }
 }
+/** every room that works in the project's folder (null = in any one), switched on or not: its window shows the project's settings */
+function roomsIn(folder: string | null): string[] {
+  const projects: Seen['projects'] = new Map()
+  return rooms.listRooms().flatMap((r) => {
+    if (r.engine === 'antigravity') return []
+    const p = projectIn(r.cwd, projects)
+    return p && (folder === null || p.folder === folder) ? [r.id] : []
+  })
+}
+/** Rooms of the folder's project came, went, or were switched on or off elsewhere: the others show how many there are. */
+export function extProjectChanged(cwd: string): void {
+  if (closed) return
+  try {
+    const p = unityProject(cwd)
+    if (p) void sendViews(roomsIn(p.folder))
+  } catch {
+    /* only the screen */
+  }
+}
+
+type Project = NonNullable<ReturnType<typeof unityProject>>
+interface Seen {
+  projects: Map<string, Project | null>
+  cannot: Map<string, Cannot | null>
+}
+function projectIn(cwd: string, seen?: Seen['projects']): Project | null {
+  const hit = seen?.get(cwd)
+  if (hit !== undefined) return hit
+  const p = unityProject(cwd) || null
+  seen?.set(cwd, p)
+  return p
+}
 
 const LEVEL: CcPermission[] = ['read', 'ask', 'edit']
 const lowest = (a: CcPermission, b: CcPermission): CcPermission => (LEVEL.indexOf(a) <= LEVEL.indexOf(b) ? a : b)
+
+/** The room's row. One from before 0029 names its project with projectKey(), which does not tell Game from game: the room's own
+ *  folder does, and the row is put right with it. */
+function rowOf(room: CcRoom): store.ExtRoomRow {
+  const row = store.getRow(room.id, UNITY)
+  if (!row.on || projectKey(row.project) !== row.project) return row
+  const p = unityProject(room.cwd)
+  if (!p || p.key !== row.project || p.folder === row.project) return row
+  store.setOn(room.id, UNITY, true, p.folder)
+  return { ...row, project: p.folder }
+}
+/** the rooms that are switched on for the project */
+const roomsOnFor = (folder: string): CcRoom[] =>
+  store.roomsOn(UNITY).flatMap((id) => {
+    const room = rooms.getRoom(id)
+    return room && rowOf(room).project === folder ? [room] : []
+  })
+
+/** Everything that has a say in what a room may do in the project `folder`, as it is at this moment. run = also what only holds
+ *  for the run that goes on: planning, and the lowest permission the room had since it began. */
+function nowFor(room: CcRoom, folder: string, run?: Run): ExtNow {
+  const row = rowOf(room)
+  return {
+    on: row.on && row.project === folder,
+    blocked: row.blocked,
+    paused: store.isPaused(UNITY),
+    permission: run ? lowest(room.permission, run.extPermission) : room.permission,
+    planMode: !!run?.planMode,
+    level: row.level,
+    ai: store.getProject(UNITY, folder).ai[room.engine],
+    engine: room.engine
+  }
+}
+/** … by its settings alone, in the project it was switched on for */
+const settled = (room: CcRoom | null): ExtAccess => (room ? accessOf(nowFor(room, rowOf(room).project)) : 'none')
+
+/** The same by what decides it (./inheritCore.ts): for a run, and for a room that goes on from this one. */
+function partsOf(room: CcRoom, folder: string, run?: Run): ExtPast {
+  const now = nowFor(room, folder, run)
+  const free: ExtNow = { ...now, on: true, blocked: false, paused: false, permission: 'edit', planMode: false, level: 'project', ai: 'ask' }
+  return {
+    own: accessOf({ ...now, blocked: false, paused: false, planMode: false, ai: 'ask' }),
+    ai: accessOf({ ...free, ai: now.ai }),
+    shared: accessOf({ ...free, blocked: now.blocked, paused: now.paused })
+  }
+}
+const NO_PARTS: ExtPast = { own: 'none', ai: 'none', shared: 'none' }
+
+/** Closed on purpose, so that the program is not even asked and the direct ways are closed as well: blocked, all rooms paused, or
+ *  a switched-on room that has no access. '' = not. */
+function shut(room: CcRoom): ExtWhy {
+  const row = rowOf(room)
+  if (row.blocked) return 'blocked'
+  if (store.isPaused(UNITY)) return 'paused'
+  const now = row.on ? judge(nowFor(room, row.project)) : null
+  return now?.access === 'none' ? now.why : ''
+}
 
 /** run id -> the run that got tools */
 const active = new Map<string, ExtSession>()
@@ -102,8 +212,7 @@ function wanted(key: string): boolean {
       const run = runs.get(s.roomId)
       const room = rooms.getRoom(s.roomId)
       if (run?.runId !== s.runId || run.stopping || !room) return false
-      const row = store.getRow(s.roomId, s.serverId)
-      return row.on && !row.blocked && row.project === key && unityProject(room.cwd)?.key === key
+      return currentAccess(stateFor(s)) !== 'none'
     })
   } catch {
     return false // the database is closing
@@ -113,7 +222,7 @@ function wanted(key: string): boolean {
 const testing = new Map<string, AbortController>()
 /** room id -> its menu list that is being read */
 const listing = new Map<string, AbortController>()
-/** The room was switched off, blocked or moved: what waits is given up, and nothing is opened again for it. */
+/** What the room may do got lower: what waits is given up. test = also a test or a menu list that is being read. */
 function letGo(roomId: string, test: boolean): void {
   hub.withdraw(roomId)
   if (test) {
@@ -123,31 +232,88 @@ function letGo(roomId: string, test: boolean): void {
   for (const s of active.values()) if (s.roomId === roomId) settleUnityLink(s.project)
 }
 
+/** room id -> how often something was taken back from it (../claudeCode/runner.ts setupOf: a run that had less for a while never
+ *  takes the person's next message) */
+const lowerings = new Map<string, number>()
+/**
+ * The room may do no more than `to` from now on, and the run that goes on never gets more again, whatever is raised later. Its
+ * open cards and requests are over (why = told to its AI; '' = the card is only taken away). A change that was sent stays.
+ */
+function takeBack(roomId: string, to: ExtAccess, why: string, test = to === 'none'): void {
+  lowerings.set(roomId, (lowerings.get(roomId) ?? 0) + 1)
+  const run = runs.get(roomId)
+  if (run) {
+    run.extLow = lower(run.extLow, to)
+    const room = rooms.getRoom(roomId)
+    const now = room ? partsOf(room, rowOf(room).project, run) : NO_PARTS
+    const past = run.extPast ?? NO_PARTS
+    run.extPast = { own: lower(past.own, now.own), ai: lower(past.ai, now.ai), shared: lower(past.shared, now.shared) }
+  }
+  holdDirect(roomId)
+  if (why) refuseCards(roomId, why)
+  letGo(roomId, test)
+  if (run?.extTools) pipe.toolsChanged(run.runId)
+}
+/**
+ * A run is made: what the room may do at this very moment is the most it ever gets, whatever is raised while it is being
+ * prepared, and the direct ways that are closed now stay closed.
+ */
+export function extBegin(run: Run, room: CcRoom): void {
+  try {
+    run.extLow = settled(room)
+    run.extPast = partsOf(room, rowOf(room).project)
+  } catch {
+    run.extLow = 'none'
+    run.extPast = NO_PARTS
+  }
+  holdDirect(run.roomId)
+}
+/** The direct ways that are closed for the run that goes on stay closed until it ends, also when the room gets another folder
+ *  or is switched off. Called wherever a room starts to use the gate or is shut. */
+function holdDirect(roomId: string): void {
+  const run = runs.get(roomId)
+  if (!run) return
+  if (extGuarded(roomId)) run.extHeld ??= 'guarded'
+  if (extBlocked(roomId)) run.extHeld = 'shut'
+}
+
+/** Changes a setting that these switched-on rooms depend on. Where it leaves nothing, the direct ways are closed like by a block. */
+function change(ids: readonly string[], set: () => void, why: string): void {
+  const list = ids.map((id) => ({ id, was: settled(rooms.getRoom(id)) }))
+  set()
+  for (const { id, was } of list) {
+    let to: ExtAccess = 'none'
+    try {
+      to = settled(rooms.getRoom(id))
+    } catch {
+      /* not known = nothing */
+    }
+    if (!isLower(to, was)) continue
+    takeBack(id, to, why)
+    if (to === 'none') closeNow(id, why)
+  }
+}
+
 const tickets = new Tickets<ExtSession>()
 let closed = false
 
+/** the room and run of a session as they are right now */
+function stateFor(s: ExtSession): CallState {
+  const run = runs.get(s.roomId)
+  const room = rooms.getRoom(s.roomId)
+  const mine = run?.runId === s.runId ? run : undefined
+  return {
+    live: !closed && !!room && !!mine && !mine.stopping,
+    ceiling: lower(s.ceiling, mine?.extLow ?? 'none'),
+    sameProject: !!room && rowOf(room).project === s.target && unityProject(room.cwd)?.folder === s.target,
+    // the switch alone: that it stands for another project is told by sameProject
+    now: room ? { ...nowFor(room, s.target, mine), on: store.getRow(s.roomId, s.serverId).on } : NOTHING
+  }
+}
+const NOTHING: ExtNow = { on: false, blocked: false, paused: false, permission: 'read', planMode: false, level: 'read', ai: 'none', engine: 'claude' }
+
 const hub = new ExtHub({
-  now: (s) => {
-    const run = runs.get(s.roomId)
-    const room = rooms.getRoom(s.roomId)
-    const row = store.getRow(s.roomId, s.serverId)
-    const live = !closed && !!room && run?.runId === s.runId && !run.stopping
-    return {
-      roomName: room?.name ?? '',
-      state: {
-        live,
-        ceiling: s.ceiling,
-        sameProject: !!room && row.project === s.project && unityProject(room.cwd)?.folder === s.target,
-        now: {
-          on: row.on,
-          blocked: row.blocked,
-          // the lowest since the run was made: lowering the room counts at once, raising it from the next message
-          permission: room && run ? lowest(room.permission, run.extPermission) : 'read',
-          planMode: !!run?.planMode
-        }
-      }
-    }
-  },
+  now: (s) => ({ state: stateFor(s), roomName: rooms.getRoom(s.roomId)?.name ?? '' }),
   link: (s) => unityLink(s.target, s.project, projectChanged, wanted),
   program: () => unityProgram,
   label,
@@ -158,7 +324,7 @@ const hub = new ExtHub({
       runId: r.session.runId,
       ai: r.session.ai,
       serverId: r.session.serverId,
-      project: r.session.project,
+      project: r.session.target,
       tool: r.tool,
       kind: r.kind,
       decision: r.decision,
@@ -219,7 +385,7 @@ function askCard(s: ExtSession, tool: string, ext: ExtCardInfo, signal: AbortSig
   })
 }
 
-/** Cards of a room that was switched off or blocked are taken back at once. */
+/** The open cards of a room that may do less now are answered at once. */
 function refuseCards(roomId: string, why: string): void {
   const run = runs.get(roomId)
   if (!run) return
@@ -242,6 +408,8 @@ const told = new Set<string>()
 export interface ExtPlan {
   /** what this run gets; absent = no external tools */
   ext?: ExtRun
+  /** no tools because the person closed them: words for the AI, so that it can say the real reason */
+  closed?: string
   /** servers of the person's settings that are off for this run */
   off: string[]
   /** the run must not start: a direct way around the gate cannot be closed for certain (plain Korean, what to do) */
@@ -262,7 +430,15 @@ const lookDirect = (room: CcRoom): DirectServers => {
  * left alone: only a server with OUR name is kept off, like aihub-room.
  */
 export async function planExt(run: Run, room: CcRoom): Promise<ExtPlan> {
-  const guarded = extGuarded(room.id)
+  try {
+    return await planNow(run, room)
+  } finally {
+    run.extPlanned = true
+    runChanged(run.roomId)
+  }
+}
+async function planNow(run: Run, room: CcRoom): Promise<ExtPlan> {
+  const guarded = runGuarded(run)
   run.extGuard = guarded
   const d = lookDirect(room)
   if (!guarded) {
@@ -271,7 +447,7 @@ export async function planExt(run: Run, room: CcRoom): Promise<ExtPlan> {
     return { off: d.oursOff ? [EXT_SERVER] : [] }
   }
   if (!d.sure) {
-    const cli = room.engine === 'codex' ? 'Codex' : 'Claude Code'
+    const cli = cliOf(room.engine)
     return {
       off: [],
       stop: `이 방은 Unity 를 승인 카드로만 쓰게 해 두었는데, ${cli} 설정에 직접 등록된 Unity 연결을 확실히 끌 수 없어서 시작하지 않았어요. ${cli} 설정에서 그 Unity 연결을 지우거나(설정 파일이 깨졌다면 고치거나), 이 방의 Unity 창에서 스위치와 차단을 끈 뒤 다시 보내 주세요.`
@@ -279,7 +455,9 @@ export async function planExt(run: Run, room: CcRoom): Promise<ExtPlan> {
   }
   const ext = await prepareExt(run, room, d).catch(() => undefined)
   if (!ext && d.oursOff && run.human && !store.getRow(room.id, UNITY).on) tellNameTaken(room) // else prepareExt said it
-  return { ...(ext ? { ext } : {}), off: [...d.off, ...(d.oursOff && !ext ? [EXT_SERVER] : [])] }
+  // without tools its AI would guess why ("연결이 끊겼어요")
+  const why = !ext && forPerson(run, room) ? shut(rooms.getRoom(room.id) ?? room) : ''
+  return { ...(ext ? { ext } : {}), ...(why ? { closed: defaults.hintClosed.join('\n').replace('{why}', () => closedLine(why)) } : {}), off: [...d.off, ...(d.oursOff && !ext ? [EXT_SERVER] : [])] }
 }
 
 /** A server of the person's own settings that has our name is off in every run: said once, else it is a riddle. */
@@ -287,13 +465,13 @@ function tellNameTaken(room: CcRoom): void {
   const key = `${room.id}\nname`
   if (told.has(key)) return
   told.add(key)
-  const cli = room.engine === 'codex' ? 'Codex' : 'Claude Code'
+  const cli = cliOf(room.engine)
   persist(room.id, 'system', `${cli} 설정에 등록한 ${EXT_SERVER} 연결은 AI Hub 에서 꺼 두고 진행해요. AI Hub 가 쓰는 이름과 같아서예요. 여기서도 쓰려면 ${cli} 설정에서 다른 이름으로 바꿔 주세요.`)
 }
 
-/** What this run gets, or undefined. A switched-on room that cannot get them now is told why (one grey line). */
-async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promise<ExtRun | undefined> {
-  const ok = extRunOk({
+/** only what a person sent here gets tools, or is told why there are none */
+const forPerson = (run: Run, room: CcRoom): boolean =>
+  extRunOk({
     engine: room.engine,
     human: run.human,
     appMade: !!run.appMade,
@@ -304,8 +482,11 @@ async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promis
     teamRoom: !!room.teamId,
     compareRoom: !!room.compareGroupId
   })
-  const row = store.getRow(room.id, UNITY)
-  if (!ok || !row.on || row.blocked) return undefined
+
+/** What this run gets, or undefined. A switched-on room that cannot get them now is told why (one grey line). */
+async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promise<ExtRun | undefined> {
+  const row = rowOf(room)
+  if (!forPerson(run, room) || !row.on || settled(room) === 'none') return undefined
   const no = (why: string): undefined => {
     const key = `${room.id}\n${why}`
     if (!told.has(key)) persist(room.id, 'system', `${why.replace(/\n/g, ' ')} 이번에는 Unity 없이 진행해요.`)
@@ -313,7 +494,7 @@ async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promis
     return undefined
   }
   const project = unityProject(room.cwd)
-  if (!project || project.key !== row.project) return no('이 방의 Unity 프로젝트가 스위치를 켤 때와 달라요. Unity 창에서 다시 켜 주세요.')
+  if (!project || project.folder !== row.project) return no('이 방의 Unity 프로젝트가 스위치를 켤 때와 달라요. Unity 창에서 다시 켜 주세요.')
   const why = await cannotUse(room, project.folder, direct)
   if (why) return no(why.text)
   try {
@@ -323,11 +504,13 @@ async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promis
   }
   // everything above took a moment: still this run, this room, this switch?
   const now = rooms.getRoom(room.id)
-  const still = store.getRow(room.id, UNITY)
-  if (run.stopping || closed || runs.get(room.id) !== run || !now || now.cwd !== room.cwd || !still.on || still.blocked) return undefined
-  for (const k of [...told]) if (k.startsWith(`${room.id}\n`) && !k.endsWith('\nname')) told.delete(k)
+  if (run.stopping || closed || runs.get(room.id) !== run || !now || now.cwd !== room.cwd) return undefined
   // plan mode is looked at on every call (it ends inside the run)
-  const ceiling = accessOf({ on: true, blocked: false, permission: lowest(run.extPermission, now.permission), planMode: false })
+  const say = { ...nowFor(now, project.folder, run), planMode: false }
+  const may = accessOf(say)
+  const ceiling = lower(run.extLow, may)
+  if (ceiling === 'none') return undefined
+  for (const k of [...told]) if (k.startsWith(`${room.id}\n`) && !k.endsWith('\nname')) told.delete(k)
   const session: ExtSession = {
     runId: run.runId,
     roomId: room.id,
@@ -347,13 +530,14 @@ async function prepareExt(run: Run, room: CcRoom, direct: DirectServers): Promis
     paths: { exe: p.exe, script: join(dirname(p.script), EXT_SCRIPT) },
     secret: { pipe: pipe.path, ticket: tickets.issue(session, Date.now()) },
     tools,
-    lead: lead(project.folder, ceiling)
+    lead: lead(project.folder, ceiling, may === ceiling ? readWhys(say) : readWhy('lowered'))
   }
 }
 
 /** The plan card was approved: the changing tools are listed now. */
 export function extPlanDone(run: Run): void {
   if (run.extTools) pipe.toolsChanged(run.runId)
+  runChanged(run.roomId)
 }
 
 /** Does this room use the gate (switch on, or blocked)? Then its AI may not take the direct way (`unity command` …). */
@@ -365,14 +549,23 @@ export function extGuarded(roomId: string): boolean {
   }
 }
 
-/** Did the person block Unity in this room? Then nothing unclear is even asked. */
+/** Did the person block Unity in this room, or leave its switched-on AI no access ([모든 방 멈춤], 접근 불가)? Then nothing unclear is
+ *  even asked. A room that does not use the gate at all is left alone. */
 export function extBlocked(roomId: string): boolean {
   try {
-    return store.getRow(roomId, UNITY).blocked
+    const room = rooms.getRoom(roomId)
+    return !!room && store.guarded(roomId, UNITY) && !!shut(room)
   } catch {
     return true
   }
 }
+
+/** The same two for a run: once closed they stay closed until it ends (holdDirect). */
+export const runGuarded = (run: Run): boolean => !!run.extHeld || extGuarded(run.roomId)
+export const runBlocked = (run: Run): boolean => run.extHeld === 'shut' || extBlocked(run.roomId)
+
+/** Part of a room's settings that are fixed when a run starts (../claudeCode/runner.ts setupOf). */
+export const extSetup = (room: CcRoom): string => `${extGuarded(room.id)} ${settled(room)} ${lowerings.get(room.id) ?? 0}`
 
 export { claudeServerPart }
 
@@ -394,9 +587,9 @@ export const bindExtRunner = (r: RunnerSide): void => {
  * The room uses the gate from now on (blocked, or switched on). Open cards for the direct way are refused at once. A run
  * that started without the gate may hold a directly registered Unity server (from the settings as they were THEN, or as
  * they are now): Claude's calls of it are refused from here on, and [차단] also stops the run, because the server itself
- * cannot be taken away from it.
+ * cannot be taken away from it. block = what the person did, for a block and everything that counts like one ('' = switched on).
  */
-async function closeDirect(run: Run, block: boolean): Promise<void> {
+async function closeDirect(run: Run, block: string): Promise<void> {
   const room = rooms.getRoom(run.roomId)
   if (!room || room.engine === 'antigravity' || run.stopping || !runner) return
   runner.refuse(run)
@@ -414,11 +607,18 @@ async function closeDirect(run: Run, block: boolean): Promise<void> {
   // switched on: Claude's hook refuses the direct servers from now on. Codex has no such hook, so its run ends.
   const stop = block || room.engine === 'codex'
   if (!stop || !direct || runs.get(run.roomId) !== run || run.stopping) return
-  persist(run.roomId, 'system', `${block ? '이 방의 Unity 연결을 차단했어요.' : '이 방에서 Unity 쓰기를 켰어요.'} 지금 작업은 승인 카드를 거치지 않는 Unity 연결(직접 등록한 서버)을 가진 채 시작해서 중지했어요. 다시 보내면 그 연결 없이 진행해요.`)
+  persist(run.roomId, 'system', `${block || '이 방에서 Unity 쓰기를 켰어요.'} 지금 작업은 승인 카드를 거치지 않는 Unity 연결(직접 등록한 서버)을 가진 채 시작해서 중지했어요. 다시 보내면 그 연결 없이 진행해요.`)
   await runner.stop(run.roomId)
 }
 
-hubEvents.on('cc:run-end', ({ runId }) => {
+/** What the run that goes on may do is another thing now (it began, has its tools, may change things, ended). A room that does
+ *  not use the gate shows nothing about it. */
+function runChanged(roomId: string): void {
+  if (!closed && extGuarded(roomId)) sendView(roomId)
+}
+hubEvents.on('cc:run-start', ({ roomId }) => runChanged(roomId))
+hubEvents.on('cc:run-end', ({ roomId, runId }) => {
+  runChanged(roomId)
   const s = active.get(runId)
   if (!s) return
   active.delete(runId)
@@ -428,7 +628,8 @@ hubEvents.on('cc:run-end', ({ runId }) => {
   settleUnityLink(s.project)
 })
 
-const closeNow = (roomId: string, block: boolean): void => {
+const closeNow = (roomId: string, block: string): void => {
+  holdDirect(roomId)
   const run = runs.get(roomId)
   if (run) void closeDirect(run, block).catch(() => undefined)
 }
@@ -442,7 +643,7 @@ async function cannotUse(room: CcRoom, folder: string, known?: DirectServers): P
   const notReady = await unityNotReady(folder)
   if (notReady) return notReady
   const d = known ?? lookDirect(room)
-  const cli = room.engine === 'codex' ? 'Codex' : 'Claude Code'
+  const cli = cliOf(room.engine)
   if (d.taken) return { reason: 'direct-server', text: `${cli} 설정에 AI Hub 가 쓰는 이름(aihub-tools)의 연결이 이미 있어요. 그 이름을 바꾸거나 지워 주세요.` }
   if (!d.sure) {
     return { reason: 'direct-server', text: `${cli} 설정에 직접 등록한 Unity 연결을 확실히 끌 수 없어요. 승인 카드를 거치지 않는 길이 남아서 켤 수 없어요. 직접 등록한 Unity 연결을 지우거나 설정 파일을 확인해 주세요.` }
@@ -450,31 +651,70 @@ async function cannotUse(room: CcRoom, folder: string, known?: DirectServers): P
   return null
 }
 
-async function viewOf(roomId: string): Promise<ExtRoomView | null> {
+/** What is set for the project (the same for every room of it). */
+function projectView(p: Project): ExtProjectView {
+  const row = store.getProject(UNITY, p.folder)
+  const guid = row.newRooms ? guidState(row.guid, unityGuid(p.folder)) : 'same'
+  const count: Record<ExtAi, number> = { claude: 0, codex: 0 }
+  for (const { engine } of roomsOnFor(p.folder)) if (engine !== 'antigravity') count[engine]++
+  return {
+    name: p.folder.split(/[\\/]/).filter(Boolean).pop() ?? p.folder,
+    ai: { claude: asAccess(row.ai.claude), codex: asAccess(row.ai.codex) },
+    rooms: count,
+    newRooms: { on: !!row.newRooms && guid === 'same', problem: guid === 'same' ? '' : defaults.newRooms[guid] }
+  }
+}
+
+/** the same rooms as extRunOk: elsewhere the switch would do nothing ('' = it may use the gate) */
+const neverText = (room: CcRoom): string =>
+  room.engine === 'antigravity' ? 'Antigravity 방은 아직 외부 도구를 쓸 수 없어요.' : room.compareGroupId ? '비교하기로 만든 방에서는 외부 도구를 쓸 수 없어요.' : ''
+
+/** goes up with every view: the screen keeps the newest, in whatever order they arrive */
+let revs = 0
+async function viewOf(roomId: string, seen?: Seen): Promise<ExtRoomView | null> {
   const room = rooms.getRoom(roomId)
   if (!room) return null
-  // the same rooms as extRunOk: elsewhere the switch would do nothing
-  const never =
-    room.engine === 'antigravity' ? 'Antigravity 방은 아직 외부 도구를 쓸 수 없어요.' : room.compareGroupId ? '비교하기로 만든 방에서는 외부 도구를 쓸 수 없어요.' : ''
-  const project = never ? null : unityProject(room.cwd)
+  const never = neverText(room)
+  const project = never ? null : projectIn(room.cwd, seen?.projects)
+  const same = `${room.engine}|${room.cwd}`
+  const known = seen?.cannot.get(same)
   const cannot: Cannot | null =
     never
       ? { reason: 'engine', text: never }
       : project
-        ? await cannotUse(room, project.folder)
+        ? known !== undefined ? known : await cannotUse(room, project.folder)
         : { reason: 'no-project', text: '이 방의 작업 폴더에서 Unity 프로젝트를 찾지 못했어요.' }
-  // read after the wait above: the newest switch counts
-  const row = store.getRow(roomId, UNITY)
-  const on = row.on && !!project && row.project === project.key
+  if (project) seen?.cannot.set(same, cannot)
+  // read after the wait above: the newest settings count
+  const fresh = rooms.getRoom(roomId)
+  if (!fresh) return null
+  // … and so does the room's folder: what was looked at above may be another project by now
+  if (fresh.cwd !== room.cwd || (!never && (unityProject(fresh.cwd)?.folder ?? '') !== (project?.folder ?? ''))) return viewOf(roomId)
+  const row = rowOf(fresh)
+  const on = row.on && !!project && row.project === project.folder
   const run = runs.get(roomId)
+  const say = { ...nowFor(fresh, project?.folder ?? '', undefined), planMode: !!run?.planMode }
+  const may = judge(say)
+  const access = cannot ? 'none' : may.access
+  const mine = run && active.get(run.runId)
+  // no tools (yet): what it can still get while it is being prepared, and nothing after that
+  const runMay = mine ? currentAccess(stateFor(mine)) : !run || run.stopping ? access : run.extPlanned ? 'none' : lower(run.extLow, access)
   const link = project ? unityLinkState(project.key) : { state: 'off' as const, problem: '' }
   const holder = project ? hub.locks.holder(project.key) : null
   return {
     serverId: UNITY,
+    rev: ++revs,
+    cwd: fresh.cwd,
     on,
     blocked: row.blocked,
     cannot,
-    access: cannot ? 'none' : accessOf({ on, blocked: row.blocked, permission: room.permission, planMode: !!run?.planMode }),
+    access,
+    level: row.level === 'project' || row.level === 'ask' || row.level === 'read' ? row.level : 'unknown',
+    why: may.why,
+    accessText: cannot && may.access !== 'none' ? cannot.text : accessLine(say),
+    runAccess: isLower(runMay, access) ? runMay : null,
+    paused: store.isPaused(UNITY),
+    project: project && projectView(project),
     link: link.state,
     problem: link.problem,
     target: project?.folder ?? '',
@@ -485,11 +725,11 @@ async function viewOf(roomId: string): Promise<ExtRoomView | null> {
 /** The room was saved. Another folder or a lower permission withdraws what is on its way, and the running run keeps the
  *  lower level even when the room is raised again (also while it is still being prepared). */
 export function extRoomChanged(prev: CcRoom, now: CcRoom): void {
-  const lower = LEVEL.indexOf(now.permission) < LEVEL.indexOf(prev.permission)
-  if (lower || now.cwd !== prev.cwd) {
+  const moved = now.cwd !== prev.cwd
+  if (moved || LEVEL.indexOf(now.permission) < LEVEL.indexOf(prev.permission)) {
     const run = runs.get(now.id)
     if (run) run.extPermission = lowest(run.extPermission, now.permission)
-    letGo(now.id, now.cwd !== prev.cwd)
+    takeBack(now.id, moved ? 'none' : settled(now), '')
   }
   if (now.cwd !== prev.cwd) click(now.id) // a switch-on that is still being checked was meant for the other folder
   sendView(now.id)
@@ -503,6 +743,17 @@ function roomOf(req: { roomId?: unknown; serverId?: unknown } | undefined): CcRo
   if (room.teamId) throw new Error('AI 회의 참가자 방은 회의 탭에서만 쓸 수 있어요.')
   if (!EXT_SERVER_IDS.includes(req?.serverId as ExtServerId)) throw new Error('알 수 없는 외부 도구예요.')
   return room
+}
+const MOVED = '이 방의 Unity 프로젝트가 그 사이 바뀌어 저장하지 않았어요. 창을 닫았다가 다시 열어 주세요.'
+/** The project of the room, and the one the window showed: a click never changes another one. */
+function projectOf(room: CcRoom, target: unknown): Project {
+  const p = unityProject(room.cwd)
+  if (!p || p.folder !== target) throw new Error(MOVED)
+  return p
+}
+const oneOf = <T extends string>(list: readonly T[], v: unknown): T => {
+  if (!list.includes(v as T)) throw new Error('잘못된 값')
+  return v as T
 }
 const view = async (roomId: string): Promise<ExtRoomView> => {
   const v = await viewOf(roomId)
@@ -536,9 +787,10 @@ async function testNow(room: CcRoom, signal: AbortSignal): Promise<ExtTestResult
   // asked again after every wait: the room may have moved or been blocked
   const still = (): boolean => {
     const r = rooms.getRoom(room.id)
-    return !closed && !signal.aborted && !!r && r.cwd === room.cwd && !store.getRow(room.id, UNITY).blocked
+    return !closed && !signal.aborted && !!r && r.cwd === room.cwd && !shut(r)
   }
-  if (!still()) return no('이 방의 Unity 연결을 차단해 두어서 테스트하지 않았어요. 차단을 푼 뒤 다시 해 주세요.')
+  const why = shut(rooms.getRoom(room.id) ?? room)
+  if (why) return no(defaults.testClosed) // the window shows the reason itself
   const link = unityLink(project.folder, project.key, projectChanged, wanted)
   const changed = '테스트하는 동안 이 방의 설정이 바뀌어 멈췄어요. 다시 해 주세요.'
   let up = await link.ensure(signal)
@@ -555,7 +807,9 @@ async function testNow(room: CcRoom, signal: AbortSignal): Promise<ExtTestResult
   if ('ok' in now) return no(now.text)
   const kinds = unityProgram.tools.map((t) => link.verdict(t.name))
   const missing = kinds.filter((k) => !k).length
-  const tools = kinds.filter((k) => k === 'read' || (k === 'change' && rooms.getRoom(room.id)?.permission !== 'read')).length
+  // a room that is still off: what it would get
+  const may = accessOf({ ...nowFor(rooms.getRoom(room.id) ?? room, project.folder), on: true })
+  const tools = kinds.filter((k) => k === 'read' || (k === 'change' && may === 'ask')).length
   const note = missing ? ` 도구 ${missing}개는 Unity CLI 버전이 달라 쓰지 않아요.` : ''
   return { ok: tools > 0, tools, text: `연결됐어요. 이 방에서 쓸 수 있는 도구 ${tools}개. ${now.scene ? `열린 장면: ${now.scene.label}.` : '열린 장면을 확인하지 못했어요.'}${note}` }
 }
@@ -618,7 +872,10 @@ async function readMenus(roomId: string): Promise<Listing> {
   }, LIST_MS)
   const given = new Promise<null>((r) => ctl.signal.addEventListener('abort', () => r(null), { once: true }))
   const still = (): boolean => !closed && !ctl.signal.aborted && rooms.getRoom(roomId)?.cwd === room.cwd
-  const blocked = (): boolean => store.getRow(roomId, UNITY).blocked
+  const blocked = (): boolean => {
+    const r = rooms.getRoom(roomId)
+    return !r || !!shut(r)
+  }
   const ask = async (): Promise<string[] | { status: ExtMenusStatus; text: string }> => {
     if (blocked()) return { status: 'blocked', text: '' }
     const v = await view(roomId)
@@ -654,11 +911,14 @@ async function readMenus(roomId: string): Promise<Listing> {
   }
 }
 /** What the room may do is looked up last, right before it counts. */
-function nowOf(roomId: string, l: Listing): Listing {
+function listingNow(roomId: string, l: Listing): Listing {
   const room = rooms.getRoom(roomId)
-  if (!room || (unityProject(room.cwd)?.folder ?? '') !== l.project) return { project: '', status: 'unread', text: defaults.menu.pick.moved, menus: null }
-  if (store.getRow(roomId, UNITY).blocked) return { ...l, status: 'blocked', text: '' }
-  return l.status === 'ready' && (room.permission === 'read' || runs.get(roomId)?.planMode) ? { ...l, status: 'read-only' } : l
+  const project = room && unityProject(room.cwd)
+  if (!room || (project?.folder ?? '') !== l.project) return { project: '', status: 'unread', text: defaults.menu.pick.moved, menus: null }
+  const why = shut(room)
+  if (why) return { ...l, status: 'blocked', text: closedLine(why) }
+  const say = nowFor(room, project?.folder ?? '', runs.get(roomId))
+  return l.status === 'ready' && accessOf(say) !== 'ask' ? { ...l, status: 'read-only', text: accessLine(say) } : l
 }
 
 /** project + menu -> number of its newest click: a pick that is still being looked up is dropped by a later click */
@@ -674,12 +934,14 @@ async function pickMenu(roomId: string, path: string, on: boolean, list: string)
   const mine = (menuClicks.get(key) ?? 0) + 1
   menuClicks.set(key, mine)
   if (!on) {
+    // a list of another project (or too old to know): the menu of the same name here was not meant
+    if (!shown) return { ok: false, text: words.oldOff, view: menusView(roomId, listingNow(roomId, await readMenus(roomId))) }
     // never waits for Unity: what is taken back must count at once
     store.dropMenu(UNITY, project.folder, path)
     hub.recall(project.key, path, words.removed)
-    return { ok: true, text: '', view: menusView(roomId, nowOf(roomId, shown?.from ?? (await readMenus(roomId)))) }
+    return { ok: true, text: '', view: menusView(roomId, listingNow(roomId, shown.from)) }
   }
-  const now = nowOf(roomId, await readMenus(roomId))
+  const now = listingNow(roomId, await readMenus(roomId))
   const no = (text: string): ExtMenuPickResult => ({ ok: false, text, view: menusView(roomId, now) })
   // nothing is waited for from here on
   if (now.project !== project.folder) return no(words.moved)
@@ -703,6 +965,100 @@ const click = (roomId: string): number => {
   return n
 }
 
+/** "이 방에서" 안 쓰기 / 보기만 / 프로젝트 설정대로. target = the project the window showed ('' = none) */
+async function setRoom(from: CcRoom, use: 'off' | 'read' | 'project', target: unknown): Promise<ExtRoomView> {
+  const id = from.id
+  const folder = (!neverText(from) && unityProject(from.cwd)?.folder) || '' // as in viewOf
+  if (folder !== target) throw new Error(MOVED)
+  const mine = click(id)
+  const row = rowOf(from)
+  if (use === 'off') {
+    store.setOn(id, UNITY, false, '')
+    takeBack(id, 'none', '사용자가 이 방의 Unity 사용을 껐어요.', false)
+  } else if (row.on && row.project === folder) {
+    // on already: nothing to look up, so that lowering counts at once
+    change([id], () => store.setLevel(id, UNITY, use), "사용자가 이 방의 Unity 를 '보기만'으로 바꿨어요.")
+  } else {
+    const v = await view(id)
+    const room = rooms.getRoom(id)
+    const project = room && unityProject(room.cwd)
+    if (!room || !project || v.cannot) return v // the view says why
+    // what was checked must be what is switched on, and by the newest click
+    if (project.folder !== folder || clicks.get(id) !== mine) return view(id)
+    store.turnOn(id, UNITY, project.folder, use, unityGuid(project.folder))
+    closeNow(id, settled(room) === 'none' ? '이 방에서 Unity 쓰기를 켰지만 지금은 쓸 수 없게 해 두었어요.' : '')
+    // the old way (AI 안내: `unity command` typed by the AI) ends here
+    if (room.unityHint) {
+      rooms.setUnityHint(id, false)
+      emitRoom(id)
+    }
+  }
+  void sendViews([...new Set([id, ...(folder ? roomsIn(folder) : [])])]) // the others show how many are on
+  return view(id)
+}
+
+const CALLS_MAX = 20
+function callView(c: store.RecentCall, roomId: string): ExtCallView {
+  const w = defaults.calls
+  const result = c.outcome === 'ok' || c.outcome === 'fail' ? c.outcome : c.outcome ? 'unsure' : 'refused'
+  const reason = (w.reasons as Record<string, string>)[c.reason] ?? (c.reason ? refusalDetail(c.reason as ExtRefuse) ?? '' : '')
+  return {
+    id: c.id,
+    at: c.at,
+    room: c.room,
+    here: c.room_id === roomId,
+    ai: c.ai,
+    what: c.tool === '?' ? w.unknownTool : label(c.tool),
+    change: c.kind !== 'read',
+    result,
+    reason: reason || (c.outcome === 'called' ? w.called : result === 'unsure' ? w.unsure : result === 'fail' ? w.fail : '')
+  }
+}
+
+// ---------- a new room ----------
+
+/**
+ * What a room a person just made takes over (./inheritCore.ts), with a line about it in the room. from = the room it goes on
+ * from. Called inside the transaction that makes the room, and never for rooms the app makes: meeting, compare, SDK upgrade,
+ * 빠른 질문.
+ */
+export function extInherit(room: CcRoom, from: CcRoom | null): void {
+  const project = unityProject(room.cwd)
+  const folder = project?.folder ?? ''
+  const row = store.getProject(UNITY, folder)
+  const was = from && nowFor(from, folder)
+  const sameAi = from?.engine === room.engine
+  const run = from && runs.get(from.id)
+  const now = from ? partsOf(from, folder, run ?? undefined) : NO_PARTS
+  const r = inherit({
+    target: room.engine,
+    project: !!project,
+    newRooms: !!row.newRooms,
+    from: from && was && {
+      sameAi,
+      on: was.on,
+      blocked: was.blocked,
+      level: was.level,
+      cap: from.compareGroupId ? 'none' : lower(heldBack(run ? (run.extPast ?? NO_PARTS) : now, now, sameAi), !sameAi && run?.planMode ? 'read' : 'ask')
+    },
+    could: was ? accessOf({ ...was, blocked: false, paused: false, ai: 'ask', permission: room.permission }) : 'none',
+    guid: () => guidState(row.guid, project ? unityGuid(project.folder) : ''),
+    directOff: () => {
+      const d = lookDirect(room)
+      return d.sure && !d.taken
+    }
+  })
+  if (r.on || r.blocked || r.level !== 'project') store.putRoom(room.id, UNITY, { on: r.on, blocked: r.blocked, project: folder, level: r.level })
+  const w = defaults.inherit
+  if (r.blocked) rooms.addMessage(room.id, 'system', w.blocked)
+  else if (r.on) {
+    rooms.addMessage(room.id, 'system', `${from ? w.copy : w.on} ${accessLine(nowFor(room, folder), false)}`)
+  } else if (r.no) rooms.addMessage(room.id, 'system', w[r.no].replace('{cli}', cliOf(room.engine)))
+}
+const cliOf = (engine: CcEngine): string => (engine === 'codex' ? 'Codex' : 'Claude Code')
+/** added to the line a room gets when its folder was changed */
+export const EXT_FOLDER_OFF: string = defaults.inherit.folder
+
 export function registerExtToolsIpc(): void {
   bindExtSide({
     using: (root) => {
@@ -714,42 +1070,55 @@ export function registerExtToolsIpc(): void {
     ready: unitySeenReady
   })
   handle('cc:extState', (req) => view(roomOf(req).id))
-  handle('cc:extSetOn', async (req) => {
-    const id = roomOf(req).id
+  handle('cc:extSetRoom', (req) => setRoom(roomOf(req), oneOf(EXT_ROOM_USES, req.use), req.target))
+  handle('cc:extSetAi', (req) => {
+    const room = roomOf(req)
+    const p = projectOf(room, req.target)
+    const ai = oneOf(EXT_AIS, req.ai)
+    const level = oneOf(EXT_LEVELS, req.level)
+    const ids = roomsOnFor(p.folder).flatMap((r) => (r.engine === ai ? [r.id] : []))
+    const name = ai === 'codex' ? 'Codex' : 'Claude'
+    change(ids, () => store.setAi(UNITY, p.folder, ai, level), `사용자가 이 프로젝트에서 ${name} 의 Unity 권한을 낮췄어요.`)
+    void sendViews(roomsIn(p.folder))
+    return view(room.id)
+  })
+  handle('cc:extSetNewRooms', (req) => {
+    const room = roomOf(req)
+    const p = projectOf(room, req.target)
     const on = bool(req.on)
-    const mine = click(id)
-    if (on) {
-      const before = unityProject(rooms.getRoom(id)?.cwd ?? '')?.key
-      const v = await view(id)
-      const room = rooms.getRoom(id)
-      const project = room && unityProject(room.cwd)
-      if (!room || !project || v.cannot) return v // the view says why
-      // what was checked must be what is switched on, and by the newest click
-      if (project.key !== before || clicks.get(id) !== mine) return view(id)
-      store.setOn(id, UNITY, true, project.key)
-      closeNow(id, false)
-      // the old way (AI 안내: `unity command` typed by the AI) ends here
-      if (room.unityHint) {
-        rooms.setUnityHint(id, false)
-        emitRoom(id)
-      }
-    } else {
-      store.setOn(id, UNITY, false, '')
-      refuseCards(id, '사용자가 이 방의 Unity 사용을 껐어요.')
-      letGo(id, false)
-    }
-    sendView(id)
+    const guid = on ? unityGuid(p.folder) : ''
+    if (on && !guid) throw new Error(defaults.newRooms.unread)
+    store.setNewRooms(UNITY, p.folder, on, guid)
+    void sendViews(roomsIn(p.folder))
+    return view(room.id)
+  })
+  handle('cc:extSetPaused', (req) => {
+    const { id } = roomOf(req)
+    const paused = bool(req.paused)
+    change(store.roomsOn(UNITY), () => store.setPaused(UNITY, paused), '사용자가 모든 방의 Unity 를 멈췄어요.')
+    // also a test or a menu list of a room that is off
+    if (paused) for (const ctl of [...testing.values(), ...listing.values()]) ctl.abort()
+    void sendViews(roomsIn(null))
     return view(id)
   })
+  handle('cc:extCalls', (req) => {
+    const room = roomOf(req)
+    const p = unityProject(room.cwd)
+    if (!p) return []
+    // An older line names the project without upper and lower case, and its room may have moved since: it is shown only where the
+    // disk does not tell them apart, so that no second project can have that name
+    const one = [p.folder.toLowerCase(), p.folder.toUpperCase()].every((f) => sameFolder(f, p.folder))
+    return store.recentCalls(UNITY, p.folder, one ? p.key : p.folder, CALLS_MAX).map((c) => callView(c, room.id))
+  })
   handle('cc:extSetBlocked', (req) => {
-    const id = roomOf(req).id
+    const { id } = roomOf(req)
     const blocked = bool(req.blocked)
     click(id)
     store.setBlocked(id, UNITY, blocked)
     if (blocked) {
-      refuseCards(id, '사용자가 이 방의 Unity 연결을 차단했어요.')
-      letGo(id, true)
-      closeNow(id, true)
+      const why = '사용자가 이 방의 Unity 연결을 차단했어요.'
+      takeBack(id, 'none', why) // whatever it could do before: also a test that runs
+      closeNow(id, why)
     }
     sendView(id)
     return view(id)
@@ -757,7 +1126,7 @@ export function registerExtToolsIpc(): void {
   handle('cc:extTest', (req) => test(roomOf(req)))
   handle('cc:extMenus', async (req) => {
     const id = roomOf(req).id
-    return menusView(id, nowOf(id, await readMenus(id)))
+    return menusView(id, listingNow(id, await readMenus(id)))
   })
   handle('cc:extMenuPick', (req) => {
     const id = roomOf(req).id

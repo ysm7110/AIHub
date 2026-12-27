@@ -2,7 +2,7 @@
 // UnityLink per project. The CLI is looked up with the same code as the Unity 연결 window (../../claudeCode/unity.ts).
 import defaults from '../../../../config/external-tools.default.json'
 import type { ExtBlockReason, ExtLinkState } from '../../../shared/ipc'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { detectCwd, editorStatus, findExe, holdUnity, pipelineOf, unityEnv, unityUpdating } from '../../claudeCode/unity'
 import { realFolder } from '../../claudeCode/roomHelpers'
@@ -10,7 +10,7 @@ import { projectKey } from '../gateCore'
 import type { ExtProgram } from '../hub'
 import { pickedMenus } from '../store'
 import { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityRefuse, unitySaved, unityStage } from './unityCheck'
-import { UNITY_TOOLS, busyText, failureOf, isUntouched, parseChange, parseMade, shortConsole, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
+import { UNITY_TOOLS, busyText, failureOf, isUntouched, parseChange, parseMade, productGuid, shortConsole, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
 import { UnityLink, holderOf } from './unityLink'
 import { withMenus } from './unityMenus'
 import { unityReads } from './unityValues'
@@ -35,6 +35,18 @@ export function unityProject(cwd: string): { folder: string; key: string } | nul
     return { folder, key: projectKey(folder) }
   } catch {
     return null
+  }
+}
+
+const SETTINGS_MAX = 4 * 1024 * 1024
+/** Which project lies in this folder now: its productGUID, '' = it cannot be read. Never throws. */
+export function unityGuid(folder: string): string {
+  try {
+    const p = join(folder, 'ProjectSettings', 'ProjectSettings.asset')
+    const s = statSync(p)
+    return s.isFile() && s.size <= SETTINGS_MAX ? productGuid(readFileSync(p, 'utf8')) : ''
+  } catch {
+    return ''
   }
 }
 

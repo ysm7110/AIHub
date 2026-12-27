@@ -467,7 +467,7 @@ export async function driveCodex(
     const collab = run.claudeReviewOnce ? undefined : await collabFor(run, room)
     // 외부 도구: the relay's tools are approved one by one (the gate in main asks the person); direct ways to the same
     // program are off for this run. The one-time ticket is only in codex.exe's environment, never on its command line.
-    const { ext, off, stop } = await planExt(run, room)
+    const { ext, closed, off, stop } = await planExt(run, room)
     if (stop) return fail(run, stop, 'Unity')
     const config = mergeCodexConfig(winSandbox, collab?.config, codexReservedFor(room.cwd), {
       ...(ext ? { server: codexExtServer(ext.paths, ext.tools) } : {}),
@@ -503,7 +503,7 @@ export async function driveCodex(
     // made earlier, a thread Codex compacted, an app restart and a 수정 허용 -> 읽기만 switch all need it again.
     const lead = run.claudeReviewOnce
       ? ''
-      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', ext?.lead ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
+      : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', ext?.lead ?? closed ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
     const input = codexInput(withLead(text, lead), att)
     run.cliRan = true
     run.cliStartedAt = Date.now()

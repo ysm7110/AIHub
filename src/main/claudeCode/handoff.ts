@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk'
 import { AGY_OFF_MSG, type CcEffort, type CcEngine, type CcMessage, type CcModel, type CcRoom, type CcRoomInput } from '../../shared/ipc'
 import { agyAllowed } from '../antigravity/exe'
+import { extInherit, extProjectChanged } from '../extTools'
 import { getLimits } from '../usage/limits'
 import { isInstalled } from './compare'
 import { exePath } from './exe'
@@ -233,8 +234,10 @@ async function handoffNow(
     modelSlug: pick ? pick.modelSlug : same ? source.modelSlug : '',
     sectionId: section?.id ?? null
   }
-  // within the same engine the room's own switches go along (Claude 협업, 자동 검토, 승인 규칙 ...), in one transaction
-  const created = same ? rooms.createRoomFrom(input, source.id) : rooms.createRoom(input)
+  // within the same engine the room's own switches go along (Claude 협업, 자동 검토, 승인 규칙 ...), in one transaction;
+  // 외부 도구 also to another AI, never with more than the source could really do
+  const from = source
+  const created = rooms.createRoomFrom(input, same ? source.id : null, (r) => extInherit(r, from))
   persist(created.id, 'system', `← ${ENGINE_NAME[source.engine]} '${source.name}' 방에서 이어왔어요.`, undefined, undefined, {
     link: { roomId: source.id, engine: source.engine, dir: 'from', name: source.name }
   })
@@ -242,6 +245,7 @@ async function handoffNow(
     link: { roomId: created.id, engine: target, dir: 'to', name: created.name }
   })
   emitRoom(created.id)
+  extProjectChanged(created.cwd)
 
   const draft = [
     same

@@ -53,7 +53,7 @@ function load(file, modules) {
 const room = { id: 'r', name: '시험 방', cwd: root, engine: 'claude', permission: 'ask', effort: 'default', sessionId: null, model: 'haiku', modelSlug: '', rules: [] }
 const messages = []
 const events = []
-const row = { on: true, blocked: false, project: 'p' }
+const row = { on: true, blocked: false, project: 'p', level: 'project' }
 let direct = { off: [], sure: true, taken: false, oursOff: false }
 const listeners = new Map()
 const hubEvents = { on: (k, f) => listeners.set(k, [...(listeners.get(k) ?? []), f]), emit: (k, v) => (events.push([k, v]), (listeners.get(k) ?? []).forEach((f) => f(v))) }
@@ -81,6 +81,7 @@ const shared = {
   events: { hubEvents },
   rooms: {
     getRoom: (id) => (id === room.id ? room : null),
+    listRooms: () => [room],
     checkId: (id) => id,
     addMessage: (roomId, role, text, extra) => {
       const m = { roomId, role, text, id: messages.length + 1, ...(role === 'tool' ? { tool: extra } : {}) }
@@ -125,7 +126,7 @@ let editorMenus = async () => ({ ok: false, why: 'not-connected', text: '꺼짐'
 let asked = 0
 const ext = load('extTools/index', {
   ...shared,
-  './store': { pickedMenus: realStore.pickedMenus, pickMenu: realStore.pickMenu, dropMenu: realStore.dropMenu, getRow: () => row, guarded: () => row.on || row.blocked, setOn: (_r, _s, on, project) => Object.assign(row, { on, project }), setBlocked: (_r, _s, b) => (row.blocked = b), roomsOfProject: () => [] },
+  './store': { pickedMenus: realStore.pickedMenus, pickMenu: realStore.pickMenu, dropMenu: realStore.dropMenu, getRow: () => row, guarded: () => row.on || row.blocked, setOn: (_r, _s, on, project) => Object.assign(row, { on, project }), setBlocked: (_r, _s, b) => (row.blocked = b), roomsOfProject: () => [], roomsOn: () => (row.on ? ['r'] : []), setLevel: (_r, _s, level) => (row.level = level), turnOn: (_r, _s, project, level) => Object.assign(row, { on: true, project, level }), getProject: () => ({ guid: '', newRooms: null, ai: { claude: 'ask', codex: 'ask', antigravity: 'read' } }), isPaused: () => false },
   './direct': { directServers: () => direct },
   './servers/unityMenus': unityMenus,
   './servers/unity': { unityProject: (cwd) => ({ folder: cwd === root ? (gameDir ?? cwd) : cwd, key: cwd === root ? 'p' : 'other' }), unityNotReady: () => ready(), unityLinkState: () => ({ state: 'off', problem: '' }), settleUnityLink: (k) => settled.push(k), unityLink: (_f, _k, _c, wanted) => ((linkDeps = wanted), { ensure: async () => (gameDir ? (asked++, { ok: true, gen: 1 }) : { ok: false, why: 'not-connected', text: '시험' }), menus: () => editorMenus() }), unityProgram: { name: 'Unity', tools: unityCore.UNITY_TOOLS } },
@@ -143,7 +144,7 @@ const reset = (o = {}) => {
   helpers = undefined
   servers = async () => []
   direct = { off: [], sure: true, taken: false, oursOff: false }
-  Object.assign(row, { on: true, blocked: false, project: 'p' })
+  Object.assign(row, { on: true, blocked: false, project: 'p', level: 'project' })
   Object.assign(room, { engine: 'claude', permission: 'ask', rules: [] }, o)
 }
 const finish = async () => {
@@ -380,8 +381,10 @@ await test('권한을 낮췄다 다시 올려도 도는 실행은 낮은 채', a
   })
 })
 
+/** 창이 받은 프로젝트 */
+const shown = () => (room.cwd === root ? (gameDir ?? room.cwd) : room.cwd)
 await test('켜기를 확인하는 사이 끄거나 폴더를 바꾸면 늦은 켜기는 버림', async () => {
-  const setOn = (on) => handlers.get('cc:extSetOn')({ roomId: 'r', serverId: 'unity', on })
+  const setOn = (on) => handlers.get('cc:extSetRoom')({ roomId: 'r', serverId: 'unity', target: shown(), use: on ? 'project' : 'off' })
   for (const [meanwhile, after] of [
     [() => setOn(false), () => undefined],
     [() => (room.cwd = join(root, 'src')), () => (room.cwd = root)]
@@ -399,7 +402,7 @@ await test('켜기를 확인하는 사이 끄거나 폴더를 바꾸면 늦은 �
     after()
   }
   await setOn(true)
-  assert.deepEqual([row.on, row.project], [true, 'p'])
+  assert.deepEqual([row.on, row.project], [true, root])
 })
 
 // ---------- 2차 검토 ----------
@@ -407,7 +410,7 @@ const flip = (channel, v) => handlers.get(channel)({ roomId: 'r', serverId: 'uni
 const block = (blocked = true) => flip('cc:extSetBlocked', { blocked })
 const denied = (p) => Promise.race([p.then((r) => r.behavior), sleep(1000).then(() => 'waiting')])
 await test('[2차 1] 일반 카드가 뜬 채 차단하거나 스위치를 켜면 Unity 직접 명령·직접 서버 카드는 거절, 다른 카드는 그대로', async () => {
-  for (const guard of [() => block(), () => flip('cc:extSetOn', { on: true })]) {
+  for (const guard of [() => block(), () => flip('cc:extSetRoom', { target: shown(), use: 'project' })]) {
     reset()
     row.on = false
     servers = async () => [{ name: 'plugin:game', config: { type: 'stdio', command: 'unity', args: ['mcp'] } }, { name: 'notes', config: { type: 'stdio', command: 'node', args: [] } }]
@@ -486,7 +489,7 @@ await test('[3차 2] Codex: 직접 서버를 가진 채 도는 중에 스위치�
     let stopping
     script = async function* () {
       const run = core.runs.get('r')
-      await flip('cc:extSetOn', { on: true })
+      await flip('cc:extSetRoom', { target: shown(), use: 'project' })
       await sleep(30)
       stopping = run.stopping
       yield { type: 'turn.completed' }
@@ -591,7 +594,7 @@ await test('[2차 20] 확인하는 사이 폴더를 바꿨다 되돌려도 늦�
   row.on = false
   let go
   ready = () => new Promise((r) => (go = () => r(null)))
-  const late = flip('cc:extSetOn', { on: true })
+  const late = flip('cc:extSetRoom', { target: shown(), use: 'project' })
   ready = async () => null
   ext.extRoomChanged({ ...room }, { ...room, cwd: join(root, 'src') })
   ext.extRoomChanged({ ...room, cwd: join(root, 'src') }, { ...room })
@@ -673,7 +676,7 @@ await test('[1B 검토 5] 연결 패키지 설치·올리기: 쓰는 중이면 �
   }
 })
 await test('[1B 검토 7] 자동 재연결은 지금 스위치·차단·폴더를 봄, 끄면 바로 멈추라고 알림', async () => {
-  for (const turn of [() => handlers.get('cc:extSetOn')({ roomId: 'r', serverId: 'unity', on: false }), () => handlers.get('cc:extSetBlocked')({ roomId: 'r', serverId: 'unity', blocked: true })]) {
+  for (const turn of [() => handlers.get('cc:extSetRoom')({ roomId: 'r', serverId: 'unity', target: shown(), use: 'off' }), () => handlers.get('cc:extSetBlocked')({ roomId: 'r', serverId: 'unity', blocked: true })]) {
     reset()
     linkDeps = null
     settled.length = 0

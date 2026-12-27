@@ -1072,6 +1072,8 @@ export interface CcRoomInput {
   trimOutput?: boolean
   /** create only: take over this room's own switches (same engine and work folder only; rooms.copyRoomSettings) */
   copyFrom?: string
+  /** create only: made by 빠른 질문, not in the room dialog: 외부 도구 are not taken over from the project */
+  quick?: boolean
 }
 
 export interface CcRoomSnapshot {

@@ -104,7 +104,8 @@ export function QuickAsk(): React.JSX.Element {
           model: 'default',
           permission: engine === 'claude' ? 'ask' : 'read',
           engine,
-          effort: 'default'
+          effort: 'default',
+          quick: true
         })
         roomId = room.id
         setRooms((l) => [room, ...l])

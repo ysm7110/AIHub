@@ -1,9 +1,19 @@
 // [cc/unity] Unity 연결: a "Unity" chip in the room header (only when the room's work folder is a Unity project) and
-// the panel: 연결 준비 (① Unity CLI ② com.unity.pipeline ③ 에디터 상태, folded when all is well) and "이 방에서 Unity 쓰기"
+// the panel: 연결 준비 (① Unity CLI ② com.unity.pipeline ③ 에디터 상태, folded when all is well), what this room and each AI
+// of the project may do, the menus, 최근 기록, and at the bottom, always in sight, [이 방 즉시 차단] [모든 방 멈춤]
 // (cc:ext*, src/shared/ipc/ext.ts; words: config/external-tools-text.default.json).
 // Every command runs in main (cc:unityAction) and only after the user pressed the confirm button here; the renderer
 // sends nothing but the room id and a fixed action name.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  EXT_AIS,
+  EXT_LEVELS,
+  EXT_ROOM_USES,
+  type ExtAi,
+  type ExtCallView,
+  type ExtLevel,
+  type ExtRoomUse
+} from '../../shared/ipc'
 import type {
   CcRoom,
   CcUnityAction,
@@ -18,10 +28,15 @@ import type {
 import { Boxes, X } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import { setPrefill } from './drafts'
+import { codexDirectNote, newerView } from './extShown'
 import { Ic } from './icons'
 import extText from '../../../config/external-tools-text.default.json'
 
 const T = extText.window
+const R = extText.room
+const P = extText.project
+const S = extText.stop
+const L = extText.calls
 
 /** main's reason when it is a Korean sentence, else one plain line (a missing channel answers in English) */
 const extWhy = (e: unknown): string => {
@@ -32,49 +47,61 @@ const extWhy = (e: unknown): string => {
 /** main's cause and what to do: one line each */
 const lines = (text: string): React.ReactNode => text.split('\n').map((l, i) => (i ? [<br key={i} />, l] : l))
 
-/** "이 방에서 Unity 쓰기" of a room: read once, then kept up to date by cc:extChanged. */
+/** every place on the screen that shows a room: an answer the window got is for its chip too (not every change has an event) */
+const shownIn = new Set<(roomId: string, view: ExtRoomView) => void>()
+
+/** What a room may do with Unity: read once, then kept up to date by cc:extChanged. run() = something that sets a value: its
+ *  answer is drawn, and '' or why it failed comes back (shown by the caller at the place that was pressed). */
 function useExtRoom(
   room: CcRoom,
   enabled: boolean
-): { view: ExtRoomView | null; error: string; reload: () => void; run: (f: () => Promise<ExtRoomView>) => Promise<void> } {
-  const [s, setS] = useState<{ id: string; view: ExtRoomView | null; error: string }>({ id: '', view: null, error: '' })
-  /** goes up with every answer and event: an older answer that arrives late is dropped */
-  const seq = useRef(0)
-  const id = room.id
+): { view: ExtRoomView | null; error: string; reload: () => void; run: (f: () => Promise<ExtRoomView>) => Promise<string> } {
+  const { id, cwd } = room
+  const at = `${id}|${cwd}`
+  const [s, setS] = useState<{ at: string; view: ExtRoomView | null; error: string }>({ at: '', view: null, error: '' })
+  /** what is on the screen for this room and folder: an answer that is older, or for another folder, is dropped (./extShown.ts) */
+  const newest = useRef<ExtRoomView | null>(null)
+  const shownAt = useRef(at)
+  shownAt.current = at
   const run = useCallback(
-    async (f: () => Promise<ExtRoomView>): Promise<void> => {
-      const n = ++seq.current
+    async (f: () => Promise<ExtRoomView>): Promise<string> => {
       try {
         const view = await f()
-        if (n === seq.current) setS({ id, view, error: '' })
+        for (const show of shownIn) show(id, view)
+        return ''
       } catch (e) {
-        // a failed switch / block is always told, also when an event came in between
-        const last = n === seq.current
-        setS((o) => (last || o.id === id ? { id, view: o.id === id ? o.view : null, error: extWhy(e) } : o))
+        return extWhy(e)
       }
     },
     [id]
   )
   const reload = useCallback((): void => {
-    void run(() => window.hub.invoke('cc:extState', { roomId: id, serverId: 'unity' }))
-  }, [id, run])
-  useEffect(() => {
-    if (!enabled) return
-    const off = window.hub.on('cc:extChanged', (ev) => {
-      if (ev.roomId !== id || ev.view.serverId !== 'unity') return
-      seq.current++
-      setS({ id, view: ev.view, error: '' })
+    const had = newest.current
+    void run(() => window.hub.invoke('cc:extState', { roomId: id, serverId: 'unity' })).then((error) => {
+      // not when something newer came in meanwhile
+      if (error && shownAt.current === at && newest.current === had) setS((o) => ({ at, view: o.at === at ? o.view : null, error }))
     })
+  }, [at, id, run])
+  useEffect(() => {
+    newest.current = null
+    if (!enabled) return
+    const show = (roomId: string, view: ExtRoomView): void => {
+      if (!newerView({ id, cwd }, newest.current, roomId, view)) return
+      newest.current = view
+      setS({ at, view, error: '' })
+    }
+    const off = window.hub.on('cc:extChanged', (ev) => show(ev.roomId, ev.view))
+    shownIn.add(show)
     return () => {
       off()
-      seq.current++
+      shownIn.delete(show)
     }
-  }, [enabled, id])
+  }, [enabled, at, id, cwd])
   // the room's permission and folder decide what it may do: read again when they change
   useEffect(() => {
     if (enabled) reload()
-  }, [enabled, reload, room.permission, room.cwd])
-  const mine = s.id === id
+  }, [enabled, reload, room.permission])
+  const mine = s.at === at
   return { view: mine ? s.view : null, error: mine ? s.error : '', reload, run }
 }
 
@@ -153,16 +180,24 @@ export function UnityChip({ room, onOpen }: { room: CcRoom; onOpen: () => void }
   if (!d?.isUnity) return null
   const st = editor ? CHIP_STATE[editor] : null
   const C = extText.chip
-  const use = !ext ? C.unknown : !ext.on ? C.off : ext.blocked ? C.blocked : C.on
+  // what the room may really do, in a word; off = no word (the plain chip as before)
+  const word = !ext || (!ext.on && !ext.blocked) ? '' : ext.access !== 'none' ? C[ext.access] : ext.why === 'blocked' || ext.why === 'paused' || ext.why === 'ai' ? C[ext.why] : C.cannot
+  const use = !ext ? C.unknown : word ? ext.accessText : C.off
+  const run = ext?.runAccess ? `\n${ext.runAccess === 'read' ? R.runRead : R.runNone}` : ''
   const oldHint = room.unityHint && !ext?.on ? `\n${C.oldHint}` : ''
+  // the green "connected" light would say the opposite of 차단됨 / 멈춤
+  const light = word && ext?.access === 'none' && st?.cls === ' on' ? '' : (st?.cls ?? '')
   return (
     <button
-      className={`cc-chip cc-chip-btn cc-chip-unity${st?.cls ?? ''}`}
-      title={`Unity: ${st?.text ?? '확인 중…'}\n${use}${oldHint}\n프로젝트: ${d.projectPath}${d.editorVersion ? ` (Unity ${d.editorVersion})` : ''}`}
+      className={`cc-chip cc-chip-btn cc-chip-unity${light}`}
+      title={`Unity${word && ` · ${word}`}\n${use}${run}${oldHint}\n에디터: ${st?.text ?? '확인 중…'}\n프로젝트: ${d.projectPath}${d.editorVersion ? ` (Unity ${d.editorVersion})` : ''}`}
+      aria-label={`Unity${word && ` · ${word}`}`}
       onClick={onOpen}
     >
       <Ic icon={Boxes} size="xs" />
       Unity
+      {/* 좁은 머리줄: 평소의 '매번 승인'만 줄인다. 낮은 권한은 늘 보인다 */}
+      {word && <span className={ext?.access === 'ask' ? 'cc-chip-long' : undefined}> · {word}</span>}
     </button>
   )
 }
@@ -234,7 +269,7 @@ const M = extText.menus
 /**
  * "AI 가 실행을 요청할 수 있는 메뉴": one folded line; unfolding reads the list once (cc:extMenus), a box saves at once
  * (cc:extMenuPick) and the answer's view is drawn. The picks belong to the project, not to the room.
- * Mounted anew for another room or folder (key), so a late answer never reaches it.
+ * Mounted anew for another room or folder (the key of the window), so a late answer never reaches it.
  */
 function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): React.JSX.Element {
   const [open, setOpen] = useState(false)
@@ -268,7 +303,7 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
   }, [room.id])
 
   // read when it is unfolded, and again when what this room may do changed meanwhile
-  const may = `${room.permission} ${!!ext?.blocked} ${ext?.cannot?.reason ?? ''}`
+  const may = `${room.permission} ${ext?.access ?? ''} ${ext?.why ?? ''} ${ext?.cannot?.reason ?? ''}`
   useEffect(() => {
     if (open) void read()
   }, [open, may, read])
@@ -349,8 +384,8 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
               <p className="cx-hint">{lines(view?.text ?? '')}</p>
             ) : (
               <>
-                {status === 'blocked' && <p className="cx-hint">{M.blocked}</p>}
-                {status === 'read-only' && <p className="cx-hint">{M.readOnly}</p>}
+                {status === 'blocked' && <p className="cx-hint">{lines(view?.text || M.blocked)}</p>}
+                {status === 'read-only' && <p className="cx-hint">{lines(view?.text || M.readOnly)}</p>}
                 {known && !rows.length && <p className="cx-hint">{M.empty}</p>}
               </>
             )}
@@ -429,13 +464,122 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
   )
 }
 
-export function UnityDialog({
-  room,
-  onClose
-}: {
+const callTime = (at: number): string => {
+  const d = new Date(at)
+  const time = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
+  return d.toDateString() === new Date().toDateString() ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`
+}
+
+/** "최근 기록": one folded line; each unfolding reads the newest calls of the project once (cc:extCalls).
+ *  Mounted anew for another room or folder, as UnityMenus. */
+function UnityCalls({ room }: { room: CcRoom }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [all, setAll] = useState(false)
+  const [calls, setCalls] = useState<ExtCallView[] | null>(null)
+  const [error, setError] = useState('')
+  const seq = useRef(0)
+  const body = useRef<HTMLElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const read = useCallback(async (): Promise<void> => {
+    const n = ++seq.current
+    setCalls(null)
+    setError('')
+    try {
+      const got = await window.hub.invoke('cc:extCalls', { roomId: room.id, serverId: 'unity' })
+      if (n === seq.current) setCalls(got)
+    } catch (e) {
+      const why = extWhy(e)
+      if (n === seq.current) setError(why === T.failed ? L.failed : why)
+    }
+  }, [room.id])
+  const toggle = (): void => {
+    if (!open) {
+      setAll(false)
+      void read()
+    }
+    setOpen(!open)
+  }
+  // what was unfolded may lie below the edge of the window
+  useEffect(() => {
+    if (open) body.current?.scrollIntoView({ block: 'nearest' })
+  }, [open, calls, all])
+  const rows = calls?.slice(0, all ? undefined : extText.callsFirst) ?? []
+  const rest = (calls?.length ?? 0) - rows.length
+  return (
+    <>
+      <button className="cc-unity-fold cc-unity-menufold" aria-expanded={open} onClick={toggle}>
+        <b>{L.title}</b>
+        <span>{L.scope}</span>
+        <em>{open ? T.hide : T.show}</em>
+      </button>
+      {open && (
+        <section ref={body} className="cc-unity-step cc-unity-menus" aria-label={L.title}>
+          {!calls && !error && <p className="cx-hint">{L.reading}</p>}
+          {calls && !calls.length && <p className="cx-hint">{L.empty}</p>}
+          {error && (
+            <>
+              <p className="cx-warn" role="alert">
+                {lines(error)}
+              </p>
+              <button className="cx-btn cx-small" onClick={() => void read()}>
+                {L.again}
+              </button>
+            </>
+          )}
+          {rows.length > 0 && (
+            <ul ref={list} tabIndex={-1} className="cc-unity-calls">
+              {rows.map((c) => (
+                <li key={c.id}>
+                  <small>
+                    {callTime(c.at)} · {c.here ? L.here : c.room} · {c.ai}
+                  </small>
+                  <span>
+                    {c.what} <b className={c.result}>{L.results[c.result]}</b>
+                    {c.reason && <small> {c.reason}</small>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {rest > 0 && (
+            <button
+              className="cx-btn cx-small"
+              onClick={() => {
+                list.current?.focus({ preventScroll: true }) // this button goes away
+                setAll(true)
+              }}
+            >
+              {L.more.replace('{n}', String(rest))}
+            </button>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+const AI_NAME: Record<ExtAi, string> = { claude: 'Claude', codex: 'Codex' }
+
+/** The two buttons that take everything away at once. Each has a lane of its own and is there from the first moment: they wait
+ *  for nothing, not for the state, not for each other and not for a setting that is being saved. */
+type Stop = 'block' | 'pause'
+/** what is being saved: where it was pressed, and the value that is shown there meanwhile */
+interface Saving {
+  at: 'room' | 'new' | ExtAi
+  value: string
+}
+
+interface DialogProps {
   room: CcRoom
   onClose: () => void
-}): React.JSX.Element {
+}
+
+/** Another room or folder = another window: no answer, note or choice of the old one is left in it. */
+export function UnityDialog(p: DialogProps): React.JSX.Element {
+  return <Dialog key={`${p.room.id}|${p.room.cwd}`} {...p} />
+}
+
+function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
   const [st, setSt] = useState<CcUnityStatus | null>(null)
   const [checking, setChecking] = useState(false)
@@ -451,7 +595,15 @@ export function UnityDialog({
   /** the person opened / folded 연결 준비 (null = as `trouble` says) */
   const [stepsOpen, setStepsOpen] = useState<boolean | null>(null)
   const { view: ext, error: extError, reload: extReload, run: extRun } = useExtRoom(room, true)
-  const [extBusy, setExtBusy] = useState<'on' | 'block' | 'test' | ''>('')
+  /** one setting at a time */
+  const [saving, setSaving] = useState<Saving | null>(null)
+  const [stops, setStops] = useState<Record<Stop, boolean>>({ block: false, pause: false })
+  const lane = useRef({ set: false, block: false, pause: false })
+  /** why the last press changed nothing, shown where it was pressed */
+  const [notes, setNotes] = useState<{ at: Saving['at'] | Stop; text: string }[]>([])
+  const [testing, setTesting] = useState(false)
+  const ids = useId()
+  const box = useRef<HTMLDivElement>(null)
   const [tested, setTested] = useState<ExtTestResult | null>(null)
   const extReq = { roomId: room.id, serverId: 'unity' as const }
   const alive = useRef(true)
@@ -463,6 +615,13 @@ export function UnityDialog({
       alive.current = false
       if (poll.current) window.clearTimeout(poll.current.timer)
     }
+  }, [])
+
+  // the keyboard starts in the window and goes back to where it was
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    box.current?.focus({ preventScroll: true })
+    return () => before?.focus?.({ preventScroll: true })
   }, [])
 
   useEffect(() => {
@@ -556,14 +715,34 @@ export function UnityDialog({
     }
   }
 
-  const extDo = async (what: 'on' | 'block', f: () => Promise<ExtRoomView>): Promise<void> => {
-    setExtBusy(what)
+  const failedAt = async (at: Saving['at'] | Stop, f: () => Promise<ExtRoomView>): Promise<void> => {
     setTested(null)
-    await extRun(f)
-    if (alive.current) setExtBusy((b) => (b === what ? '' : b))
+    // that the other stop button failed stays to be read
+    setNotes((o) => o.filter((n) => n.at !== at && (n.at === 'block' || n.at === 'pause')))
+    const text = await extRun(f)
+    if (!text || !alive.current) return
+    setNotes((o) => [...o.filter((n) => n.at !== at), { at, text }])
+    extReload() // the screen shows what really is set
+  }
+  const save = async (what: Saving, f: () => Promise<ExtRoomView>): Promise<void> => {
+    if (lane.current.set || lane.current.block || lane.current.pause) return
+    lane.current.set = true
+    setSaving(what)
+    await failedAt(what.at, f)
+    lane.current.set = false
+    if (alive.current) setSaving(null)
+  }
+  /** on = take away. Lifting needs the state (the button only says so then), and a second click of a double click never lifts */
+  const stop = async (at: Stop, on: boolean, clicks: number): Promise<void> => {
+    if (lane.current[at] || (!on && clicks > 1)) return
+    lane.current[at] = true
+    setStops((o) => ({ ...o, [at]: true }))
+    await failedAt(at, () => (at === 'block' ? window.hub.invoke('cc:extSetBlocked', { ...extReq, blocked: on }) : window.hub.invoke('cc:extSetPaused', { ...extReq, paused: on })))
+    lane.current[at] = false
+    if (alive.current) setStops((o) => ({ ...o, [at]: false }))
   }
   const extTest = async (): Promise<void> => {
-    setExtBusy('test')
+    setTesting(true)
     setTested(null)
     let r: ExtTestResult
     try {
@@ -573,10 +752,10 @@ export function UnityDialog({
     }
     if (!alive.current) return
     setTested(r)
-    setExtBusy((b) => (b === 'test' ? '' : b))
+    setTesting(false)
   }
 
-  /** the old "AI 안내" can only be turned off here; "이 방에서 Unity 쓰기" replaced it */
+  /** the old "AI 안내" of rooms from before can only be turned off here */
   const hintOff = async (): Promise<void> => {
     setHintBusy(true)
     try {
@@ -624,38 +803,71 @@ export function UnityDialog({
       : trouble
         ? T.readyTrouble
         : [T.readyOk, st?.pipeline.outdated && T.readyUpdate].filter(Boolean).join(' · ')
+  const projectName = st?.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? ''
   const open = stepsOpen ?? (!!trouble || (!!result && !result.r.ok && result.action !== 'setupSkill'))
   const aiName = room.engine === 'codex' ? 'Codex' : 'Claude'
 
+  const waiting = !!saving || stops.block || stops.pause
+  const project = ext?.project
+  /** marked in "이 방에서" ('' = none: a value this app does not know) */
+  const roomUse: ExtRoomUse | '' = !ext ? '' : !ext.on ? 'off' : ext.level === 'unknown' ? '' : ext.level === 'read' ? 'read' : 'project'
+  const markedUse = saving?.at === 'room' ? saving.value : roomUse
+  const useText = (use: ExtRoomUse): string => {
+    const level = room.engine === 'antigravity' ? undefined : project?.ai[room.engine]
+    return use === 'project' && level ? R.projectNow.replace('{level}', P.levels[level]) : R[use]
+  }
+  const noteAt = (at: Saving['at'] | Stop): React.JSX.Element | null => {
+    const note = notes.find((n) => n.at === at)
+    return note ? (
+      <p className="cx-warn" role="alert">
+        {lines(note.text)}
+      </p>
+    ) : null
+  }
+  const nowMark = !ext ? '' : ext.access !== 'none' ? 'may' : (ext.cannot && ext.on) || roomUse === '' ? 'bad' : 'no'
+
   return (
     <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="cx-modal cc-dialog cc-unity" role="dialog" aria-label="Unity 연결">
+      <div ref={box} tabIndex={-1} className="cx-modal cc-dialog cc-unity" role="dialog" aria-modal="true" aria-label={`${T.title} · ${room.name}`}>
         <div className="cx-head">
-          <h2>Unity 연결 · {room.name}</h2>
+          <h2>
+            {T.title} · {room.name}
+          </h2>
           <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
             <Ic icon={X} size="md" />
           </button>
         </div>
         <div className="cc-dialog-body">
-          <p className="cx-hint">
-            {T.intro.replace('{ai}', aiName)}
-          </p>
-          {st && (
+          <div className="cc-unity-ready">
+            <button className="cc-unity-fold" aria-expanded={open} title={st?.projectPath} onClick={() => setStepsOpen(!open)}>
+              <span className={`cc-unity-mark ${readyMark}`} aria-hidden>
+                {MARK_TEXT[readyMark]}
+              </span>
+              <b>{T.ready}</b>
+              <span>{readyText}</span>
+              {projectName && <span className="cc-unity-name">· {projectName}</span>}
+              <em>{open ? T.hide : T.show}</em>
+            </button>
+            <button className="cx-btn" disabled={!ext || !!ext.cannot || testing || waiting} onClick={() => void extTest()}>
+              {testing ? T.testing : T.test}
+            </button>
+          </div>
+          {tested && (
+            <div className={`cc-unity-result${tested.ok ? ' ok' : ' bad'}`} role="status">
+              <p>{lines(tested.text)}</p>
+            </div>
+          )}
+          {error && <p className="cx-warn">{error}</p>}
+          {/* being opened again is no error; the same words are not shown twice (after a test, or by step ③) */}
+          {ext?.problem && tested?.text !== ext.problem && !(open && edMark === 'bad') && (
+            <p className={ext.link === 'reconnecting' ? 'cx-hint' : 'cx-warn'}>{lines(ext.problem)}</p>
+          )}
+          {open && st && (
             <p className="cx-hint cc-unity-proj">
-              프로젝트: <code>{st.projectPath}</code>
+              {T.project}: <code>{st.projectPath}</code>
               {st.editorVersion && ` · Unity ${st.editorVersion}`}
             </p>
           )}
-          {error && <p className="cx-warn">{error}</p>}
-
-          <button className="cc-unity-fold" aria-expanded={open} onClick={() => setStepsOpen(!open)}>
-            <span className={`cc-unity-mark ${readyMark}`} aria-hidden>
-              {MARK_TEXT[readyMark]}
-            </span>
-            <b>{T.ready}</b>
-            <span>{readyText}</span>
-            <em>{open ? T.hide : T.show}</em>
-          </button>
           {open && (
             <>
               <Step n="①" mark={cliMark} title="Unity CLI 설치">
@@ -727,70 +939,119 @@ export function UnityDialog({
             </>
           )}
 
-          <section className="cc-unity-step">
-            <label className="cc-unity-toggle">
-              <input
-                type="checkbox"
-                checked={!!ext?.on}
-                // turning it off always works, also when it could not be turned on now
-                disabled={!ext || !!extBusy || (!!ext.cannot && !ext.on)}
-                onChange={(e) => {
-                  const on = e.target.checked
-                  void extDo('on', () => window.hub.invoke('cc:extSetOn', { ...extReq, on }))
-                }}
-              />
-              <b>{T.switch}</b>
-            </label>
-            <div className="cc-unity-step-body">
-              {!ext && !extError && <p className="cx-hint">{T.loading}</p>}
-              {ext && !ext.cannot && !(ext.on && (ext.blocked || ext.access === 'none')) && (
-                <p className="cx-hint">
-                  {extText.access[ext.access]} {T.next}
-                </p>
-              )}
-              {ext?.cannot && <p className="cx-warn">{lines(ext.cannot.text)}</p>}
-              {/* being opened again is no error; the same words are not shown twice after a test */}
-              {ext?.problem && tested?.text !== ext.problem && (
-                <p className={ext.link === 'reconnecting' ? 'cx-hint' : 'cx-warn'}>{lines(ext.problem)}</p>
-              )}
-              {ext?.lockedBy && <p className="cx-hint">{T.lockedBy.replace('{room}', () => ext.lockedBy)}</p>}
-              {extError && <p className="cx-warn">{extError}</p>}
-              {room.unityHint && !ext?.on && (
-                <div className="cc-unity-row">
-                  <span className="cx-hint">{T.oldHint}</span>
-                  <button className="cx-btn" disabled={hintBusy} onClick={() => void hintOff()}>
-                    {T.oldHintOff}
-                  </button>
-                </div>
-              )}
-              <div className="cc-unity-row">
-                <button className="cx-btn" disabled={!ext || !!ext.cannot || !!extBusy} onClick={() => void extTest()}>
-                  {extBusy === 'test' ? T.testing : T.test}
-                </button>
-                {ext?.on && (
-                  <button
-                    className={`cx-btn${ext.blocked ? '' : ' danger'}`}
-                    // stays usable while a test runs: blocking must not wait
-                    disabled={!!extBusy && extBusy !== 'test'}
-                    onClick={() => {
-                      const blocked = !ext.blocked
-                      void extDo('block', () => window.hub.invoke('cc:extSetBlocked', { ...extReq, blocked }))
-                    }}
-                  >
-                    {ext.blocked ? T.unblock : T.block}
-                  </button>
-                )}
-              </div>
-              {tested && (
-                <div className={`cc-unity-result${tested.ok ? ' ok' : ' bad'}`} role="status">
-                  <p>{lines(tested.text)}</p>
-                </div>
-              )}
-              {ext?.on && <p className={ext.blocked ? 'cx-warn' : 'cx-hint'}>{ext.blocked ? T.blocked : T.blockNote}</p>}
+          <section className="cc-unity-step cc-unity-set" role="radiogroup" aria-labelledby={`${ids}-room`} aria-busy={waiting}>
+            <div className="cc-unity-title">
+              <b id={`${ids}-room`}>{R.title}</b>
+              <small>{R.next}</small>
             </div>
+            <div className="cc-unity-uses">
+              {EXT_ROOM_USES.map((use) => {
+                const off = !ext || (!!ext.cannot && !ext.on && use !== 'off')
+                return (
+                  <label key={use} className={off ? 'off' : ''}>
+                    <input
+                      type="radio"
+                      name={`${ids}-use`}
+                      checked={markedUse === use}
+                      disabled={off}
+                      // while something is saved a press is dropped (save()); a disabled radio would lose the keyboard focus
+                      aria-disabled={off || waiting}
+                      aria-describedby={`${ids}-now`}
+                      onChange={() => ext && void save({ at: 'room', value: use }, () => window.hub.invoke('cc:extSetRoom', { ...extReq, target: ext.target, use }))}
+                    />
+                    {useText(use)}
+                  </label>
+                )
+              })}
+            </div>
+            <div id={`${ids}-now`} className={`cc-unity-now ${nowMark}`} role="status">
+              {!ext && <p>{extError ? lines(extError) : T.loading}</p>}
+              {ext && <p>{lines(ext.accessText)}</p>}
+              {ext?.runAccess && <p>{ext.runAccess === 'read' ? R.runRead : R.runNone}</p>}
+              {ext?.paused && ext.why !== 'paused' && <p>{R.alsoPaused}</p>}
+              {ext?.lockedBy && <p>{T.lockedBy.replace('{room}', () => ext.lockedBy)}</p>}
+            </div>
+            {ext && extError && <p className="cx-warn">{lines(extError)}</p>}
+            {ext?.cannot && ext.cannot.text !== ext.accessText && <p className="cx-warn">{lines(ext.cannot.text)}</p>}
+            {noteAt('room')}
+            {/* its own place is gone with the project */}
+            {ext && !project && EXT_AIS.map((ai) => <Fragment key={ai}>{noteAt(ai)}</Fragment>)}
+            {ext && !project && noteAt('new')}
+            {ext?.access === 'read' && room.permission !== 'read' && <p className="cx-hint">{R.viaFiles}</p>}
+            {room.unityHint && !ext?.on && (
+              <div className="cc-unity-row">
+                <span className="cx-hint">{T.oldHint}</span>
+                <button className="cx-btn" disabled={hintBusy} onClick={() => void hintOff()}>
+                  {T.oldHintOff}
+                </button>
+              </div>
+            )}
           </section>
 
-          <UnityMenus key={`${room.id}|${room.cwd}`} room={room} ext={ext} />
+          {ext && project && (
+            <section className="cc-unity-step cc-unity-set" role="group" aria-labelledby={`${ids}-ai`} aria-busy={waiting}>
+              <b id={`${ids}-ai`}>{P.title}</b>
+              <div className="cc-unity-ais">
+                {EXT_AIS.map((ai) => (
+                  <div key={ai} className="cc-unity-ai">
+                    <label htmlFor={`${ids}-${ai}`}>{AI_NAME[ai]}</label>
+                    <select
+                      id={`${ids}-${ai}`}
+                      className="cx-select"
+                      value={saving?.at === ai ? saving.value : project.ai[ai]}
+                      aria-disabled={waiting}
+                      aria-describedby={`${ids}-${ai}-note`}
+                      onChange={(e) => {
+                        const level = e.target.value as ExtLevel
+                        void save({ at: ai, value: level }, () => window.hub.invoke('cc:extSetAi', { ...extReq, target: ext.target, ai, level }))
+                      }}
+                    >
+                      {EXT_LEVELS.map((level) => (
+                        <option key={level} value={level}>
+                          {P.levels[level]}
+                        </option>
+                      ))}
+                    </select>
+                    <small id={`${ids}-${ai}-note`}>
+                      {project.rooms[ai] ? P.rooms.replace('{n}', String(project.rooms[ai])) : P.noRooms}
+                      {ext.why === 'ai' && room.engine === ai && <b> · {P.decides}</b>}
+                    </small>
+                    {noteAt(ai)}
+                  </div>
+                ))}
+                {codexDirectNote(room.engine, ext) && (
+                  <div className="cc-unity-ai">
+                    <p className="cx-warn">{P.codexDirect}</p>
+                  </div>
+                )}
+                <div className="cc-unity-ai">
+                  <span>Antigravity</span>
+                  <small className="wide">{P.antigravity}</small>
+                </div>
+              </div>
+              <div className="cc-unity-new">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={saving?.at === 'new' ? saving.value === 'on' : project.newRooms.on}
+                    aria-disabled={waiting}
+                    aria-describedby={`${ids}-new`}
+                    onChange={(e) => {
+                      const on = e.target.checked
+                      void save({ at: 'new', value: on ? 'on' : 'off' }, () => window.hub.invoke('cc:extSetNewRooms', { ...extReq, target: ext.target, on }))
+                    }}
+                  />
+                  {P.newRooms}
+                </label>
+                <small id={`${ids}-new`}>{P.newRoomsNote}</small>
+              </div>
+              {project.newRooms.problem && !noteAt('new') && <p className="cx-warn">{lines(project.newRooms.problem)}</p>}
+              {noteAt('new')}
+            </section>
+          )}
+
+          <UnityMenus room={room} ext={ext} />
+          <UnityCalls room={room} />
 
           <details className="cc-unity-more">
             <summary>더 하기 (선택): AI 용 Unity 안내서(skill) 설치</summary>
@@ -800,9 +1061,32 @@ export function UnityDialog({
           </details>
         </div>
         <div className="cc-dialog-foot">
+          {(noteAt('block') || noteAt('pause')) && (
+            <div className="cc-unity-footnote">
+              {noteAt('block')}
+              {noteAt('pause')}
+            </div>
+          )}
+          {/* never disabled: while the state is not known (yet) they block and stop */}
+          <button
+            className={`cx-btn${ext?.blocked ? '' : ' danger'}`}
+            aria-disabled={stops.block}
+            title={ext?.blocked ? S.unblockNote : S.blockNote}
+            onClick={(e) => void stop('block', !ext?.blocked, e.detail)}
+          >
+            {ext?.blocked ? S.unblock : S.block}
+          </button>
+          <button
+            className={`cx-btn${ext?.paused ? '' : ' danger'}`}
+            aria-disabled={stops.pause}
+            title={ext?.paused ? S.resumeNote : S.pauseNote}
+            onClick={(e) => void stop('pause', !ext?.paused, e.detail)}
+          >
+            {ext?.paused ? S.resume : S.pause}
+          </button>
           <span style={{ flex: 1 }} />
           <button className="cx-btn primary" onClick={onClose}>
-            닫기
+            {S.close}
           </button>
         </div>
 

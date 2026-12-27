@@ -7,9 +7,10 @@
 // connection with every check; else only the next request or [연결 테스트] opens it.
 // No electron here (the app's side: ./unity.ts).
 import { createHash } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import type { ExtLinkState } from '../../../shared/ipc'
-import { projectKey, type ExtRefuse } from '../gateCore'
+import { sameFolder } from '../folder'
+import type { ExtRefuse } from '../gateCore'
 import { LinkLost, LinkSlow, NotSent, StdioClient, type McpAnswer } from './stdioClient'
 import { serverVerdict, type ExtArgs, type ExtKind } from './toolCore'
 import type { Queries } from './unityValues'
@@ -88,17 +89,6 @@ export function holderOf(l: Pick<UnityLink, 'project' | 'inUse'> | undefined, fo
   if (!l) return 'none'
   if (sameFolder(l.project, folder)) return 'this'
   return l.inUse || existsSync(l.project) ? 'other' : 'none'
-}
-/** the very same folder: two that differ only in upper / lower case may be two folders */
-function sameFolder(a: string, b: string): boolean {
-  if (a === b) return true
-  if (projectKey(a) !== projectKey(b)) return false
-  try {
-    const [x, y] = [statSync(a, { bigint: true }), statSync(b, { bigint: true })]
-    return x.dev === y.dev && x.ino === y.ino
-  } catch {
-    return false
-  }
 }
 const placeOf = (s: { name: string; path: string }): string => JSON.stringify([s.name, s.path])
 

@@ -8,6 +8,18 @@ import { HIDDEN_RE, hasUnseen, type ExtArgs, type ExtToolDef } from './toolCore'
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
+/** The id Unity gives a project when it is made (ProjectSettings/ProjectSettings.asset, a text file). '' = not certain: it must
+ *  stand in the file exactly once, in the one PlayerSettings block, and the file has no merge conflict */
+export function productGuid(text: string): string {
+  const lines = text.split(/\r?\n/)
+  if (lines.some((l) => /^(?:<{7}|={7}|>{7})/.test(l)) || text.split('productGUID').length !== 2) return ''
+  const start = lines.indexOf('PlayerSettings:')
+  if (start < 0 || lines.indexOf('PlayerSettings:', start + 1) >= 0) return ''
+  const end = lines.findIndex((l, i) => i > start && /^\S/.test(l))
+  const all = lines.slice(start + 1, end < 0 ? undefined : end).flatMap((l) => /^ {2}productGUID: ([0-9a-f]{32})[ \t]*$/.exec(l)?.[1] ?? [])
+  return all.length === 1 && !/^0+$/.test(all[0]) ? all[0] : ''
+}
+
 /** "/Root/Child": a place in the scene. Asset-looking and odd paths are refused. */
 function hierarchyProblem(s: string): string | null {
   if (!s.startsWith('/') || s.startsWith('//') || s.includes('\\')) return '장면 안 경로여야 해요 (예: /Root/Child)'

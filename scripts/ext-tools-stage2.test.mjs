@@ -1,0 +1,1284 @@
+// 외부 도구 2단계 2A 시험, 앱·AI·Unity 없이: node scripts/ext-tools-stage2.test.mjs (Node 22.18+). ONLY=글자 TIMES=20 도 됨
+// 진짜 판정·계승 규칙, 진짜 방·저장 코드와 0001~0029 표(node:sqlite), 진짜 실행기·창구·파이프. AI 와 Unity 만 가짜.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createRequire, registerHooks } from 'node:module'
+import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+const hooks = registerHooks({
+  resolve(id, context, next) {
+    if (id.startsWith('.') && !/\.[a-z]+$/i.test(id)) {
+      try {
+        return next(id + '.ts', context)
+      } catch {
+        return next(id + '/index.ts', context)
+      }
+    }
+    return next(id, context)
+  }
+})
+const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
+const ipc = { ...(await import('../src/shared/ipc/cc.ts')), ...(await import('../src/shared/ipc/ext.ts')) }
+const pure = {}
+for (const p of ['extTools/gateCore', 'extTools/folder', 'extTools/inheritCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'extTools/servers/unityMenus', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/reviewCore', 'claudeCode/unityCheckCore', 'claudeCode/helperMoveCore']) pure[p.split('/').at(-1)] = await real(p)
+hooks.deregister()
+const { gateCore: gate, inheritCore, unityCore } = pure
+
+const require = createRequire(import.meta.url)
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const noop = () => {}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const until = async (f, what) => {
+  for (let i = 0; i < 600; i++) {
+    const v = await f()
+    if (v) return v
+    await sleep(5)
+  }
+  throw new Error(`기다리다 끝남: ${what}`)
+}
+const TMP = realpathSync.native(mkdtempSync(join(tmpdir(), 'ext-stage2-')))
+process.on('exit', () => rmSync(TMP, { recursive: true, force: true }))
+
+function load(file, modules) {
+  const code = readFileSync(join(root, 'src/main', `${file}.ts`), 'utf8')
+  const { outputText } = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } })
+  const exports = {}
+  const resolve = (name) => {
+    if (name.startsWith('node:')) return require(name)
+    if (name.endsWith('.json')) return JSON.parse(readFileSync(join(root, 'config', name.split('/').at(-1)), 'utf8'))
+    const mod = modules[name] ?? modules[name.split('/').at(-1)] ?? {}
+    return new Proxy(mod, { get: (target, key) => (key === '__esModule' ? true : (target[key] ?? noop)) })
+  }
+  new Function('exports', 'require', outputText)(exports, resolve)
+  return exports
+}
+
+// ---------- 저장소 ----------
+const SQL = join(root, 'src/main/storage/migrations')
+const migrate = (d, from, to) => {
+  for (const f of readdirSync(SQL).filter((x) => x.endsWith('.sql') && x >= from && x < to).sort()) d.exec(readFileSync(join(SQL, f), 'utf8'))
+}
+const openMemory = () => {
+  const d = new DatabaseSync(':memory:')
+  d.exec('PRAGMA foreign_keys = ON')
+  let depth = 0
+  // better-sqlite3 처럼: 안쪽 트랜잭션은 저장점
+  d.transaction = (f) => (...a) => {
+    const at = `t${depth++}`
+    d.exec(`SAVEPOINT ${at}`)
+    try {
+      const out = f(...a)
+      d.exec(`RELEASE ${at}`)
+      return out
+    } catch (e) {
+      d.exec(`ROLLBACK TO ${at}; RELEASE ${at}`)
+      throw e
+    } finally {
+      depth--
+    }
+  }
+  return d
+}
+const db = openMemory()
+migrate(db, '0000', '9999')
+
+// ---------- 가짜 바깥 ----------
+const views = [] // cc:extChanged 로 간 것
+const window = { isDestroyed: () => false, webContents: { send: (c, v) => c === 'cc:extChanged' && views.push(v) } }
+const listeners = new Map()
+const hubEvents = { on: (k, f) => listeners.set(k, [...(listeners.get(k) ?? []), f]), emit: (k, v) => (listeners.get(k) ?? []).forEach((f) => f(v)) }
+const handlers = new Map()
+/** 엔진 -> 직접 등록한 서버 */
+let direct = {}
+const CLEAN = { off: [], sure: true, taken: false, oursOff: false }
+const started = []
+/** 실행이 시작될 때마다 하나: options, end() */
+function runOf(options) {
+  const r = { options }
+  const over = new Promise((ok) => (r.end = ok))
+  started.push(r)
+  return { r, over }
+}
+const query = ({ options }) => {
+  const { over } = runOf(options)
+  const it = (async function* () {
+    yield { type: 'system', subtype: 'init', session_id: 's', model: 'haiku', tools: [] }
+    await Promise.race([over, new Promise((ok) => options.abortController.signal.addEventListener('abort', ok, { once: true }))])
+    yield { type: 'result', subtype: 'success', result: '', session_id: 's' }
+  })()
+  return Object.assign(it, { interrupt: async () => undefined, getContextUsage: async () => ({}), mcpServerStatus: async () => [] })
+}
+class Codex {
+  constructor(opts) {
+    this.o = opts
+  }
+  startThread() {
+    return {
+      runStreamed: async (_i, o) => {
+        const { over } = runOf(this.o)
+        return {
+          events: (async function* () {
+            await Promise.race([over, new Promise((ok) => o?.signal?.addEventListener('abort', ok, { once: true }))])
+            yield { type: 'turn.completed' }
+          })()
+        }
+      }
+    }
+  }
+}
+const shared = {
+  ...pure,
+  ipc,
+  db: { getDb: () => db },
+  events: { hubEvents },
+  mainWindow: { getMainWindow: () => window },
+  handle: { handle: (c, f) => handlers.set(c, f) },
+  models: { supportedEffort: (r, e) => ({ effort: e ?? r.effort }), settingLabel: () => '', idLabel: (x) => x },
+  exe: { codexExePath: async () => 'codex.exe', codexPathDirs: () => [], exePath: async () => 'claude.exe', agyAllowed: () => true },
+  winSandboxCore: { withLead: (t) => t },
+  attachments: { promptText: (t) => t },
+  'codex-sdk': { Codex },
+  'claude-agent-sdk': { query }
+}
+shared.store = shared['../extTools/store'] = load('extTools/store', shared)
+shared.rooms = load('claudeCode/rooms', shared)
+shared['./runCore'] = shared.runCore = load('claudeCode/runCore', shared)
+const { rooms, runCore: core, store } = shared
+const link = { gen: 1, changed: [], asked: 0, menus: async () => [MENU], look: async () => LOOK }
+const program = { name: 'Unity', tools: unityCore.UNITY_TOOLS, busy: () => '', passing: () => false, word: (_f, v) => v, reads: noop, prepare: async () => {}, refuse: () => '', check: () => ({ key: [], notes: [] }), result: () => ({ done: true, id: '5' }), shorten: () => null, stopNotes: [] }
+const STATE = { ready: true, playMode: 'stopped', compiling: false, reloading: false, dirty: false, loads: 1, frame: 1 }
+const LOOK = { state: STATE, editor: 'E', scene: { label: 'S', key: 'S', place: 'S', saved: true, roots: ['1'], count: 1, open: [] }, targets: [] }
+let notReady = async () => null
+/** 진짜 unity.ts 의 프로젝트 찾기 (폴더에 ProjectSettings 가 있으면 Unity 프로젝트) */
+const realUnity = load('extTools/servers/unity', {
+  ...shared,
+  '../../claudeCode/unity': { detectCwd: (cwd) => { try { return readdirSync(cwd).includes('ProjectSettings') ? { isUnity: true, projectPath: cwd } : { isUnity: false } } catch { return { isUnity: false } } } },
+  '../../claudeCode/roomHelpers': { realFolder: (p) => { try { return realpathSync.native(p) } catch { return p } } }
+})
+const ext = load('extTools/index', {
+  ...shared,
+  './direct': { directServers: (room) => direct[room.engine] ?? CLEAN },
+  './servers/unity': {
+    unityProject: realUnity.unityProject,
+    unityGuid: realUnity.unityGuid,
+    roomFolder: realUnity.roomFolder,
+    unityNotReady: () => notReady(),
+    unityLinkState: () => ({ state: 'off', problem: '' }),
+    unityLink: (folder) => ({
+      ensure: async () => (link.asked++, { ok: true, gen: link.gen }),
+      verdict: (t) => unityCore.UNITY_TOOLS.find((x) => x.name === t)?.kind ?? null,
+      look: () => link.look(),
+      where: async () => 'S',
+      menus: () => link.menus(),
+      call: async (_g, tool) => {
+        if (tool === 'gameobject_create') link.changed.push(folder)
+        return { text: 'ok', isError: false }
+      },
+      hold: () => ({ release: noop })
+    }),
+    unityProgram: program
+  },
+  '../claudeCode/subagents': { paths: () => ({ exe: process.execPath, script: join(root, 'resources', 'aihub-agents-mcp.cjs') }) }
+})
+shared.extTools = ext
+const runnerModules = { ...shared, explainRules: { explainFor: () => [], diffFor: async () => null }, roomHelpers: { prepareHelpers: async () => undefined, writeLive: noop } }
+runnerModules['../codex/runner'] = load('codex/runner', runnerModules)
+const runner = load('claudeCode/runner', runnerModules)
+ext.registerExtToolsIpc()
+const { handoff } = load('claudeCode/handoff', { ...shared, runner, compare: { isInstalled: async () => true }, limits: { getLimits: () => ({}) } })
+const { compareSend, checkCompare } = load('claudeCode/compare', { ...shared, runner: { startRun: async () => ({ ok: true }) } })
+load('claudeCode/index', { ...shared, runner, handoff: { handoff } }).registerClaudeCodeIpc()
+
+// ---------- 도우미 ----------
+const MENU = 'Tools/나무'
+const GUID = { A: 'a'.repeat(32), B: 'b'.repeat(32) }
+const settings = (guid) => `%YAML 1.1\n--- !u!129 &1\nPlayerSettings:\n  m_ObjectHideFlags: 0\n  productGUID: ${guid}\n  AndroidProfiler: 0\n`
+let nth = 0
+const project = (name = 'Game', guid = GUID.A) => {
+  const dir = join(TMP, `p${++nth}`, name)
+  mkdirSync(join(dir, 'ProjectSettings'), { recursive: true })
+  if (guid !== null) setGuid(dir, guid)
+  return dir
+}
+const setGuid = (dir, guid) => writeFileSync(join(dir, 'ProjectSettings', 'ProjectSettings.asset'), settings(guid))
+const key = (dir) => gate.projectKey(dir)
+const call = async (channel, req) => handlers.get(channel)(req)
+const at = (roomId, more = {}) => ({ roomId, serverId: 'unity', ...more })
+const state = (id) => call('cc:extState', at(id))
+const setRoom = async (id, use) => call('cc:extSetRoom', at(id, { use, target: (await state(id)).target }))
+const setAi = async (id, ai, level) => call('cc:extSetAi', at(id, { target: (await state(id)).target, ai, level }))
+const pause = (id, paused = true) => call('cc:extSetPaused', at(id, { paused }))
+/** 화면에서 새 방 만들기 (cc:createRoom) */
+const newRoom = (cwd, engine = 'claude', more = {}) => call('cc:createRoom', { name: '방', cwd, engine, model: 'default', permission: engine === 'claude' ? 'ask' : 'read', ...more })
+const lines = (id) => rooms.listMessages(id).filter((m) => m.role === 'system').map((m) => m.text)
+const rowOf = (id) => {
+  const { on, blocked, level } = store.getRow(id, 'unity')
+  return { on, blocked, level }
+}
+const OFF = { on: false, blocked: false, level: 'project' }
+const tidy = async () => {
+  for (const r of started.splice(0)) r.end()
+  await until(() => !core.runs.size, '실행 끝')
+  db.exec('DELETE FROM ext_common; DELETE FROM ext_projects; DELETE FROM cc_rooms; DELETE FROM ext_menus')
+  direct = {}
+  link.changed.length = views.length = link.asked = 0
+  link.menus = async () => [MENU]
+}
+/** 도는 실행 하나와, 그 표로 창구에 붙은 전달 프로그램. during = 보낸 바로 뒤, 실행을 준비하는 동안 할 일 */
+async function begin(id, during) {
+  const engine = rooms.getRoom(id).engine
+  const n = started.length
+  const starting = runner.startRun(id, '안녕')
+  if (during) {
+    assert.ok(core.runs.has(id))
+    await during()
+  }
+  const r = await starting
+  assert.equal(r.ok, true, r.error)
+  const s = await until(() => started[n] ?? (core.runs.has(id) ? null : { none: true }), '실행 시작')
+  if (s.none) return { none: true }
+  const env = engine === 'codex' ? (s.options.env ?? {}) : (s.options.mcpServers?.['aihub-tools']?.env ?? {})
+  const run = core.runs.get(id)
+  if (!env.AIHUB_EXT_TOKEN) return { ...s, run, tools: null }
+  const got = []
+  const waits = new Map()
+  let lists = []
+  const sock = connect(env.AIHUB_EXT_PIPE)
+  const say = (m) => sock.write(`${JSON.stringify(m)}\n`)
+  let buf = ''
+  sock.on('error', noop)
+  sock.on('data', (d) => {
+    buf += d
+    for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
+      const m = JSON.parse(buf.slice(0, i))
+      got.push(m)
+      if (m.t === 'tools') lists.shift()?.(m.tools.map((t) => t.name))
+      if (m.id) waits.get(m.id)?.(m)
+    }
+  })
+  say({ t: 'hello', ticket: env.AIHUB_EXT_TOKEN })
+  await until(() => got.some((m) => m.t === 'ready'), '창구')
+  let id1 = 0
+  return {
+    ...s,
+    run,
+    got,
+    list: () => new Promise((ok) => (lists.push(ok), say({ t: 'list' }))),
+    tool: (tool, args = {}) => new Promise((ok) => (waits.set(++id1, ok), say({ t: 'call', id: id1, tool, args }))),
+    card: () => until(() => [...run.pending.values()].find((p) => p.kind === 'external')?.request.requestId, '카드'),
+    allow: (rid) => runner.answerPermission(id, rid, 'allow', true)
+  }
+}
+const CREATE = ['gameobject_create', { name: '상자', primitive: 'cube' }]
+const READS = unityCore.UNITY_TOOLS.filter((t) => t.kind === 'read').length
+const ALL = unityCore.UNITY_TOOLS.length
+let n = 0
+const test = async (name, fn) => {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return
+  for (let i = 0; i < (+process.env.TIMES || 1); i++) {
+    await fn()
+    await tidy()
+  }
+  n++
+  console.log(`ok - ${name}`)
+}
+
+// ---------- 권한 계산 ----------
+const EVERY = {
+  blocked: [false, true],
+  on: [true, false],
+  paused: [false, true],
+  engine: ['claude', 'codex', 'antigravity', 'gemini'],
+  permission: ['read', 'ask', 'edit', 'free'],
+  planMode: [false, true],
+  level: ['project', 'ask', 'read', 'none', 'edit', '', null],
+  ai: ['none', 'read', 'ask', 'edit', 'auto', '', undefined]
+}
+const combos = Object.entries(EVERY).reduce((all, [k, vs]) => all.flatMap((o) => vs.map((v) => ({ ...o, [k]: v }))), [{}])
+await test('권한 표 전체: 가장 낮은 것, 모르는 값은 접근 불가, 이유가 그 낮은 것을 가리킴', () => {
+  /** 기획서 3절의 표를 따로 적은 것 */
+  const most = {
+    blocked: { false: 2, true: 0 },
+    on: { true: 2, false: 0 },
+    paused: { false: 2, true: 0 },
+    engine: { claude: 2, codex: 2 },
+    permission: { read: 1, ask: 2, edit: 2 },
+    planMode: { false: 2, true: 1 },
+    level: { project: 2, ask: 2, read: 1 },
+    ai: { none: 0, read: 1, ask: 2 }
+  }
+  const NAME = ['none', 'read', 'ask']
+  const FIELD = { blocked: 'blocked', off: 'on', paused: 'paused', engine: 'engine', permission: 'permission', plan: 'planMode', level: 'level', ai: 'ai' }
+  const rank = (k, v) => most[k][String(v)] ?? 0
+  assert.equal(combos.length, 2 * 2 * 2 * 4 * 4 * 2 * 7 * 7)
+  for (const c of combos) {
+    const want = Math.min(...Object.keys(most).map((k) => rank(k, c[k])))
+    const { access, why } = gate.judge(c)
+    assert.equal(access, NAME[want], JSON.stringify(c))
+    assert.equal(gate.accessOf(c), access)
+    assert.equal(why === '' ? 2 : rank(FIELD[why], c[FIELD[why]]), want, JSON.stringify(c))
+    // 부를 때의 거절도 같은 값에서
+    const s = { live: true, ceiling: 'ask', sameProject: true, now: c }
+    assert.equal(gate.refusal(s, 'read') === null, want > 0)
+    assert.equal(gate.refusal(s, 'change') === null, want === 2)
+    for (const ceiling of NAME) assert.equal(gate.currentAccess({ ...s, ceiling }), NAME[Math.min(want, NAME.indexOf(ceiling))])
+    // 1A 에서 켠 방 (줄이 없음): 전과 똑같은 값
+    if (c.level === 'project' && c.ai === 'ask' && !c.paused && ['claude', 'codex'].includes(c.engine) && c.permission !== 'free') assert.equal(access, !c.on || c.blocked ? 'none' : c.permission === 'read' || c.planMode ? 'read' : 'ask')
+  }
+})
+await test('거절 이유: 멈춤·접근 불가·보기만의 까닭·도중에 낮춤', () => {
+  const NOW = { on: true, blocked: false, paused: false, permission: 'ask', planMode: false, level: 'project', ai: 'ask', engine: 'claude' }
+  const s = (now, ceiling = 'ask') => ({ live: true, ceiling, sameProject: true, now: { ...NOW, ...now } })
+  for (const [now, kind, why] of [[{ paused: true }, 'read', 'paused'], [{ ai: 'none' }, 'read', 'no-access'], [{ level: 'x' }, 'read', 'no-access'], [{ on: false, paused: true }, 'read', 'off'], [{ blocked: true, paused: true }, 'read', 'blocked'], [{ ai: 'read' }, 'change', 'read-only'], [{ level: 'read' }, 'change', 'read-only']]) assert.equal(gate.refusal(s(now), kind), why)
+  assert.equal(gate.refusal(s({}, 'none'), 'read'), 'lowered')
+  assert.match(gate.readOnlyDetail(s({ ai: 'read' })), /이 프로젝트에서 이 AI/)
+  assert.match(gate.readOnlyDetail(s({ level: 'read' })), /'보기만'/)
+  assert.match(gate.readOnlyDetail(s({ permission: 'read' })), /방 설정/)
+  assert.match(gate.readOnlyDetail(s({}, 'read')), /끝난 뒤 보내는 메시지부터/)
+})
+
+// ---------- 계승 규칙 ----------
+await test('계승 표 전체', () => {
+  const NAME = ['none', 'read', 'ask']
+  let count = 0
+  const froms = [null]
+  for (const sameAi of [true, false]) for (const on of [true, false]) for (const blocked of [true, false]) for (const level of ['project', 'ask', 'read', 'x']) for (const cap of NAME) froms.push({ sameAi, on, blocked, level, cap })
+  for (const from of froms)
+    for (const target of ['claude', 'codex', 'antigravity'])
+      for (const isProject of [true, false])
+        for (const newRooms of [true, false])
+          for (const guid of ['same', 'other', 'unsaved', 'unread'])
+            for (const off of [true, false]) for (const could of from?.sameAi ? NAME : ['none']) {
+              count++
+              const r = inheritCore.inherit({ target, project: isProject, newRooms, from, could, guid: () => guid, directOff: () => off })
+              const why = JSON.stringify({ from, could, target, isProject, newRooms, guid, off, r })
+              // 차단은 늘 따라감, 없던 차단은 안 생김
+              assert.equal(r.blocked, !!from?.blocked, why)
+              const wanted = from ? from.on && (from.sameAi || newRooms) : newRooms
+              const low = from?.cap === 'none'
+              const known = guid === 'same' || (guid === 'unsaved' && !!from?.sameAi)
+              const can = isProject && target !== 'antigravity'
+              assert.equal(r.on, wanted && can && !low && known && (off || r.blocked), why)
+              // 이유는 켜질 것이었는데 안 켜진 때만
+              assert.equal(r.no, !wanted || !can || r.on ? '' : low ? 'low' : guid === 'other' ? 'other' : !known ? 'unread' : 'direct', why)
+              if (!from) assert.equal(r.level, 'project')
+              else if (from.sameAi) assert.equal(r.level, !low && NAME.indexOf(from.cap) < NAME.indexOf(could) ? 'read' : from.level, why)
+              else assert.ok(r.level !== 'project' && gate.accessOf({ on: true, blocked: false, paused: false, permission: 'edit', planMode: false, level: r.level, ai: 'ask', engine: 'codex' }) === (from.cap === 'ask' ? 'ask' : 'read'), why)
+            }
+  assert.equal(count, (1 + 48 + 48 * 3) * 3 * 2 * 2 * 4 * 2)
+  assert.deepEqual([['', ''], ['a', ''], ['', 'a'], ['a', 'a'], ['a', 'b']].map((x) => inheritCore.guidState(...x)), ['unread', 'unread', 'unsaved', 'same', 'other'])
+})
+await test('productGUID: 하나로 확실할 때만', () => {
+  const g = unityCore.productGuid
+  assert.equal(g(settings(GUID.A)), GUID.A)
+  assert.equal(g(settings(GUID.A).replace(/\n/g, '\r\n')), GUID.A)
+  for (const bad of ['', '%YAML', settings('0'.repeat(32)), settings('xyz'), settings(GUID.A) + settings(GUID.B), settings(GUID.A).replace('  productGUID', 'productGUID'), '\0\x01binary productGUID']) assert.equal(g(bad), '')
+})
+
+// ---------- 예전 자료 ----------
+await test('0028 까지의 자료에 0029: 예전 방·기록·메뉴가 그대로, 권한도 전과 같음', () => {
+  const old = openMemory()
+  migrate(old, '0000', '0029')
+  const add = old.prepare("INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, created_at, updated_at) VALUES (?, ?, 'x', 'C:/g', 'default', ?, 'default', '', '[]', 1, 1)")
+  const all = []
+  for (const engine of ['claude', 'codex']) for (const permission of ['read', 'ask', 'edit']) for (const [on, blocked] of [[1, 0], [0, 0], [1, 1], [0, 1], [null, null]]) {
+    const id = `${engine}-${permission}-${on}-${blocked}`
+    add.run(id, engine, permission)
+    if (on !== null) old.prepare("INSERT INTO ext_rooms (room_id, server_id, on_off, blocked, project) VALUES (?, 'unity', ?, ?, ?)").run(id, on, blocked, on ? 'c:/g' : '')
+    all.push({ id, engine, permission, on: on === 1, blocked: blocked === 1 })
+  }
+  old.exec("INSERT INTO ext_calls (at, room_id, run_id, ai, server_id, project, tool, kind, decision, outcome, reason, ms) VALUES (1, 'claude-ask-1-0', 'r', 'Claude', 'unity', 'c:/g', 'editor_status', 'read', 'auto', 'ok', '', 1)")
+  old.exec("INSERT INTO ext_menus (server_id, project, path, file, hash, picked_at) VALUES ('unity', 'C:/g', 'T/A', 'Assets/A.cs', 'h', 1)")
+  const dump = () => ['cc_rooms', 'ext_calls', 'ext_menus'].map((t) => old.prepare(`SELECT * FROM ${t}`).all())
+  const roomRows = () => old.prepare('SELECT room_id, server_id, on_off, blocked, project FROM ext_rooms ORDER BY room_id').all()
+  const before = [dump(), roomRows()]
+  migrate(old, '0029', '0030')
+  assert.deepEqual([dump(), roomRows()], before)
+  assert.deepEqual([...new Set(old.prepare('SELECT level FROM ext_rooms').all().map((r) => r.level))], ['project'])
+  const s = load('extTools/store', { ...shared, db: { getDb: () => old } })
+  assert.equal(s.isPaused('unity'), false)
+  assert.deepEqual(s.getProject('unity', 'c:/g'), { guid: '', newRooms: null, ai: { claude: 'ask', codex: 'ask', antigravity: 'read' } })
+  for (const r of all) {
+    const row = s.getRow(r.id, 'unity')
+    assert.deepEqual([row.on, row.blocked, row.level], [r.on, r.blocked, 'project'])
+    const now = { ...row, paused: false, permission: r.permission, planMode: false, ai: s.getProject('unity', 'c:/g').ai[r.engine], engine: r.engine }
+    assert.equal(gate.accessOf(now), !r.on || r.blocked ? 'none' : r.permission === 'read' ? 'read' : 'ask', r.id)
+  }
+  // 1A 에서 켠 방뿐인 프로젝트: 새 방은 켜지지 않음
+  assert.equal(inheritCore.inherit({ target: 'claude', project: true, newRooms: !!s.getProject('unity', 'c:/g').newRooms, from: null, could: 'none', guid: () => 'same', directOff: () => true }).on, false)
+})
+
+// ---------- 앱의 길을 따라 ----------
+await test('같은 값 하나: 도구 목록·화면·메뉴 고르기·카드 앞·직접 명령이 늘 같은 권한을 따름', async () => {
+  const dir = project()
+  mkdirSync(join(dir, 'Assets'))
+  writeFileSync(join(dir, 'Assets', 'M.cs'), `class M {\n[MenuItem("${MENU}")] static void F() {}\n}`)
+  for (const engine of ['claude', 'codex'])
+    for (const permission of ['read', 'edit'])
+      for (const use of ['read', 'project'])
+        for (const ai of ['none', 'read', 'ask'])
+          for (const paused of [false, true]) {
+            const { id } = await newRoom(dir, engine, { permission })
+            await setRoom(id, use)
+            await setAi(id, engine, ai)
+            await setAi(id, engine === 'claude' ? 'codex' : 'claude', 'none') // 다른 AI 의 권한은 상관없음
+            await pause(id, paused)
+            const want = paused || ai === 'none' ? 'none' : permission === 'read' || use === 'read' || ai === 'read' ? 'read' : 'ask'
+            const name = JSON.stringify({ engine, permission, use, ai, paused })
+            const v = await state(id)
+            assert.deepEqual([v.on, v.access, v.why === '', v.paused], [true, want, want === 'ask', paused], name)
+            const m = await call('cc:extMenus', at(id))
+            assert.equal(m.status, { none: 'blocked', read: 'read-only', ask: 'ready' }[want], name)
+            assert.equal(m.text === '', want === 'ask')
+            assert.equal((await call('cc:extMenuPick', at(id, { path: MENU, on: true, list: m.list }))).ok, want === 'ask', name)
+            assert.equal(ext.extBlocked(id), want === 'none', name)
+            assert.equal(ext.extGuarded(id), true)
+            const r = await begin(id)
+            if (want === 'none') assert.equal(r.tools, null, name)
+            else {
+              assert.equal((await r.list()).length, want === 'ask' ? ALL : READS, name)
+              const read = await r.tool('editor_status')
+              assert.equal(read.t, 'result', name)
+              const p = r.tool(...CREATE)
+              if (want === 'ask') {
+                r.allow(await r.card())
+                assert.equal((await p).t, 'result')
+              } else assert.equal((await p).reason, 'read-only')
+            }
+            r.end()
+            await until(() => !core.runs.size, '끝')
+          }
+})
+await test('도는 실행: 낮추면 바로(카드 거둠), 다시 올려도 낮은 채, 다음 메시지부터 올라감', async () => {
+  const dir = project()
+  const cases = {
+    'AI 권한 읽기': [(id) => setAi(id, 'claude', 'read'), (id) => setAi(id, 'claude', 'ask'), 'read'],
+    'AI 접근 불가': [(id) => setAi(id, 'claude', 'none'), (id) => setAi(id, 'claude', 'ask'), 'none'],
+    '이 방 보기만': [(id) => setRoom(id, 'read'), (id) => setRoom(id, 'project'), 'read'],
+    '이 방 안 쓰기': [(id) => setRoom(id, 'off'), (id) => setRoom(id, 'project'), 'none'],
+    '모든 방 멈춤': [(id) => pause(id), (id) => pause(id, false), 'none'],
+    '이 방 차단': [(id) => call('cc:extSetBlocked', at(id, { blocked: true })), (id) => call('cc:extSetBlocked', at(id, { blocked: false })), 'none'],
+    '방 권한 읽기만': [(id) => update(id, { permission: 'read' }), (id) => update(id, { permission: 'ask' }), 'read']
+  }
+  const update = (id, more) => call('cc:updateRoom', { ...rooms.getRoom(id), ...more })
+  for (const [name, [down, up, low]] of Object.entries(cases)) {
+    const { id } = await newRoom(dir)
+    await setRoom(id, 'project')
+    const r = await begin(id)
+    const p = r.tool(...CREATE)
+    const card = await r.card()
+    await down(id)
+    assert.equal(r.run.pending.size, 0, name)
+    await up(id) // 바로 되돌림
+    r.allow(card) // 옛 카드의 답은 아무 뜻이 없음
+    assert.equal((await p).t, 'refused', name)
+    assert.deepEqual(link.changed, [], name)
+    assert.equal((await r.list()).length, low === 'read' ? READS : 0, name)
+    assert.equal((await r.tool(...CREATE)).reason, low === 'read' ? 'read-only' : 'lowered', name)
+    assert.equal((await r.tool('editor_status')).t, low === 'read' ? 'result' : 'refused', name)
+    assert.equal(r.run.pending.size, 0)
+    let v = await state(id)
+    assert.deepEqual([v.access, v.runAccess], ['ask', low], name) // 화면: 다음 메시지는 승인, 지금 작업은 낮음
+    assert.ok(r.got.some((m) => m.t === 'changed'))
+    r.end()
+    await until(() => !core.runs.size, '끝')
+    v = await state(id)
+    assert.deepEqual([v.access, v.runAccess], ['ask', null])
+    const next = await begin(id)
+    assert.equal((await next.list()).length, ALL, name)
+    next.end()
+    await until(() => !core.runs.size, '끝')
+  }
+})
+await test('실행을 준비하는 사이 낮췄다 올려도 그 실행은 낮은 채 / 배경 작업으로 남은 실행은 새 메시지를 받지 않음', async () => {
+  const { id } = await newRoom(project())
+  await setRoom(id, 'project')
+  const run = Object.assign(core.newRun(id, 'claude'), { human: true })
+  core.runs.set(id, run)
+  ext.extBegin(run, rooms.getRoom(id))
+  await setAi(id, 'claude', 'read')
+  await setAi(id, 'claude', 'ask')
+  const plan = await ext.planExt(run, rooms.getRoom(id))
+  assert.equal(plan.ext.tools.length, READS)
+  assert.match(plan.ext.lead, /끝난 뒤 보내는 메시지부터/)
+  await pause(id)
+  const shut = await ext.planExt(run, rooms.getRoom(id))
+  assert.equal(shut.ext, undefined)
+  assert.match(shut.closed, /이유: 멈춤/)
+  await pause(id, false)
+  assert.equal((await ext.planExt(run, rooms.getRoom(id))).ext, undefined)
+  hubEvents.emit('cc:run-end', { runId: run.runId })
+  core.runs.delete(id)
+  const r = await begin(id)
+  r.run.bgStayed = true
+  assert.equal(runner.bgTakes(r.run), true)
+  await setAi(id, 'claude', 'read')
+  await setAi(id, 'claude', 'ask')
+  assert.equal(runner.bgTakes(r.run), false)
+})
+await test('[2A 됐다] Claude = 읽기 전용, Codex = 승인: Claude 는 못 만들고 Codex 는 카드 뒤에 만듦', async () => {
+  const dir = project()
+  const a = await newRoom(dir)
+  await setRoom(a.id, 'project')
+  await setAi(a.id, 'claude', 'read')
+  const b = await newRoom(dir, 'codex', { permission: 'edit' })
+  assert.equal((await state(b.id)).access, 'ask')
+  const [ra, rb] = [await begin(a.id), await begin(b.id)]
+  assert.match(ra.options.systemPrompt, /이 프로젝트에서 이 AI 의 Unity 권한이 '읽기 전용'/)
+  assert.equal((await ra.tool(...CREATE)).reason, 'read-only')
+  const p = rb.tool(...CREATE)
+  rb.allow(await rb.card())
+  assert.equal((await p).t, 'result')
+  assert.deepEqual(link.changed, [dir])
+  // Claude 만 낮추면 Codex 의 카드는 그대로
+  const q = rb.tool(...CREATE)
+  const card = await rb.card()
+  await setAi(a.id, 'claude', 'none')
+  assert.equal(rb.run.pending.size, 1)
+  await setAi(a.id, 'codex', 'read') // 카드가 뜬 채 읽기 전용으로
+  assert.equal(rb.run.pending.size, 0)
+  rb.allow(card)
+  assert.equal((await q).t, 'refused')
+  assert.equal(link.changed.length, 1)
+})
+await test('[2A 됐다] 프로젝트 A 의 설정·변경은 B 에 영향 없음, 멈춤은 모두에', async () => {
+  const [A, B] = [project('Game', GUID.A), project('Game', GUID.B)]
+  const [a, b] = [await newRoom(A), await newRoom(B)]
+  await setRoom(a.id, 'project')
+  assert.deepEqual(rowOf((await newRoom(B)).id), OFF) // A 를 켜도 B 의 새 방은 꺼짐
+  await setRoom(b.id, 'project')
+  const [ra, rb] = [await begin(a.id), await begin(b.id)]
+  const [pa, pb] = [ra.tool(...CREATE), rb.tool(...CREATE)]
+  const [ca, cb] = [await ra.card(), await rb.card()]
+  await setAi(a.id, 'claude', 'none')
+  assert.deepEqual([ra.run.pending.size, rb.run.pending.size], [0, 1])
+  assert.equal((await state(b.id)).project.ai.claude, 'ask')
+  rb.allow(cb)
+  ra.allow(ca)
+  assert.deepEqual([(await pa).t, (await pb).t, link.changed], ['refused', 'result', [B]])
+  await setAi(a.id, 'claude', 'ask')
+  const p2 = rb.tool(...CREATE)
+  await rb.card()
+  await pause(a.id)
+  assert.equal((await p2).t, 'refused')
+  assert.deepEqual([(await state(a.id)).access, (await state(b.id)).access], ['none', 'none'])
+  await pause(a.id, false)
+  assert.deepEqual([(await state(a.id)).access, (await state(b.id)).access], ['ask', 'ask']) // 스위치는 그대로였음
+})
+await test('접근 불가·모든 방 멈춤: 켠 방은 직접 가는 길도 막힘, 안 쓰는 방은 전과 같음', async () => {
+  const dir = project()
+  const hook = async (r, tool, input) => (await r.options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 'x' })).hookSpecificOutput?.permissionDecision ?? null
+  for (const close of [(id) => pause(id), (id) => setAi(id, 'claude', 'none')]) {
+    const on = await newRoom(dir)
+    await setRoom(on.id, 'project')
+    const off = await newRoom(dir)
+    await setRoom(off.id, 'off')
+    await close(on.id)
+    direct = { claude: { ...CLEAN, off: ['game'] }, codex: { ...CLEAN, off: ['game'] } }
+    const [r, o] = [await begin(on.id), await begin(off.id)]
+    assert.ok(r.options.disallowedTools.includes('mcp__game') && !r.options.mcpServers)
+    assert.deepEqual([await hook(r, 'Bash', { command: 'unity command x' }), await hook(r, 'PowerShell', { command: 'unity $x' })], ['deny', 'deny'])
+    assert.ok(!o.options.disallowedTools.includes('mcp__game'))
+    assert.deepEqual([await hook(o, 'Bash', { command: 'unity command x' }), await hook(o, 'PowerShell', { command: 'unity $x' })], [null, null])
+    r.end()
+    o.end()
+    await until(() => !core.runs.size, '끝')
+    // 확실히 못 끄면 켠 방은 시작하지 않고 이유를 알림, 안 쓰는 방은 시작
+    direct = { claude: { ...CLEAN, sure: false } }
+    assert.equal((await begin(on.id)).none, true)
+    assert.ok(rooms.listMessages(on.id).some((m) => m.role === 'error' && /직접 등록된 Unity 연결/.test(m.text)))
+    assert.ok((await begin(off.id)).options)
+    await tidy()
+  }
+})
+await test('도는 중 멈춤: 직접 연결을 가진 채 시작한 뒤 켠 방의 실행은 중지', async () => {
+  const { id } = await newRoom(project())
+  direct = { claude: { ...CLEAN, off: ['game'] } }
+  const r = await begin(id)
+  await setRoom(id, 'project')
+  await sleep(20)
+  assert.equal(r.run.stopping, false)
+  await pause(id)
+  await until(() => r.run.stopping, '중지')
+  assert.ok(lines(id).some((t) => /모든 방의 Unity 를 멈췄어요\. 지금 작업은/.test(t)))
+})
+
+// ---------- 새 방 ----------
+await test('[계승] 새 방: 처음 켤 때 "새 방에도 켜기"가 켜지고, 첫 줄에 지금 권한, 끄면 안 이어받음', async () => {
+  const dir = project()
+  const first = await newRoom(dir)
+  assert.deepEqual([rowOf(first.id), lines(first.id)], [OFF, []])
+  assert.deepEqual((await state(first.id)).project, { name: 'Game', ai: { claude: 'ask', codex: 'ask' }, rooms: { claude: 0, codex: 0 }, newRooms: { on: false, problem: '' } })
+  let v = await setRoom(first.id, 'read')
+  assert.deepEqual([v.project.newRooms, v.project.rooms, v.level], [{ on: true, problem: '' }, { claude: 1, codex: 0 }, 'read'])
+  const second = await newRoom(dir)
+  assert.deepEqual(rowOf(second.id), { on: true, blocked: false, level: 'project' }) // 그 방의 '보기만'은 새 방의 것이 아님
+  assert.equal(lines(second.id).length, 1)
+  assert.match(lines(second.id)[0], /^이 프로젝트 설정을 이어받아 .*끌 수 있어요\. 지금 권한: 매번 승인/)
+  const codex = await newRoom(dir, 'codex')
+  assert.match(lines(codex.id)[0], /지금 권한: 보기만\. 이 방의 권한이 '읽기만'/)
+  await setAi(first.id, 'claude', 'none')
+  assert.match(lines((await newRoom(dir)).id)[0], /접근 불가/)
+  assert.deepEqual(rowOf((await newRoom(dir, 'antigravity')).id), OFF)
+  assert.deepEqual(rowOf((await newRoom(TMP)).id), OFF) // Unity 폴더가 아님
+  await call('cc:extSetNewRooms', at(first.id, { target: dir, on: false }))
+  const last = await newRoom(dir)
+  assert.deepEqual([rowOf(last.id), lines(last.id)], [OFF, []])
+  assert.equal((await state(second.id)).on, true) // 있던 방은 그대로
+  await setRoom(last.id, 'project') // 다시 켜도 사람이 끈 것을 되살리지 않음
+  assert.equal((await state(last.id)).project.newRooms.on, false)
+})
+await test('[계승] 1A 에서 켠 방: 새 방은 꺼짐, AI 권한만 바꿔도 새 방이 켜지지 않음, 같은 AI 로는 그대로 이어감', async () => {
+  const dir = project()
+  const old = await newRoom(dir)
+  db.prepare("INSERT INTO ext_rooms (room_id, server_id, on_off, project) VALUES (?, 'unity', 1, ?)").run(old.id, key(dir))
+  assert.equal((await state(old.id)).access, 'ask')
+  assert.deepEqual(rowOf((await newRoom(dir)).id), OFF)
+  await setAi(old.id, 'codex', 'read')
+  assert.deepEqual(rowOf((await newRoom(dir)).id), OFF)
+  const next = (await handoff(old.id, 'claude', true)).room
+  assert.deepEqual(rowOf(next.id), { on: true, blocked: false, level: 'project' })
+  assert.deepEqual(rowOf((await handoff(old.id, 'codex')).room.id), { on: false, blocked: false, level: 'ask' })
+})
+await test('[계승] 이어가기·복사는 원래 방 그대로: 안 쓰기·보기만·차단, 프로젝트 기본값보다 우선', async () => {
+  const dir = project()
+  const a = await newRoom(dir)
+  await setRoom(a.id, 'project')
+  for (const copy of [(id) => handoff(id, 'claude', true).then((r) => r.room), (id) => newRoom(dir, 'claude', { copyFrom: id })]) {
+    for (const [set, row, line] of [
+      [(id) => setRoom(id, 'off'), OFF, null],
+      [(id) => setRoom(id, 'read'), { on: true, blocked: false, level: 'read' }, /^원래 방의 설정을 .*보기만/],
+      [(id) => setRoom(id, 'project'), { on: true, blocked: false, level: 'project' }, /^원래 방의 설정을 .*매번 승인/],
+      [(id) => call('cc:extSetBlocked', at(id, { blocked: true })), { on: true, blocked: true, level: 'project' }, /^원래 방처럼 .*차단/]
+    ]) {
+      const from = await newRoom(dir)
+      await set(from.id)
+      const to = await copy(from.id)
+      assert.deepEqual(rowOf(to.id), row)
+      const said = lines(to.id).filter((t) => /Unity/.test(t))
+      assert.equal(said.length, line ? 1 : 0)
+      if (line) assert.match(said[0], line)
+      assert.equal((await state(to.id)).access, (await state(from.id)).access)
+    }
+  }
+})
+await test('[계승] 다른 AI 로: 원래 방의 실제 권한이 상한, "새 방에도 켜기"일 때만, 차단은 늘 따라감', async () => {
+  const dir = project()
+  const base = await newRoom(dir)
+  await setRoom(base.id, 'project')
+  const go = async (set, target = 'codex') => {
+    const from = await newRoom(dir)
+    await set(from.id)
+    return rowOf((await handoff(from.id, target)).room.id)
+  }
+  assert.deepEqual(await go(noop), { on: true, blocked: false, level: 'ask' })
+  assert.deepEqual(await go((id) => setRoom(id, 'read')), { on: true, blocked: false, level: 'read' })
+  assert.deepEqual(await go((id) => call('cc:updateRoom', { ...rooms.getRoom(id), permission: 'read' })), { on: true, blocked: false, level: 'read' })
+  assert.deepEqual(await go((id) => setRoom(id, 'off')), { on: false, blocked: false, level: 'read' })
+  assert.deepEqual(await go((id) => call('cc:extSetBlocked', at(id, { blocked: true }))), { on: true, blocked: true, level: 'ask' })
+  // Claude 읽기 전용, Codex 승인: Codex 로 가도 읽기
+  await setAi(base.id, 'claude', 'read')
+  const from = await newRoom(dir)
+  const to = (await handoff(from.id, 'codex')).room
+  await call('cc:updateRoom', { ...rooms.getRoom(to.id), permission: 'edit' })
+  let v = await state(to.id)
+  assert.deepEqual([v.project.ai.codex, v.level, v.access, v.why], ['ask', 'read', 'read', 'level'])
+  v = await setRoom(to.id, 'project') // 사람이 고르면 풀림
+  assert.equal(v.access, 'ask')
+  await setAi(base.id, 'claude', 'none')
+  assert.deepEqual(await go(noop), { on: false, blocked: false, level: 'read' })
+  await setAi(base.id, 'claude', 'ask')
+  await pause(base.id) // 멈춤은 새 방에도 걸리므로 상한을 낮추지 않음
+  assert.deepEqual(await go(noop), { on: true, blocked: false, level: 'ask' })
+  await pause(base.id, false)
+  // 차단 → Antigravity → Codex 로 돌아도 차단이 남고, 스위치는 되살아나지 않음
+  const b = await newRoom(dir)
+  await call('cc:extSetBlocked', at(b.id, { blocked: true }))
+  const agy = (await handoff(b.id, 'antigravity')).room
+  assert.deepEqual([rowOf(agy.id).on, rowOf((await handoff(agy.id, 'codex')).room.id)], [false, { on: false, blocked: true, level: 'read' }])
+  await call('cc:extSetNewRooms', at(base.id, { target: dir, on: false }))
+  assert.equal((await go(noop)).on, false)
+})
+await test('[계승] 같은 경로의 다른 프로젝트·못 읽는 고유값·끌 수 없는 직접 연결: 안 이어받고 이유', async () => {
+  const dir = project()
+  const a = await newRoom(dir)
+  await setRoom(a.id, 'project')
+  const tries = async () => [await newRoom(dir), (await handoff(a.id, 'claude', true)).room, (await handoff(a.id, 'codex')).room]
+  const none = async (re, problem) => {
+    for (const r of await tries()) {
+      assert.equal(rowOf(r.id).on, false)
+      assert.equal(lines(r.id).filter((t) => re.test(t)).length, 1, lines(r.id).join())
+    }
+    const v = await state(a.id)
+    assert.deepEqual([v.on, v.project.newRooms.on, !!v.project.newRooms.problem], [true, !problem, problem])
+  }
+  setGuid(dir, GUID.B)
+  await none(/다른 Unity 프로젝트가 있어서/, true)
+  rmSync(join(dir, 'ProjectSettings', 'ProjectSettings.asset'))
+  await none(/확인할 수 없어서/, true)
+  await assert.rejects(call('cc:extSetNewRooms', at(a.id, { target: dir, on: true })), /ProjectSettings\.asset/)
+  setGuid(dir, GUID.B)
+  assert.deepEqual((await call('cc:extSetNewRooms', at(a.id, { target: dir, on: true }))).project.newRooms, { on: true, problem: '' })
+  for (const r of await tries()) assert.equal(rowOf(r.id).on, true)
+  for (const d of [{ ...CLEAN, sure: false }, { ...CLEAN, taken: true }]) {
+    direct = { claude: d, codex: d }
+    await none(/직접 등록한 Unity 연결을 확실히/, false)
+  }
+  // 새 방은 시작할 수 있음
+  direct = { claude: { ...CLEAN, sure: false } }
+  assert.ok((await begin((await newRoom(dir)).id)).options)
+})
+await test('[계승] 폴더 바꾸기: 꺼지고 안내에 한 문장, 도는 실행도 끝까지 못 씀 / 비교 방·앱이 만든 방은 안 이어받음', async () => {
+  const [A, B] = [project(), project('Other', GUID.B)]
+  const a = await newRoom(A)
+  const b = await newRoom(B)
+  await setRoom(a.id, 'project')
+  await setRoom(b.id, 'project')
+  const r = await begin(a.id)
+  await call('cc:updateRoom', { ...rooms.getRoom(a.id), cwd: B })
+  assert.deepEqual(rowOf(a.id), OFF) // 옮겨 간 프로젝트가 "새 방에도 켜기"여도
+  assert.match(lines(a.id).at(-1), /작업 폴더가 바뀌어[\s\S]*Unity 쓰기도 이전 폴더에서만/)
+  await call('cc:updateRoom', { ...rooms.getRoom(a.id), cwd: A })
+  assert.ok(!/Unity/.test(lines(a.id).at(-1))) // 꺼져 있던 방에는 없음
+  await setRoom(a.id, 'project')
+  assert.equal((await r.tool('editor_status')).reason, 'lowered')
+  const { columns } = await compareSend({ ...checkCompare({ roomId: b.id, text: 'x', permission: 'read', targets: [{ engine: 'claude' }, { engine: 'codex' }] }) })
+  const other = columns.find((c) => c.engine === 'codex').roomId
+  assert.deepEqual([rowOf(other), lines(other).filter((t) => /Unity/.test(t))], [OFF, []])
+  assert.deepEqual(rowOf(rooms.createRoom({ name: 'x', cwd: B, model: 'default', permission: 'ask', engine: 'claude' }).id), OFF)
+  assert.deepEqual(rowOf(rooms.createRoom({ name: 'x', cwd: B, model: 'default', permission: 'ask', engine: 'claude' }, null).id), OFF)
+  // 비교 방에서 다른 AI 로: 원래 방이 쓸 수 없는 방이라 안 이어받음
+  assert.equal(rowOf((await handoff(b.id, 'codex')).room.id).on, false)
+})
+await test('[계승] 방 만들기가 도중에 실패하면 반쪽 방이 남지 않음', async () => {
+  const dir = project()
+  const a = await newRoom(dir)
+  await setRoom(a.id, 'project')
+  const count = () => db.prepare('SELECT COUNT(*) AS n FROM cc_rooms').get().n
+  const before = count()
+  db.exec("CREATE TRIGGER stop BEFORE INSERT ON ext_rooms BEGIN SELECT RAISE(ABORT, 'disk'); END")
+  try {
+    await assert.rejects(newRoom(dir), /disk/)
+    await assert.rejects(handoff(a.id, 'claude', true), /disk/)
+  } finally {
+    db.exec('DROP TRIGGER stop')
+  }
+  assert.equal(count(), before)
+})
+
+// ---------- 코드 검토에서 나온 것 ----------
+const hook = async (r, tool, command) => (await r.options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, tool_use_id: 'x' })).hookSpecificOutput?.permissionDecision ?? null
+const block = (id, blocked = true) => call('cc:extSetBlocked', at(id, { blocked }))
+const update = (id, more) => call('cc:updateRoom', { ...rooms.getRoom(id), ...more })
+await test('[검토 2] 직접 명령 차단은 실행이 끝날 때까지: 폴더를 바꾸거나 끄거나 풀어도', async () => {
+  const [A, B] = [project(), project('Other', GUID.B)]
+  for (const [name, set, unsure] of [
+    ['멈춤 → 폴더', async (id) => (await pause(id), await update(id, { cwd: B })), 'deny'],
+    ['멈춤 → 다시 쓰기 → 폴더', async (id) => (await pause(id), await pause(id, false), await update(id, { cwd: B })), 'deny'],
+    ['차단 → 풀기 → 폴더', async (id) => (await block(id), await block(id, false), await update(id, { cwd: B })), 'deny'],
+    ['접근 불가 → 폴더', async (id) => (await setAi(id, 'claude', 'none'), await update(id, { cwd: B })), 'deny'],
+    ['폴더만', (id) => update(id, { cwd: B }), 'ask'],
+    ['안 쓰기', (id) => setRoom(id, 'off'), 'ask']
+  ]) {
+    const { id } = await newRoom(A)
+    await setRoom(id, 'project')
+    const r = await begin(id)
+    assert.deepEqual([await hook(r, 'Bash', 'unity command x'), await hook(r, 'PowerShell', 'unity $x')], ['deny', 'ask'], name)
+    await set(id)
+    assert.deepEqual([await hook(r, 'Bash', 'unity command x'), await hook(r, 'PowerShell', 'unity $x')], ['deny', unsure], name)
+    r.end()
+    await until(() => !core.runs.size, '끝')
+    if (store.isPaused('unity')) await pause(id, false)
+    store.setAi('unity', A, 'claude', 'ask')
+    // 다음 실행은 그때의 설정대로
+    const next = await begin(id)
+    assert.deepEqual([await hook(next, 'Bash', 'unity command x'), await hook(next, 'PowerShell', 'unity $x')], [null, null], name)
+    next.end()
+    await until(() => !core.runs.size, '끝')
+  }
+  // 도는 중에 켠 방: 그때부터 끝까지. 열려 있는 보통 카드의 답도 같은 기준
+  const { id } = await newRoom(A)
+  const r = await begin(id)
+  const asked = () => r.options.canUseTool('PowerShell', { command: 'unity $x' }, { signal: new AbortController().signal, toolUseID: 'y', suggestions: [] })
+  await setRoom(id, 'project')
+  await update(id, { cwd: B })
+  assert.equal(await hook(r, 'Bash', 'unity command x'), 'deny')
+  const p = asked()
+  const card = await until(() => [...r.run.pending.keys()][0], '보통 카드')
+  await pause(id) // 이 방은 이제 꺼져 있어 카드는 남음
+  await block(id)
+  await block(id, false)
+  assert.equal((await p).behavior, 'deny')
+  runner.answerPermission(id, card, 'allow', true)
+  assert.equal(r.run.pending.size, 0)
+})
+await test('[검토 3] 보낸 뒤 준비하는 사이 올려도, 보낸 순간의 권한이 그 실행의 상한', async () => {
+  const dir = project()
+  for (const [name, before, raise, tools] of [
+    ['보기만', (id) => setRoom(id, 'read'), (id) => call('cc:extSetRoom', at(id, { use: 'project', target: dir })), READS],
+    ['AI 읽기 전용', (id) => setAi(id, 'claude', 'read'), (id) => call('cc:extSetAi', at(id, { target: dir, ai: 'claude', level: 'ask' })), READS],
+    ['방 권한', (id) => update(id, { permission: 'read' }), (id) => update(id, { permission: 'edit' }), READS],
+    ['접근 불가', (id) => setAi(id, 'claude', 'none'), (id) => call('cc:extSetAi', at(id, { target: dir, ai: 'claude', level: 'ask' })), 0],
+    ['멈춤', (id) => pause(id), (id) => pause(id, false), 0],
+    ['차단', (id) => block(id), (id) => block(id, false), 0],
+    ['안 쓰기', (id) => setRoom(id, 'off'), (id) => call('cc:extSetRoom', at(id, { use: 'project', target: dir })), 0]
+  ]) {
+    const { id } = await newRoom(dir)
+    await setRoom(id, 'project')
+    await before(id)
+    const r = await begin(id, () => raise(id))
+    assert.equal(r.tools === null ? 0 : (await r.list()).length, tools, name)
+    if (tools) assert.equal((await r.tool(...CREATE)).reason, 'read-only', name)
+    r.end()
+    await until(() => !core.runs.size, '끝')
+    assert.equal((await state(id)).access, 'ask', name)
+    const next = await begin(id)
+    assert.equal((await next.list()).length, ALL, name)
+    next.end()
+    await until(() => !core.runs.size, '끝')
+  }
+})
+await test('[검토 4] 늦게 온 A 의 클릭은 B 에 닿지 않음: 이 방에서·메뉴 빼기. 차단·멈춤은 언제나', async () => {
+  const [A, B] = [project(), project('Other', GUID.B)]
+  for (const d of [A, B]) store.pickMenu('unity', d, { path: MENU, file: 'Assets/M.cs', hash: 'h' })
+  const { id } = await newRoom(A)
+  const old = await call('cc:extMenus', at(id))
+  await update(id, { cwd: B })
+  for (const use of ['off', 'read', 'project']) await assert.rejects(call('cc:extSetRoom', at(id, { use, target: A })), /바뀌어/)
+  await assert.rejects(call('cc:extSetRoom', at(id, { use: 'project' })))
+  assert.deepEqual([rowOf(id), store.getProject('unity', B).newRooms, store.getProject('unity', B).newRooms], [OFF, null, null])
+  const no = await call('cc:extMenuPick', at(id, { path: MENU, on: false, list: old.list }))
+  assert.deepEqual([no.ok, !!no.text, no.view.menus.map((m) => m.picked)], [false, true, [true]])
+  assert.deepEqual([A, B].map((d) => store.pickedMenus('unity', d).length), [1, 1])
+  assert.equal((await call('cc:extMenuPick', at(id, { path: MENU, on: false, list: no.view.list }))).ok, true)
+  assert.deepEqual([A, B].map((d) => store.pickedMenus('unity', d).length), [1, 0])
+  // 확인하는 사이에 옮겨도
+  await update(id, { cwd: A })
+  const late = call('cc:extSetRoom', at(id, { use: 'project', target: A }))
+  await update(id, { cwd: B })
+  await late
+  assert.deepEqual([rowOf(id), store.getProject('unity', B).newRooms], [OFF, null])
+  // target 을 모르는 채로도
+  assert.equal((await block(id)).blocked, true)
+  assert.equal((await pause(id)).paused, true)
+  // 비교에 쓴 방은 화면에 프로젝트가 없음: 끄기는 됨
+  await update(id, { cwd: A })
+  await pause(id, false)
+  await block(id, false)
+  await setRoom(id, 'project')
+  await compareSend({ ...checkCompare({ roomId: id, text: 'x', permission: 'read', targets: [{ engine: 'claude' }, { engine: 'codex' }] }) })
+  assert.deepEqual([(await state(id)).target, (await setRoom(id, 'off')).on, store.getRow(id, 'unity').on], ['', false, false])
+  // Unity 폴더가 아닌 방: 화면이 받은 빈 값 그대로
+  const none = await newRoom(TMP)
+  assert.equal((await call('cc:extSetRoom', at(none.id, { use: 'off', target: '' }))).on, false)
+  assert.equal((await call('cc:extSetRoom', at(none.id, { use: 'project', target: '' }))).cannot.reason, 'no-project')
+})
+await test('[검토 5] 새 방은 원래 방이 지금 실제로 할 수 있는 것보다 많이 받지 않음 (같은 AI 도)', async () => {
+  const dir = project()
+  const base = await newRoom(dir)
+  await setRoom(base.id, 'project')
+  const access = async (id) => (await call('cc:updateRoom', { ...rooms.getRoom(id), permission: 'edit' }), (await state(id)).access)
+  // 도는 실행: 읽기로 낮췄다 올림
+  for (const [engine, to] of [['codex', 'claude'], ['codex', 'codex'], ['claude', 'claude']]) {
+    const from = await newRoom(dir, engine, { permission: 'edit' })
+    const r = await begin(from.id)
+    await setAi(from.id, engine, 'read')
+    await setAi(from.id, engine, 'ask')
+    const next = (await handoff(from.id, to, engine === to)).room
+    assert.deepEqual([rowOf(next.id), await access(next.id)], [{ on: true, blocked: false, level: 'read' }, 'read'], `${engine} ${to}`)
+    await pause(from.id)
+    await pause(from.id, false)
+    const none = (await handoff(from.id, to, engine === to)).room
+    assert.equal(rowOf(none.id).on, false)
+    assert.equal(lines(none.id).filter((t) => /원래 방이 .*이어받지 않았어요/.test(t)).length, 1, lines(none.id).join())
+    r.end()
+    await until(() => !core.runs.size, '끝')
+    // 실행이 끝나면 다시 설정대로
+    assert.equal(rowOf((await handoff(from.id, to, engine === to)).room.id).level, engine === to ? 'project' : 'ask')
+  }
+  // 비교에 쓴 방
+  const c = await newRoom(dir)
+  await compareSend({ ...checkCompare({ roomId: c.id, text: 'x', permission: 'read', targets: [{ engine: 'claude' }, { engine: 'codex' }] }) })
+  assert.equal((await state(c.id)).access, 'none')
+  for (const to of [(await handoff(c.id, 'claude', true)).room, (await handoff(c.id, 'codex')).room, await newRoom(dir, 'claude', { copyFrom: c.id })]) assert.equal(rowOf(to.id).on, false)
+  // 읽기만인 방을 복사하면서 권한을 올림
+  const reader = await newRoom(dir, 'claude', { permission: 'read' })
+  const copy = await newRoom(dir, 'claude', { copyFrom: reader.id, permission: 'ask' })
+  assert.deepEqual([rowOf(copy.id).level, (await state(copy.id)).access], ['read', 'read'])
+  // 권한이 같으면 설정 그대로 (나중에 방 권한을 올리면 원래 방과 똑같이 올라감)
+  assert.equal(rowOf((await newRoom(dir, 'claude', { copyFrom: reader.id, permission: 'read' })).id).level, 'project')
+})
+await test('[검토 5] 빠른 질문으로 앱이 만든 방은 이어받지 않음', async () => {
+  const dir = project()
+  await setRoom((await newRoom(dir)).id, 'project')
+  const q = await newRoom(dir, 'claude', { quick: true })
+  assert.deepEqual([rowOf(q.id), lines(q.id)], [OFF, []])
+  await assert.rejects(newRoom(dir, 'claude', { quick: 'yes' }))
+  assert.equal(rowOf((await newRoom(dir, 'claude', { quick: false })).id).on, true)
+  assert.match(readFileSync(join(root, 'src/renderer/QuickAsk/QuickAsk.tsx'), 'utf8'), /quick: true/)
+})
+await test('[검토 6] 대소문자만 다른 두 프로젝트: 권한·새 방·기록이 따로, 옮기면 폴더가 바뀐 것', async () => {
+  const top = join(TMP, `cs${++nth}`)
+  mkdirSync(top)
+  if (process.platform === 'win32') execFileSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', top, 'enable'], { stdio: 'ignore' })
+  const [A, B] = ['Game', 'game'].map((x) => join(top, x))
+  for (const d of [A, B]) {
+    mkdirSync(join(d, 'ProjectSettings'), { recursive: true })
+    setGuid(d, GUID.A) // 폴더째 복사한 프로젝트는 고유값도 같음
+  }
+  const [a, b] = [await newRoom(A), await newRoom(B)]
+  await setRoom(a.id, 'project')
+  await setAi(a.id, 'codex', 'read')
+  assert.deepEqual([(await state(b.id)).project, rowOf((await newRoom(B)).id)], [{ name: 'game', ai: { claude: 'ask', codex: 'ask' }, rooms: { claude: 0, codex: 0 }, newRooms: { on: false, problem: '' } }, OFF])
+  assert.equal(rowOf((await newRoom(A)).id).on, true)
+  const r = await begin(a.id)
+  await r.tool('editor_status')
+  assert.deepEqual([(await call('cc:extCalls', at(a.id))).length, (await call('cc:extCalls', at(b.id))).length], [1, 0])
+  r.end()
+  await until(() => !core.runs.size, '끝')
+  await assert.rejects(newRoom(B, 'claude', { copyFrom: a.id }), /같은 작업 폴더/)
+  await update(a.id, { cwd: B })
+  assert.deepEqual([rowOf(a.id), /작업 폴더가 바뀌어/.test(lines(a.id).at(-1))], [OFF, true])
+})
+await test('[검토 6] 1A 의 소문자 키가 든 방: 켜진 채 그대로, 프로젝트 설정·수·기록이 이 방에도', async () => {
+  const dir = project()
+  const old = await newRoom(dir)
+  db.prepare("INSERT INTO ext_rooms (room_id, server_id, on_off, project) VALUES (?, 'unity', 1, ?)").run(old.id, key(dir))
+  store.addCall({ roomId: old.id, runId: 'x', ai: 'Claude', serverId: 'unity', project: key(dir), tool: 'scene_save', kind: 'change', decision: 'allowed', outcome: 'ok', reason: '', ms: 1 })
+  const other = await newRoom(dir)
+  const r = await begin(old.id)
+  assert.equal((await r.list()).length, ALL)
+  await setAi(other.id, 'claude', 'read') // 다른 방의 창에서 낮춰도 도는 그 방에 바로
+  assert.equal((await r.tool(...CREATE)).reason, 'read-only')
+  const v = await state(old.id)
+  assert.deepEqual([v.on, v.access, v.why, v.project.rooms.claude], [true, 'read', 'ai', 1])
+  // 대소문자를 구분하는 디스크에서는 어느 폴더의 것인지 확실하지 않아 안 보임
+  assert.equal((await call('cc:extCalls', at(other.id))).some((c) => c.what === '장면 저장하기'), existsSync(dir.toUpperCase()) && existsSync(dir.toLowerCase()))
+})
+await test('[검토 7] productGUID: PlayerSettings 안에 정확히 한 번일 때만', () => {
+  const g = unityCore.productGuid
+  const good = `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n${settings(GUID.A).replace('%YAML 1.1\n', '')}`
+  assert.equal(g(good), GUID.A)
+  assert.equal(g(`\uFEFF${good}`), GUID.A)
+  const line = `  productGUID: ${GUID.A}\n`
+  for (const [name, bad] of Object.entries({
+    '바른 줄과 잘못된 줄': good + '  productGUID: xyz\n',
+    '바른 줄과 빈 줄': good + '  productGUID:\n',
+    '들여쓰기가 다른 두 번째': good + `    productGUID: ${GUID.B}\n`,
+    'PlayerSettings 밖에만': `%YAML 1.1\n--- !u!129 &1\nPlayerSettings:\n  a: 1\nOther:\n${line}`,
+    '다른 문서에': `%YAML 1.1\n--- !u!129 &1\nPlayerSettings:\n  a: 1\n--- !u!1 &2\n${line}`,
+    '블록 없음': line,
+    'PlayerSettings 두 번': good + 'PlayerSettings:\n  a: 1\n',
+    '병합 충돌': good.replace(line, `<<<<<<< HEAD\n${line}=======\n>>>>>>> x\n`),
+    '다른 칸의 충돌': good + '<<<<<<< HEAD\n'
+  })) assert.equal(g(bad), '', name)
+})
+
+// ---------- 두 번째 검토에서 나온 것 ----------
+/** 이름의 대소문자만 다른 두 프로젝트 */
+const twins = () => {
+  const top = join(TMP, `cs${++nth}`)
+  mkdirSync(top)
+  if (process.platform === 'win32') execFileSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', top, 'enable'], { stdio: 'ignore' })
+  return ['Game', 'game'].map((x) => {
+    mkdirSync(join(top, x, 'ProjectSettings'), { recursive: true })
+    setGuid(join(top, x), GUID.A)
+    return join(top, x)
+  })
+}
+await test('[재검토 6] 옛 기록은 어느 프로젝트의 것인지 확실할 때만: 방을 옮겨도 따라가지 않음', async () => {
+  const [A, B] = twins()
+  const { id } = await newRoom(A)
+  store.addCall({ roomId: id, runId: 'x', ai: 'Claude', serverId: 'unity', project: key(A), tool: 'scene_save', kind: 'change', decision: 'allowed', outcome: 'ok', reason: '', ms: 1 })
+  store.addCall({ roomId: id, runId: 'x', ai: 'Claude', serverId: 'unity', project: A, tool: 'editor_status', kind: 'read', decision: 'auto', outcome: 'ok', reason: '', ms: 1 })
+  const seen = async () => (await call('cc:extCalls', at(id))).map((c) => c.what)
+  assert.deepEqual(await seen(), ['에디터 상태 보기'])
+  await update(id, { cwd: B })
+  assert.deepEqual(await seen(), [])
+})
+await test('[재검토 3] 같은 AI 계승: 새 방에도 걸리는 제한은 새 방을 영구히 낮추지 않음, 그 실행에만 남은 제한은 낮춤', async () => {
+  const dir = project()
+  const boss = await newRoom(dir)
+  await setRoom(boss.id, 'project')
+  const ON = { on: true, blocked: false, level: 'project' }
+  const copy = (id) => newRoom(dir, 'claude', { copyFrom: id })
+  const during = async (f) => {
+    const { id } = await newRoom(dir)
+    const r = await begin(id)
+    await f(id)
+    r.end()
+    await until(() => !core.runs.size, '끝')
+  }
+  const same = (id) => handoff(id, 'claude', true).then((r) => r.room)
+  for (const go of [copy, same]) {
+    await during(async (id) => {
+      await pause(id)
+      const to = await go(id)
+      assert.deepEqual([rowOf(to.id), (await state(to.id)).access], [ON, 'none'])
+      await pause(id, false)
+      assert.equal((await state(to.id)).access, 'ask')
+      assert.equal(rowOf((await go(id)).id).on, false) // 멈춤은 풀렸는데 그 실행에는 남아 있음
+    })
+    for (const [level, access] of [['read', 'read'], ['none', 'none']]) await during(async (id) => {
+      await setAi(id, 'claude', level)
+      const to = await go(id)
+      assert.deepEqual([rowOf(to.id), (await state(to.id)).access], [ON, access])
+      await setAi(id, 'claude', 'ask')
+      assert.equal((await state(to.id)).access, 'ask')
+      assert.deepEqual(rowOf((await go(id)).id), level === 'read' ? { ...ON, level: 'read' } : OFF)
+    })
+    // 처음부터 그랬던 실행도
+    await setAi(boss.id, 'claude', 'read')
+    await during(async (id) => assert.deepEqual(rowOf((await go(id)).id), ON))
+    await setAi(boss.id, 'claude', 'ask')
+    // 원래 방만의 제한이 공통 제한 뒤에 숨어 다시 올라가지 않음
+    await during(async (id) => {
+      await setRoom(id, 'read')
+      await setRoom(id, 'project')
+      await pause(id)
+      const to = await go(id)
+      await pause(id, false)
+      assert.deepEqual([rowOf(to.id).level, (await state(to.id)).access], ['read', 'read'])
+    })
+    await during(async (id) => {
+      await setRoom(id, 'off')
+      await setRoom(id, 'project')
+      await pause(id)
+      assert.equal(rowOf((await go(id)).id).on, false)
+      await pause(id, false)
+    })
+    // 차단은 따라가므로 그것으로 충분
+    await during(async (id) => {
+      await block(id)
+      const to = await go(id)
+      assert.deepEqual(rowOf(to.id), { ...ON, blocked: true })
+      await block(id, false)
+      assert.equal(rowOf((await go(id)).id).on, false)
+    })
+  }
+  // 다른 AI 로: 멈춤은 거기에도 걸리지만, AI별 권한은 그 AI 것이 아니라 상한으로 남음
+  await during(async (id) => {
+    await pause(id)
+    const to = (await handoff(id, 'codex')).room
+    assert.deepEqual(rowOf(to.id), { on: true, blocked: false, level: 'ask' })
+    await pause(id, false)
+    await setAi(id, 'claude', 'read')
+    assert.equal(rowOf((await handoff(id, 'codex')).room.id).on, false)
+  })
+  await during(async (id) => {
+    await setAi(id, 'claude', 'read')
+    assert.equal(rowOf((await handoff(id, 'codex')).room.id).level, 'read')
+    await setAi(id, 'claude', 'ask')
+  })
+})
+await test('[재검토 4] 상태를 알아보는 사이 폴더가 바뀌면 새 폴더의 상태를 답함, 번호로 앞뒤를 앎', async () => {
+  const [A, B] = [project(), project('Other', GUID.B)]
+  const { id } = await newRoom(A)
+  let go
+  notReady = () => new Promise((ok) => (go = () => ok(null)))
+  const late = state(id)
+  notReady = async () => null
+  await update(id, { cwd: B })
+  await setRoom(id, 'project')
+  const now = await state(id)
+  go()
+  const v = await late
+  assert.deepEqual([v.target, v.cwd, v.on, v.project.name], [B, B, true, 'Other'])
+  assert.ok(v.rev > now.rev)
+  const [x, y] = await Promise.all([state(id), state(id)])
+  assert.notEqual(x.rev, y.rev)
+})
+await test('[재검토 5] 지금 작업의 권한: 도구 없이 시작한 실행도, 실행 시작·계획 승인·끝에 알림', async () => {
+  const dir = project()
+  const { id } = await newRoom(dir)
+  await setRoom(id, 'project')
+  const last = async (ok, what) => (await until(() => (views.at(-1)?.roomId === id && ok(views.at(-1).view) ? views.at(-1) : null), what)).view
+  for (const [down, up] of [[() => pause(id), () => pause(id, false)], [() => block(id), () => block(id, false)], [() => setAi(id, 'claude', 'none'), () => setAi(id, 'claude', 'ask')]]) {
+    await down()
+    const r = await begin(id)
+    assert.equal(r.tools, null)
+    await up()
+    assert.deepEqual([(await state(id)).access, (await state(id)).runAccess], ['ask', 'none'])
+    await sleep(20)
+    views.length = 0
+    r.end()
+    await last((v) => v.runAccess === null, '끝 알림')
+    await until(() => !core.runs.size, '끝')
+  }
+  // 준비하는 사이 올린 실행
+  await setRoom(id, 'read')
+  const r = await begin(id, async () => {
+    await call('cc:extSetRoom', at(id, { use: 'project', target: dir }))
+    assert.equal((await state(id)).runAccess, 'read')
+  })
+  await last((v) => v.runAccess === 'read', '시작 알림')
+  // 계획을 승인하면
+  r.run.extLow = 'ask'
+  r.run.planMode = true
+  views.length = 0
+  r.run.planMode = false
+  ext.extPlanDone(r.run)
+  await until(() => views.some((v) => v.roomId === id), '계획 알림')
+  r.end()
+  await until(() => !core.runs.size, '끝')
+  // 안 쓰는 방의 실행은 조용함
+  const quiet = await newRoom(TMP)
+  await sleep(20)
+  views.length = 0
+  const q = await begin(quiet.id)
+  q.end()
+  await until(() => !core.runs.size, '끝')
+  await sleep(20)
+  assert.equal(views.filter((v) => v.roomId === quiet.id).length, 0)
+})
+await test('보기만의 이유가 둘이면 둘 다, 하나를 풀면 남은 것만', () => {
+  const n = { on: true, blocked: false, paused: false, permission: 'read', planMode: false, level: 'read', ai: 'ask', engine: 'claude' }
+  assert.match(gate.readWhys(n), /방 설정에서.* 그리고 .*'보기만'으로 두었어요/)
+  assert.equal(gate.readWhys({ ...n, permission: 'ask' }), gate.readWhy('level'))
+  assert.equal(gate.readWhys({ ...n, level: 'project' }), gate.readWhy('permission'))
+  assert.equal(gate.readWhys({ ...n, planMode: true, ai: 'read' }).split(' 그리고 ').length, 4)
+  assert.equal(gate.readWhys({ ...n, permission: 'edit', level: 'ask' }), gate.readWhy('lowered'))
+})
+await test('[재검토 5] 문구: 올린 권한은 "지금 하는 작업이 끝난 뒤 보내는 메시지부터"', () => {
+  for (const f of ['config/external-tools.default.json', 'config/external-tools-text.default.json', 'src/main/extTools/gateCore.ts']) assert.ok(!/다음 메시지부터/.test(readFileSync(join(root, f), 'utf8')), f)
+  assert.match(gate.readWhy('lowered'), /지금 하는 작업이 끝난 뒤 보내는 메시지부터/)
+})
+await test('[재검토 화면] 늦은 답·다른 폴더의 답은 그리지 않음, Codex 직접 명령 안내는 해당할 때만', async () => {
+  const { codexDirectNote, newerView } = await import('../src/renderer/ClaudeCode/extShown.ts')
+  const v = (rev, cwd = 'A') => ({ serverId: 'unity', rev, cwd })
+  const room = { id: 'r', cwd: 'A' }
+  for (const [name, had, from, view, ok] of [
+    ['처음', null, 'r', v(1), true],
+    ['새 것', v(3), 'r', v(4), true],
+    ['늦은 것', v(3), 'r', v(2), false],
+    ['다른 방', null, 'x', v(9), false],
+    ['이전 폴더', null, 'r', v(9, 'B'), false],
+    ['폴더를 옮긴 뒤의 첫 답', v(3, 'B'), 'r', v(4), true]
+  ]) assert.equal(newerView(room, had, from, view), ok, name)
+  const e = (codex, more = {}) => ({ project: { ai: { claude: 'ask', codex } }, blocked: false, paused: false, ...more })
+  for (const [engine, x, ok] of [
+    ['codex', null, false], ['codex', e('ask'), false], ['codex', e('none'), true], ['codex', e('read'), true], ['codex', e('ask', { paused: true }), true], ['codex', e('ask', { blocked: true }), true], ['codex', e('none', { paused: true, blocked: true }), true],
+    ['claude', e('ask', { paused: true, blocked: true }), false], ['claude', e('none'), true], ['codex', { ...e('ask', { paused: true }), project: null }, false]
+  ]) assert.equal(codexDirectNote(engine, x), ok, JSON.stringify([engine, x]))
+  // 화면에서 그 문구는 한 곳에만
+  assert.equal(readFileSync(join(root, 'src/renderer/ClaudeCode/Unity.tsx'), 'utf8').split('codexDirect}').length, 2)
+})
+
+// ---------- 약속 ----------
+await test('IPC: 방·프로젝트·값을 main 이 다시 검사, 그 사이 폴더가 바뀐 클릭은 다른 프로젝트에 닿지 않음', async () => {
+  const [A, B] = [project(), project()]
+  const a = await newRoom(A)
+  await setRoom(a.id, 'project')
+  const ok = at(a.id, { target: A })
+  for (const [c, req] of [
+    ['cc:extSetRoom', at(a.id, { use: 'ask' })], ['cc:extSetRoom', at(a.id, { use: true })], ['cc:extSetRoom', at(a.id)], ['cc:extSetRoom', { roomId: a.id, serverId: 'godot', use: 'off' }], ['cc:extSetRoom', at('nope', { use: 'off' })], ['cc:extSetRoom', undefined],
+    ['cc:extSetAi', { ...ok, ai: 'antigravity', level: 'read' }], ['cc:extSetAi', { ...ok, ai: 'constructor', level: 'read' }], ['cc:extSetAi', { ...ok, ai: 'claude', level: 'edit' }], ['cc:extSetAi', { ...ok, ai: 'claude' }], ['cc:extSetAi', { ...ok, ai: ['claude'], level: ['read'] }],
+    ['cc:extSetAi', { ...ok, target: B, ai: 'claude', level: 'none' }], ['cc:extSetAi', at(a.id, { ai: 'claude', level: 'none' })], ['cc:extSetAi', { ...ok, target: 'x'.repeat(2000), ai: 'claude', level: 'none' }],
+    ['cc:extSetNewRooms', { ...ok, on: 1 }], ['cc:extSetNewRooms', { ...ok, target: '', on: false }], ['cc:extSetPaused', at(a.id, { paused: 'yes' })], ['cc:extCalls', at('x')]
+  ]) await assert.rejects(call(c, req), JSON.stringify([c, req]))
+  assert.deepEqual([(await state(a.id)).access, store.isPaused('unity'), store.getProject('unity', B).ai.claude], ['ask', false, 'ask'])
+  const shown = (await state(a.id)).target
+  await call('cc:updateRoom', { ...rooms.getRoom(a.id), cwd: B })
+  await assert.rejects(call('cc:extSetAi', at(a.id, { target: shown, ai: 'claude', level: 'none' })), /바뀌어/)
+  assert.deepEqual([store.getProject('unity', A).ai.claude, store.getProject('unity', B).ai.claude], ['ask', 'ask'])
+  // 새 앱이 저장한 모르는 값: 접근 불가, 화면에는 '알 수 없음'
+  await setRoom(a.id, 'project')
+  store.setLevel(a.id, 'unity', 'auto')
+  let v = await state(a.id)
+  assert.deepEqual([v.level, v.access, v.why], ['unknown', 'none', 'level'])
+  await setRoom(a.id, 'project')
+  store.setAi('unity', B, 'claude', 'auto')
+  v = await state(a.id)
+  assert.deepEqual([v.project.ai.claude, v.access, v.why], ['none', 'none', 'ai'])
+})
+await test('cc:extChanged: 프로젝트 설정·멈춤·새 방·지운 방이 영향받는 방 모두에게', async () => {
+  const [A, B] = [project(), project()]
+  const [a1, a2, b1] = [await newRoom(A), await newRoom(A, 'codex'), await newRoom(B)]
+  await newRoom(TMP)
+  await newRoom(A, 'antigravity')
+  const told = async (f, ids) => {
+    await sleep(20)
+    views.length = 0
+    await f()
+    await until(() => ids.every((id) => views.some((v) => v.roomId === id)), '알림')
+    await sleep(20)
+    assert.deepEqual([...new Set(views.map((v) => v.roomId))].sort(), [...ids].sort())
+    const last = (id) => views.findLast((v) => v.roomId === id).view
+    for (const id of ids) assert.deepEqual({ ...last(id), rev: 0 }, { ...(await state(id)), rev: 0 })
+    return last
+  }
+  const count = (await told(() => setRoom(a1.id, 'project'), [a1.id, a2.id]))(a2.id).project
+  assert.deepEqual([count.rooms, count.newRooms.on], [{ claude: 1, codex: 0 }, true])
+  assert.equal((await told(() => setAi(a1.id, 'codex', 'none'), [a1.id, a2.id]))(a2.id).project.ai.codex, 'none')
+  await told(() => call('cc:extSetNewRooms', at(a1.id, { target: A, on: false })), [a1.id, a2.id])
+  assert.equal((await told(() => pause(a1.id), [a1.id, a2.id, b1.id]))(b1.id).paused, true)
+  await told(() => pause(a1.id, false), [a1.id, a2.id, b1.id])
+  assert.deepEqual((await told(() => call('cc:deleteRoom', { id: a1.id }), [a2.id]))(a2.id).project.rooms, { claude: 0, codex: 0 })
+})
+await test('최근 기록: 이 프로젝트의 최근 20줄, 한국어 이름과 이유, 보낸 값 없음', async () => {
+  const [A, B] = [project(), project()]
+  const [a, b, c] = [await newRoom(A, 'claude', { name: '가' }), await newRoom(A, 'codex', { name: '나' }), await newRoom(B)]
+  await setRoom(a.id, 'project')
+  const r = await begin(a.id)
+  await r.tool('editor_status')
+  const p = r.tool('gameobject_create', { name: '비밀-7319', primitive: 'cube' })
+  runner.answerPermission(a.id, await r.card(), 'deny', true)
+  await p
+  const add = (roomId, dir, over) => store.addCall({ roomId, runId: 'x', ai: 'Codex', serverId: 'unity', project: dir, tool: 'scene_save', kind: 'change', decision: 'allowed', outcome: 'ok', reason: '', ms: 1, ...over })
+  add(c.id, B, {})
+  let list = await call('cc:extCalls', at(b.id))
+  assert.deepEqual(list.map((x) => [x.room, x.here, x.ai, x.what, x.change, x.result, x.reason]), [['가', false, 'Claude', '기본 물체 만들기', true, 'refused', '사용자가 거절함'], ['가', false, 'Claude', '에디터 상태 보기', false, 'ok', '']])
+  assert.ok(!JSON.stringify(list).includes('7319'))
+  add(b.id, A, { outcome: 'called', tool: 'menu_run' })
+  add(b.id, A, { outcome: 'unsure' })
+  add(b.id, A, { outcome: 'fail' })
+  add(b.id, A, { outcome: '', tool: '?', reason: 'unknown-tool' })
+  add(b.id, A, { outcome: '', reason: '새 이유' })
+  list = await call('cc:extCalls', at(b.id))
+  assert.deepEqual(list.slice(0, 5).map((x) => [x.here, x.what, x.result, !!x.reason]), [[true, '장면 저장하기', 'refused', false], [true, '알 수 없는 도구', 'refused', true], [true, '장면 저장하기', 'fail', true], [true, '장면 저장하기', 'unsure', true], [true, '프로젝트에서 찾은 메뉴 실행', 'unsure', true]])
+  for (let i = 0; i < 30; i++) add(a.id, A, {})
+  assert.equal((await call('cc:extCalls', at(a.id))).length, 20)
+  assert.equal((await call('cc:extCalls', at(c.id))).length, 1)
+  // 모든 거절 이유에 짧은 한국어가 있음
+  const src = readFileSync(join(root, 'src/main/extTools/gateCore.ts'), 'utf8')
+  const all = [...src.slice(src.indexOf('export type ExtRefuse'), src.indexOf('const TEXT')).matchAll(/\| '([a-z-]+)'/g)].map((m) => m[1])
+  const words = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).calls.reasons
+  assert.ok(all.length > 20)
+  assert.deepEqual([...all].sort(), Object.keys(words).sort())
+})
+await test('멈춘 동안: 테스트도 하지 않음, 꺼진 방의 메뉴는 새로 못 고르고 빼기만', async () => {
+  const dir = project()
+  mkdirSync(join(dir, 'Assets'))
+  writeFileSync(join(dir, 'Assets', 'M.cs'), `class M {\n[MenuItem("${MENU}")] static void F() {}\n}`)
+  const { id } = await newRoom(dir)
+  let m = await call('cc:extMenus', at(id))
+  assert.deepEqual([m.status, m.menus.length, /쓰지 않아요/.test(m.text)], ['read-only', 1, true])
+  store.pickMenu('unity', dir, { path: MENU, file: 'Assets/M.cs', hash: 'h' })
+  await pause(id)
+  link.asked = 0
+  m = await call('cc:extMenus', at(id))
+  assert.deepEqual([m.status, /멈춰/.test(m.text), link.asked], ['blocked', true, 0])
+  const t = await call('cc:extTest', at(id))
+  assert.deepEqual([t.ok, /테스트하지 않았어요/.test(t.text) && !/멈춰/.test(t.text), link.asked], [false, true, 0])
+  assert.equal((await call('cc:extMenuPick', at(id, { path: MENU, on: false, list: m.list }))).ok, true)
+  await pause(id, false)
+  assert.equal((await call('cc:extTest', at(id))).ok, true)
+  // 테스트가 도는 중에 멈추면 그 테스트도 멈춤
+  let go
+  link.look = () => new Promise((ok) => (go = () => ok(LOOK)))
+  const late = call('cc:extTest', at(id))
+  await until(() => go, '테스트')
+  await pause(id)
+  go()
+  link.look = async () => LOOK
+  assert.equal((await late).ok, false)
+})
+
+console.log(`\n${n} tests passed`)
+process.exit(0)

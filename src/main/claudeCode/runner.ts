@@ -92,7 +92,7 @@ import { tokenSaverConfig } from './tokenSaver'
 import { unityHintFor, unityStartBlock } from './unity'
 import { toolStartBlock } from './toolGate'
 import { postHelperImages } from '../codex/genImages'
-import { bindExtRunner, claudeServerPart, extBlocked, extGuarded, extPlanDone, planExt } from '../extTools'
+import { bindExtRunner, claudeServerPart, extBegin, extPlanDone, extSetup, planExt, runBlocked, runGuarded } from '../extTools'
 import { EXT_SERVER, EXT_TOOL_PREFIX, claudeExtServer, extOutcome, extToolDecision, type ExtWant } from '../extTools/serverCore'
 import { isUnityMcp, unityUse } from '../extTools/servers/unityCore'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
@@ -266,7 +266,7 @@ const settleWanted = (run: Run): void => void (bgWanted(run).length && settleInp
 
 /** Room settings that are fixed when a run starts. */
 const setupOf = (r: CcRoom): string =>
-  JSON.stringify([r.cwd, r.permission, r.model, r.modelSlug, r.effort, r.planFirst, r.concise, r.trimOutput, r.helpers, r.delegate, extGuarded(r.id)])
+  JSON.stringify([r.cwd, r.permission, r.model, r.modelSlug, r.effort, r.planFirst, r.concise, r.trimOutput, r.helpers, r.delegate, extSetup(r)])
 
 /** The answer is done and only background work keeps this run alive. */
 export const bgWaiting = (run: Run): boolean => run.resultSinceInput && bgWanted(run).length > 0 && !!run.input && !run.input.closed && !run.stopping
@@ -401,7 +401,7 @@ async function extDeny(run: Run, toolName: string, input: Record<string, unknown
   if (extToolDecision(toolName, run.extTools ?? null, server) === 'deny') return EXT_TOOL_DENY
   const use = typeof input.command === 'string' ? unityUse(input.command) : null
   // blocked: an unclear `unity` command is refused as well, not only asked
-  if ((use === 'drives' && extGuarded(run.roomId)) || (use === 'unsure' && extBlocked(run.roomId))) return EXT_DIRECT_DENY
+  if ((use === 'drives' && runGuarded(run)) || (use === 'unsure' && runBlocked(run))) return EXT_DIRECT_DENY
   if (!isOtherServer(toolName) || !run.extOff) return null
   await (run.extScan ?? scanServers(run))
   if (run.extUnverified) return EXT_UNSURE_DENY
@@ -422,8 +422,8 @@ const isOtherServer = (toolName: string): boolean => toolName.startsWith('mcp__'
  */
 function goesAround(run: Run, toolName: string, input: Record<string, unknown>, server: unknown, asked: boolean): boolean {
   const use = typeof input.command === 'string' ? unityUse(input.command) : null
-  if (use === 'unsure' && extBlocked(run.roomId)) return true
-  if (use === 'drives' || (use === 'unsure' && !asked)) return extGuarded(run.roomId)
+  if (use === 'unsure' && runBlocked(run)) return true
+  if (use === 'drives' || (use === 'unsure' && !asked)) return runGuarded(run)
   return isOtherServer(toolName) && !!run.extOff && (!!run.extUnverified || isOffServer(run, toolName, server))
 }
 
@@ -453,7 +453,7 @@ async function scanServers(run: Run): Promise<void> {
 /** `unity` with something that is neither plainly harmless nor plainly forbidden, in a room that uses the gate: always a
  *  card, whatever an old allow rule says. */
 const unsureUnity = (run: Run, input: Record<string, unknown>): boolean =>
-  typeof input.command === 'string' && unityUse(input.command) === 'unsure' && extGuarded(run.roomId)
+  typeof input.command === 'string' && unityUse(input.command) === 'unsure' && runGuarded(run)
 
 /** per run: tool_use ids of helper calls whose server the PreToolUse hook saw to be exactly the app's (name + source) */
 const helperCallsSeen = new WeakMap<Run, Set<string>>()
@@ -1192,7 +1192,8 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   run.helperTools = helpers ? roomToolNames(helpers.helpers) : null
   // 외부 도구: only for runs a person sent here, in a room whose switch is on. Servers of the person's settings that would
   // go around the gate are off for every run of such a room.
-  const { ext, off, stop } = await planExt(run, room)
+  const { ext, closed, off, stop } = await planExt(run, room)
+  const extLead = ext?.lead ?? closed ?? ''
   if (run.extGuard) run.extOff = new Set(off.filter((n) => n !== EXT_SERVER).map(claudeServerPart))
   if (run.stopping) {
     closeInput(run)
@@ -1247,12 +1248,12 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   // 간결 답변 (room concise): config conciseHint after it
   // Unity 연결 AI 안내 (room unityHint): config/unity.default.json hint last
   // 승인 카드·진행 로그에 보이는 도구 설명을 한국어로: config/permission-explain.default.json toolNoteHint
-  const hint = [richHint(), toolNoteHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room), ext?.lead ?? ''].filter(Boolean).join('\n\n')
+  const hint = [richHint(), toolNoteHint(), room.concise ? tokenSaverConfig().conciseHint : '', unityHintFor(room), extLead].filter(Boolean).join('\n\n')
   if (hint) options.systemPrompt = hint
   // The CLI records a conversation's first system prompt and sends that one until the conversation is compacted, so in
   // a continued conversation a hint that changed since (권한을 '읽기만'으로 낮춤, 스위치를 켬) goes with the message
-  if (!ext) extLeadTold.delete(room.id)
-  else if (!room.sessionId || (extLeadTold.get(room.id) !== ext.lead && (run.input as InputQueue).lead(ext.lead))) run.extLead = ext.lead
+  if (!extLead) extLeadTold.delete(room.id)
+  else if (!room.sessionId || (extLeadTold.get(room.id) !== extLead && (run.input as InputQueue).lead(extLead))) run.extLead = extLead
   if (helpers || ext) {
     options.mcpServers = {
       ...(helpers ? roomMcpServers(helpers.paths, helpers.mode, room.cwd, helpers.maxCalls, helpers.timeoutSec, helpers.helpers, run.roomId, run.runId) : {}),
@@ -1393,6 +1394,7 @@ export async function startRun(
   // set before 'cc:run-start' so ./cacheWarn.ts can tell its own keep-alive run from a run the user started
   if (opts.keepAlive) run.keepAlive = true
   runs.set(roomId, run) // reserve synchronously so a double send is rejected
+  extBegin(run, saved)
   // 잔여량 안내: goes to the CLI only, never into the saved message or the 끊긴 작업 mark
   const note = quotaNoteFor({
     engine: room.engine,

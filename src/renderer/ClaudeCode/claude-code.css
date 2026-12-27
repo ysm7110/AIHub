@@ -4918,6 +4918,179 @@
   font-size: var(--font-sm);
   color: var(--text-dim);
 }
+/* 창 안에서만 위아래로 움직이고, 아래쪽 버튼 줄은 늘 보여요 */
+.cc-unity .cc-dialog-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.cc-unity .cc-dialog-body {
+  word-break: keep-all;
+}
+.cx-modal.cc-unity:focus-visible {
+  outline: none;
+}
+.cc-unity [aria-busy='true'] [aria-disabled='true'],
+.cc-unity .cc-dialog-foot .cx-btn[aria-disabled='true'] {
+  opacity: 0.6;
+}
+.cc-unity-ready {
+  display: flex;
+  gap: var(--space-2);
+}
+.cc-unity-ready .cc-unity-fold {
+  flex: 1;
+  min-width: 0;
+}
+.cc-unity-ready .cx-btn {
+  flex-shrink: 0;
+  height: auto;
+  min-height: var(--btn-h);
+}
+.cc-unity-ready em,
+.cc-unity-ready b,
+.cc-unity-ready .cc-unity-mark {
+  flex-shrink: 0;
+}
+/* 좁으면 폴더 이름부터 줄여요 */
+.cc-unity-name {
+  flex: 0 99 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+/* "이 방에서"와 "이 프로젝트의 AI별 권한" */
+.cc-unity-set {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-md);
+  overflow-wrap: anywhere;
+}
+.cc-unity-set p {
+  margin: 0;
+}
+.cc-unity-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+.cc-unity-uses label,
+.cc-unity-new label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cc-unity-uses label.off {
+  opacity: 0.5;
+  cursor: default;
+}
+.cc-unity-uses input,
+.cc-unity-new input {
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+/* 지금 실제 권한 한 줄 */
+.cc-unity-now {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-1) var(--space-2);
+  border-left: 3px solid var(--st-ready);
+  background: var(--bg);
+  line-height: 1.5;
+}
+.cc-unity-now.may {
+  border-color: var(--st-done);
+}
+.cc-unity-now.bad {
+  border-color: var(--st-error);
+}
+.cc-unity-ais {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.cc-unity-ai {
+  display: grid;
+  grid-template-columns: 84px 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px var(--space-2);
+}
+.cc-unity-title small,
+.cc-unity-ai small,
+.cc-unity-new small,
+.cc-unity-calls small {
+  font-size: var(--font-sm);
+  color: var(--text-dim);
+}
+.cc-unity-ai small b {
+  color: var(--text);
+}
+.cc-unity-ai small.wide {
+  grid-column: 2 / -1;
+}
+.cc-unity-ai > p {
+  grid-column: 1 / -1;
+}
+.cc-unity-title,
+.cc-unity-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+}
+@media (max-width: 460px) {
+  .cc-unity-ai {
+    grid-template-columns: 84px minmax(0, 1fr);
+  }
+  .cc-unity-ai small {
+    grid-column: 1 / -1;
+  }
+}
+/* 최근 기록 */
+.cc-unity-calls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+.cc-unity-calls li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+}
+.cc-unity-calls li > small {
+  flex: 0 1 200px;
+}
+.cc-unity-calls li > span {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.cc-unity-calls .ok {
+  color: var(--st-done);
+}
+.cc-unity-calls .fail {
+  color: var(--st-error);
+}
+.cc-unity-calls .refused {
+  color: var(--st-ready);
+}
+.cc-unity-calls .unsure {
+  color: var(--st-wait);
+}
+.cc-unity-footnote {
+  flex: 0 0 100%;
+}
 /* "AI 가 실행을 요청할 수 있는 메뉴" 줄을 펼친 곳 (Unity.tsx UnityMenus) */
 .cc-unity-menufold span {
   font-size: var(--font-sm);
@@ -5012,6 +5185,8 @@
   flex-direction: column;
   gap: var(--space-2);
   width: min(520px, calc(100% - 32px));
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
   padding: var(--space-4);
   background: var(--bg);
   border: 1px solid var(--border);

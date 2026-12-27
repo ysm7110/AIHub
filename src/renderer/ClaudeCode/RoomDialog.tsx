@@ -30,7 +30,7 @@ import { RulesEditor } from './Rules'
 import { RoomOptions, type OptionDraft } from './RoomOptions'
 import { cleanRoomDelegate, cleanRoomHelpers } from './roomPresets'
 import { helperWords } from './helperWords'
-import { applyTemplateExtras, RoomTemplates, type TemplateExtras } from './Templates'
+import { RoomTemplates } from './Templates'
 import { UnityRoomCheckOption, useUnityRoomCheck } from './UnityCheck'
 import type { CcRoomTemplate, CcRoomTemplateInput } from '../../shared/ipc'
 import { InstructionWeightView, SaverOptions, useInstructionWeight } from './TokenSaver'
@@ -128,8 +128,6 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     }
     return out
   }
-  // Only Unity detection still needs a saved room.
-  const [extras, setExtras] = useState<TemplateExtras | null>(null)
   const pickTemplate = (t: CcRoomTemplate): void => {
     if (t.cwd) setCwd(t.cwd)
     if (!room) setTemplateCwd(t.cwd ? t.cwd : null)
@@ -149,7 +147,6 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
         ...(engine === 'claude' ? { quotaNote: !!t.quotaNote } : {})
       })
     }
-    setExtras({ unityHint: t.unityHint })
   }
   const templateNow = (): CcRoomTemplateInput => ({
     name: '',
@@ -162,7 +159,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
     planFirst: engine === 'claude' && planFirst && permission !== 'read',
     concise: engine === 'claude' && concise,
     trimOutput: engine === 'claude' && trimOutput,
-    unityHint: room ? !!room.unityHint : !!extras?.unityHint,
+    unityHint: false, // the old Unity 안내: a template does not carry it any more
     reviewMode: options.reviewMode ?? 'auto',
     helpers: options.helpers ?? [],
     delegate: options.delegate ?? 'advice',
@@ -240,7 +237,7 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
         ? await window.hub.invoke('cc:updateRoom', { id: room.id, ...withSection })
         : await window.hub.invoke('cc:createRoom', withSection)
       defaultAction.current?.()
-      onSaved(room ? saved : await applyTemplateExtras(saved, extras))
+      onSaved(saved)
     } catch (e) {
       // ipc errors arrive as "Error invoking remote method 'cc:x': Error: <message>"
       setError(String((e as Error).message).replace(/^.*Error: /, ''))

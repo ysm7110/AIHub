@@ -45,7 +45,8 @@ import {
   type CcUnityCheckInfo
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
-import { folderChanged as extFolderChanged } from '../extTools/store'
+import { sameFolder } from '../extTools/folder'
+import { folderChanged as extFolderChanged, roomIsOn as extIsOn } from '../extTools/store'
 import { ENGINE_HELPERS, cleanHelpers, fromLegacyCollab, helpersText, legacyCollab, roomDelegate, type Helper } from '../codex/collabCore'
 import { moveHelpersIn, type MovedFor } from './helperMoveCore'
 import { supportedEffort } from './models'
@@ -452,11 +453,12 @@ export function isTeamRoom(id: string): boolean {
 
 /** Returns the updated room and whether the work folder changed (session must restart). 도우미 were allowed for the
  *  old folder only: another folder switches them off (collabReset = there were some). 잔여량 안내 allows nothing and
- *  stays. 수정 맡기기 is lowered to 의견만 whenever the room is not 'edit' (never revived later by itself). */
-export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean } {
+ *  stays. 수정 맡기기 is lowered to 의견만 whenever the room is not 'edit' (never revived later by itself). extReset = 외부 도구
+ *  were on for the old folder and are off now. */
+export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean; extReset: boolean } {
   const prev = getRoom(id)
   if (!prev) throw new Error('방을 찾을 수 없어요.')
-  const cwdChanged = prev.cwd.toLowerCase() !== input.cwd.toLowerCase()
+  const cwdChanged = !sameFolder(prev.cwd, input.cwd)
   const options = input.roomOptions
   const reset = cwdChanged
   const collabReset = reset && !!prev.helpers?.length
@@ -502,8 +504,9 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.sectionId ?? null,
       id
     )
+  const extReset = cwdChanged && extIsOn(id)
   if (cwdChanged) extFolderChanged(id) // 외부 도구 were switched on for the old folder only
-  return { room: getRoom(id)!, cwdChanged, collabReset }
+  return { room: getRoom(id)!, cwdChanged, collabReset, extReset }
 }
 
 /** Model / effort only (header chip, compare send). Keeps the session and the list order. */
@@ -573,7 +576,7 @@ export function setQuotaNote(id: string, on: boolean): void {
 /** A new room made from another room of the same engine and work folder ("새 방으로 이어가기", "작은 모델로 새 방")
  *  takes over that room's own switches: 계획 먼저 · 토큰 절약 · Unity 안내 · 자동 검토 · 도우미 · 잔여량 안내 · 캐시 안내 ·
  *  승인 규칙 (with "계속 허용" tools). Another engine or folder: nothing (도우미 are allowed per folder).
- *  수정 맡기기 needs an 'edit' room, else it is lowered to 의견만. */
+ *  수정 맡기기 needs an 'edit' room, else it is lowered to 의견만. 외부 도구 are not copied here: ../extTools/index.ts extInherit. */
 export function copyRoomSettings(fromId: string, toId: string): void {
   const a = getRoom(fromId)
   const b = getRoom(toId)
@@ -588,18 +591,20 @@ export function copyRoomSettings(fromId: string, toId: string): void {
   if (a.rules.length) setRules(toId, a.rules.map((r) => ({ ...r, id: randomUUID() })))
 }
 
-/** createRoom + copyRoomSettings in one transaction: a failure leaves no half-made room. */
-export function createRoomFrom(input: CcRoomInput, fromId: string): CcRoom {
+/** createRoom + copyRoomSettings (fromId null = no other room) in one transaction: a failure leaves no half-made room.
+ *  also = what belongs to it as well (외부 도구: ../extTools/index.ts extInherit). */
+export function createRoomFrom(input: CcRoomInput, fromId: string | null, also?: (room: CcRoom) => void): CcRoom {
   return getDb().transaction(() => {
     const room = createRoom(input)
-    copyRoomSettings(fromId, room.id)
+    if (fromId) copyRoomSettings(fromId, room.id)
+    also?.(getRoom(room.id)!)
     return getRoom(room.id)!
   })()
 }
 
 /** Same engine and same work folder (what copyRoomSettings needs). */
 export function sameRoomPlace(a: CcRoom, engine: CcEngine, cwd: string): boolean {
-  return a.engine === engine && a.cwd.toLowerCase() === cwd.toLowerCase()
+  return a.engine === engine && sameFolder(a.cwd, cwd)
 }
 
 /** Full model id the CLI reported for a run made with the room's own model setting ('' = forget). */

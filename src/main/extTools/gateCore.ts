@@ -3,7 +3,7 @@
 // is refused. All of it is decided in the app's main process: the relay (resources/aihub-tools-mcp.cjs) only carries lines.
 import { createHash, randomBytes } from 'node:crypto'
 import { parse as parseToml } from 'smol-toml'
-import type { CcEngine, CcPermission } from '../../shared/ipc'
+import type { CcEngine, CcPermission, ExtWhy } from '../../shared/ipc'
 import { EXT_VARS, NOT_RUN_MARK } from './serverCore'
 import type { ExtKind } from './servers/toolCore'
 
@@ -31,6 +31,9 @@ export const extRunOk = (t: ExtTarget): boolean =>
 export type ExtAccess = 'none' | 'read' | 'ask'
 const RANK: Record<ExtAccess, number> = { none: 0, read: 1, ask: 2 }
 export const lower = (a: ExtAccess, b: ExtAccess): ExtAccess => (RANK[a] <= RANK[b] ? a : b)
+export const isLower = (a: ExtAccess, b: ExtAccess): boolean => RANK[a] < RANK[b]
+/** a stored permission; a value this app does not know allows nothing */
+export const asAccess = (v: unknown): ExtAccess => (v === 'read' || v === 'ask' ? v : 'none')
 
 export interface ExtNow {
   /** the switch is on, for the project it was switched on for */
@@ -39,10 +42,64 @@ export interface ExtNow {
   permission: CcPermission
   /** Claude: planning until its plan card is answered */
   planMode: boolean
+  /** [모든 방 멈춤] */
+  paused: boolean
+  /** ext_rooms.level as stored: 'project' | 'ask' | 'read' */
+  level: string
+  /** what the project gives this AI, as stored (ExtAccess) */
+  ai: string
+  engine: CcEngine
 }
 
-/** Stage 1: every AI looks at once and changes only after a card; 'edit' rooms get no more than that. */
-export const accessOf = (n: ExtNow): ExtAccess => (!n.on || n.blocked ? 'none' : n.permission === 'read' || n.planMode ? 'read' : 'ask')
+/** what an AI can do at most. Antigravity: not yet (it has no approval card, and its ticket could be seen by others) */
+const ENGINE_MAX: Partial<Record<CcEngine, ExtAccess>> = { claude: 'ask', codex: 'ask' }
+
+/**
+ * THE permission of a room: the lowest of everything that has a say. The tool list, the card, the check right before a
+ * change, picking a menu and the screen all ask here. Every AI looks at once and changes only after a card ('ask').
+ * why = the first one, in this order, that keeps it this low ('' = nothing does).
+ */
+export function judge(n: ExtNow): { access: ExtAccess; why: ExtWhy } {
+  const say: [ExtAccess, ExtWhy][] = [
+    [n.blocked ? 'none' : 'ask', 'blocked'],
+    [n.on ? 'ask' : 'none', 'off'],
+    [n.paused ? 'none' : 'ask', 'paused'],
+    [ENGINE_MAX[n.engine] ?? 'none', 'engine'],
+    [n.permission === 'edit' ? 'ask' : asAccess(n.permission), 'permission'],
+    [n.planMode ? 'read' : 'ask', 'plan'],
+    [n.level === 'project' ? 'ask' : asAccess(n.level), 'level'],
+    [asAccess(n.ai), 'ai']
+  ]
+  let out: { access: ExtAccess; why: ExtWhy } = { access: 'ask', why: '' }
+  for (const [access, why] of say) if (isLower(access, out.access)) out = { access, why }
+  return out
+}
+export const accessOf = (n: ExtNow): ExtAccess => judge(n).access
+
+/** why a room only looks, in the words the AI, the card's refusal and the screen all use */
+export const READ_WHY: Record<'permission' | 'plan' | 'level' | 'ai' | 'lowered', string> = {
+  permission: "이 방의 권한이 '읽기만'이에요. 바꾸려면 방 설정에서 권한을 올려야 해요.",
+  plan: '계획을 승인하기 전이에요. 바꾸려면 먼저 계획 카드에 답해야 해요.',
+  level: "이 방의 Unity 를 '보기만'으로 두었어요.",
+  ai: "이 프로젝트에서 이 AI 의 Unity 권한이 '읽기 전용'이에요.",
+  lowered: '이 작업을 하는 동안 사용자가 권한을 낮췄어요. 다시 올렸어도 지금 하는 작업이 끝난 뒤 보내는 메시지부터 적용돼요.'
+}
+const HERE = new Set<string>(['level', 'ai'])
+/** inWindow = shown in the Unity window itself, where these are changed: not told where to go */
+export const readWhy = (why: ExtWhy | 'lowered', inWindow = false): string =>
+  READ_WHY[(why in READ_WHY ? why : 'lowered') as keyof typeof READ_WHY] + (HERE.has(why) && !inWindow ? ' Unity 창에서 바꿀 수 있어요.' : '')
+
+/** everything that keeps the room at looking, not only the first: raising one of two changes nothing (방 권한 + 보기만) */
+const RAISED: Partial<Record<ExtWhy, Partial<ExtNow>>> = { permission: { permission: 'edit' }, plan: { planMode: false }, level: { level: 'project' }, ai: { ai: 'ask' } }
+export function readWhys(n: ExtNow, inWindow = false): string {
+  const out: string[] = []
+  let now = n
+  for (let j = judge(now); j.access === 'read' && out.length < 4; j = judge(now)) {
+    out.push(readWhy(j.why, inWindow))
+    now = { ...now, ...RAISED[j.why] }
+  }
+  return out.join(' 그리고 ') || readWhy('lowered', inWindow)
+}
 
 // ---------- refusals ----------
 
@@ -50,6 +107,9 @@ export type ExtRefuse =
   | 'ended'
   | 'off'
   | 'blocked'
+  | 'paused'
+  | 'no-access'
+  | 'lowered'
   | 'project'
   | 'unknown-tool'
   | 'read-only'
@@ -73,6 +133,9 @@ const TEXT: Record<ExtRefuse, string> = {
   ended: '이 작업은 이미 끝났거나 중지됐어요.',
   off: '사용자가 이 방의 외부 도구를 껐어요.',
   blocked: '사용자가 이 방의 연결을 차단했어요.',
+  paused: '사용자가 모든 방의 외부 도구를 멈췄어요.',
+  'no-access': "사용자가 이 프로젝트에서 이 AI 의 권한을 '접근 불가'로 두었어요.",
+  lowered: '이 작업을 하는 동안 사용자가 외부 도구를 껐거나 막은 적이 있어요. 다시 켰어도 지금 하는 작업이 끝난 뒤 보내는 메시지부터 쓸 수 있어요.',
   project: '이 방의 프로젝트가 바뀌어 연결을 멈췄어요.',
   'unknown-tool': '이 방에서 쓸 수 없는 도구예요.',
   'read-only': '이 방은 지금 보기만 할 수 있어요. 바꾸는 도구는 쓸 수 없어요.',
@@ -93,7 +156,7 @@ const TEXT: Record<ExtRefuse, string> = {
   target: '바꿀 물체를 하나로 정할 수 없어 실행하지 않았어요.'
 }
 /** refusals the AI must not try to get around */
-const FINAL = new Set<ExtRefuse>(['off', 'blocked', 'read-only', 'denied', 'unknown-tool'])
+const FINAL = new Set<ExtRefuse>(['off', 'blocked', 'paused', 'no-access', 'lowered', 'read-only', 'denied', 'unknown-tool'])
 
 /** the reason alone, for a change that got part of the way */
 export const refusalDetail = (why: ExtRefuse, detail = ''): string => detail || TEXT[why]
@@ -106,7 +169,7 @@ export interface CallState {
   /** the run goes on and is not being stopped */
   live: boolean
   now: ExtNow
-  /** what this run got when it started (raising the room's permission counts from the next message) */
+  /** what this run got when it started, or the lowest it had since (whatever is raised counts from the next message) */
   ceiling: ExtAccess
   /** the room still works in the project this run was started for */
   sameProject: boolean
@@ -120,9 +183,15 @@ export function refusal(s: CallState, kind: ExtKind): ExtRefuse | null {
   if (s.now.blocked) return 'blocked'
   if (!s.now.on) return 'off'
   if (!s.sameProject) return 'project'
+  const now = judge(s.now)
+  if (now.access === 'none') return now.why === 'paused' ? 'paused' : 'no-access'
   const a = currentAccess(s)
-  if (a === 'none') return 'off'
+  if (a === 'none') return 'lowered'
   return kind === 'change' && a !== 'ask' ? 'read-only' : null
+}
+/** the exact reason of a 'read-only' */
+export const readOnlyDetail = (s: CallState): string => {
+  return `지금은 보기만 할 수 있어 바꾸지 않았어요. ${readWhys(s.now)}`
 }
 
 /** What a card stands for besides its fixed values: all of it must still be so when the change runs. */

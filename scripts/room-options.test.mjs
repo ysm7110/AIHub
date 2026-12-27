@@ -20,7 +20,7 @@ const stubs = `
 const hooks = registerHooks({
   resolve(id, ctx, next) {
     if (id === '../../shared/ipc') return next(id + '/cc.ts', ctx)
-    if (['../codex/collabCore', './winSandboxCore', '../extTools/serverCore', '../extTools/store'].includes(id)) return next(id + '.ts', ctx)
+    if (['../codex/collabCore', './winSandboxCore', '../extTools/serverCore', '../extTools/store', '../extTools/folder', './gateCore', './serverCore'].includes(id)) return next(id + '.ts', ctx)
     if (/\/(rooms|store)\.ts$/.test(ctx.parentURL ?? '') && !id.startsWith('node:'))
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(stubs) }
     return next(id, ctx)

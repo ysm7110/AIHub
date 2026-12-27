@@ -8,6 +8,7 @@ import {
   currentAccess,
   cutResult,
   firstLine,
+  readOnlyDetail,
   refusal,
   refusalDetail,
   refuseText,
@@ -327,7 +328,7 @@ export class ExtHub {
   }
 
   /**
-   * The person blocked the room, switched it off, lowered its permission or changed its folder: every request that came
+   * The person blocked the room, switched it off, lowered what it may do (./gateCore.ts judge) or changed its folder: every request that came
    * in before counts as withdrawn, also one that was allowed already and waits its turn, and also when the setting is
    * put back right after. (A change that was already sent cannot be taken back.)
    */
@@ -405,8 +406,9 @@ export class ExtHub {
 
   /** Asked again after everything that was waited for. */
   private check(r: Req, kind: ExtKind): void {
-    const why = refusal(this.d.now(r.s).state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) || r.taken ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
-    if (why) throw new Refused(why, why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s.roomId) ? r.taken : '')
+    const { state } = this.d.now(r.s)
+    const why = refusal(state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) || r.taken ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
+    if (why) throw new Refused(why, why === 'read-only' ? readOnlyDetail(state) : why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s.roomId) ? r.taken : '')
   }
 
   /** a step of the project lock; tells when who holds it is another one now */
@@ -633,7 +635,7 @@ export class ExtHub {
     this.locks.cardShown(s.project, s.runId)
     const answer = await this.d.ask(s, def.name, card, r.ctl.signal)
     if (answer.ok) return
-    if (answer.why === 'cancelled') this.check(r, 'change') // the exact reason, when there is one
+    if (answer.why !== 'no-answer') this.check(r, 'change') // the exact reason, when there is one: a card that was taken back is no refusal of the person
     throw new Refused(answer.why, answer.text)
   }
 
