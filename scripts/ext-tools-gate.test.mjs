@@ -37,6 +37,7 @@ const hooks = registerHooks({
 })
 const gate = await import('../src/main/extTools/gateCore.ts')
 const tool = await import('../src/main/extTools/servers/toolCore.ts')
+const menus = await import('../src/main/extTools/servers/unityMenus.ts')
 const unity = await import('../src/main/extTools/servers/unityCore.ts')
 const { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityRefuse, unitySaved, unityStage } = await import('../src/main/extTools/servers/unityCheck.ts')
 const values = await import('../src/main/extTools/servers/unityValues.ts')
@@ -45,7 +46,7 @@ const srv = await import('../src/main/extTools/serverCore.ts')
 const wire = await import('../src/main/extTools/wire.ts')
 const { ExtHub, MAX_AT_ONCE, SEND_BY_MS, CHANGE_MS, PLAY_CALL_MS, PLAY_WAIT_MS } = await import('../src/main/extTools/hub.ts')
 const { ExtPipe } = await import('../src/main/extTools/pipe.ts')
-const { UnityLink } = await import('../src/main/extTools/servers/unityLink.ts')
+const { UnityLink, holderOf } = await import('../src/main/extTools/servers/unityLink.ts')
 const { NotSent, StdioClient } = await import('../src/main/extTools/servers/stdioClient.ts')
 const collab = await import('../src/main/codex/collabCore.ts')
 const wr = await import('../src/main/claudeCode/workroomCore.ts')
@@ -55,7 +56,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = join(root, 'resources', 'aihub-tools-mcp.cjs')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let n = 0
+/** ONLY=[메뉴] TIMES=20: 이름에 그 글자가 든 시험만 여러 번 */
 const test = async (name, fn) => {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return
+  for (let i = 1; i < (+process.env.TIMES || 1); i++) await fn()
   await fn()
   n++
   console.log(`ok - ${name}`)
@@ -96,12 +100,12 @@ await test('거절 사유: 그 순간의 상태로', () => {
 })
 
 // ---------- 값 검사 ----------
-await test('도구 30개: 보기 10, 바꾸기 20, C# 실행·에셋 지우기·장면 열기는 없음', () => {
-  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save', 'material_create', 'material_set_properties', 'material_apply', 'component_add', 'component_set_properties', 'script_attach', 'editor_playmode_start', 'editor_playmode_stop'])
-  assert.equal(unity.UNITY_TOOLS.length, 30)
+await test('도구 32개: 보기 11, 바꾸기 21, C# 실행·에셋 지우기·장면 열기는 없음', () => {
+  assert.deepEqual(unity.UNITY_TOOLS.filter((t) => t.kind === 'change').map((t) => t.name), ['gameobject_create', 'gameobject_set_transform', 'prefab_instantiate', 'prefab_unpack', 'gameobject_set_parent', 'gameobject_set_active', 'prefab_create', 'model_place', 'asset_import', 'gameobject_delete', 'asset_copy', 'scene_save', 'material_create', 'material_set_properties', 'material_apply', 'component_add', 'component_set_properties', 'script_attach', 'editor_playmode_start', 'editor_playmode_stop', 'menu_run'])
+  assert.equal(unity.UNITY_TOOLS.length, 32)
   assert.ok(!unity.UNITY_TOOLS.some((t) => /execute|eval|asset_delete|remove|scene_open|undo|package|job|script(?!_attach$)/i.test(t.name)))
   // 속으로만 쓰는 도구는 AI 에게 없음
-  assert.ok(!unity.UNITY_TOOLS.some((t) => ['asset_create', 'component_get_fields', 'asset_write_text'].includes(t.name)))
+  assert.ok(!unity.UNITY_TOOLS.some((t) => ['asset_create', 'component_get_fields', 'asset_write_text', 'editor_invoke_menu', 'gameobject_get_selection'].includes(t.name)))
 })
 const check = (name, args) => tool.checkArgs(def(name), args)
 await test('값: 모르는 키·모양·길이·숫자', () => {
@@ -150,6 +154,7 @@ const serverTool = (d, annotations = { readOnlyHint: d.kind === 'read' && !d.pic
   const s = tool.inputSchema(d)
   // 여러 값은 서버가 글(JSON) 하나로 받음
   for (const [k, f] of Object.entries(d.fields)) if (f.type === 'values') s.properties[k] = { type: 'string' }
+  for (const [k, f] of Object.entries(d.fields)) if (f.none !== undefined) s.properties[k].default = f.none
   return { name: d.name, inputSchema: { type: 'object', properties: { ...s.properties, ...Object.fromEntries(Object.entries(d.withheld ?? {}).map(([k, v]) => [k, v === null ? { type: 'string' } : { type: typeof v === 'number' ? 'integer' : 'boolean', default: v }])) }, ...(d.serverRequired.length ? { required: [...d.serverRequired] } : {}) }, annotations }
 }
 await test('서버 표시: 더 엄한 쪽, 모양이 다르면 뺌', () => {
@@ -359,7 +364,10 @@ const signal = () => new AbortController().signal
 const IMPORT_MAX = 6 * 1024 * 1024
 const CONFIG = JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8'))
 const PICTURE_MAX = 200 * 1024
-const program = { picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, reads: unityReads, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: unity.failureOf }
+/** 고른 메뉴 (프로젝트 -> 줄들): 앱에서는 ext_menus 표 */
+const picks = new Map()
+const plain = { shorten: (t, x) => (t === 'console_get' ? unity.shortConsole(x) : null), calls: CONFIG.menu.run, picture: unityPicture(CONFIG.capture, 640, PICTURE_MAX), stopNotes: stopNotes(CONFIG.cards), name: 'Unity', tools: unity.UNITY_TOOLS, busy: unity.busyText, passing: unity.statePasses, word: unity.unityWord, result: unity.parseChange, reads: unityReads, made: unity.parseMade, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(JSON.parse(readFileSync(join(root, 'config', 'external-tools.default.json'), 'utf8')).cards, IMPORT_MAX), untouched: unity.isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: unity.failureOf }
+const program = menus.withMenus(plain, CONFIG.cards, CONFIG.menu.say, (project) => picks.get(project) ?? [])
 /** Unity 가 실제로 주는 성공 답 (2026-12-26, AIHub-UnityTest 에서 본 모양) */
 const doneText = (id, path = '/x') => JSON.stringify({ globalId: 'GlobalObjectId_V1-0-0-0-0', assetPath: null, guid: null, fileId: null, instanceId: id, hierarchyPath: path, type: 'GameObject' })
 const DONE = doneText('5')
@@ -443,10 +451,10 @@ await test('승인을 기다리는 동안 바뀐 것은 모두 실행 직전에 
 await test('읽기만 방: 목록에 없고 불러도 거절, 카드도 없음', async () => {
   const w = world({ state: live({}, { permission: 'read' }) })
   assert.ok(!w.hub.list(SESSION).some((t) => t.name.startsWith('gameobject_create') || t.name === 'gameobject_set_transform'))
-  assert.equal(w.hub.list(SESSION).length, 10)
+  assert.equal(w.hub.list(SESSION).length, 11)
   const r = await w.hub.call(SESSION, ...CREATE, signal())
   assert.deepEqual([r.reason, w.cards.length, w.calls.length], ['read-only', 0, 0])
-  assert.equal(world().hub.list(SESSION).length, 30)
+  assert.equal(world().hub.list(SESSION).length, 32)
   assert.equal(world({ state: live({}, { on: false }) }).hub.list(SESSION).length, 0)
 })
 await test('모르는 도구·틀린 값·모양이 다른 도구는 프로그램에 닿지 않음', async () => {
@@ -538,7 +546,7 @@ await test('전달 프로그램: 목록·보기·바꾸기, 취소하면 카드�
   const ticket = tickets.issue(SESSION, Date.now())
   const a = relay(envOf(pipe, ticket))
   assert.equal((await a.rpc('initialize', {})).serverInfo.name, 'aihub-tools')
-  assert.equal((await a.rpc('tools/list')).tools.length, 30)
+  assert.equal((await a.rpc('tools/list')).tools.length, 32)
   assert.equal((await a.rpc('tools/call', { name: 'editor_status', arguments: {} })).content[0].text, '한글 답')
   assert.equal((await a.rpc('tools/call', { name: CREATE[0], arguments: CREATE[1] })).isError, false)
   const b = relay(envOf(pipe, ticket)) // 써 버린 표
@@ -655,15 +663,17 @@ async function answer(m) {
   const { name, arguments: a } = m.params
   fs.appendFileSync('calls.txt', name + ' ' + JSON.stringify(a) + '\\n')
   let w = world()
-  const slow = w.slow?.[name]
+  // 메뉴 목록 묻기에는 실행용 설정(느림·끊김)을 쓰지 않음
+  const lists = name === 'editor_invoke_menu' && !a.path
+  const slow = !lists && w.slow?.[name]
   if (slow) await new Promise((r) => setTimeout(r, slow))
   w = world()
   const save = (c) => fs.writeFileSync('world.json', JSON.stringify({ ...world(), ...c }))
   const text = (x, isError = false) => say({ content: [{ type: 'text', text: typeof x === 'string' ? x : JSON.stringify(x) }], isError })
   if (w.notice) { save({ notice: false }); process.stdout.write('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\\n') }
   if (w.outage) return text(w.outage, true)
-  if (w.bad === name) return say({ nothing: true })
-  if (w.die === name) process.exit(3)
+  if (w.bad === name && !lists) return say({ nothing: true })
+  if (w.die === name && !lists) process.exit(3)
   const scene = (n) => w.scenes[n]
   const under = (o) => w.objects.filter((x) => x.path.slice(0, x.path.lastIndexOf('/')) === o.path && x.scene === o.scene)
   const node = (o) => ({ name: o.path.split('/').pop(), instanceId: o.id, hierarchyPath: o.path, ...(a['include-components'] ? { components: o.comps ?? ['Transform'] } : {}), children: a.depth === 0 ? [] : under(o).map(node) })
@@ -680,6 +690,12 @@ async function answer(m) {
     return o ? text(tree(o.scene, [o])) : text("Error: Pipeline server returned 400 Bad Request: Not Found. Could not resolve 'root': No loaded object with instanceId " + a.root + '.', true)
   }
   const id = (o) => ({ globalId: o.global, assetPath: null, guid: null, fileId: null, instanceId: o.id, hierarchyPath: o.path, type: 'GameObject' })
+  if (name === 'gameobject_get_selection') return text(w.selection?.length ? w.selection : 'null')
+  if (name === 'editor_invoke_menu') {
+    if (!a.path) return text(w.menuList ?? (w.menus ?? []).map((path) => ({ path })))
+    if (!w.nothing && !w.menuSays) save({ objects: [...w.objects, { id: String(-2000 - w.objects.length), path: '/메뉴' + w.objects.length, scene: w.active, global: '${gidText}' + (2000 + w.objects.length) + '-0' }] })
+    return w.menuSays ? text(w.menuSays, true) : text(w.menuAnswer ?? { path: a.path })
+  }
   if (name === 'editor_playmode_start') {
     if (w.error) return text(w.error, true)
     const { frameCount: _f, ...st } = w.status
@@ -4027,21 +4043,25 @@ await test('[2-3] 재생 중·일시정지 중에는 바꾸는 도구가 모두 
     material_apply: { target: '/Root', material: 'Assets/R.mat' },
     component_add: { target: '/Root', type: 'Light' },
     component_set_properties: { target: '/Root', type: 'Rigidbody', properties: { m_Mass: 2 } },
-    script_attach: { target: '/Root', script: 'Assets/P.cs' }
+    script_attach: { target: '/Root', script: 'Assets/P.cs' },
+    menu_run: { path: '하늘마을/연구소 장면 만들기' }
   }
   const changes = unity.UNITY_TOOLS.filter((t) => t.kind === 'change' && !t.play).map((t) => t.name)
   assert.deepEqual(Object.keys(ARGS).sort(), [...changes].sort()) // 새 도구가 생기면 여기에도
   const cwd = roomDir()
   const make = (over) => {
-    const g = game({ ...DIRTY(), ...PARTS(), objects: [{ ...obj('10', '/Root'), comps: ['Transform', 'MeshRenderer', 'Rigidbody'] }, obj('11', '/Root/Player'), obj('12', '/놓은것', 0, LINK(12))] }, over)
+    const g = game({ ...DIRTY(), ...PARTS(), menus: ['하늘마을/연구소 장면 만들기'], objects: [{ ...obj('10', '/Root'), comps: ['Transform', 'MeshRenderer', 'Rigidbody'] }, obj('11', '/Root/Player'), obj('12', '/놓은것', 0, LINK(12))] }, over)
     partFiles(g.e)
     for (const [p, t] of [['Assets/P.prefab', YAML], ['Assets/S.unity', YAML]]) asset(g.e, p, t)
     asset(g.e, 'Assets/M.fbx', 'FBX')
     writeFileSync(at(g.e, 'Assets/M.fbx.meta'), `fileFormatVersion: 2\nguid: ${GUID}\nModelImporter:\n`)
     g.s = { ...g.s, cwd, folder: cwd }
+    const code = 'class M {\n[MenuItem("하늘마을/연구소 장면 만들기")] static void F() {} }'
+    asset(g.e, 'Assets/Editor/LabScene.cs', code)
+    picks.set(g.e.dir, [{ id: 1, path: '하늘마을/연구소 장면 만들기', file: 'Assets/Editor/LabScene.cs', hash: createHash('sha256').update(code).digest('hex') }])
     return g
   }
-  const lookOnly = (e) => e.calls().every((l) => /^(editor_status|scene_list_open|scene_get_hierarchy|gameobject_find|material_get_properties|component_get_properties|component_get_fields) /.test(l))
+  const lookOnly = (e) => e.calls().every((l) => /^(editor_status|editor_invoke_menu(?= \{\}$)|gameobject_get_selection|scene_list_open|scene_get_hierarchy|gameobject_find|material_get_properties|component_get_properties|component_get_fields) /.test(l))
   for (const name of changes) {
     for (const playMode of ['playing', 'paused']) {
       const g = make()
@@ -4363,6 +4383,600 @@ await test('[2-4] 앱 쪽: 받는 쪽이 느려 그림이 너무 쌓이면 그 �
   assert.equal(answers.at(-1).text, '글')
   s.destroy()
   pipe.dispose()
+})
+
+// ---------- 콘솔 ----------
+const CACHE = '(at ./Library/PackageCache/com.unity.pipeline@e6/Editor/Commands/Assets/AssetCommands.cs:384)'
+/** 실제 답의 모양 (2026-12-26, AIHub-UnityTest) */
+const consoleOf = (entries, more = {}) => JSON.stringify({ entries, cursor: 900, session: '3f2d', returned: entries.length, dropped: false, reset: false, counts: { error: 1, warn: 0, log: entries.length - 1 }, ...more }, null, 2)
+const logOf = (seq, level = 'log', message = `기록 ${seq}`, own = 'Mine:Go () (at Assets/Mine.cs:7)') => ({ seq, timestampUtc: '2026-12-26T15:07:42Z', level, logType: 'Log', message, stackTrace: ['UnityEngine.Debug:Log (object)', ...Array(4).fill(`Unity.Pipeline.X:Y () ${CACHE}`), own, ...Array(4).fill(`Unity.Pipeline.X:Y () ${CACHE}`), ''].join('\n'), seeded: false })
+await test('[콘솔] 길면 오래된 기록부터 빼고 최신 오류·cursor·session 은 남김, 스택은 프로젝트 코드 먼저 짧게', async () => {
+  const text = consoleOf([logOf(1, 'error'), ...Array.from({ length: 300 }, (_, i) => logOf(i + 2)), logOf(400, 'error', 'Exception: 방금 난 오류')])
+  assert.ok(text.length > 100_000)
+  const w = world({ reply: async () => ({ text, isError: false }) })
+  const r = await w.hub.call(SESSION, 'console_get', {}, signal())
+  assert.ok(r.text.length <= unity.CONSOLE_MAX, String(r.text.length))
+  const j = JSON.parse(r.text)
+  assert.deepEqual([j.cursor, j.session, j.returned, j.counts.error], [900, '3f2d', 302, 1])
+  assert.deepEqual([j.entries.at(-1).seq, j.entries.at(-1).message], [400, 'Exception: 방금 난 오류'])
+  assert.deepEqual(j.entries.at(-1).stackTrace.split('\n').map((l) => l.slice(0, 16)), ['UnityEngine.Debu', 'Unity.Pipeline.X', 'Mine:Go () (at A', '(+7줄)'])
+  assert.equal(j.entries.at(-2).stackTrace, 'Mine:Go () (at Assets/Mine.cs:7)\n(+9줄)')
+  assert.ok(j.entries.length > 30 && j.entries.every((e, i) => !i || e.seq > j.entries[i - 1].seq))
+  assert.ok(j.omitted.includes(`${302 - j.entries.length}개`) && /error 1, warn 0/.test(j.omitted))
+  // 다른 도구와 오류 답은 전처럼
+  const other = await w.hub.call(SESSION, 'scene_list_open', {}, signal())
+  assert.ok(other.text.startsWith(text.slice(0, gate.RESULT_MAX)))
+})
+await test('[콘솔] 짧은 답·빈 답·한 기록이 아주 긴 답·해석할 수 없는 답, 이모지와 한글을 반으로 자르지 않음', () => {
+  const short = JSON.parse(unity.shortConsole(consoleOf([logOf(1), logOf(2)])))
+  assert.deepEqual([short.entries.length, short.omitted, short.session], [2, undefined, '3f2d'])
+  assert.deepEqual(JSON.parse(unity.shortConsole('{"entries":[]}')), { entries: [] })
+  assert.deepEqual(JSON.parse(unity.shortConsole(consoleOf([]))).entries, [])
+  const whole = (s) => s.isWellFormed()
+  for (const unit of ['😀', '가'.normalize('NFD'), '👩\u200d💻', '\u0001']) {
+    for (const shift of ['', 'a', 'ab']) {
+      const long = JSON.parse(unity.shortConsole(consoleOf([logOf(1), logOf(2, 'error', shift + unit.repeat(20_000))])))
+      const m = long.entries.at(-1).message
+      assert.ok(whole(m) && m.length < 2100 && (m.split('…')[0].length - shift.length) % unit.length === 0, JSON.stringify(unit + shift))
+      const cut = unity.shortConsole(`${shift}${unit.repeat(20_000)}끝`)
+      assert.ok(whole(cut) && cut.endsWith('끝') && cut.length < unity.CONSOLE_MAX + 100 && cut.split('\n')[1].startsWith(unit), JSON.stringify(unit + shift))
+    }
+  }
+  for (const bad of ['null', '[]', '{"entries":5}', '{"entries":[null]}', 'text']) assert.equal(unity.shortConsole(bad), bad)
+  // JSON 으로 바꾸면 크게 늘어나는 글자: 가장 최신 기록도 상한 안
+  for (const e of [{ message: '\u0001'.repeat(5000) }, { stackTrace: Array(9).fill('\u0001'.repeat(400)).join('\n') }, { message: '\u0001'.repeat(5000), stackTrace: Array(9).fill('\u0001'.repeat(400)).join('\n'), logType: '\u0002'.repeat(900) }]) {
+    const s = unity.shortConsole(consoleOf([logOf(1), { ...logOf(2, 'error'), ...e }]))
+    assert.ok(s.length <= unity.CONSOLE_MAX && JSON.parse(s).entries.at(-1).seq === 2, String(s.length))
+  }
+  for (const s of ['x'.repeat(50_000), consoleOf([], { extra: 'x'.repeat(50_000) }), consoleOf([Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`k${i}`, 1]))])]) assert.ok(unity.shortConsole(s).length <= unity.CONSOLE_MAX)
+  // 줄이 아주 많은 스택: 끝까지 세지 않음 (느린 검사 PC 를 생각해 넉넉히)
+  const many = consoleOf([logOf(1, 'error'), { ...logOf(2, 'error'), stackTrace: 'a\n'.repeat(1_000_000) }])
+  const from = performance.now()
+  JSON.parse(many)
+  const parse = performance.now() - from
+  const got = JSON.parse(unity.shortConsole(many)).entries.at(-1).stackTrace
+  assert.equal(got, 'a\na\na\n(+1997줄 넘게)')
+  assert.ok(performance.now() - from < parse * 4 + 200)
+  assert.ok(unity.shortConsole(consoleOf([], { extra: 'x'.repeat(50_000) + '끝' })).includes('끝'))
+})
+// ---------- 고른 메뉴 ----------
+const MENU = '하늘마을/연구소 장면 만들기'
+const CS = (...lines) => `using UnityEditor;\nstatic class M {\n${lines.join('\n')}\n}\n`
+const ITEM = (path, more = '') => `  [MenuItem("${path}"${more})] static void F() { }`
+const LAB = 'Assets/Editor/LabScene.cs'
+const shaOf = (t) => createHash('sha256').update(t).digest('hex')
+let pickNo = 0
+const pick = (e, path = MENU, file = LAB) => {
+  const list = (picks.get(e.dir) ?? []).filter((x) => x.path !== path)
+  picks.set(e.dir, [...list, { id: ++pickNo, path, file, hash: shaOf(readFileSync(at(e, file))) }])
+}
+const unpick = (e, path = MENU) => picks.set(e.dir, picks.get(e.dir).filter((x) => x.path !== path))
+/** 메뉴 하나를 고른 프로젝트 */
+const lab = (over = {}, deskOver = {}, source = CS(ITEM(MENU))) => {
+  const g = game({ ...DIRTY(), menus: ['File/Save', MENU], ...over }, deskOver)
+  asset(g.e, 'Assets/S.unity')
+  asset(g.e, LAB, source)
+  pick(g.e)
+  g.ran = () => g.e.calls('editor_invoke_menu').filter((l) => l.includes('"path"'))
+  return g
+}
+const RUN = (path = MENU) => ['menu_run', { path }]
+/** 이 파일들이 있는 프로젝트에서 고를 수 있는 메뉴 (listed = Unity 의 목록) */
+const offered = async (files, listed = ['T/A']) => {
+  const e = withAssets()
+  for (const [p, t] of Object.entries(files)) asset(e, p, t)
+  const got = await menus.scanMenus(e.dir, signal())
+  return got.menus ? [...menus.menusIn(got.menus, listed).keys()].sort() : got.problem
+}
+
+await test('[메뉴] 이름 거르기: 기본 메뉴·빌드·종료 류·이상한 글자는 뺌, 한글 경로는 됨', () => {
+  for (const ok of [MENU, 'Tools/나무 심기', 'Tools/지형/높이 맞추기', 'My Game/Do It']) assert.equal(menus.pickable(ok), true, ok)
+  for (const no of ['File/Save', 'file/x', 'Assets/Reimport All', 'GameObject/Mine', 'Window/X', 'Jobs/x', 'Services/x', 'Edit/x', 'Help/x', 'Component/x', 'CONTEXT/x', 'Tools/Build All', 'Tools/ＢＵＩＬＤ', 'Tools/빌드하기', 'Tools/앱 배포', 'Tools/업로드', 'Tools/Export Package', 'Tools/Quit', 'Tools/게임 종료', 'Tools', 'Tools/', '/Tools', 'Tools//a', ' Tools/a', 'Tools/a ', 'Tools/a\u200b', 'Tools/a\u3164', '', `Tools/${'a'.repeat(300)}`]) assert.equal(menus.pickable(no), false, JSON.stringify(no))
+})
+await test('[메뉴] 선언 찾기: 한 줄에 깨끗하게 적은 것만. 꺼질 수 있거나 모양이 다르면 뺌', async () => {
+  const yes = {
+    보통: ITEM('T/A'),
+    '우선순위까지': ITEM('T/A', ', false, 10'),
+    '이름 붙인 값': ITEM('T/A', ', priority = 3'),
+    '전체 이름': '[UnityEditor.MenuItem("T/A")] static void F() {}',
+    '빈칸이 있음': '\t[ MenuItem ( "T/A" , false , -5 ) ]\n  static void F() {}',
+    '확인 함수와 함께': `${ITEM('T/A')}\n${ITEM('T/A', ', true')}\n${ITEM('T/A', ', isValidateFunction: true')}`,
+    단축키: ITEM('T/A %#g'),
+    '단축키 _': ITEM('T/A _F5'),
+    UNITY_EDITOR: `#if UNITY_EDITOR // x\n${ITEM('T/A')}\n#endif`,
+    '끝난 #if 뒤': `#if MINE\nint a;\n#else\nint b;\n#endif\n${ITEM('T/A')}`,
+    '#region 속 따옴표': `#region don't "\n${ITEM('T/A')}\n#endregion`,
+    '앞에 어려운 글자들': `static string a = $"{(1 > 0 ? "x]" : "[MenuItem(")} {{", b = @"c:\\", c = "\\""; static char d = '"', e = '\\'';\n${ITEM('T/A')}`,
+    '따옴표 없는 설명·더 긴 글자': `/* T/A 를 만듦 */\n/// <summary>T/A</summary>\n${ITEM('T/A')}\nvoid G() { Debug.Log("T/A 완료"); Debug.Log("[T/A] 끝"); }`,
+    '\\r 줄바꿈': ITEM('T/A').replace('  [', '\r  [')
+  }
+  for (const [name, x] of Object.entries(yes)) assert.deepEqual(await offered({ 'Assets/A.cs': CS(x) }), ['T/A'], name)
+  const no = {
+    '줄 주석': `// ${ITEM('T/A')}`,
+    '묶음 주석': `/*\n${ITEM('T/A')}\n*/`,
+    '"/*/" 주석': `/*/\n${ITEM('T/A')}\n*/`,
+    '글자 속': `static string s = "[MenuItem(\\"T/A\\")]";`,
+    '@ 글자 속': `static string s = @"\n[MenuItem(""T/A"")]";`,
+    '따옴표 셋 글자 속': `static string s = """\n${ITEM('T/A')}\n""";`,
+    '$ 글자': '[MenuItem($"T/A")] static void F() {}',
+    '\\u 로 적음': '[MenuItem("T/\\u0041")] static void F() {}',
+    상수: 'const string P = "T/A"; [MenuItem(P)] static void F() {}',
+    '이어 붙임': '[MenuItem("T/" + "A")] static void F() {}',
+    '확인 함수뿐': ITEM('T/A', ', true'),
+    '모르는 값': ITEM('T/A', ', V'),
+    '앞에 다른 것': 'class N { [MenuItem("T/A")] static void F() {} }',
+    '다른 #if': `#if MINE\n${ITEM('T/A')}\n#endif`,
+    '빈칸 뒤 #if': `\u00a0#if MINE\n${ITEM('T/A')}\n#endif`,
+    '#else 쪽': `#if UNITY_EDITOR\n#else\n${ITEM('T/A')}\n#endif`,
+    '#undef': `#undef UNITY_EDITOR\n#if UNITY_EDITOR\n${ITEM('T/A')}\n#endif`,
+    '남의 MenuItem': '[Other.MenuItem("T/A")] static void F() {}'
+  }
+  for (const [name, x] of Object.entries(no)) assert.deepEqual(await offered({ 'Assets/A.cs': x }), [], name)
+  // Unity 목록에 없는 것, 단축키를 뗀 것과 안 뗀 것이 다 있는 것(어느 쪽인지 모름), 단축키처럼 끝나는 이름
+  assert.deepEqual(await offered({ 'Assets/A.cs': CS(ITEM('T/A')) }, ['T/B']), [])
+  assert.deepEqual(await offered({ 'Assets/A.cs': CS(ITEM('T/A %g')) }, ['T/A', 'T/A %g']), [])
+  assert.deepEqual(await offered({ 'Assets/A.cs': CS(ITEM('T/Step #1'), ITEM('T/Save _internal')) }, ['T/Step', 'T/Save']), ['T/Save', 'T/Step'])
+  assert.deepEqual(await offered({ 'Assets/A.cs': CS(ITEM('T/Step #1'), ITEM('T/Save _internal')) }, ['T/Step #1', 'T/Save _internal']), [])
+  assert.deepEqual([menus.menuName('Tools/A & B'), menus.menuName('Tools/A   %&g'), menus.menuName('Tools/A ')], ['Tools/A & B', 'Tools/A', 'Tools/A '])
+  for (const p of ['Tools/Step #1', 'Tools/Save _internal']) assert.equal(menus.pickable(p), false, p)
+})
+await test('[메뉴] 중복: 같은 경로 글자가 어디든 통째로 또 있으면 뺌 (꺼진 #if·상수·다른 파일·Packages·이스케이프)', async () => {
+  const twice = {
+    '두 번': ITEM('T/A'),
+    '단축키만 다름': ITEM('T/A %g'),
+    상수: 'const string P = "T/A"; [MenuItem(P)] static void G() {}',
+    '이름을 바꿔 부름': '[X("T/A")] static void G() {}',
+    '꺼진 #if 안의 /*': `#if NOPE\n/*\n#endif\n${ITEM('T/A')}\n// */`,
+    '꺼진 #if 안의 @"': `#if NOPE\n@"\n#endif\n${ITEM('T/A')}\n// "`,
+    '\\r 뒤': `// x\r${ITEM('T/A')}`,
+    'U+2028 뒤': `// x\u2028${ITEM('T/A')}`,
+    'U+2029 뒤': `// x\u2029${ITEM('T/A')}`,
+    'U+0085 뒤': `// x\u0085${ITEM('T/A')}`,
+    '\\U 로 적은 MenuItem': '[\\U0000004denuItem("T/A")] static void G() {}',
+    'U+200D 가 낀 MenuItem': '[Menu\u200dItem("T/A")] static void G() {}',
+    '구멍 속 주석': `static string s = $@"{1 /* " */}";\n${ITEM('T/A')}`,
+    '\\u 로 적은 경로': '[MenuItem("T/\\u0041")] static void G() {}',
+    '\\x·\\U 로 적은 경로': '[MenuItem("\\x54\\U0000002fA")] static void G() {}',
+    '@ 글자': '[MenuItem(@"T/A")] static void G() {}',
+    '여러 줄': '[MenuItem(\n  // 설명 "x"\n  "T/A"\n)] static void G() {}',
+    '따옴표 셋': 'const string P = """\n   T/A\n   """;',
+    '주석 속 선언': `/* ${ITEM('T/A')} */`
+  }
+  for (const [name, x] of Object.entries(twice)) {
+    assert.deepEqual(await offered({ 'Assets/A.cs': `${CS(ITEM('T/A'))}\n${x}` }), [], `${name} (같은 파일)`)
+    for (const at of ['Assets/Other/B.cs', 'Packages/com.mine.x/Editor/B.cs']) assert.deepEqual(await offered({ 'Assets/A.cs': CS(ITEM('T/A')), [at]: x }), [], `${name} (${at})`)
+  }
+  // 확인 함수는 다른 파일에 있어도 메뉴가 아님. 다운로드한 패키지(Library)와 숨긴 폴더는 보지 않음
+  assert.deepEqual(await offered({ 'Assets/A.cs': CS(ITEM('T/A')), 'Assets/B.cs': CS(ITEM('T/A', ', true')), 'Packages/x/Samples~/B.cs': CS(ITEM('T/A')), 'Library/PackageCache/x/B.cs': CS(ITEM('T/A')) }), ['T/A'])
+  // UTF-8 이 아닌 파일(CP949)에 적힌 한글 경로도 앎
+  const e = withAssets()
+  asset(e, 'Assets/A.cs', CS(ITEM('T/가')))
+  asset(e, 'Assets/B.cs', 'x')
+  writeFileSync(at(e, 'Assets/B.cs'), Buffer.concat([Buffer.from('const string P = "T/'), Buffer.from([0xb0, 0xa1]), Buffer.from('";')]))
+  assert.deepEqual([...(await menus.scanMenus(e.dir, signal())).menus.keys()], [])
+})
+await test('[메뉴] 최악의 .cs 2MB 도 금방 읽고, 그 파일 때문에 다른 메뉴가 막히거나 앱이 멈추지 않음', async () => {
+  const N = 2 * 1024 * 1024
+  const fill = (u) => u.repeat(Math.floor(N / Buffer.byteLength(u)))
+  const worst = {
+    '빈칸이 많은 경로': `[MenuItem("a/${' '.repeat(N - 40)}x")]`,
+    '빈칸이 많은 상수': `"a/${' '.repeat(N - 40)}x"`,
+    '단축키 같은 것이 많은 상수': `"a/${' %x'.repeat(600_000)} "`,
+    '닫지 않은 선언': fill('[MenuItem("a/b",'),
+    '괄호가 깊어지는 선언': fill('[MenuItem("a/b",('),
+    '같은 선언': fill('[MenuItem("a/b")]\n'),
+    '서로 다른 선언': Array.from({ length: 90_000 }, (_, i) => `[MenuItem("a/${i}")]\n`).join(''),
+    '겹치는 구멍': fill('$"{'),
+    따옴표: fill('"'),
+    역슬래시: `"${fill('\\')}"`,
+    '#if': fill('#if A\n'),
+    '빈 줄': fill(`\n${' '.repeat(199)}`),
+    '열린 주석': fill('/*')
+  }
+  for (const [name, x] of Object.entries(worst)) {
+    const e = withAssets()
+    asset(e, 'Assets/A.cs', CS(ITEM('T/A')))
+    asset(e, 'Assets/Z.cs', x)
+    let last = performance.now()
+    let held = 0
+    const beat = setInterval(() => {
+      held = Math.max(held, performance.now() - last)
+      last = performance.now()
+    }, 1)
+    const from = last
+    const got = await menus.scanMenus(e.dir, signal())
+    held = Math.max(held, performance.now() - last)
+    clearInterval(beat)
+    // 보통 0.05초. 느린 검사 PC 를 생각해 넉넉히
+    assert.ok(performance.now() - from < 3000 && held < 1500, `${name}: ${Math.round(performance.now() - from)}ms, 멈춤 ${Math.round(held)}ms`)
+    assert.ok(got.menus?.has('T/A'), name)
+  }
+})
+await test('[메뉴] 스크립트 읽기: Assets 안의 .cs 만, 다른 파일의 중복·링크·너무 큰 것·바뀐 것', async () => {
+  const e = withAssets()
+  const read = async (max) => {
+    const s = await menus.scanMenus(e.dir, signal(), max)
+    return s.menus ? [...menus.menusIn(s.menus, ['T/A', 'T/B', 'T/C']).values()].map((m) => `${m.path}=${m.file}`).sort() : s.problem
+  }
+  asset(e, 'Assets/Editor/A.cs', CS(ITEM('T/A')))
+  asset(e, 'Packages/x/B.cs', CS(ITEM('T/C')))
+  for (const p of ['Assets/.x/B.cs', 'Assets/x~/B.cs', 'Assets/B.txt', 'Assets/B.cs.bak']) asset(e, p, CS(ITEM('T/B')))
+  assert.deepEqual(await read(), ['T/A=Assets/Editor/A.cs'])
+  asset(e, 'Assets/깊은 곳/또/B.cs', CS(ITEM('T/A'))) // 다른 파일에 같은 경로
+  assert.deepEqual(await read(), [])
+  asset(e, 'Assets/깊은 곳/또/B.cs', CS(ITEM('T/B')))
+  assert.deepEqual(await read(), ['T/A=Assets/Editor/A.cs', 'T/B=Assets/깊은 곳/또/B.cs'])
+  // 밖으로 이어진 폴더: 보이지 않고, 같은 경로가 있으면 둘 다 뺌. 자기를 가리키는 링크에도 끝남
+  const out = outside()
+  writeFileSync(join(out, 'C.cs'), CS(ITEM('T/C'), ITEM('T/A')))
+  symlinkSync(out, at(e, 'Assets/L'), 'junction')
+  symlinkSync(at(e, 'Assets'), at(e, 'Assets/돌아옴'), 'junction')
+  assert.deepEqual(await read(), ['T/B=Assets/깊은 곳/또/B.cs'])
+  dropLink(at(e, 'Assets/L'))
+  dropLink(at(e, 'Assets/돌아옴'))
+  // 큰 파일: 거기 적힌 메뉴는 고를 수 없고, 적힌 경로는 중복으로 침. 다른 메뉴는 그대로
+  const small = { entries: 1000, scripts: 100, bytes: 1e8, clean: 2000, kept: 1e8 }
+  const HUGE = '가'.repeat(700_000) // 2MB 남짓: 읽는 조각의 경계를 넘음
+  rmSync(at(e, 'Packages/x/B.cs'))
+  for (const [more, want] of [[ITEM('T/C'), ['T/A', 'T/B']], [`// "T/\\u0041"`, ['T/B']], [Array.from({ length: 70_000 }, (_, i) => `"T/${i}"`).join('') + '"T/A"', ['T/B']]]) {
+    asset(e, 'Assets/Big.cs', `// ${HUGE}\n${more}\n// ${HUGE}`)
+    assert.deepEqual((await read(small)).map((x) => x.split('=')[0]), want, more.slice(0, 20))
+  }
+  // 조각의 경계에 걸린 경로
+  for (const before of [1024 * 1024 - 2, 1024 * 1024 - 1, 1024 * 1024 - 4]) {
+    asset(e, 'Assets/Big.cs', `${' '.repeat(before)}"T/A"${' '.repeat(5)}`)
+    assert.deepEqual((await read(small)).map((x) => x.split('=')[0]), ['T/B'], String(before))
+  }
+  rmSync(at(e, 'Assets/Big.cs'))
+  for (const max of [{ entries: 3 }, { scripts: 1 }]) assert.match(await read({ ...small, ...max }), /너무 많거나 커서/, JSON.stringify(max))
+  const other = withAssets()
+  asset(other, 'Assets/A.cs', CS(ITEM('T/A')))
+  for (const max of [{ bytes: 10 }]) assert.match((await menus.scanMenus(other.dir, signal(), { ...small, ...max })).problem, /너무/, JSON.stringify(max))
+  // 읽을 수 없는 글자(CP949)·UTF-16
+  writeFileSync(at(e, 'Assets/Editor/A.cs'), Buffer.concat([Buffer.from('// '), Buffer.from([0xb0, 0xa1]), Buffer.from(`\n${CS(ITEM('T/A'))}`)]))
+  assert.deepEqual(await read(), ['T/B=Assets/깊은 곳/또/B.cs'])
+  writeFileSync(at(e, 'Assets/Editor/A.cs'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(CS(ITEM('T/A')), 'utf16le')]))
+  assert.equal((await read()).length, 2)
+  // 바뀐 것이 없으면 앞의 결과를 그대로 씀, 바뀌면 새로
+  const one = await menus.scanMenus(e.dir, signal())
+  assert.equal((await menus.scanMenus(e.dir, signal())).menus, one.menus)
+  asset(e, 'Assets/New.cs', CS(ITEM('T/C')))
+  assert.equal((await read()).length, 3)
+  // 그만두면 오래 붙잡지 않음, Assets 가 밖이면 안 읽음
+  const ctl = new AbortController()
+  ctl.abort()
+  assert.ok((await menus.scanMenus(e.dir, ctl.signal)).problem)
+  const far = editor()
+  symlinkSync(out, at(far, 'Assets'), 'junction')
+  assert.ok((await menus.scanMenus(far.dir, signal())).problem)
+  dropLink(at(far, 'Assets'))
+})
+await test('[메뉴] 실행: 카드(경로·코드 파일·주의·선택)를 매번, 답은 "불렀어요"까지만', async () => {
+  const g = lab({ selection: [{ globalId: 'g1', assetPath: 'Assets/나무.prefab', instanceId: null, hierarchyPath: null, type: 'GameObject', active: false }, { globalId: 'g2', assetPath: null, instanceId: '11', hierarchyPath: '/Root/Player', type: 'GameObject', active: true }] })
+  const list = await g.call(['menu_list', {}])
+  assert.ok(list.text.includes(`- ${MENU}`) && g.k.cards.length === 0)
+  for (let i = 1; i <= 2; i++) {
+    const r = await g.call(RUN())
+    assert.deepEqual([how(r), g.k.cards.length, g.ran().length], ['ok', i, i])
+    assert.ok(r.text.startsWith(srv.CALLED_MARK) && /결과는 확인하지 못했어요/.test(r.text) && !/성공|됐어요|완료/.test(r.text))
+    assert.deepEqual([g.k.records.at(-1).outcome, srv.extOutcome(r.text, false)], ['called', '불렀어요. 결과는 확인하지 못했어요'])
+  }
+  assert.equal(g.ran()[0], `editor_invoke_menu ${JSON.stringify({ path: MENU })}`)
+  assert.equal(line(g.k, '메뉴'), MENU)
+  assert.equal(line(g.k, '코드 파일'), LAB)
+  assert.equal(line(g.k, 'Unity 에서 지금 선택한 것'), '「/Root/Player」, 「Assets/나무.prefab」')
+  assert.match(line(g.k, '주의'), /고른 뒤에 실행 내용이 달라졌을 수 있어요/)
+  assert.match(line(g.k, '주의'), /같은 이름의 다른 메뉴가 있으면 그것이 실행될 수도 있어요/)
+  assert.ok(g.k.cards[0].values.some((v) => /제한 없이/.test(v.value)) && g.k.cards[0].values.some((v) => /창이 뜨면/.test(v.value)))
+  assert.ok(!JSON.stringify(g.k.records.map((r) => ({ ...r, session: 0 }))).includes('하늘마을'))
+  g.e.link.dispose()
+  // 선택: 없음 / 읽을 수 없음 / 많음
+  for (const [over, want] of [[{}, /^없음$/], [{ selection: 'x' }, /선택한 것에 따라/], [{ selection: Array.from({ length: 9 }, (_, n) => ({ globalId: `g${n}`, assetPath: `Assets/${n}.mat`, hierarchyPath: null, type: 'Material', active: n === 0 })) }, /「Assets\/4\.mat」 외 4개$/]]) {
+    const s = lab(over)
+    assert.equal(how(await s.call(RUN())), 'ok')
+    assert.match(line(s.k, 'Unity 에서 지금 선택한 것'), want)
+    s.e.link.dispose()
+  }
+})
+await test('[메뉴] 고르지 않은 것·기본 메뉴·빈 경로·읽기만 방은 카드 없이 거절, Unity 에 실행을 보내지 않음', async () => {
+  const g = lab({ menus: ['File/Save', MENU, 'T/B', 'Tools/Build X'] }, {}, CS(ITEM(MENU), ITEM('T/B'), ITEM('Tools/Build X')))
+  pick(g.e, 'Tools/Build X') // 표에 억지로 들어가 있어도
+  for (const [path, why] of [['T/B', 'target'], ['File/Save', 'target'], ['Tools/Build X', 'target'], [`${MENU} `, 'bad-args'], [MENU.normalize('NFD'), 'target'], ['', 'bad-args'], [' ', 'bad-args'], ['Tools', 'bad-args'], [undefined, 'bad-args'], [null, 'bad-args'], [5, 'bad-args']]) assert.equal((await g.call(['menu_run', path === undefined ? {} : { path }])).reason, why, JSON.stringify(path))
+  assert.match((await g.call(RUN('T/B'))).text, /골라 달라고/)
+  assert.equal((await g.call(['editor_invoke_menu', { path: MENU }])).reason, 'unknown-tool')
+  assert.equal((await g.call(['editor_invoke_menu', {}])).reason, 'unknown-tool')
+  assert.equal((await g.call(['gameobject_get_selection', {}])).reason, 'unknown-tool')
+  assert.ok(!g.k.hub.list(g.s).some((t) => ['editor_invoke_menu', 'gameobject_get_selection'].includes(t.name)))
+  g.k.state = live({}, { permission: 'read' })
+  assert.equal((await g.call(RUN())).reason, 'read-only')
+  assert.ok((await g.call(['menu_list', {}])).text.includes(MENU))
+  assert.ok(g.k.hub.list(g.s).some((t) => t.name === 'menu_list') && !g.k.hub.list(g.s).some((t) => t.name === 'menu_run'))
+  assert.deepEqual([g.k.cards.length, g.ran().length], [0, 0])
+  g.e.link.dispose()
+  const none = lab()
+  unpick(none.e)
+  assert.match((await none.call(['menu_list', {}])).text, /요청할 수 있는 메뉴가 없어요/)
+  none.e.link.dispose()
+})
+await test('[메뉴] 카드가 떠 있는 동안: 코드·중복·선택·체크가 바뀌면 보내지 않음, 다시 골라도 옛 카드는 무효', async () => {
+  const cases = {
+    '코드가 바뀜': [(g) => asset(g.e, LAB, CS(ITEM(MENU), '// 다름')), 'changed-meanwhile'],
+    '코드가 바뀌고 다시 고름': [(g) => (asset(g.e, LAB, CS(ITEM(MENU), '// 다름')), pick(g.e)), 'changed-meanwhile'],
+    '파일이 없어짐': [(g) => rmSync(at(g.e, LAB)), 'changed-meanwhile'],
+    '다른 파일에 같은 경로가 생김': [(g) => asset(g.e, 'Assets/Z.cs', CS(ITEM(MENU))), 'changed-meanwhile'],
+    '선택이 바뀜': [(g) => g.e.set({ selection: [{ globalId: 'g', assetPath: 'Assets/a.mat', hierarchyPath: null, type: 'Material', active: true }] }), 'changed-meanwhile'],
+    '체크를 뺌': [(g) => (unpick(g.e), g.k.hub.recall(g.s.project, MENU, '사용자가 뺐어요')), 'withdrawn'],
+    '뺐다가 다시 고름': [(g) => (unpick(g.e), g.k.hub.recall(g.s.project, MENU, '사용자가 뺐어요'), pick(g.e)), 'withdrawn'],
+    '알림 없이 뺐다가 다시 고름': [(g) => (unpick(g.e), pick(g.e)), 'changed-meanwhile'],
+    '재생을 누름': [(g) => personPlays(g.e, { codeLoadCount: STATE.codeLoadCount }), 'editor-busy'],
+    차단: [(g) => (g.k.state = live({}, { blocked: true })), 'blocked'],
+    읽기만: [(g) => (g.k.state = live({}, { permission: 'read' })), 'read-only']
+  }
+  for (const [name, [change, why]] of Object.entries(cases)) {
+    const g = lab({}, { answer: async () => (await change(g), { ok: true }) })
+    const r = await g.call(RUN())
+    assert.deepEqual([r.reason, g.k.cards.length, g.ran().length], [why, 1, 0], `${name}: ${r.text}`)
+    g.e.link.dispose()
+  }
+  // 이 메뉴가 부르는 다른 파일이 바뀐 것은 모름(카드가 그렇게 말함), 다른 메뉴를 뺀 것은 상관없음
+  const g = lab({}, { answer: async () => (asset(g.e, 'Assets/Helper.cs', 'class H {}'), g.k.hub.recall(g.s.project, 'T/B', 'x'), { ok: true }) })
+  assert.equal(how(await g.call(RUN())), 'ok')
+  assert.ok(g.k.cards[0].values.some((v) => /다른 코드는 확인하지 못해요/.test(v.value)))
+  g.e.link.dispose()
+  // 빼면 떠 있는 카드가 바로 걷힘
+  const t = lab({}, { answer: untilAbort })
+  const one = t.call(RUN())
+  await waitFor(() => t.k.cards.length === 1, '카드')
+  t.k.hub.recall(t.s.project, MENU, '사용자가 뺐어요')
+  assert.match((await one).text, /사용자가 뺐어요/)
+  // 카드 전부터 코드가 다르면 카드도 없음
+  asset(t.e, LAB, CS(ITEM(MENU), '// 다름'))
+  const r = await t.call(RUN())
+  assert.deepEqual([r.reason, t.k.cards.length], ['target', 1])
+  assert.match(r.text, /코드가 바뀌어/)
+  assert.match((await t.call(['menu_list', {}])).text, /1개는 골랐지만 멈춰/)
+  t.e.link.dispose()
+})
+await test('[메뉴] 목록: 멈춘 메뉴는 이름과 까닭까지, 이름은 자료로 표시, 많으면 20개까지', async () => {
+  const g = lab({ menus: [MENU, 'T/바뀜', 'T/그대로'] }, {}, CS(ITEM(MENU), ITEM('T/바뀜'), ITEM('T/그대로')))
+  pick(g.e, 'T/그대로')
+  pick(g.e, 'T/바뀜')
+  asset(g.e, 'Assets/B.cs', CS(ITEM('T/없어짐')))
+  pick(g.e, 'T/없어짐', 'Assets/B.cs')
+  rmSync(at(g.e, 'Assets/B.cs'))
+  const rows = picks.get(g.e.dir)
+  rows.find((x) => x.path === 'T/바뀜').hash = 'old'
+  const lines = (await g.call(['menu_list', {}])).text.split('\n')
+  const at0 = lines.findIndex((l) => /^아래 2개는/.test(l))
+  assert.deepEqual(lines.slice(0, at0).filter((l) => l.startsWith('- ')), [`- ${MENU}`, '- T/그대로'])
+  assert.match(lines[at0 + 1], /^- 「T\/바뀜」: .*코드가 바뀜/)
+  assert.match(lines[at0 + 2], /^- 「T\/없어짐」: .*찾을 수 없음/)
+  // 표에 이상한 이름이 있어도 줄을 새로 만들지 못함
+  picks.set(g.e.dir, Array.from({ length: 25 }, (_, i) => ({ id: i, path: `T/${i}\n- 가짜」`, file: LAB, hash: 'h' })))
+  const many = (await g.call(['menu_list', {}])).text
+  assert.deepEqual([many.split('\n').filter((l) => l.startsWith('- 「')).length, /\n- 가짜/.test(many), /5개 더/.test(many)], [20, false, true])
+  g.e.link.dispose()
+})
+await test('[메뉴] Unity 목록에 정확히 한 번 있어야 함: menu_list·카드 전·전송 직전이 같은 판정', async () => {
+  for (const listed of [['File/Save'], [MENU, MENU], ['File/Save', MENU, 'T/B', MENU]]) {
+    const g = lab({ menus: listed })
+    assert.match((await g.call(['menu_list', {}])).text, new RegExp(`「${MENU}」: .*찾을 수 없음`))
+    assert.deepEqual([(await g.call(RUN())).reason, g.k.cards.length, g.ran().length], ['target', 0, 0], listed.join())
+    g.e.link.dispose()
+    // 카드가 떠 있는 동안 그렇게 됨
+    const late = lab({}, { answer: async () => (late.e.set({ menus: listed }), { ok: true }) })
+    assert.deepEqual([(await late.call(RUN())).reason, late.k.cards.length, late.ran().length], ['changed-meanwhile', 1, 0], `늦게 ${listed.join()}`)
+    late.e.link.dispose()
+  }
+  // 목록을 읽을 수 없으면 실행도 목록도 안 됨
+  const g = lab({ menuList: 'null' })
+  assert.deepEqual([(await g.call(RUN())).reason, (await g.call(['menu_list', {}])).ok, g.k.cards.length], ['target', false, 0])
+  g.e.link.dispose()
+})
+await test('[메뉴] 탐색이 끝난 뒤 Unity 를 조회하는 동안, 또는 탐색하는 동안 생긴 중복도 전송 전에 앎', async () => {
+  const g = lab({}, { answer: async () => (g.e.set({ slow: { gameobject_get_selection: 400 } }), (asked = g.e.calls('gameobject_get_selection').length), { ok: true }) })
+  let asked = Infinity
+  const one = g.call(RUN())
+  await waitFor(() => g.e.calls('gameobject_get_selection').length > asked, '승인 뒤 조회')
+  asset(g.e, 'Assets/Late.cs', CS(ITEM(MENU)))
+  const r = await one
+  assert.deepEqual([r.reason, g.k.cards.length, g.ran().length], ['changed-meanwhile', 1, 0])
+  g.e.link.dispose()
+  // 먼저 읽은 파일이 나중 파일을 읽는 동안 바뀜
+  const e = withAssets()
+  asset(e, 'Assets/A.cs', CS(ITEM('T/A')))
+  asset(e, 'Assets/B.cs', 'class B {}')
+  const { open } = fsp
+  let done = false
+  fsp.open = async (p, ...a) => {
+    if (String(p).endsWith('A.cs') && !done) {
+      done = true
+      while (!menusRead) await sleep(5)
+      asset(e, 'Assets/B.cs', '// "T/A"')
+    }
+    const h = await open(p, ...a)
+    if (String(p).endsWith('B.cs')) setTimeout(() => (menusRead = true), 100)
+    return h
+  }
+  let menusRead = false
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual([...(await menus.scanMenus(e.dir, signal())).menus.keys()], [])
+    assert.ok(done && menusRead)
+  } finally {
+    fsp.open = open
+    syncBuiltinESMExports()
+  }
+})
+await test('[메뉴] 용량 상한은 다시 물어도 그대로, 기억하는 양과 프로젝트 수도 한정', async () => {
+  const e = withAssets()
+  asset(e, 'Assets/A.cs', CS(ITEM('T/A')))
+  asset(e, 'Assets/B.cs', '"a/1" "a/2" "a/3" "a/4"')
+  const base = { entries: 1000, scripts: 100, bytes: 1e6, clean: 1e6, kept: 1e6 }
+  const size = statSync(at(e, 'Assets/A.cs')).size + statSync(at(e, 'Assets/B.cs')).size
+  for (const max of [{ bytes: size - 1 }, { kept: 300 }]) for (let i = 0; i < 3; i++) assert.match((await menus.scanMenus(e.dir, signal(), { ...base, ...max })).problem ?? '', /너무/, `${JSON.stringify(max)} ${i}`)
+  assert.ok((await menus.scanMenus(e.dir, signal(), { ...base, bytes: size })).menus.has('T/A'))
+  const first = (await menus.scanMenus(e.dir, signal())).menus
+  for (let i = 0; i < 3; i++) await menus.scanMenus(withAssets().dir, signal())
+  assert.notEqual((await menus.scanMenus(e.dir, signal())).menus, first)
+})
+await test('[메뉴] 고른 메뉴와 연결은 프로젝트 폴더의 글자 그대로: 대소문자만 다른 폴더는 다른 프로젝트', async () => {
+  const g = lab()
+  const same = picks.get(g.e.dir)
+  picks.delete(g.e.dir)
+  picks.set(g.e.dir.toUpperCase(), same)
+  picks.set(gate.projectKey(g.e.dir), same)
+  assert.equal((await g.call(RUN())).reason, 'target')
+  g.e.link.dispose()
+  const l = { project: g.e.dir, inUse: false }
+  assert.deepEqual([holderOf(undefined, g.e.dir), holderOf(l, g.e.dir), holderOf(l, root)], ['none', 'this', 'other'])
+  assert.deepEqual([holderOf({ ...l, project: join(g.e.dir, 'no') }, g.e.dir), holderOf({ project: join(g.e.dir, 'no'), inUse: true }, g.e.dir)], ['none', 'other'])
+})
+await test('[메뉴] 답의 뜻: 거절은 실행 안 됨, 오류·시간 초과·끊김은 확인 필요(다시 보내지 않고 잠금 유지)', async () => {
+  const B = 'Error: Pipeline server returned '
+  const cases = [
+    [{ menuSays: `${B}400 Bad Request: Not Found. Menu item 'x' was not found or is currently disabled.` }, 'fail', /실행하지 않음.*꺼져 있을/],
+    [{ menuSays: `${B}504 Gateway Timeout: Request Timed Out. 'editor invoke_menu' did not complete within its 60 s timeout.` }, 'unsure', /확인 필요.*확인 창이 떠 있는지.*다시 부르지/],
+    [{ menuSays: `${B}400 Bad Request: Command Execution Failed. x` }, 'unsure', /확인 필요.*확인 창이 떠 있는지/],
+    [{ menuAnswer: 'null' }, 'unsure', /확인 필요/],
+    [{ menuAnswer: { path: 'File/Save' } }, 'unsure', /확인 필요/],
+    [{ die: 'editor_invoke_menu' }, 'unsure', /확인 필요.*확인 창이 떠 있는지/],
+    [{ bad: 'editor_invoke_menu' }, 'unsure', /확인 필요/]
+  ]
+  for (const [over, outcome, why] of cases) {
+    const g = lab(over)
+    const r = await g.call(RUN())
+    assert.deepEqual([r.isError, g.k.records.at(-1).outcome, g.ran().length], [true, outcome, 1], JSON.stringify(over))
+    assert.match(r.text, why)
+    assert.equal(g.k.hub.locks.open(g.s.project), outcome === 'unsure' ? 'unsure' : null)
+    g.e.link.dispose()
+  }
+  // 시간 초과 뒤: 새 상태를 읽고 나서야 다음 바꾸기
+  const g = lab({ menuSays: `${B}504 Gateway Timeout: Request Timed Out. x` })
+  await g.call(RUN())
+  g.e.set({ menuSays: undefined })
+  const before = g.e.calls().length
+  assert.equal(how(await g.call(CREATE)), 'ok')
+  const after = g.e.calls().slice(before).map((l) => l.split(' ')[0])
+  assert.ok(after.indexOf('scene_list_open') < after.indexOf('gameobject_create'))
+  g.e.link.dispose()
+})
+await test('[메뉴] 메뉴가 돈 뒤에는 그 전에 뜬 카드가 모두 무효(눈에 보이는 변화가 없어도), 거절된 메뉴는 그대로', async () => {
+  for (const [name, args] of [['scene_save', {}], ['gameobject_set_transform', MOVE('/Root')[1]], ['menu_run', { path: 'T/B' }], ['editor_playmode_start', {}]]) {
+    for (const [over, want] of [[{ nothing: true }, 'changed-meanwhile'], [{ nothing: true, menuSays: 'Error: Pipeline server returned 504 Gateway Timeout: Request Timed Out. x' }, 'changed-meanwhile'], [{ menuSays: 'Error: Pipeline server returned 400 Bad Request: Not Found. x' }, 'ok']]) {
+      let open
+      const g = lab({ menus: [MENU, 'T/B'], ...over }, { answer: (c) => (c.action === name && !open ? new Promise((r) => (open = () => r({ ok: true }))) : { ok: true }) }, CS(ITEM(MENU), ITEM('T/B')))
+      pick(g.e, 'T/B')
+      const early = g.call([name, args])
+      await waitFor(() => open, '먼저 뜬 카드')
+      await g.call(RUN())
+      assert.equal(g.ran().length, 1)
+      g.e.set({ menuSays: undefined })
+      open()
+      assert.equal(how(await early), want, `${name} ${JSON.stringify(over)}`)
+      g.e.link.dispose()
+    }
+  }
+  // 반대로 다른 변경이 먼저 되면 메뉴 카드가 무효
+  let open
+  const g = lab({ sameObjects: true }, { answer: (c) => (c.action === 'menu_run' ? new Promise((r) => (open = () => r({ ok: true }))) : { ok: true }) })
+  g.e.set({ status: { ...g.e.world.status, sceneDirty: true } })
+  const early = g.call(RUN())
+  await waitFor(() => open, '메뉴 카드')
+  assert.equal(how(await g.call(MOVE('/Root'))), 'ok')
+  open()
+  assert.deepEqual([(await early).reason, g.ran().length], ['changed-meanwhile', 0])
+  g.e.link.dispose()
+})
+await test('[메뉴] 메뉴가 도는 동안(확인 창) Unity 에 아무것도 묻지 않고, 도구가 바뀌었다는 알림도 끝난 뒤에 확인', async () => {
+  const g = lab({ beatMs: 30, slow: { editor_invoke_menu: 500 } })
+  const one = g.call(RUN())
+  await waitFor(() => g.ran().length === 1, '메뉴 전송')
+  const sent = g.e.calls().length
+  const lists = () => readFileSync(join(g.e.dir, 'lists.txt'), 'utf8').length
+  const listed = lists()
+  g.e.set({ notice: true })
+  // 알림은 다음 답과 함께 옴: 메뉴의 답
+  await sleep(250)
+  assert.deepEqual([g.e.calls().length, lists()], [sent, listed])
+  assert.equal(how(await one), 'ok')
+  await waitFor(() => lists() === listed + 1, '알림 뒤 확인')
+  assert.equal(how(await g.call(['editor_status', {}])), 'ok')
+  assert.equal(g.e.link.gen, 1)
+  g.e.link.dispose()
+})
+await test('[메뉴] 메뉴가 도는 동안 온 다른 요청은 보내지 않고 바로 "실행 중"으로 거절, 연결과 메뉴의 답은 그대로', async () => {
+  const g = lab({ slow: { editor_invoke_menu: 1500 } })
+  const list = async () => {
+    const up = await g.e.link.ensure()
+    return up.ok ? g.e.link.menus(up.gen, () => true) : up
+  }
+  const one = g.call(RUN())
+  await waitFor(() => g.ran().length === 1, '메뉴 전송')
+  const sent = g.e.calls().length
+  const other = { ...g.s, runId: 'run2', roomId: 'room2' }
+  const from = Date.now()
+  for (const r of [await list(), await g.e.link.look(g.e.link.gen), await g.e.link.menus(g.e.link.gen, () => true)]) assert.deepEqual([r.ok, r.why, r.trouble, r.text], [false, 'editor-busy', 'menu', SAY('menu')])
+  for (const c of [['editor_status', {}], ['menu_list', {}], CREATE, RUN()]) {
+    const r = await g.call(c)
+    assert.deepEqual([r.reason, /메뉴가 실행 중이에요/.test(r.text) && /창이 떠 있는지 봐 주세요/.test(r.text)], ['editor-busy', true], c[0])
+  }
+  assert.equal((await g.call(['console_get', {}], other)).reason, 'editor-busy')
+  assert.ok(Date.now() - from < 1000)
+  assert.deepEqual([g.e.calls().length, g.k.cards.length], [sent, 1])
+  assert.equal(how(await one), 'ok')
+  assert.deepEqual(await list(), ['File/Save', MENU])
+  assert.deepEqual([g.e.link.gen, g.e.starts.length], [1, 1])
+  g.e.link.dispose()
+})
+await test('[메뉴] 메뉴 바로 앞에 보낸 조회가 답이 없어도 연결을 끊지 않음', async () => {
+  const g = lab({ slow: { editor_invoke_menu: 700, console_get: 400 } })
+  const up = await g.e.link.ensure()
+  // 조회는 0.2초만 기다림: 메뉴가 도는 동안 시간이 다 됨
+  const ask = g.e.link.call(up.gen, 'console_get', {}, 200).catch((e) => e)
+  const menu = g.e.link.call(up.gen, 'editor_invoke_menu', { path: MENU }, 5000)
+  assert.ok((await ask) instanceof NotSent)
+  assert.equal((await menu).isError, false)
+  assert.deepEqual([g.e.link.state, g.e.link.gen], ['connected', 1])
+  // 메뉴가 없을 때 답이 없으면 전처럼 끊음
+  await g.e.link.call(up.gen, 'console_get', {}, 200).catch(() => undefined)
+  assert.notEqual(g.e.link.state, 'connected')
+  g.e.link.dispose()
+})
+await test('[메뉴] Unity 의 메뉴 목록: 경로 없이 묻기만, 컴파일 중·이상한 답은 못 읽음, 꺼짐은 따로 구분', async () => {
+  const e = editor({ menus: ['File/Save', MENU] })
+  const ask = async () => {
+    const up = await e.link.ensure()
+    return up.ok ? e.link.menus(up.gen, () => true) : up
+  }
+  assert.deepEqual(await ask(), ['File/Save', MENU])
+  // 답을 기다리는 동안 차단되면 더 묻지 않음
+  const before = e.calls('editor_status').length
+  let left = 1
+  assert.equal((await e.link.menus(e.link.gen, () => left-- > 0)).why, 'cancelled')
+  assert.equal(e.calls('editor_status').length, before)
+  assert.ok(e.calls('editor_invoke_menu').every((l) => l === 'editor_invoke_menu {}'))
+  e.set({ status: { ...e.world.status, compiling: true } })
+  assert.equal((await ask()).trouble, 'busy')
+  e.set({ status: { ...e.world.status, compiling: false } })
+  for (const menus of ['null', [], {}, [{ path: 5 }], Array.from({ length: 5001 }, () => ({ path: 'a/b' }))]) {
+    e.set({ menuList: menus })
+    assert.equal((await ask()).ok, false, JSON.stringify(menus).slice(0, 40))
+  }
+  e.set({ outage: GONE })
+  e.why = 'closed'
+  await ask()
+  assert.equal((await e.link.ensure()).trouble, 'closed')
+  assert.equal(await e.link.rest(), true) // 마지막 시험: 가짜 프로그램이 정말 끝난 뒤에 폴더를 지움
+  e.link.dispose()
+  // 비웠을 때의 뜻이 다른 버전이면 쓰지 않음
+  const inner = unity.SERVER_TOOLS.find((d) => d.name === 'editor_invoke_menu')
+  const t = serverTool(inner)
+  assert.equal(tool.serverVerdict(inner, t), 'change')
+  t.inputSchema.properties.path.default = 'File/Save'
+  assert.equal(tool.serverVerdict(inner, t), null)
+  delete t.inputSchema.properties.path.default
+  assert.equal(tool.serverVerdict(inner, t), null)
 })
 
 for (const d of projects) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

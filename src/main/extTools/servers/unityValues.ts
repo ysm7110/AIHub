@@ -4,7 +4,7 @@
 // so what was changed is always read again.
 import type { ExtCardInfo } from '../../../shared/ipc'
 import { quoted, type ExtArgs, type ExtToolDef } from './toolCore'
-import { DRAWS, FLAT, FLAT_KINDS, RENDERER_KINDS, SOLID, SOLID_KINDS, mayRunCode, parseFound, parseTree, words } from './unityCore'
+import { MENU_TOOL, DRAWS, FLAT, FLAT_KINDS, RENDERER_KINDS, SOLID, SOLID_KINDS, mayRunCode, parseFound, parseTree, words } from './unityCore'
 
 export interface Query {
   tool: string
@@ -390,6 +390,9 @@ export function unityReads(def: ExtToolDef, args: ExtArgs, id: string): Queries 
   switch (def.name) {
     case 'gameobject_set_active':
       return args.active === true ? inOrder(SCRIPTS) : undefined
+    case 'menu_run':
+      // (without a path it only lists)
+      return inOrder({ tool: MENU_TOOL, args: {} }, { tool: 'gameobject_get_selection', args: {} })
     case 'material_set_properties':
       return inOrder(readMaterial(String(args.material)))
     case 'component_add':

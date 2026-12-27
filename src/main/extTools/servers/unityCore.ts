@@ -67,6 +67,10 @@ const sourcePath = (s: string): string | null => {
 const newImport = (s: string): string | null => assetPathProblem(s) ?? (hasUnseen(s) ? UNSEEN_KO : importType(s) ? null : IMPORT_KO)
 const objectName = (s: string): string | null => (/[/\\]/.test(s) || !s.trim() ? '이름에 / 나 \\ 는 쓸 수 없어요' : null)
 
+export const MENU_PATH_MAX = 200
+/** a menu as Unity lists it: "Tools/Plant trees". Without a path Unity would list its menus instead */
+export const menuPathProblem = (s: string): string | null => (s.length <= MENU_PATH_MAX && s === s.trim() && s.includes('/') && s.split('/').every((p) => p.trim()) ? null : 'menu_list 가 알려 준 메뉴 경로를 글자 그대로 적어요 (예: Tools/나무 심기)')
+
 export const PRIMITIVES = ['cube', 'sphere', 'capsule', 'cylinder', 'plane', 'quad'] as const
 const NUMBER_LIMIT = 1_000_000
 
@@ -137,7 +141,7 @@ export const UNITY_TOOLS: ExtToolDef[] = [
   {
     name: 'console_get',
     kind: 'read',
-    desc: 'Recent entries of the Unity console.',
+    desc: 'Recent entries of the Unity console, oldest first. Stack traces are shortened; when it is too much the oldest entries are left out.',
     fields: {
       tail: { type: 'integer', min: 1, max: 500, label: '개수', desc: 'How many of the newest entries (default 100).' },
       level: { type: 'string', max: 10, oneOf: ['log', 'warn', 'error'], label: '종류', desc: 'Least severity to include.' },
@@ -456,9 +460,31 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     fields: {},
     play: 'stop',
     serverRequired: []
+  },
+  {
+    name: 'menu_list',
+    kind: 'read',
+    desc: "The menus of the project's own editor scripts that the user allows you to ask for.",
+    fields: {},
+    uses: ['editor_invoke_menu'],
+    local: true,
+    serverRequired: []
+  },
+  {
+    name: 'menu_run',
+    kind: 'change',
+    desc: "Run one menu that menu_list shows (code of the project; it can do anything). The answer only says that it was called, never what it did: look with the reading tools and console_get. The user approves every call.",
+    fields: { path: { type: 'string', max: MENU_PATH_MAX, test: menuPathProblem, required: true, label: '메뉴', desc: 'Exactly as menu_list gives it, e.g. Tools/Plant trees' } },
+    uses: ['editor_invoke_menu'],
+    asks: ['gameobject_get_selection'],
+    sends: 'editor_invoke_menu',
+    closer: true,
+    calls: true,
+    serverRequired: []
   }
 ]
 
+export const MENU_TOOL = 'editor_invoke_menu'
 /** Tools of the program that only the app itself uses, inside one of the above. The AI is never shown them and a call of
  *  them is refused as unknown. asset_write_text imports only the file it writes (no asset_refresh, so no compile starts)
  *  and does not replace a file without `confirm`, which is never sent. */
@@ -482,6 +508,16 @@ const INNER_TOOLS: ExtToolDef[] = [
     destructive: true,
     serverRequired: ['path', 'type']
   },
+  // runs ANY menu of the editor; without a path it lists them. The path it gets is one the person picked (./unityMenus.ts)
+  {
+    name: MENU_TOOL,
+    kind: 'change',
+    desc: '',
+    fields: { path: { type: 'string', max: MENU_PATH_MAX, none: '', label: '', desc: '' } },
+    destructive: true,
+    serverRequired: []
+  },
+  { name: 'gameobject_get_selection', kind: 'read', desc: '', fields: {}, serverRequired: [] },
   // tells what kind each field is, which component_get_properties does not
   {
     name: 'component_get_fields',
@@ -682,14 +718,14 @@ export function busyText(s: UnityState): string {
 // ---------- why there is no connection ----------
 
 /** What stands in the way. The words (cause + what to do, for the AI and the screen alike): config/external-tools.default.json */
-export const TROUBLES = ['closed', 'noPackage', 'safeMode', 'dialog', 'busy', 'pending', 'wrongProject', 'noCli', 'cannotRun', 'toolMismatch', 'slow', 'updating', 'lost', 'unknown'] as const
+export const TROUBLES = ['closed', 'noPackage', 'safeMode', 'dialog', 'busy', 'pending', 'wrongProject', 'noCli', 'cannotRun', 'toolMismatch', 'slow', 'menu', 'twin', 'updating', 'lost', 'unknown'] as const
 export type UnityTrouble = (typeof TROUBLES)[number]
 
 /** `unity status` (../../claudeCode/unity.ts editorStatus) -> the trouble. ready = it answers again by now */
 export const troubleOf = (state: CcUnityEditorState): UnityTrouble =>
   state === 'ready' ? 'lost' : state === 'pipelinePending' ? 'pending' : state === 'error' || state === 'unknown' ? 'unknown' : state
 
-const WHY: Partial<Record<UnityTrouble, ExtRefuse>> = { wrongProject: 'wrong-project', toolMismatch: 'tool-changed', safeMode: 'editor-busy', dialog: 'editor-busy', busy: 'editor-busy', pending: 'editor-busy', slow: 'editor-busy' }
+const WHY: Partial<Record<UnityTrouble, ExtRefuse>> = { wrongProject: 'wrong-project', twin: 'wrong-project', toolMismatch: 'tool-changed', safeMode: 'editor-busy', dialog: 'editor-busy', busy: 'editor-busy', pending: 'editor-busy', slow: 'editor-busy', menu: 'editor-busy' }
 export const troubleWhy = (t: UnityTrouble): ExtRefuse => WHY[t] ?? 'not-connected'
 
 /** ends by itself (compiling, a script reload, play mode starting, the project loading): not shown as broken */
@@ -875,6 +911,8 @@ export function parseChange(a: { text: string; isError: boolean }, sent?: { def:
     return failureOf(a) === 'refused' || (sent?.def.play && NO_START_RE.test(a.text)) ? { done: false } : null
   }
   const j = json(a.text)
+  // it was called; code that failed in it answers the same (tried)
+  if (sent?.def.calls) return isObj(j) && j.path === sent.args.path ? { done: true, id: '' } : null
   // no object to name: the state of the editor tells whether it did it (../hub.ts)
   if (sent?.def.play) return a.text.trim() === 'null' ? { done: true, id: '' } : null
   if (sent?.def.makes) {
@@ -901,6 +939,113 @@ export function parseChange(a: { text: string; isError: boolean }, sent?: { def:
   if (!isObj(j) || typeof j.instanceId !== 'string' || !ID_RE.test(j.instanceId) || typeof j.globalId !== 'string' || typeof j.hierarchyPath !== 'string') return null
   if (sent?.def.about && j.instanceId !== sent.args[sent.def.about]) return null
   return j.type === 'GameObject' && !j.assetPath ? { done: true, id: j.instanceId } : null
+}
+
+// ---------- the console ----------
+
+/** One entry is some 1500 characters in Unity's own form, nearly all of it stack trace: 100 of them are far more than an AI
+ *  needs, and what it looks for is at the end. This many hold about 40 shortened entries */
+export const CONSOLE_MAX = 12_000
+const MESSAGE_MAX = 2000
+/** `at`, or a little before it: never between the parts of one letter or emoji */
+function edge(s: string, at: number): number {
+  let i = at
+  for (let n = 0; n < 20 && i > 0 && i < s.length && (/[\udc00-\udfff\u0300-\u036f\u1160-\u11ff\u200d\ufe0f]/.test(s[i]) || s[i - 1] === '\u200d'); n++) i--
+  return i
+}
+const headOf = (s: string, max: number): string => (s.length > max ? `${s.slice(0, edge(s, max))}… (${s.length - max}자 더)` : s)
+/** a line of the project's own code, not of Unity or a downloaded package */
+const isOwnLine = (l: string): boolean => /(?:^|[\s\\/])(?:Assets|Packages)[\\/]/.test(l) && !/PackageCache/.test(l)
+/** a longer stack is not counted to its end */
+const STACK_LINES_MAX = 2000
+/** Its first lines, those of the project's own code before any other. Goes through it once and keeps no more than it shows */
+function shortStack(stack: string, keep: number, max: number): string {
+  const own: [number, string][] = []
+  const any: [number, string][] = []
+  let n = 0
+  let at = 0
+  for (; at < stack.length && n < STACK_LINES_MAX; ) {
+    const nl = stack.indexOf('\n', at)
+    const end = nl < 0 ? stack.length : nl
+    const line = stack.slice(at, Math.min(end, at + 2000))
+    at = end + 1
+    if (!line.trim()) continue
+    const to = isOwnLine(line) ? own : any
+    if (to.length < keep) to.push([n, headOf(line, max)])
+    n++
+  }
+  const show = [...own, ...any].slice(0, keep).sort((x, y) => x[0] - y[0])
+  const more = n - show.length
+  return [...show.map((l) => l[1]), ...(at < stack.length ? [`(+${more}줄 넘게)`] : more ? [`(+${more}줄)`] : [])].join('\n')
+}
+const isEntry = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+/** one entry as JSON, no text in it longer than max */
+const entryOf = (e: Record<string, unknown>, max: number): string => {
+  const short: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(e)) {
+    if (typeof v === 'string') short[k] = k === 'message' ? headOf(v, max) : k === 'stackTrace' ? shortStack(v, e.level === 'log' ? 1 : 3, Math.min(max, 300)) : headOf(v, Math.min(max, 200))
+    else if (!v || typeof v !== 'object') short[k] = v
+  }
+  return JSON.stringify(short)
+}
+/** The answer of console_get, never longer than CONSOLE_MAX, with the newest entries for certain. What cannot be read keeps its end. */
+export function shortConsole(text: string): string {
+  const tail = (): string => {
+    if (text.length <= CONSOLE_MAX) return text
+    const from = edge(text, text.length - CONSOLE_MAX + 100)
+    return `[앞의 ${from}자를 뺐어요. 아래는 가장 최근 쪽이에요]\n${text.slice(from)}`
+  }
+  let j: unknown
+  try {
+    j = JSON.parse(text)
+  } catch {
+    return tail()
+  }
+  if (!isEntry(j) || !Array.isArray(j.entries) || !j.entries.every(isEntry)) return tail()
+  const { entries, ...rest } = j as { entries: Record<string, unknown>[] }
+  // cursor, session, counts …: always whole
+  const end = JSON.stringify(rest)
+  const room = CONSOLE_MAX - end.length - 200
+  if (room < CONSOLE_MAX / 2) return tail()
+  const shown: string[] = []
+  let used = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    let one = entryOf(entries[i], MESSAGE_MAX)
+    // the newest one is always there: shorter, when what it holds grows a lot as JSON
+    for (const max of shown.length ? [] : [800, 200, 50]) if (one.length > room) one = entryOf(entries[i], max)
+    if (used + one.length > room) break
+    shown.push(one)
+    used += one.length + 2
+  }
+  if (entries.length && !shown.length) return tail()
+  const out = { all: entries.length - shown.length, error: 0, warn: 0 }
+  for (let i = 0; i < out.all; i++) if (entries[i].level === 'error' || entries[i].level === 'warn') out[entries[i].level as 'error' | 'warn']++
+  const note = out.all ? `"omitted":${JSON.stringify(`오래된 기록 ${out.all}개를 뺐어요 (error ${out.error}, warn ${out.warn}). 오류만 보려면 level 을 error 로 하세요.`)},` : ''
+  return `{${note}"entries":[${shown.reverse().join(',\n')}]${end === '{}' ? '}' : `,${end.slice(1)}`}`
+}
+
+/** Unity has about 700 menus of its own */
+const MENUS_MAX = 5000
+const ANSWER_MAX = 4 * 1024 * 1024
+/** MENU_TOOL without a path -> every menu of the editor, null = not readable */
+export function parseMenus(text: string): string[] | null {
+  const j = text.length <= ANSWER_MAX ? json(text) : null
+  return Array.isArray(j) && j.length > 0 && j.length <= MENUS_MAX && j.every((x) => isObj(x) && typeof x.path === 'string') ? j.map((x) => x.path as string) : null
+}
+/** gameobject_get_selection (objects of the scene and files alike; "null" = nothing, tried). names = the first ones, the active
+ *  one first; key = another one when anything else is selected. null = not readable */
+export function parseSelection(text: string): { count: number; names: string[]; key: string } | null {
+  if (text.trim() === 'null') return { count: 0, names: [], key: '[]' }
+  const j = text.length <= ANSWER_MAX ? json(text) : null
+  if (!Array.isArray(j) || !j.length) return null
+  const list: { name: string; active: boolean; is: unknown }[] = []
+  for (const o of j) {
+    if (!isObj(o) || typeof o.globalId !== 'string' || typeof o.type !== 'string' || typeof o.active !== 'boolean') return null
+    const name = o.assetPath ?? o.hierarchyPath
+    if (typeof name !== 'string' || !name) return null
+    list.push({ name, active: o.active, is: [o.globalId, o.instanceId ?? null, name, o.type, o.active] })
+  }
+  return { count: list.length, names: [...list].sort((a, b) => +b.active - +a.active).slice(0, INSIDE_NAMES).map((o) => o.name), key: JSON.stringify(list.map((o) => o.is)) }
 }
 
 /** scene_get_hierarchy of a whole scene -> everything the editor lists of it, as one text ('' = not readable). Not in it: the

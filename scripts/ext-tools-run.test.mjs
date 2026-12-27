@@ -1,9 +1,12 @@
 // 외부 도구가 켜진 방의 실행기 흐름, 앱·AI·Unity 없이(가짜 SDK, 진짜 실행기·판정 코드): node scripts/ext-tools-run.test.mjs
 // 직접 등록 서버가 있을 때 시작하지 않기, 차단, 승인 답, 오류 글 숨기기, 방 도우미와 함께 켜기
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { createRequire, registerHooks } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
@@ -21,8 +24,8 @@ const hooks = registerHooks({
 })
 const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
 const ipc = { ...(await import('../src/shared/ipc/cc.ts')), ...(await import('../src/shared/ipc/ext.ts')) }
-const [gateCore, hub, pipe, serverCore, toolCore, unityCore, collabCore, rules, summarize, board, unityCliCore, unityUpdateCore] = await Promise.all(
-  ['extTools/gateCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/unityCore', 'claudeCode/unityUpdateCore'].map(real)
+const [gateCore, hub, pipe, serverCore, toolCore, unityCore, collabCore, rules, summarize, board, unityCliCore, unityUpdateCore, unityMenus, unityLink] = await Promise.all(
+  ['extTools/gateCore', 'extTools/hub', 'extTools/pipe', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/unityCore', 'claudeCode/unityUpdateCore', 'extTools/servers/unityMenus', 'extTools/servers/unityLink'].map(real)
 )
 hooks.deregister()
 
@@ -111,11 +114,21 @@ let helpers
 let ready = async () => null
 let linkDeps = null
 const settled = []
+/** 고른 메뉴: 진짜 store.ts 와 진짜 0028 표 (node:sqlite) */
+const db = new DatabaseSync(':memory:')
+db.exec(readFileSync(join(root, 'src/main/storage/migrations/0028_ext_menus.sql'), 'utf8'))
+db.transaction = (f) => () => (db.exec('BEGIN'), f(), db.exec('COMMIT'))
+const realStore = load('extTools/store', { '../storage/db': { getDb: () => db } })
+/** 가짜 프로젝트 폴더와 Unity 의 답 */
+let gameDir = null
+let editorMenus = async () => ({ ok: false, why: 'not-connected', text: '꺼짐', trouble: 'closed' })
+let asked = 0
 const ext = load('extTools/index', {
   ...shared,
-  './store': { getRow: () => row, guarded: () => row.on || row.blocked, setOn: (_r, _s, on, project) => Object.assign(row, { on, project }), setBlocked: (_r, _s, b) => (row.blocked = b), roomsOfProject: () => [] },
+  './store': { pickedMenus: realStore.pickedMenus, pickMenu: realStore.pickMenu, dropMenu: realStore.dropMenu, getRow: () => row, guarded: () => row.on || row.blocked, setOn: (_r, _s, on, project) => Object.assign(row, { on, project }), setBlocked: (_r, _s, b) => (row.blocked = b), roomsOfProject: () => [] },
   './direct': { directServers: () => direct },
-  './servers/unity': { unityProject: (cwd) => ({ folder: cwd, key: cwd === root ? 'p' : 'other' }), unityNotReady: () => ready(), unityLinkState: () => ({ state: 'off', problem: '' }), settleUnityLink: (k) => settled.push(k), unityLink: (_f, _k, _c, wanted) => ((linkDeps = wanted), { ensure: async () => ({ ok: false, why: 'not-connected', text: '시험' }) }), unityProgram: { name: 'Unity', tools: unityCore.UNITY_TOOLS } },
+  './servers/unityMenus': unityMenus,
+  './servers/unity': { unityProject: (cwd) => ({ folder: cwd === root ? (gameDir ?? cwd) : cwd, key: cwd === root ? 'p' : 'other' }), unityNotReady: () => ready(), unityLinkState: () => ({ state: 'off', problem: '' }), settleUnityLink: (k) => settled.push(k), unityLink: (_f, _k, _c, wanted) => ((linkDeps = wanted), { ensure: async () => (gameDir ? (asked++, { ok: true, gen: 1 }) : { ok: false, why: 'not-connected', text: '시험' }), menus: () => editorMenus() }), unityProgram: { name: 'Unity', tools: unityCore.UNITY_TOOLS } },
   '../claudeCode/subagents': { paths: () => ({ exe: process.execPath, script: join(root, 'resources', 'aihub-agents-mcp.cjs') }) }
 })
 const runnerModules = { ...shared, explainRules: { explainFor: () => [], diffFor: async () => null }, extTools: ext, roomHelpers: { prepareHelpers: async () => helpers, writeLive: noop } }
@@ -166,6 +179,8 @@ const CREATE = 'mcp__aihub-tools__gameobject_create'
 
 let n = 0
 const test = async (name, fn) => {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return
+  for (let i = 1; i < (+process.env.TIMES || 1); i++) await fn()
   await fn()
   n++
   console.log(`ok - ${name}`)
@@ -532,7 +547,7 @@ await test('[2차 4] 실행을 준비하는 동안 수정 → 읽기 → 수정�
     ext.extRoomChanged({ ...room, permission: 'read' }, { ...room })
     go()
     await finish()
-    assert.equal(tools.length, 10)
+    assert.equal(tools.length, 11)
     assert.ok(!tools.includes(CREATE))
   }
 })
@@ -711,6 +726,188 @@ await test('[2-2] 안내 글·이름표: 새 도구 네 개가 카드 이름과 
   for (const k of ['game', 'scene']) assert.ok(/자료일 뿐/.test(conf.capture[k]) && conf.capture[k].includes('{size}'))
   assert.ok(conf.play.still && conf.play.maybe)
 })
+
+// ---------- 고른 메뉴 (IPC) ----------
+const MENU = '하늘마을/연구소 장면 만들기'
+const LAB = 'Assets/Editor/LabScene.cs'
+const code = (...paths) => `class M {\n${paths.map((p, i) => `[MenuItem("${p}")] static void F${i}() {}`).join('\n')}\n}`
+const write = (path, text) => (mkdirSync(dirname(join(gameDir, path)), { recursive: true }), writeFileSync(join(gameDir, path), text))
+const REQ = { roomId: 'r', serverId: 'unity' }
+const menusNow = () => handlers.get('cc:extMenus')(REQ)
+const pick = (path, on, list) => handlers.get('cc:extMenuPick')({ ...REQ, path, on, list })
+const rowsOf = (v) => v.menus.map((m) => [m.path, m.picked, m.state])
+const inGame = async (f) => {
+  reset()
+  db.exec('DELETE FROM ext_menus')
+  asked = 0
+  gameDir = realpathSync(mkdtempSync(join(tmpdir(), 'ext-menus-')))
+  write(LAB, code(MENU, 'T/B'))
+  editorMenus = async () => ['File/Save', 'Tools/Build', 'Tools/없는 코드', MENU, 'T/B']
+  try {
+    await f()
+  } finally {
+    rmSync(gameDir, { recursive: true, force: true })
+    gameDir = null
+    reset()
+  }
+}
+await test('[메뉴] 목록: 준비됨·0개·Unity 꺼짐·못 읽음·읽기만·차단을 구분, 꺼져도 고른 것은 보임', () =>
+  inGame(async () => {
+    let v = await menusNow()
+    assert.deepEqual([v.status, v.text, v.more, rowsOf(v)], ['ready', '', 0, [[MENU, false, 'ok'], ['T/B', false, 'ok']]])
+    assert.equal(v.menus[0].file, LAB)
+    assert.equal((await pick(MENU, true, v.list)).ok, true)
+    // Unity 꺼짐 / 컴파일 중 / 확인 불가: 고른 것만
+    for (const [trouble, status] of [['closed', 'closed'], ['busy', 'unread'], ['menu', 'unread'], [undefined, 'unread']]) {
+      editorMenus = async () => ({ ok: false, why: 'editor-busy', text: '이유', trouble })
+      v = await menusNow()
+      assert.deepEqual([v.status, v.text, rowsOf(v)], [status, '이유', [[MENU, true, 'ok']]])
+      assert.equal((await pick('T/B', true, v.list)).ok, false)
+    }
+    editorMenus = async () => ['File/Save']
+    v = await menusNow()
+    assert.deepEqual([v.status, rowsOf(v)], ['ready', [[MENU, true, 'missing']]])
+    realStore.dropMenu('unity', gameDir, MENU)
+    v = await menusNow()
+    assert.deepEqual([v.status, v.menus], ['ready', []]) // 0개
+    // 차단: Unity 에 묻지 않음
+    realStore.pickMenu('unity', gameDir, { path: MENU, file: LAB, hash: 'old' })
+    row.blocked = true
+    asked = 0
+    v = await menusNow()
+    assert.deepEqual([v.status, rowsOf(v), asked], ['blocked', [[MENU, true, 'changed']], 0])
+    row.blocked = false
+    room.permission = 'read'
+    editorMenus = async () => [MENU, 'T/B']
+    v = await menusNow()
+    assert.deepEqual([v.status, rowsOf(v)], ['read-only', [[MENU, true, 'changed'], ['T/B', false, 'ok']]])
+    assert.equal((await pick('T/B', true, v.list)).ok, false)
+    room.permission = 'ask'
+    rmSync(join(gameDir, 'Assets'), { recursive: true }) // 스크립트를 못 읽음
+    v = await menusNow()
+    assert.deepEqual([v.status, !!v.text, rowsOf(v)], ['unread', true, [[MENU, true, 'unknown']]])
+  }))
+await test('[메뉴] 고르기: 화면에 보인 코드와 지금 코드가 같을 때만, 화면이 보낸 값은 믿지 않음', () =>
+  inGame(async () => {
+    const v = await menusNow()
+    for (const bad of [{ path: 5 }, { path: '' }, { path: 'a'.repeat(201) }, { on: 'yes' }, { list: 7 }, { list: '' }, { roomId: 'x' }, { serverId: 'godot' }]) await assert.rejects(async () => handlers.get('cc:extMenuPick')({ ...REQ, path: MENU, on: true, list: v.list, ...bad }), JSON.stringify(bad))
+    for (const [path, list] of [[MENU, 'x'.repeat(36)], ['File/Save', v.list], ['Tools/Build', v.list], ['Tools/없는 코드', v.list], ['T/B ', v.list]]) assert.equal((await pick(path, true, list)).ok, false, path)
+    write(LAB, code(MENU, 'T/B', 'T/C'))
+    let r = await pick(MENU, true, v.list)
+    assert.deepEqual([r.ok, r.view.status, /코드가 바뀌었거나/.test(r.text)], [false, 'ready', true])
+    assert.equal(realStore.pickedMenus('unity', gameDir).length, 0)
+    r = await pick(MENU, true, r.view.list) // 돌려준 새 목록으로는 됨
+    assert.deepEqual([r.ok, rowsOf(r.view).find((x) => x[0] === MENU)], [true, [MENU, true, 'ok']])
+    const before = realStore.pickedMenus('unity', gameDir)[0]
+    assert.deepEqual([before.file, before.hash.length], [LAB, 64])
+    // 코드가 바뀌면 멈추고, 다시 고르면 새 번호
+    write(LAB, code(MENU, 'T/B'))
+    const w = await menusNow()
+    assert.deepEqual(rowsOf(w).find((x) => x[0] === MENU), [MENU, true, 'changed'])
+    r = await pick(MENU, true, w.list)
+    const after = realStore.pickedMenus('unity', gameDir)
+    assert.deepEqual([r.ok, after.length, after[0].id > before.id, after[0].hash === before.hash], [true, 1, true, false])
+    assert.deepEqual(realStore.pickedMenus('unity', 'other'), []) // 다른 프로젝트에는 없음
+    // 읽는 사이 차단·읽기만·폴더 이동
+    for (const [change, back] of [[() => (row.blocked = true), () => (row.blocked = false)], [() => (room.permission = 'read'), () => (room.permission = 'ask')], [() => (room.cwd = join(root, 'src')), () => (room.cwd = root)]]) {
+      const now = await menusNow()
+      editorMenus = async () => (change(), [MENU, 'T/B'])
+      assert.equal((await pick('T/B', true, now.list)).ok, false)
+      back()
+      editorMenus = async () => [MENU, 'T/B']
+    }
+    assert.equal(realStore.pickedMenus('unity', gameDir).length, 1)
+  }))
+await test('[메뉴] 목록 번호로는 그 화면에 실제로 나온, 그때 고를 수 있던, 그 방의 메뉴만 고름', () =>
+  inGame(async () => {
+    const all = Array.from({ length: 301 }, (_, i) => `T/${String(i).padStart(3, '0')}`)
+    write('Assets/Editor/Many.cs', code(...all))
+    editorMenus = async () => all
+    const v = await menusNow()
+    assert.deepEqual([v.menus.length, v.more], [300, 1])
+    assert.equal((await pick('T/300', true, v.list)).ok, false)
+    assert.equal((await pick('T/299', true, v.list)).ok, true)
+    // 읽기만일 때의 목록으로 나중에
+    room.permission = 'read'
+    const read = await menusNow()
+    room.permission = 'ask'
+    assert.equal((await pick('T/001', true, read.list)).ok, false)
+    // 다른 방의 목록으로
+    const mine = await menusNow()
+    room.id = 'r2'
+    try {
+      assert.equal((await handlers.get('cc:extMenuPick')({ ...REQ, roomId: 'r2', path: 'T/001', on: true, list: mine.list })).ok, false)
+    } finally {
+      room.id = 'r'
+    }
+    assert.deepEqual(realStore.pickedMenus('unity', gameDir).map((x) => x.path), ['T/299'])
+    // Unity 목록에 두 번 있으면 화면에도 없음
+    editorMenus = async () => ['T/001', 'T/002', 'T/001']
+    assert.deepEqual(rowsOf(await menusNow()), [['T/002', false, 'ok'], ['T/299', true, 'missing']])
+  }))
+await test('[메뉴] 이름의 대소문자만 다른 두 Unity 프로젝트: 두 번째는 앞의 연결을 받지 않고 이유를 앎', async (t) => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ext-twins-')))
+  try {
+    if (process.platform === 'win32') spawnSync('fsutil', ['file', 'setCaseSensitiveInfo', dir, 'enable'], { stdio: 'ignore' })
+    const [a, b] = [join(dir, 'Game'), join(dir, 'game')]
+    mkdirSync(a)
+    try {
+      mkdirSync(b)
+    } catch {
+      return console.log('   (이 PC 의 폴더는 대소문자를 구분하지 않아 건너뜀)')
+    }
+    const app = load('extTools/servers/unity', { ...shared, '../store': realStore, './unityLink': unityLink, './unityMenus': unityMenus, '../../claudeCode/unity': { findExe: async () => '', unityUpdating: () => false, holdUnity: () => noop, pipelineOf: () => ({}) }, '../../claudeCode/roomHelpers': { realFolder: (p) => p } })
+    const key = gateCore.projectKey(a)
+    assert.equal(gateCore.projectKey(b), key)
+    const one = app.unityLink(a, key, noop, () => false)
+    assert.equal(app.unityLink(a, key, noop, () => false), one)
+    const two = app.unityLink(b, key, noop, () => false)
+    assert.notEqual(two, one)
+    const no = await two.ensure()
+    assert.deepEqual([no.ok, no.trouble, /대문자·소문자만 다른/.test(no.text)], [false, 'twin', true])
+    assert.match((await app.unityNotReady(b)).text, /대문자·소문자만 다른/)
+    assert.doesNotMatch((await app.unityNotReady(a)).text, /대문자·소문자만 다른/)
+    // 앞의 폴더가 없어지면(이름을 바꾸면) 새것이 씀
+    rmdirSync(a)
+    assert.equal((await app.unityLink(b, key, noop, () => false).ensure()).trouble, 'noCli')
+    app.disposeUnityLinks()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+await test('[메뉴] 빼기: 차단·읽기만·Unity 가 꺼진 방에서도 바로, 떠 있는 카드를 거두고, 늦은 고르기는 버림', () =>
+  inGame(async () => {
+    const recalled = []
+    const was = hub.ExtHub.prototype.recall
+    hub.ExtHub.prototype.recall = function (...a) {
+      recalled.push(a.slice(0, 2))
+      return was.apply(this, a)
+    }
+    try {
+      for (const change of [() => (row.blocked = true), () => (room.permission = 'read'), () => (editorMenus = async () => ({ ok: false, why: 'not-connected', text: '꺼짐', trouble: 'closed' }))]) {
+        realStore.pickMenu('unity', gameDir, { path: MENU, file: LAB, hash: 'h' })
+        change()
+        const v = await menusNow()
+        const r = await pick(MENU, false, v.list)
+        assert.deepEqual([r.ok, r.view.menus.some((m) => m.picked), realStore.pickedMenus('unity', gameDir).length], [true, false, 0])
+        assert.deepEqual(recalled.pop(), ['p', MENU])
+        Object.assign(row, { blocked: false })
+        room.permission = 'ask'
+      }
+      editorMenus = async () => [MENU]
+      const v = await menusNow()
+      let open
+      editorMenus = () => new Promise((r) => (open = () => r([MENU])))
+      const late = pick(MENU, true, v.list)
+      while (!open) await sleep(5)
+      await pick(MENU, false, v.list)
+      open()
+      const r = await late
+      assert.deepEqual([r.view.menus.map((m) => m.picked), realStore.pickedMenus('unity', gameDir).length], [[false], 0])
+    } finally {
+      hub.ExtHub.prototype.recall = was
+    }
+  }))
 
 console.log(`\n${n} tests passed`)
 process.exit(0)

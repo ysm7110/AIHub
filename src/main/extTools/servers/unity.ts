@@ -8,9 +8,11 @@ import { detectCwd, editorStatus, findExe, holdUnity, pipelineOf, unityEnv, unit
 import { realFolder } from '../../claudeCode/roomHelpers'
 import { projectKey } from '../gateCore'
 import type { ExtProgram } from '../hub'
+import { pickedMenus } from '../store'
 import { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityRefuse, unitySaved, unityStage } from './unityCheck'
-import { UNITY_TOOLS, busyText, failureOf, isUntouched, parseChange, parseMade, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
-import { UnityLink } from './unityLink'
+import { UNITY_TOOLS, busyText, failureOf, isUntouched, parseChange, parseMade, shortConsole, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
+import { UnityLink, holderOf } from './unityLink'
+import { withMenus } from './unityMenus'
 import { unityReads } from './unityValues'
 
 /** bytes of one imported file at most */
@@ -18,7 +20,8 @@ const IMPORT_MAX = defaults.importMaxMb * 1024 * 1024
 /** The longest side (pixels) and the size of a picture for the AI. The gate sends at most 2 MB in one line (../pipe.ts). */
 const within = (v: unknown, min: number, max: number, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : or)
 const picture = unityPicture(defaults.capture, within(defaults.capture.maxEdge, 256, 1568, 1024), within(defaults.capture.maxKb, 64, 1500, 1024) * 1024)
-export const unityProgram: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, reads: unityReads, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(defaults.cards, IMPORT_MAX), untouched: isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: failureOf, picture, stopNotes: stopNotes(defaults.cards) }
+const plain: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, reads: unityReads, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(defaults.cards, IMPORT_MAX), untouched: isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: failureOf, picture, stopNotes: stopNotes(defaults.cards), shorten: (tool, text) => (tool === 'console_get' ? shortConsole(text) : null), calls: defaults.menu.run }
+export const unityProgram = withMenus(plain, defaults.cards, defaults.menu.say, (project) => pickedMenus('unity', project))
 
 /** cause and what to do, one line each */
 const say = (t: UnityTrouble | 'again'): string => defaults.problems[t].join('\n')
@@ -44,6 +47,7 @@ export async function unityNotReady(folder: string): Promise<{ reason: ExtBlockR
   return t ? { reason: 'not-ready', text: say(t) } : null
 }
 async function missing(folder: string): Promise<UnityTrouble | null> {
+  if (holderOf(links.get(projectKey(folder)), folder) === 'other') return 'twin'
   // while the CLI is being replaced its file may be gone for a moment
   if (!(await findExe().catch(() => ''))) return unityUpdating(folder) ? 'updating' : 'noCli'
   return pipelineOf(folder) ? null : 'noPackage'
@@ -69,7 +73,11 @@ const links = new Map<string, UnityLink>()
 
 export function unityLink(folder: string, key: string, changed: (key: string) => void, wanted: (key: string) => boolean): UnityLink {
   let l = links.get(key)
-  if (!l) {
+  const whose = holderOf(l, folder)
+  // never the connection of the other one, and none of its own: locks and switches go by the key
+  if (whose === 'other') return new UnityLink({ project: folder, real: realFolder, program: async () => ({ trouble: 'twin' }), why: async () => 'twin', say, wanted: () => false, mark: () => '', changed: () => undefined })
+  if (!l || whose === 'none') {
+    l?.dispose()
     l = new UnityLink({
       project: folder,
       real: realFolder,

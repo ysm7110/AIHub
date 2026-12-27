@@ -28,7 +28,7 @@ const MOVING = '그 파일이 방금 바뀌었거나 아직 다 확인하지 못
 
 /** Both as the disk itself spells them (realpathSync.native): letter by letter, because in some folders "Room" and "room" are
  *  two folders. */
-const within = (real: string, folder: string): boolean => real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+export const within = (real: string, folder: string): boolean => real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
 /** which file or folder it is, whatever its name and content (with when it was made: some disks give the number of a removed
  *  file to the next one) */
 const nodeOf = (s: BigIntStats): string => `${s.dev}:${s.ino}:${s.birthtimeNs}`
@@ -55,7 +55,7 @@ function assetsOf(project: string): string {
   if (!within(root, realpathSync.native(project))) throw new Outside()
   return root
 }
-function realAsset(project: string, asset: string, root = assetsOf(project)): string {
+export function realAsset(project: string, asset: string, root = assetsOf(project)): string {
   const at = join(root, ...asset.split('/').slice(1))
   const file = realpathSync.native(at)
   if (!within(file, root)) throw new Outside()
@@ -78,7 +78,7 @@ const PRINTS_MAX = 40
 const CHUNK = 4 * 1024 * 1024
 /** Another content always has another id: besides number, size and time of writing it holds the time of the last change of
  *  any kind (NTFS), which stays new when a program puts the time of writing back. */
-const idOf = (s: BigIntStats): string => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')
+export const idOf = (s: BigIntStats): string => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')
 
 /** Reads the file in pieces, unless this state of it was read before. Throws when it changes meanwhile or is too big. */
 async function readPrint(file: string, signal?: AbortSignal, max = Infinity): Promise<void> {

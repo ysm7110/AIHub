@@ -10,6 +10,8 @@ import type {
   CcUnityActionResult,
   CcUnityDetect,
   CcUnityStatus,
+  ExtMenuRow,
+  ExtMenusView,
   ExtRoomView,
   ExtTestResult
 } from '../../shared/ipc'
@@ -224,6 +226,199 @@ function Step({
       </div>
       <div className="cc-unity-step-body">{children}</div>
     </section>
+  )
+}
+
+const M = extText.menus
+
+/**
+ * "AI 가 실행을 요청할 수 있는 메뉴": one folded line; unfolding reads the list once (cc:extMenus), a box saves at once
+ * (cc:extMenuPick) and the answer's view is drawn. The picks belong to the project, not to the room.
+ * Mounted anew for another room or folder (key), so a late answer never reaches it.
+ */
+function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [view, setView] = useState<ExtMenusView | null>(null)
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState('')
+  /** the menu whose box is being saved ('' = none) */
+  const [busy, setBusy] = useState('')
+  /** why the last click changed nothing, shown at that menu */
+  const [note, setNote] = useState<{ path: string; text: string } | null>(null)
+  /** goes up with every request: an older answer that arrives late is dropped */
+  const seq = useRef(0)
+  const fold = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLElement>(null)
+  const said = useRef<HTMLParagraphElement>(null)
+  const acted = useRef(false)
+  const req = { roomId: room.id, serverId: 'unity' as const }
+
+  const read = useCallback(async (): Promise<void> => {
+    const n = ++seq.current
+    setReading(true)
+    setError('')
+    try {
+      const v = await window.hub.invoke('cc:extMenus', { roomId: room.id, serverId: 'unity' })
+      if (n === seq.current) setView(v)
+    } catch (e) {
+      const why = extWhy(e)
+      if (n === seq.current) setError(why === T.failed ? M.failed : why)
+    }
+    if (n === seq.current) setReading(false)
+  }, [room.id])
+
+  // read when it is unfolded, and again when what this room may do changed meanwhile
+  const may = `${room.permission} ${!!ext?.blocked} ${ext?.cannot?.reason ?? ''}`
+  useEffect(() => {
+    if (open) void read()
+  }, [open, may, read])
+
+  const pick = async (m: ExtMenuRow, on: boolean): Promise<void> => {
+    if (busy || !view) return
+    acted.current = true
+    const n = ++seq.current
+    const cut = reading // taking one off does not wait for a list that is being read: it is read again afterwards
+    setReading(false)
+    setBusy(m.path)
+    setNote(null)
+    let why = ''
+    try {
+      const r = await window.hub.invoke('cc:extMenuPick', { ...req, path: m.path, on, list: view.list })
+      if (n === seq.current) {
+        setView(r.view)
+        setError('')
+      }
+      if (!r.ok) why = r.text || M.pickFailed
+    } catch (e) {
+      why = extWhy(e)
+      if (why === T.failed) why = M.pickFailed
+    }
+    if (why) setNote({ path: m.path, text: why })
+    setBusy('')
+    if (cut && n === seq.current) void read()
+  }
+  // the row or button that was pressed may be gone: the keyboard goes on from the line itself
+  useEffect(() => {
+    if (busy || !acted.current) return
+    acted.current = false
+    const at = document.activeElement
+    if (!at || at === document.body || at.matches(':disabled')) fold.current?.focus({ preventScroll: true })
+  }, [busy])
+
+  // what was unfolded may lie below the edge of the window
+  const none = !view
+  useEffect(() => {
+    if (open) body.current?.scrollIntoView({ block: 'nearest' })
+  }, [open, none])
+  useEffect(() => {
+    if (note) said.current?.scrollIntoView({ block: 'nearest' })
+  }, [note])
+
+  const rows = view?.menus ?? []
+  const count = rows.filter((m) => m.picked && m.state === 'ok').length
+  const stopped = rows.filter((m) => m.picked && m.state !== 'ok').length
+  const status = error ? 'unread' : view?.status
+  const known = status === 'ready' || status === 'read-only'
+  const summary = [
+    M.scope,
+    view && M.count.replace('{n}', String(count)),
+    stopped > 0 && M.stopped.replace('{n}', String(stopped))
+  ]
+  const why = (m: ExtMenuRow): string =>
+    !m.picked || m.state === 'ok' ? '' : m.state === 'changed' ? (status === 'ready' ? M.changed : M.changedOff) : M[m.state]
+  const noteLost = note && !rows.some((m) => m.path === note.path)
+
+  return (
+    <>
+      <button ref={fold} className="cc-unity-fold cc-unity-menufold" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <b>{M.title}</b>
+        <span>{summary.filter(Boolean).join(' · ')}</span>
+        <em>{open ? T.hide : T.show}</em>
+      </button>
+      {open && (
+        <section ref={body} className="cc-unity-step cc-unity-menus" aria-label={M.title}>
+          <p className="cx-hint">{M.note}</p>
+          <div role="status">
+            {reading || (!view && !error) ? (
+              <p className="cx-hint">{M.reading}</p>
+            ) : status === 'unread' ? (
+              <p className="cx-warn">
+                {M.unread} {lines(error || view?.text || '')}
+              </p>
+            ) : status === 'closed' ? (
+              <p className="cx-hint">{lines(view?.text ?? '')}</p>
+            ) : (
+              <>
+                {status === 'blocked' && <p className="cx-hint">{M.blocked}</p>}
+                {status === 'read-only' && <p className="cx-hint">{M.readOnly}</p>}
+                {known && !rows.length && <p className="cx-hint">{M.empty}</p>}
+              </>
+            )}
+            {!reading && rows.length > 0 && (status === 'unread' || status === 'closed') && <p className="cx-hint">{M.onlyOff}</p>}
+          </div>
+          {noteLost && (
+            <p ref={said} className="cx-warn" role="alert">
+              {note.path}: {lines(note.text)}
+            </p>
+          )}
+          {rows.length > 0 && (
+            <ul className="cc-unity-menulist">
+              {rows.map((m) => {
+                const on = m.picked && m.state === 'ok'
+                const canOn = status === 'ready' && !reading && (!m.picked || m.state === 'changed')
+                // the pressed box stays enabled (it would lose the keyboard focus); pick() lets one through at a time
+                const off = busy !== m.path && (!!busy || (!on && !canOn))
+                return (
+                  <li key={m.path}>
+                    <label className={off ? 'off' : ''}>
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        disabled={off}
+                        aria-busy={busy === m.path}
+                        onChange={() => (on || canOn) && void pick(m, !on)}
+                      />
+                      <span>
+                        {m.path}
+                        <small>{busy === m.path ? M.saving : m.file}</small>
+                      </span>
+                    </label>
+                    {m.picked && !on && (
+                      <button
+                        className="cx-btn cx-small"
+                        aria-label={`${m.path} ${M.remove}`}
+                        disabled={!!busy}
+                        onClick={() => void pick(m, false)}
+                      >
+                        {M.remove}
+                      </button>
+                    )}
+                    {why(m) && <p className="cx-hint">{why(m)}</p>}
+                    {note?.path === m.path && (
+                      <p ref={said} className="cx-warn" role="alert">
+                        {lines(note.text)}
+                      </p>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {!!view?.more && <p className="cx-hint">{M.more.replace('{n}', String(view.more))}</p>}
+          {!reading && !busy && (status === 'unread' || status === 'closed' || (known && !rows.length)) && (
+            <button
+              className="cx-btn cx-small"
+              onClick={() => {
+                fold.current?.focus({ preventScroll: true }) // this button goes away while it reads
+                void read()
+              }}
+            >
+              {M.again}
+            </button>
+          )}
+        </section>
+      )}
+    </>
   )
 }
 
@@ -587,6 +782,8 @@ export function UnityDialog({
               {ext?.on && <p className={ext.blocked ? 'cx-warn' : 'cx-hint'}>{ext.blocked ? T.blocked : T.blockNote}</p>}
             </div>
           </section>
+
+          <UnityMenus key={`${room.id}|${room.cwd}`} room={room} ext={ext} />
 
           <details className="cc-unity-more">
             <summary>더 하기 (선택): AI 용 Unity 안내서(skill) 설치</summary>

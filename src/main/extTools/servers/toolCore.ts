@@ -13,7 +13,8 @@ export type ExtField = {
   label: string
   required?: boolean
 } & (
-  | { type: 'string'; max: number; oneOf?: readonly string[]; test?: (s: string) => string | null }
+  /** none = what the server must say it uses when the value is left out */
+  | { type: 'string'; max: number; oneOf?: readonly string[]; test?: (s: string) => string | null; none?: string }
   | { type: 'integer'; min: number; max: number }
   /** words = what the card says for [true, false] */
   | { type: 'boolean'; words?: readonly [string, string] }
@@ -71,6 +72,11 @@ export interface ExtToolDef {
    *  value (output-path) is in `withheld`, so the AI cannot, and the app itself only names a file of its own
    *  (./unityCheck.ts unityPicture) */
   picture?: boolean
+  /** answered by the app itself, nothing is sent (../hub.ts ExtProgram.local) */
+  local?: boolean
+  /** runs code of the project the person picked by name (the value `path`: ./unityMenus.ts). The program only says that it
+   *  took the call, so this never counts as done; and after it, no card that is older is good any more */
+  calls?: boolean
   /** starts / stops the game in the editor (../hub.ts startPlay, stopPlay) */
   play?: 'start' | 'stop'
   /** arguments the SERVER calls required (its schema must say exactly this) */
@@ -205,7 +211,7 @@ function sameField(f: ExtField, p: unknown): boolean {
   // a comparison with NaN (a limit that is no number) is false
   if (f.type === 'integer') return num(p.minimum, -Infinity) <= f.min && num(p.maximum, Infinity) >= f.max
   if (f.type === 'values') return p.minLength === undefined && p.maxLength === undefined
-  if (f.type === 'string') return num(p.minLength, 0) <= 1 && num(p.maxLength, Infinity) >= f.max
+  if (f.type === 'string') return num(p.minLength, 0) <= 1 && num(p.maxLength, Infinity) >= f.max && (f.none === undefined || p.default === f.none)
   if (f.type === 'vec3') {
     if (!(num(p.minItems, 0) <= 3 && num(p.maxItems, Infinity) >= 3) || !isObj(p.items) || p.items.type !== 'number') return false
     return num(p.items.minimum, -Infinity) <= -f.limit && num(p.items.maximum, Infinity) >= f.limit && Object.keys(p.items).every((k) => ['type', 'description', 'minimum', 'maximum'].includes(k))

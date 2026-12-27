@@ -7,13 +7,13 @@
 // connection with every check; else only the next request or [연결 테스트] opens it.
 // No electron here (the app's side: ./unity.ts).
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import type { ExtLinkState } from '../../../shared/ipc'
 import { projectKey, type ExtRefuse } from '../gateCore'
 import { LinkLost, LinkSlow, NotSent, StdioClient, type McpAnswer } from './stdioClient'
 import { serverVerdict, type ExtArgs, type ExtKind } from './toolCore'
 import type { Queries } from './unityValues'
-import { NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isNotThere, isOutage, linkOf, parentPath, parseFound, parseInside, parseScenes, parseState, parseTree, parseWhole, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
+import { MENU_TOOL, NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isNotThere, isOutage, linkOf, parentPath, parseFound, parseInside, parseMenus, parseScenes, parseState, parseTree, parseWhole, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
 
 const IDLE_MS = 5 * 60_000
 const OPEN_MS = 15_000
@@ -32,7 +32,8 @@ const BEAT_MS = 5000
 /** "my tools changed" this many times during one check = not to be trusted */
 const PEEKS = 5
 
-export type LinkFail = { ok: false; why: ExtRefuse; text: string }
+/** trouble = what stands in the way, when that is known */
+export type LinkFail = { ok: false; why: ExtRefuse; text: string; trouble?: UnityTrouble }
 export interface StateNow {
   state: UnityState
   /** this start of the editor ('' = not known) */
@@ -48,6 +49,8 @@ export interface StateNow {
 }
 /** The editor's state while a card waits, whoever asked for it (null = asked, but not known). late = a later question was
  *  answered already */
+/** nothing was sent, or it was only a question: a menu is running, so Unity answers nothing. The connection is fine */
+class MenuOn extends NotSent {}
 export type Seen = (s: UnityState | null, late: boolean) => void
 export interface LinkHold {
   release: () => void
@@ -79,6 +82,13 @@ export interface UnityLinkDeps {
 const UNREAD = '열린 장면을 확인하지 못해 바꾸지 않았어요.'
 type Found = NonNullable<ReturnType<typeof parseFound>>
 const TOOLS_CHANGED = 'notifications/tools/list_changed'
+/** Whose is the connection that is there for this key? A key does not tell Game from game, but a disk may: 'other' = it belongs
+ *  to such a second project, 'none' = nobody's any more */
+export function holderOf(l: Pick<UnityLink, 'project' | 'inUse'> | undefined, folder: string): 'none' | 'this' | 'other' {
+  if (!l) return 'none'
+  if (sameFolder(l.project, folder)) return 'this'
+  return l.inUse || existsSync(l.project) ? 'other' : 'none'
+}
 /** the very same folder: two that differ only in upper / lower case may be two folders */
 function sameFolder(a: string, b: string): boolean {
   if (a === b) return true
@@ -104,7 +114,7 @@ const verdictsOf = (tools: readonly unknown[]): Map<string, ExtKind | null> => {
 }
 
 type Up = { ok: true; gen: number }
-type Down = LinkFail & { trouble?: UnityTrouble }
+type Down = LinkFail
 
 export class UnityLink {
   state: ExtLinkState = 'off'
@@ -126,6 +136,9 @@ export class UnityLink {
   private peeking: Promise<void> | null = null
   /** … and it said so again meanwhile */
   private peekAgain = false
+  /** a menu is running (over when it answered). Unity answers nothing meanwhile, for as long as a window of it waits for the
+   *  person: nobody asks it anything then (MenuOn), and no silence counts against the connection */
+  private menu: Promise<unknown> | null = null
   /** lost connections since the last good one, and when this one was made */
   private spent = 0
   private upAt = 0
@@ -147,9 +160,11 @@ export class UnityLink {
   private closed = false
 
   private deps: UnityLinkDeps
+  readonly project: string
 
   constructor(deps: UnityLinkDeps) {
     this.deps = deps
+    this.project = deps.project
   }
 
   private set(state: ExtLinkState, problem = ''): void {
@@ -167,7 +182,7 @@ export class UnityLink {
   }
 
   private failed(t: UnityTrouble): LinkFail {
-    return { ok: false, why: troubleWhy(t), text: this.deps.say(t) }
+    return { ok: false, why: troubleWhy(t), text: this.deps.say(t), trouble: t }
   }
 
   private end(state: ExtLinkState, t?: UnityTrouble): void {
@@ -275,7 +290,7 @@ export class UnityLink {
       this.beat = undefined
       return
     }
-    if (this.beating || this.peeking) return
+    if (this.beating || this.peeking || this.menu) return
     this.beating = true
     this.askState(c)
       .catch((e: unknown) => {
@@ -325,6 +340,7 @@ export class UnityLink {
         continue
       }
       if (!this.opening && this.client?.alive) {
+        if (this.menu) return this.failed('menu')
         if (this.peeking) {
           await this.peeking
           continue
@@ -385,7 +401,7 @@ export class UnityLink {
       // an update is over in a minute: told to who asked, not kept on the screen
       this.end(r === 'updating' ? 'off' : 'failed', r)
     }
-    return { ...this.failed(r), trouble: r }
+    return this.failed(r)
   }
 
   private async open(): Promise<Up | UnityTrouble> {
@@ -464,6 +480,7 @@ export class UnityLink {
     if (this.peeking || !this.client) return
     const mine = this.client
     this.peeking = this.use(this.gen, async (c) => {
+      await this.menu
       for (let n = 0; this.peekAgain; n++) {
         this.peekAgain = false
         if (n >= PEEKS) throw new LinkLost('the tools keep changing')
@@ -491,6 +508,7 @@ export class UnityLink {
 
   /** One call. The editor not answering counts as a lost connection, also when `unity mcp` itself goes on. */
   private async say(c: StdioClient, tool: string, args: ExtArgs, timeoutMs: number): Promise<McpAnswer> {
+    if (this.menu && this.client === c) throw new MenuOn('a menu is running')
     if (this.peeking && this.client === c) throw new NotSent('being checked') // whoever asks waits first (checked())
     return this.raw(c, tool, args, timeoutMs)
   }
@@ -515,7 +533,10 @@ export class UnityLink {
 
   /** While the tools are being checked nothing is sent. Waits for it; the connection must have passed. */
   private async checked(c: StdioClient): Promise<void> {
-    while (this.peeking) await this.peeking
+    while (this.peeking) {
+      if (this.menu) throw new MenuOn('a menu is running') // the check itself waits for it
+      await this.peeking
+    }
     if (this.client !== c) throw new NotSent('another connection')
   }
 
@@ -533,6 +554,8 @@ export class UnityLink {
     try {
       return await f(c)
     } catch (e) {
+      // asked just before a menu began (the menu's own call: it is over by now)
+      if (e instanceof LinkLost && this.menu && this.client === c && c.alive) throw new MenuOn('a menu is running')
       // no answer in time: this connection is not trusted any more
       if (e instanceof LinkLost && this.client === c) this.lose(e instanceof LinkSlow ? 'slow' : 'lost')
       throw e instanceof LinkSlow ? new LinkSlow(this.deps.say('slow')) : e
@@ -547,9 +570,10 @@ export class UnityLink {
    * objects a change names (handles), and LAST the state (project, play mode, compiling), so nothing slow stands between
    * the state and the change that follows. go = asked before every question; false stops at once. closer = also: no prefab is
    * open for editing, and the first object with everything in it. whole = also a mark of the whole active scene.
-   * more = what else is asked about the objects just found (only with tools that count as 'read').
+   * more = what else is asked about the objects just found (only with tools that count as 'read', or for the list of menus).
+   * last = waited for when only the state is left to ask.
    */
-  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false, more?: (targets: readonly PinnedObject[]) => Queries | undefined): Promise<StateNow | LinkFail> {
+  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false, more?: (targets: readonly PinnedObject[]) => Queries | undefined, last?: () => Promise<void>): Promise<StateNow | LinkFail> {
     const stop = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
     const needs = ['editor_status', 'scene_list_open', 'scene_get_hierarchy', ...(handles.length || closer ? ['gameobject_find'] : [])]
     try {
@@ -630,11 +654,13 @@ export class UnityLink {
         const reads: McpAnswer[] = []
         const next = more?.(targets)
         for (let q = next?.(reads); q; q = next?.(reads)) {
-          if (this.verdicts.get(q.tool) !== 'read') return this.failed('toolMismatch')
+          const lists = q.tool === MENU_TOOL && !Object.keys(q.args).length && !!this.verdicts.get(MENU_TOOL)
+          if (!lists && this.verdicts.get(q.tool) !== 'read') return this.failed('toolMismatch')
           const a = await ask(q.tool, q.args)
           if (!a) return stop('cancelled')
           reads.push(a)
         }
+        await last?.()
         let state: UnityState | null
         // the tools changed around the last question: only an answer after that check counts
         do {
@@ -659,7 +685,7 @@ export class UnityLink {
         }
       })
     } catch (e) {
-      return e instanceof LinkSlow ? this.failed('slow') : stop('not-connected')
+      return e instanceof MenuOn ? this.failed('menu') : e instanceof LinkSlow ? this.failed('slow') : stop('not-connected')
     }
   }
 
@@ -712,7 +738,39 @@ export class UnityLink {
     return this.use(gen, async (c) => {
       if (this.verdicts.get(tool) === 'read' && this.peeking) await this.checked(c)
       if (!go()) throw new NotSent('withdrawn')
-      return this.say(c, tool, args, timeoutMs)
+      const sent = this.say(c, tool, args, timeoutMs)
+      if (tool !== MENU_TOOL) return sent
+      const over = (this.menu = sent.catch(() => undefined))
+      return sent.finally(() => {
+        if (this.menu === over) this.menu = null
+      })
     })
+  }
+
+  /** Every menu the editor has now, for the person to pick from. Without a path the tool only lists (looked up in its schema:
+   *  ./unityCore.ts, and tried). */
+  async menus(gen: number, go: () => boolean): Promise<string[] | LinkFail> {
+    const no = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
+    try {
+      return await this.use(gen, async (c): Promise<string[] | LinkFail> => {
+        await this.checked(c)
+        if (!this.verdicts.get(MENU_TOOL)) return this.failed('toolMismatch')
+        if (!go()) return no('cancelled')
+        const a = await this.say(c, MENU_TOOL, {}, STATUS_MS)
+        await this.checked(c)
+        if (!go()) return no('cancelled')
+        const s = await this.askState(c)
+        if (!s) return no('not-connected')
+        if (!this.isOurs(s)) {
+          this.drop('failed', 'wrongProject')
+          return this.failed('wrongProject')
+        }
+        // its menus are about to be other ones
+        if (s.compiling || s.reloading) return this.failed('busy')
+        return (a.isError ? null : parseMenus(a.text)) ?? no('not-connected')
+      })
+    } catch (e) {
+      return e instanceof MenuOn ? this.failed('menu') : e instanceof LinkSlow ? this.failed('slow') : no('not-connected')
+    }
   }
 }

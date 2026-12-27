@@ -133,7 +133,9 @@ export const isServerOff = (s: unknown): boolean => isObj(s) && hasKeys(s, ['ena
 export const NOT_RUN_MARK = '[AI Hub: 실행하지 않음]'
 export const UNSURE_MARK = '[AI Hub: 확인 필요]'
 
+export const CALLED_MARK = '[AI Hub: 결과 모름]'
+
 /** What the progress log and the saved tool line say about a finished call: a fixed word, never the program's own text
  *  (it may hold values, paths or scene contents). */
 export const extOutcome = (text: string, isError: boolean): string =>
-  !isError ? '' : text.includes(NOT_RUN_MARK) ? '실행하지 않음' : text.includes(UNSURE_MARK) ? '됐는지 확인 필요' : '오류가 났어요'
+  !isError ? (text.startsWith(CALLED_MARK) ? '불렀어요. 결과는 확인하지 못했어요' : '') : text.includes(NOT_RUN_MARK) ? '실행하지 않음' : text.includes(UNSURE_MARK) ? '됐는지 확인 필요' : '오류가 났어요'

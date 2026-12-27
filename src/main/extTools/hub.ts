@@ -17,7 +17,7 @@ import {
   type ExtAccess,
   type ExtRefuse
 } from './gateCore'
-import { UNSURE_MARK } from './serverCore'
+import { CALLED_MARK, NOT_RUN_MARK, UNSURE_MARK } from './serverCore'
 import type { McpAnswer } from './servers/stdioClient'
 import { cardValues, checkArgs, inputSchema, type ExtArgs, type ExtKind, type ExtToolDef } from './servers/toolCore'
 import { LinkLost, LinkSlow, NotSent } from './servers/stdioClient'
@@ -72,7 +72,9 @@ export interface ExtLink {
   /** aborted = the request does not wait any longer */
   ensure(signal?: AbortSignal): Promise<{ ok: true; gen: number } | LinkFail>
   verdict(tool: string): ExtKind | null | undefined
-  look(gen: number, handles: readonly string[], go: () => boolean, closer?: boolean, whole?: boolean, more?: (targets: readonly PinnedObject[]) => Queries | undefined): Promise<StateNow | LinkFail>
+  look(gen: number, handles: readonly string[], go: () => boolean, closer?: boolean, whole?: boolean, more?: (targets: readonly PinnedObject[]) => Queries | undefined, last?: () => Promise<void>): Promise<StateNow | LinkFail>
+  /** every menu the program has now. go as in `call` */
+  menus(gen: number, go: () => boolean): Promise<string[] | LinkFail>
   /** the scene an object is in ('' = not known), told like StateNow.scene.place */
   where(gen: number, id: string): Promise<string>
   /** the program says this object is not there any more (false = it is, or not known) */
@@ -158,6 +160,12 @@ export interface ExtProgram {
   made: (a: McpAnswer, path: string) => 'made' | 'odd' | 'no' | null
   /** ExtToolDef.picture: asks the program (call) until there is one checked picture, small enough. image = base64 of a PNG */
   picture: (tool: string, call: (args: ExtArgs) => Promise<McpAnswer>) => Promise<McpAnswer & { image?: string }>
+  /** a shorter form of what a reading tool answered, where cutting off its end would lose what matters. null = the usual cut */
+  shorten?: (tool: string, text: string) => string | null
+  /** ExtToolDef.local: the answer of the app itself. listed = the program's menus, asked just now. Never throws */
+  local?: (def: ExtToolDef, place: ExtPlace, signal: AbortSignal, listed: readonly string[]) => Promise<McpAnswer>
+  /** ExtToolDef.calls, what the AI is told: the call was taken / refused; unsure = added when no good answer came */
+  calls?: { done: string; refused: string; unsure: string }
   /** the card of ExtToolDef.play 'stop' */
   stopNotes: ExtCardInfo['values']
   /** what else this change must meet (files, the object's place): before the card and again right before it is sent, so it
@@ -173,8 +181,8 @@ export interface CallRecord {
   tool: string
   kind: ExtKind
   decision: 'auto' | 'allowed' | 'refused'
-  /** '' = not run */
-  outcome: '' | 'ok' | 'fail' | 'unsure'
+  /** '' = not run; called = it was started, what came of it is not known (ExtToolDef.calls) */
+  outcome: '' | 'ok' | 'fail' | 'unsure' | 'called'
   reason: ExtRefuse | ''
   ms: number
 }
@@ -283,6 +291,9 @@ interface Req {
   until: number
   /** the program's connection ended while a card was open */
   lost: boolean
+  /** ExtToolDef.calls: the menu it asks for; taken = why the person took that back ('' = not) */
+  menu: string
+  taken: string
   claimed: boolean
 }
 
@@ -302,6 +313,9 @@ export class ExtHub {
   /** project -> even: how often it was changed (or may have been), times two, whoever asked for it; odd while a change is
    *  being sent. A card made meanwhile keeps the odd number, which is never right again. */
   private turns = new Map<string, number>()
+  /** project -> the number in `turns` after code of the project was started by name: what it changed (or still will) is not
+   *  known, so no card from before stands for anything any more */
+  private wild = new Map<string, number>()
   private live = new Set<Req>()
   /** project -> the run that told the game to start last, until it was seen stopped or its room was told that it goes on */
   private plays = new Map<string, ExtSession>()
@@ -321,6 +335,15 @@ export class ExtHub {
     this.epochs.set(roomId, this.epoch(roomId) + 1)
     for (const r of [...this.live]) if (r.s.roomId === roomId) r.ctl.abort()
     this.tellPlaying((s) => s.roomId === roomId)
+  }
+  /** The person took a menu off the list: every request for it that came in before is withdrawn, in all rooms of the project,
+   *  also when it is picked again right after. */
+  recall(project: string, menu: string, why: string): void {
+    for (const r of [...this.live]) {
+      if (r.s.project !== project || r.menu !== menu) continue
+      r.taken = why
+      r.ctl.abort()
+    }
   }
   private epoch(roomId: string): number {
     return this.epochs.get(roomId) ?? 0
@@ -352,7 +375,7 @@ export class ExtHub {
     const t0 = this.clock()
     const def = this.d.program(s.serverId).tools.find((t) => t.name === tool)
     const rec: Rec = { session: s, tool: def ? tool : '?', kind: def?.kind ?? 'change', decision: 'refused', outcome: '', reason: '' }
-    const r: Req = { s, epoch: this.epoch(s.roomId), ctl: new AbortController(), until: t0 + SEND_BY_MS, lost: false, claimed: false }
+    const r: Req = { s, epoch: this.epoch(s.roomId), ctl: new AbortController(), until: t0 + SEND_BY_MS, lost: false, menu: '', taken: '', claimed: false }
     const gone = (): void => r.ctl.abort()
     if (signal.aborted) gone()
     else signal.addEventListener('abort', gone, { once: true })
@@ -382,8 +405,8 @@ export class ExtHub {
 
   /** Asked again after everything that was waited for. */
   private check(r: Req, kind: ExtKind): void {
-    const why = refusal(this.d.now(r.s).state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
-    if (why) throw new Refused(why, why === 'not-connected' ? CARD_LOST : '')
+    const why = refusal(this.d.now(r.s).state, kind) ?? (r.epoch !== this.epoch(r.s.roomId) || r.taken ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
+    if (why) throw new Refused(why, why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s.roomId) ? r.taken : '')
   }
 
   /** a step of the project lock; tells when who holds it is another one now */
@@ -417,6 +440,7 @@ export class ExtHub {
     const checked = checkArgs(def, raw)
     if (!checked.ok) throw new Refused('bad-args', `보낸 값이 맞지 않아 실행하지 않았어요. ${checked.why}`)
     const args = checked.args
+    if (def.calls) r.menu = String(args.path)
     if (def.kind === 'change') this.claim(r)
     const link = this.d.link(r.s)
     const s0 = r.s.project
@@ -464,9 +488,10 @@ export class ExtHub {
       const ask = (x: ExtArgs): Promise<McpAnswer> => link.call(up.gen, def.name, x, READ_MS, () => !r.ctl.signal.aborted)
       let a: McpAnswer & { image?: string }
       try {
-        a = await (def.picture ? this.d.program(r.s.serverId).picture(def.name, (x) => ask(x)) : ask(args))
+        a = await (def.local ? this.local(r, def, link, up.gen) : def.picture ? this.d.program(r.s.serverId).picture(def.name, (x) => ask(x)) : ask(args))
       } catch (e) {
         this.check(r, kind)
+        if (e instanceof Refused) throw e
         // reading twice changes nothing; what was too slow would only be slow again
         if (!again && (e instanceof NotSent || (e instanceof LinkLost && !(e instanceof LinkSlow)))) {
           again = true
@@ -480,8 +505,16 @@ export class ExtHub {
       this.check(r, kind) // blocked or stopped meanwhile: what was read is not handed over
       if (!a.isError && this.locks.open(s0) === 'unsure') await this.lookAfter(s0, link, up.gen, () => !r.ctl.signal.aborted)
       this.check(r, kind)
-      return { ok: true, text: cutResult(a.text), isError: a.isError, ...(a.image ? { image: a.image } : {}) }
+      const short = a.isError ? null : this.d.program(r.s.serverId).shorten?.(def.name, a.text)
+      return { ok: true, text: short ?? cutResult(a.text), isError: a.isError, ...(a.image ? { image: a.image } : {}) }
     }
+  }
+
+  private async local(r: Req, def: ExtToolDef, link: ExtLink, gen: number): Promise<McpAnswer> {
+    const listed = await link.menus(gen, () => !r.ctl.signal.aborted)
+    if (!Array.isArray(listed)) throw listed.why === 'not-connected' ? new NotSent('no list') : new Refused(listed.why, listed.text)
+    const got = await bounded(FILES_MS, r.ctl.signal, async (signal) => this.d.program(r.s.serverId).local?.(def, placeOf(r.s), signal, listed) ?? null)
+    return got ?? { text: '제때 확인하지 못했어요. 잠시 뒤 다시 해 주세요.', isError: true }
   }
 
   private async prepare(r: Req, def: ExtToolDef, args: ExtArgs): Promise<void> {
@@ -520,10 +553,13 @@ export class ExtHub {
     const mark = this.locks.mark()
     const turn = this.turns.get(s.project) ?? 0
     let no = ''
-    const now = await link.look(gen, refs.map((k) => args[k] as string), () => !r.ctl.signal.aborted, def.closer, def.whole, (t) => {
+    const more = (t: readonly PinnedObject[]): Queries | undefined => {
       const next = program.reads(def, args, t[0]?.id ?? '')
       return next && ((got) => ((no = program.refuse(def, args, placeOf(s))) ? null : next(got)))
-    })
+    }
+    // the scripts were read before this look began: whether they still are the same is asked as late as can be
+    const last = def.calls ? (): Promise<void> => this.prepare(r, def, args) : undefined
+    const now = await link.look(gen, refs.map((k) => args[k] as string), () => !r.ctl.signal.aborted, def.closer, def.whole, more, last)
     this.check(r, 'change')
     if ('ok' in now) throw new Refused(now.why, now.text)
     if (def.play && isPlaying(now.state)) throw new Refused('editor-busy', PLAYING)
@@ -542,24 +578,24 @@ export class ExtHub {
     // whatever kind of tool the program says it is, and also when nothing was asked about the file
     no ||= program.refuse(def, args, placeOf(s))
     if (no) throw new Refused('target', no)
-    const more = program.check(def, args, Object.fromEntries(refs.map((k, i) => [k, now.targets[i]])), placeOf(s), now.scene, now.reads ?? [])
-    if ('problem' in more) throw new Refused('target', more.problem)
+    const checked = program.check(def, args, Object.fromEntries(refs.map((k, i) => [k, now.targets[i]])), placeOf(s), now.scene, now.reads ?? [])
+    if ('problem' in checked) throw new Refused('target', checked.problem)
     // the scenes were read after everything sent before: what an earlier change did is visible now
     this.locks.stateRead(s.project, s.runId, mark)
     const pinned = (f: (i: number) => string): ExtArgs => ({ ...args, ...Object.fromEntries(refs.map((k, i) => [k, f(i)])) })
     return {
       turn,
-      base: { link: gen, editor: now.editor, scene: now.scene.key, roots: now.scene.roots, dirty: now.state.dirty === true, loads: now.state.loads, targets: [...now.targets.map((t) => t.key), ...more.key] },
+      base: { link: gen, editor: now.editor, scene: now.scene.key, roots: now.scene.roots, dirty: now.state.dirty === true, loads: now.state.loads, targets: [...now.targets.map((t) => t.key), ...checked.key] },
       scene: now.scene.label,
       place: now.scene.place,
-      fixed: { ...(def.sends ? {} : pinned((i) => now.targets[i].id)), ...more.send },
+      fixed: { ...(def.sends ? {} : pinned((i) => now.targets[i].id)), ...checked.send },
       shown: pinned((i) => now.targets[i].path),
-      notes: more.notes,
-      ...(more.file ? { file: more.file } : {}),
-      ...(more.source ? { source: more.source } : {}),
-      ...(more.proof ? { proof: more.proof } : {}),
-      ...(more.after ? { after: more.after } : {}),
-      ...(more.saved ? { saved: more.saved } : {})
+      notes: checked.notes,
+      ...(checked.file ? { file: checked.file } : {}),
+      ...(checked.source ? { source: checked.source } : {}),
+      ...(checked.proof ? { proof: checked.proof } : {}),
+      ...(checked.after ? { after: checked.after } : {}),
+      ...(checked.saved ? { saved: checked.saved } : {})
     }
   }
 
@@ -817,11 +853,13 @@ export class ExtHub {
     // the file of ours is the very one the card stands for, or still not there
     if (!sameBase(first.base, again.base) || first.file?.key !== again.file?.key || (copy && !copy.same())) throw changed()
     // a card about the whole scene stands for it as it was: any other change since then is not on the card, seen or not
-    if (def.whole && first.turn !== again.turn) throw changed()
+    if ((def.whole || def.calls) && first.turn !== again.turn) throw changed()
+    if (first.turn < (this.wild.get(s.project) ?? 0)) throw changed()
     if (!this.lock(s.project, () => this.locks.sending(s.project, s.runId))) throw new Refused('changed-meanwhile')
     let known = true
     /** nothing was sent, or the program surely did nothing: open cards about the scene stay good */
     let untouched = false
+    const more = def.calls ? ` ${this.d.program(s.serverId).calls?.unsure}` : ''
     const turn = this.turns.get(s.project) ?? 0
     this.turns.set(s.project, turn + 1)
     try {
@@ -833,6 +871,8 @@ export class ExtHub {
         known = got.known
         return got.reply
       }
+      // nothing answers while a window of the menu waits for the person: that is no lost connection
+      if (def.calls) hold.release()
       let tool = def.sends ?? def.name
       let args1: ExtArgs = copy ? { ...again.fixed, source: copy.path } : again.fixed
       const f = again.file
@@ -862,9 +902,13 @@ export class ExtHub {
       if (!got && a.isError) {
         known = false
         rec.outcome = 'unsure'
-        return { ok: true, text: failed(program.failure(a), a.text), isError: true }
+        return { ok: true, text: `${failed(program.failure(a), a.text)}${more}`, isError: true }
       }
       if (!got) throw new Error('not an answer this program gives')
+      if (def.calls) {
+        rec.outcome = got.done ? 'called' : 'fail'
+        return { ok: true, text: got.done ? `${CALLED_MARK} ${program.calls?.done}` : `${NOT_RUN_MARK} ${program.calls?.refused}`, isError: !got.done }
+      }
       if (got.done && again.after) {
         const now = program.refuse(def, args, placeOf(s)) ? null : await this.readAgain(r, again.after, got.id, link, gen)
         const file = again.saved
@@ -899,8 +943,9 @@ export class ExtHub {
       // never sent again by the app
       known = false
       rec.outcome = 'unsure'
-      return { ok: true, text: UNSURE, isError: true }
+      return { ok: true, text: `${UNSURE}${more}`, isError: true }
     } finally {
+      if (def.calls && !untouched) this.wild.set(s.project, turn + 2)
       this.turns.set(s.project, untouched ? turn : turn + 2)
       this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
     }

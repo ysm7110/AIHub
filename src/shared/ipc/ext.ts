@@ -67,7 +67,71 @@ export interface ExtCardInfo {
   values: { label: string; value: string }[]
 }
 
+// ---------- picked menus ("AI 가 실행을 요청할 수 있는 메뉴", docs/plans/2026-12-26-unity-custom-menu.md) ----------
+// They belong to the PROJECT: every room of it on this PC has the same ones. Picking one only lets an AI ask for it: each run
+// still shows its card. How the screen uses this:
+//  - unfolding the line = one cc:extMenus (it may take some seconds: Unity is asked and the scripts are read). Never polled.
+//  - a check box = cc:extMenuPick with the `list` of the view on the screen; then show the `view` of the answer, whatever
+//    `ok` is. While one is on its way the other boxes should wait (each answer carries a new `list`).
+//  - how many are picked (the folded line) = menus.filter((m) => m.picked && m.state === 'ok').length, known once unfolded
+
+/** Why the list looks as it does. The four cases must be told apart on the screen; `text` says cause and what to do. */
+export type ExtMenusStatus =
+  /** read just now. menus may be empty: that is "지금 고를 수 있는 메뉴가 없어요 …" (the screen's own words), no error */
+  | 'ready'
+  /** read just now, but this room only reads ('읽기만', or it is planning): boxes that are on may be switched off, none on */
+  | 'read-only'
+  /** the person blocked Unity in this room: Unity was not asked. Only what is picked is listed, it may be switched off */
+  | 'blocked'
+  /** Unity is not open: only what is picked is listed, it may be switched off ("새로 고르려면 Unity 를 열어 주세요") */
+  | 'closed'
+  /** Unity or the scripts could not be read now (compiling, a menu is running or a window is open, no package, too many scripts …): as 'closed',
+   *  never to be shown as "no menus" */
+  | 'unread'
+
+export interface ExtMenuRow {
+  /** as Unity lists it, e.g. "Tools/나무 심기". Unique in a view */
+  path: string
+  /** the script it is written in ("Assets/Editor/Trees.cs"); for 'missing' the one it was picked with */
+  file: string
+  /** it is on the list of the project. The box is on only when state is 'ok' too */
+  picked: boolean
+  /**
+   * ok      = not picked: may be picked · picked: an AI may ask for it
+   * changed = picked, but its script is another one since: stopped. Box off, "코드가 바뀌어 멈췄어요. 다시 고르면 허용돼요";
+   *           on = picked with the new code (status 'ready' only). To take it off the list entirely: on: false
+   * missing = picked, but not found any more (renamed, its path is written once more somewhere, not plain any more): stopped. Can only be taken off
+   * unknown = picked, but its script could not be read now: an AI cannot use it either until it can. Can only be taken off
+   */
+  state: 'ok' | 'changed' | 'missing' | 'unknown'
+}
+
+export interface ExtMenusView {
+  status: ExtMenusStatus
+  /** plain-Korean cause and what to do ('' for ready). Not needed for blocked / read-only: the screen has its own words */
+  text: string
+  /** names this very view for cc:extMenuPick (opaque, good for the last few views of this app start) */
+  list: string
+  /** sorted by path; picked ones are always all in it */
+  menus: ExtMenuRow[]
+  /** how many more there are that are not in `menus` (0 = all are) */
+  more: number
+}
+
+export interface ExtMenuPickResult {
+  /** false = nothing was changed, `text` says why (e.g. the code is another one than the list on the screen stood for) */
+  ok: boolean
+  text: string
+  /** the list as it is now: replaces the one on the screen */
+  view: ExtMenusView
+}
+
 export interface ExtInvoke {
+  /** reads the list (runs nothing in the program) */
+  'cc:extMenus': { req: { roomId: string; serverId: ExtServerId }; res: ExtMenusView }
+  /** on: true = pick, only from a view with status 'ready'. on: false = take off the list: always possible, and takes back
+   *  every open card for it. path / list as they came in the view; main reads code and list again and trusts neither */
+  'cc:extMenuPick': { req: { roomId: string; serverId: ExtServerId; path: string; on: boolean; list: string }; res: ExtMenuPickResult }
   'cc:extState': { req: { roomId: string; serverId: ExtServerId }; res: ExtRoomView }
   'cc:extSetOn': { req: { roomId: string; serverId: ExtServerId; on: boolean }; res: ExtRoomView }
   'cc:extSetBlocked': { req: { roomId: string; serverId: ExtServerId; blocked: boolean }; res: ExtRoomView }

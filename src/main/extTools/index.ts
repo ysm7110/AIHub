@@ -9,7 +9,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import defaults from '../../../config/external-tools.default.json'
-import { EXT_SERVER_IDS, type CcPermission, type CcRoom, type ExtCardInfo, type ExtRoomView, type ExtServerId, type ExtTestResult } from '../../shared/ipc'
+import { EXT_SERVER_IDS, type CcPermission, type CcRoom, type ExtCardInfo, type ExtMenuPickResult, type ExtMenuRow, type ExtMenusStatus, type ExtMenusView, type ExtRoomView, type ExtServerId, type ExtTestResult } from '../../shared/ipc'
 import * as rooms from '../claudeCode/rooms'
 import { emitRoom, logAdd, persist, resolvePending, runs, send, type Run } from '../claudeCode/runCore'
 import { paths as helperPaths } from '../claudeCode/subagents'
@@ -23,6 +23,7 @@ import { ExtHub, type CardAnswer, type ExtSession } from './hub'
 import { ExtPipe } from './pipe'
 import { EXT_SCRIPT, EXT_SERVER, EXT_TOOL_PREFIX, extToolNames, type ExtPaths, type ExtSecret } from './serverCore'
 import { HIDDEN_RE } from './servers/toolCore'
+import { MENU_PATH_MAX } from './servers/unityCore'
 import {
   disposeUnityLinks,
   restUnityLinks,
@@ -37,6 +38,7 @@ import {
   unityProjectKey,
   unitySeenReady
 } from './servers/unity'
+import { menusIn, scanMenus, stateOf, type MenuCode } from './servers/unityMenus'
 import * as store from './store'
 
 const UNITY: ExtServerId = 'unity'
@@ -109,10 +111,15 @@ function wanted(key: string): boolean {
 }
 /** room id -> its running [연결 테스트] */
 const testing = new Map<string, AbortController>()
+/** room id -> its menu list that is being read */
+const listing = new Map<string, AbortController>()
 /** The room was switched off, blocked or moved: what waits is given up, and nothing is opened again for it. */
 function letGo(roomId: string, test: boolean): void {
   hub.withdraw(roomId)
-  if (test) testing.get(roomId)?.abort()
+  if (test) {
+    testing.get(roomId)?.abort()
+    listing.get(roomId)?.abort()
+  }
   for (const s of active.values()) if (s.roomId === roomId) settleUnityLink(s.project)
 }
 
@@ -130,7 +137,7 @@ const hub = new ExtHub({
       state: {
         live,
         ceiling: s.ceiling,
-        sameProject: !!room && row.project === s.project && unityProject(room.cwd)?.key === s.project,
+        sameProject: !!room && row.project === s.project && unityProject(room.cwd)?.folder === s.target,
         now: {
           on: row.on,
           blocked: row.blocked,
@@ -502,6 +509,10 @@ const view = async (roomId: string): Promise<ExtRoomView> => {
   if (!v) throw new Error('방을 찾을 수 없어요.')
   return v
 }
+const text = (v: unknown, max: number): string => {
+  if (typeof v !== 'string' || !v || v.length > max) throw new Error('잘못된 값')
+  return v
+}
 const bool = (v: unknown): boolean => {
   if (typeof v !== 'boolean') throw new Error('잘못된 값')
   return v
@@ -547,6 +558,135 @@ async function testNow(room: CcRoom, signal: AbortSignal): Promise<ExtTestResult
   const tools = kinds.filter((k) => k === 'read' || (k === 'change' && rooms.getRoom(room.id)?.permission !== 'read')).length
   const note = missing ? ` 도구 ${missing}개는 Unity CLI 버전이 달라 쓰지 않아요.` : ''
   return { ok: tools > 0, tools, text: `연결됐어요. 이 방에서 쓸 수 있는 도구 ${tools}개. ${now.scene ? `열린 장면: ${now.scene.label}.` : '열린 장면을 확인하지 못했어요.'}${note}` }
+}
+
+// ---------- the menus an AI may ask for ----------
+
+const LIST_MS = 60_000
+/** shown at most, besides the picked ones */
+const SHOWN_MAX = 300
+const PICKS_MAX = 100
+const LISTS_KEPT = 10
+
+/** What was read for a view. menus = null: the scripts were not read */
+interface Listing {
+  /** the real folder of the project, letter by letter (its key does not tell Game from game) */
+  project: string
+  status: ExtMenusStatus
+  text: string
+  menus: ReadonlyMap<string, MenuCode> | null
+}
+/** What a view on the screen stood for: a pick names the view, never the code. offers = what could be picked in it, and that was
+ *  really in it */
+const lists = new Map<string, { roomId: string; from: Listing; offers: Map<string, MenuCode> }>()
+
+function menusView(roomId: string, l: Listing): ExtMenusView {
+  const rows = l.project ? store.pickedMenus(UNITY, l.project) : []
+  const mine: ExtMenuRow[] = rows.map((r) => {
+    const now = l.menus?.get(r.path)
+    return { path: r.path, file: now?.file ?? r.file, picked: true, state: l.menus ? stateOf(r, now) : 'unknown' }
+  })
+  const have = new Set(rows.map((r) => r.path))
+  // nothing new is offered where Unity did not say that it has the menu
+  const others = l.status === 'ready' || l.status === 'read-only' ? [...(l.menus?.values() ?? [])].filter((m) => !have.has(m.path)).sort((a, b) => a.path.localeCompare(b.path, 'ko')) : []
+  const menus = [...mine, ...others.slice(0, SHOWN_MAX).map((m): ExtMenuRow => ({ path: m.path, file: m.file, picked: false, state: 'ok' }))]
+  const list = randomUUID()
+  const offers = l.status === 'ready' ? menus.flatMap((m) => l.menus?.get(m.path) ?? []) : []
+  lists.set(list, { roomId, from: l, offers: new Map(offers.map((m) => [m.path, m])) })
+  for (const k of lists.keys()) if (lists.size > LISTS_KEPT) lists.delete(k)
+  return { status: l.status, text: l.text, list, menus: menus.sort((a, b) => a.path.localeCompare(b.path, 'ko')), more: Math.max(0, others.length - SHOWN_MAX) }
+}
+
+/** Only looks: Unity's list of its menus and the project's scripts, both now. */
+async function readMenus(roomId: string): Promise<Listing> {
+  const words = defaults.menu.pick
+  const room = rooms.getRoom(roomId)
+  const project = room && unityProject(room.cwd)
+  if (!room || !project) return { project: '', status: 'unread', text: '이 방의 작업 폴더에서 Unity 프로젝트를 찾지 못했어요.', menus: null }
+  const ctl = new AbortController()
+  listing.get(roomId)?.abort()
+  listing.set(roomId, ctl)
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    ctl.abort()
+  }, LIST_MS)
+  const given = new Promise<null>((r) => ctl.signal.addEventListener('abort', () => r(null), { once: true }))
+  const still = (): boolean => !closed && !ctl.signal.aborted && rooms.getRoom(roomId)?.cwd === room.cwd
+  const blocked = (): boolean => store.getRow(roomId, UNITY).blocked
+  const ask = async (): Promise<string[] | { status: ExtMenusStatus; text: string }> => {
+    if (blocked()) return { status: 'blocked', text: '' }
+    const v = await view(roomId)
+    if (v.cannot) return { status: 'unread', text: v.cannot.text }
+    const go = (): boolean => still() && !blocked()
+    if (!go()) return { status: 'unread', text: words.moved }
+    const link = unityLink(project.folder, project.key, projectChanged, wanted)
+    for (let again = false; ; again = true) {
+      const up = await link.ensure(ctl.signal)
+      const got = up.ok ? await link.menus(up.gen, go) : up
+      if (Array.isArray(got)) return got
+      if (!go()) return { status: 'unread', text: words.moved }
+      // the editor went away since the last use: once more over a new connection, or its cause
+      if (up.ok && !again && got.why === 'not-connected') continue
+      return { status: got.trouble === 'closed' ? 'closed' : 'unread', text: got.text || defaults.problems.unknown.join('\n') }
+    }
+  }
+  try {
+    const both = await Promise.race([Promise.all([ask(), scanMenus(project.folder, ctl.signal)]), given])
+    if (!both) return { project: project.folder, status: blocked() ? 'blocked' : 'unread', text: late ? words.late : words.moved, menus: null }
+    const [said, code] = both
+    const menus = 'menus' in code ? (Array.isArray(said) ? menusIn(code.menus, said) : code.menus) : null
+    if (!Array.isArray(said)) return { project: project.folder, ...said, menus }
+    if (!menus) return { project: project.folder, status: 'unread', text: 'problem' in code ? code.problem : '', menus }
+    return { project: project.folder, status: 'ready', text: '', menus }
+  } catch {
+    return { project: project.folder, status: 'unread', text: defaults.problems.unknown.join('\n'), menus: null }
+  } finally {
+    clearTimeout(timer)
+    ctl.abort()
+    if (listing.get(roomId) === ctl) listing.delete(roomId)
+  }
+}
+/** What the room may do is looked up last, right before it counts. */
+function nowOf(roomId: string, l: Listing): Listing {
+  const room = rooms.getRoom(roomId)
+  if (!room || (unityProject(room.cwd)?.folder ?? '') !== l.project) return { project: '', status: 'unread', text: defaults.menu.pick.moved, menus: null }
+  if (store.getRow(roomId, UNITY).blocked) return { ...l, status: 'blocked', text: '' }
+  return l.status === 'ready' && (room.permission === 'read' || runs.get(roomId)?.planMode) ? { ...l, status: 'read-only' } : l
+}
+
+/** project + menu -> number of its newest click: a pick that is still being looked up is dropped by a later click */
+const menuClicks = new Map<string, number>()
+
+async function pickMenu(roomId: string, path: string, on: boolean, list: string): Promise<ExtMenuPickResult> {
+  const words = defaults.menu.pick
+  const project = unityProject(rooms.getRoom(roomId)?.cwd ?? '')
+  if (!project) return { ok: false, text: words.moved, view: menusView(roomId, await readMenus(roomId)) }
+  const seen = lists.get(list)
+  const shown = seen?.roomId === roomId && seen.from.project === project.folder ? seen : null
+  const key = `${project.folder}\n${path}`
+  const mine = (menuClicks.get(key) ?? 0) + 1
+  menuClicks.set(key, mine)
+  if (!on) {
+    // never waits for Unity: what is taken back must count at once
+    store.dropMenu(UNITY, project.folder, path)
+    hub.recall(project.key, path, words.removed)
+    return { ok: true, text: '', view: menusView(roomId, nowOf(roomId, shown?.from ?? (await readMenus(roomId)))) }
+  }
+  const now = nowOf(roomId, await readMenus(roomId))
+  const no = (text: string): ExtMenuPickResult => ({ ok: false, text, view: menusView(roomId, now) })
+  // nothing is waited for from here on
+  if (now.project !== project.folder) return no(words.moved)
+  if (now.status !== 'ready') return no(now.text || words.cannot)
+  if (menuClicks.get(key) !== mine) return { ok: true, text: '', view: menusView(roomId, now) }
+  if (!shown) return no(words.old)
+  const was = shown.offers.get(path)
+  const m = now.menus?.get(path)
+  if (!m || !was || was.file !== m.file || was.hash !== m.hash) return no(words.changed)
+  const rows = store.pickedMenus(UNITY, project.folder)
+  if (rows.length >= PICKS_MAX && !rows.some((r) => r.path === path)) return no(words.many.replace('{n}', String(PICKS_MAX)))
+  store.pickMenu(UNITY, project.folder, m)
+  return { ok: true, text: '', view: menusView(roomId, now) }
 }
 
 /** room id -> number of its newest switch / block click: an older one that is still waiting is dropped */
@@ -609,6 +749,14 @@ export function registerExtToolsIpc(): void {
     return view(id)
   })
   handle('cc:extTest', (req) => test(roomOf(req)))
+  handle('cc:extMenus', async (req) => {
+    const id = roomOf(req).id
+    return menusView(id, nowOf(id, await readMenus(id)))
+  })
+  handle('cc:extMenuPick', (req) => {
+    const id = roomOf(req).id
+    return pickMenu(id, text(req.path, MENU_PATH_MAX), bool(req.on), text(req.list, 100))
+  })
 }
 
 /** App start: old records go, then once a day. */

@@ -1,4 +1,5 @@
-// [cc/ext] ext_rooms (a room's switch) and ext_calls (what was called), see migrations/0027_ext_tools.sql.
+// [cc/ext] ext_rooms (a room's switch) and ext_calls (what was called), see migrations/0027_ext_tools.sql; ext_menus (the
+// menus the person picked), see 0028_ext_menus.sql.
 import type { ExtServerId } from '../../shared/ipc'
 import { getDb } from '../storage/db'
 
@@ -50,6 +51,30 @@ export function guarded(roomId: string, serverId: ExtServerId): boolean {
 
 export const roomsOfProject = (serverId: ExtServerId, project: string): string[] =>
   (getDb().prepare('SELECT room_id FROM ext_rooms WHERE server_id = ? AND project = ? AND on_off = 1').all(serverId, project) as { room_id: string }[]).map((r) => r.room_id)
+
+// ---------- picked menus (of a project, not of a room) ----------
+// project = its real folder, letter by letter as the disk has it, NOT projectKey(): Game and game may be two projects
+
+export interface MenuRow {
+  id: number
+  path: string
+  file: string
+  hash: string
+}
+export const pickedMenus = (serverId: ExtServerId, project: string): MenuRow[] =>
+  getDb().prepare('SELECT id, path, file, hash FROM ext_menus WHERE server_id = ? AND project = ? ORDER BY path').all(serverId, project) as MenuRow[]
+
+/** Also when it is picked already: the new row has another id, so nothing that was asked for the old one goes on. */
+export function pickMenu(serverId: ExtServerId, project: string, m: { path: string; file: string; hash: string }): void {
+  const db = getDb()
+  db.transaction(() => {
+    dropMenu(serverId, project, m.path)
+    db.prepare('INSERT INTO ext_menus (server_id, project, path, file, hash, picked_at) VALUES (?, ?, ?, ?, ?, ?)').run(serverId, project, m.path, m.file, m.hash, Date.now())
+  })()
+}
+export function dropMenu(serverId: ExtServerId, project: string, path: string): void {
+  getDb().prepare('DELETE FROM ext_menus WHERE server_id = ? AND project = ? AND path = ?').run(serverId, project, path)
+}
 
 export interface CallRow {
   roomId: string
