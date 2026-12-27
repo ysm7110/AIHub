@@ -274,3 +274,32 @@ Codex "고치면 통과" + 총괄 결정, 2026-12-28. 원문: `2026-12-28-extern
 - `Unity.tsx` 는 `cc:extChanged` 를 방 번호로만 거른다. Blender 등록 전에 `serverId` 도 본다.
 - 먼저 고칠 것(`2026-12-28-external-tools-3a-codereview2.codex.txt`): 이미 끄는 서버에 표 요청 설정이 겹치면 다른 프로그램 도구가 빠짐 / 최종 목록에서 한 프로그램의 오류가 전체를 비움. 둘 다 도구가 덜 나오는 쪽이고 Unity 하나일 때는 영향 없음.
 - 3B 는 사용자가 작은 추가 기능 설치에 답한 뒤 시작한다.
+
+## 3B 시작 (사용자 "진행하자", 2026-12-28 아침): 연결 번호 방식
+사용자가 **AI Hub 가 만든 작은 추가 기능의 설치를 허락했다.** 만들고 시험하는 동안은 임시 설정 폴더의 Blender 만 쓰고, 사용자의 Blender 에는 앱의 [설치하기]를 사용자가 직접 눌러 넣는다.
+
+**번호 하나로 통로와 열쇠를 함께 정한다**
+1. 앱이 무작위 130비트를 만들어 base32 26자로 보인다(4자씩 띄움, 헷갈리는 글자 없음, 붙여넣을 때 띄어쓰기·대소문자 무시). 이것이 비밀 `S`.
+2. 통로 이름 = `\\.\pipe\aihub-blender-` + hex(HMAC-SHA256(S, "aihub-blender/1 pipe"))의 앞 32자. 이름은 누가 봐도 되고 S 를 알려 주지 않는다. 앱은 번호를 보일 때만 이 통로를 연다.
+3. 악수: Blender → `{v, nc}` (무작위 32바이트) / 앱 → `{ns, mac = HMAC(S, "app"|v|nc|ns)}` / Blender 가 확인하고 틀리면 아무 말 없이 끊음 → `{hello, mac = HMAC(S, "blender"|v|nc|ns|hello)}` / 앱이 확인. **앱이 먼저 증명한다.** 비교는 `hmac.compare_digest`·`timingSafeEqual`.
+4. 방향마다 다른 열쇠 = HMAC(S, "key"|방향|nc|ns). 그 뒤 모든 말은 `길이(4) + 순번(8) + 내용 + HMAC(열쇠, 순번|내용)`. 순번이 하나라도 어긋나거나 HMAC 이 틀리면 끊는다. 내용은 암호화하지 않는다(같은 PC 의 중계자가 읽을 수는 있어도 바꾸거나 끼워 넣지 못함. 장면 정보는 비밀이 아니라고 본다).
+5. 번호는 2분, 성공은 한 번. 성공하면 통로의 새 접속을 닫는다. 악수는 5초·4KB 까지. 실패 20번이면 번호를 버린다. 앱도 Blender 도 S 를 파일·기록·AI 에게 가는 글에 남기지 않고, 악수 뒤 메모리에서 버린다.
+6. Blender 의 번호 칸은 저장되지 않는 임시 속성(`SKIP_SAVE`, WindowManager)이고 `subtype='PASSWORD'`. .blend 나 설정에 남지 않는다. 연결 시도가 끝나면 비운다.
+7. 끊기면 다시 붙지 않는다. 새 번호가 필요하다. Blender 두 개는 번호도 두 개.
+8. 요청은 `{id, op, args}`. op 는 추가 기능 안의 고정 표에만 있다. 바꾸기의 `id` 는 한 번만 실행하고, 상태 비교와 실행은 같은 주 흐름 차례에서 한다. 내용 상한 1MB, 답 상한 8MB(캡처).
+
+### 검토 반영 (Codex 높음, `2026-12-28-blender-pairing.codex.txt`) — 위 1~8보다 우선
+- **번호는 Blender 가 만들고 사람이 AI Hub 에 붙여넣는다.** Blender 옆 패널 "AI Hub"에 [연결 번호 복사]와 [연결 끊기]만 있다. **번호를 넣는 칸은 Blender 에 없다**(대화에 적힌 가짜 번호로 Blender 를 조종할 수 없게). AI Hub 의 Blender 창에 붙여넣는 칸과 [연결]이 있다.
+- 순서: Blender 가 S 를 만들어 복사 → 2분 동안 그 이름의 통로가 생기는지 찾음 → 앱이 번호를 받으면 그 이름의 통로를 엶 → 악수(3번 그대로, 앱이 먼저 증명). 그 밖의 때에는 Blender 가 아무 통로도 찾지 않는다.
+- 문구: Blender "이 번호는 AI Hub 의 Blender 창에만 붙여넣으세요. 대화에는 붙여넣지 마세요." 앱의 채팅 입력창에 이 모양의 번호가 들어오는 것까지는 막지 않는다(2분·한 번으로 줄임).
+- 클립보드: 연결되거나 시간이 지나면, 내용이 그 번호일 때만 양쪽에서 비운다. Windows 클립보드 기록 제외는 Blender 표준 기능으로 되면 하고, 안 되면 한계로 적는다. 제한된 Codex 가 클립보드를 읽는지 시험한다.
+- 첫 인증이 성공하면 번호를 바로 버리고, 인증 중이던 다른 접속도 모두 끊는다.
+- 3C(바꾸기)는 가짜 번호·번호 유출·동시 인증 시험을 통과한 뒤에 연다.
+
+### 3B 나누기
+| 담당 | 영역 |
+|------|------|
+| tools-dev | `resources/blender-addon/`(추가 기능 전체, GPL-3.0-or-later, 공식 코드 베끼지 않음), `extTools/servers/{blenderPipe,blenderLink,blenderCore,blenderSetup}.ts`(통로·연결·보기 도구 5개·설치 상태와 설치), 관련 시험 |
+| run-dev | `extTools/{host,hub,index,gateCore,store,direct}.ts`, `servers/blender.ts`(ExtHost), `0031`, `shared/ipc/ext.ts`, `claudeCode/runner.ts`, 3A 남은 2건, 관련 시험 |
+| chat-ui-dev | `ExtTools.tsx`·`Blender.tsx`·`Mcp.tsx`·`Unity.tsx`·`ChatView.tsx`·문구 JSON (IPC 가 정해진 뒤) |
+`blenderLink.ts` 가 내보내는 것(약속): `connectBlender(code): Promise<{ok, text}>`, `disconnectBlender(id)`, `blenders(): {id, pid, version, file(실제 경로, 저장 안 했으면 ''), name, opens, dirty, mode, trusted}[]`, `onBlenders(cb)`, `callBlender(id, op, args, signal)`. `blenderSetup.ts`: `blenderReady(): {state: 'none'|'old'|'addon'|'addonOld'|'closed'|'ready', version, text}`, `installAddon()`.
