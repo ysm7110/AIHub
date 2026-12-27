@@ -4981,6 +4981,9 @@
   font-size: var(--font-xs);
   color: var(--text-dim);
 }
+.cc-unity-twice {
+  overflow-wrap: anywhere;
+}
 /* 멈춘 까닭·못 고른 까닭은 그 메뉴 바로 아래 */
 .cc-unity-menulist li > p {
   flex: 0 0 100%;

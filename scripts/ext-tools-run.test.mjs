@@ -845,6 +845,22 @@ await test('[메뉴] 목록 번호로는 그 화면에 실제로 나온, 그때 
     editorMenus = async () => ['T/001', 'T/002', 'T/001']
     assert.deepEqual(rowsOf(await menusNow()), [['T/002', false, 'ok'], ['T/299', true, 'missing']])
   }))
+await test('[메뉴] 중복이라 빠진 메뉴는 목록 답에 이름과 파일로 (10개까지), Unity 가 못 답하면 없음', () =>
+  inGame(async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `T/${String(i).padStart(2, '0')}`)
+    write('Assets/Editor/Twice.cs', `${code(...names)}`)
+    write('Assets/B.cs', `const string A = "${names[0]}";\n${names.slice(1).map((x, i) => `const string B${i} = "${x}";`).join('\n')}`)
+    editorMenus = async () => [MENU, ...names]
+    let v = await menusNow()
+    assert.deepEqual([rowsOf(v), v.twice.length, v.twiceMore], [[[MENU, false, 'ok']], 10, 2])
+    assert.deepEqual(v.twice[0], { path: '「T/00」', files: ['「Assets/Editor/Twice.cs」', '「Assets/B.cs」'] })
+    assert.equal((await pick('T/00', true, v.list)).ok, false)
+    editorMenus = async () => [MENU]
+    v = await menusNow()
+    assert.deepEqual([v.twice, v.twiceMore], [[], 0])
+    editorMenus = async () => ({ ok: false, why: 'not-connected', text: '꺼짐', trouble: 'closed' })
+    assert.deepEqual((await menusNow()).twice, [])
+  }))
 await test('[메뉴] 이름의 대소문자만 다른 두 Unity 프로젝트: 두 번째는 앞의 연결을 받지 않고 이유를 앎', async (t) => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ext-twins-')))
   try {

@@ -4555,6 +4555,56 @@ await test('[메뉴] 중복: 같은 경로 글자가 어디든 통째로 또 있
   writeFileSync(at(e, 'Assets/B.cs'), Buffer.concat([Buffer.from('const string P = "T/'), Buffer.from([0xb0, 0xa1]), Buffer.from('";')]))
   assert.deepEqual([...(await menus.scanMenus(e.dir, signal())).menus.keys()], [])
 })
+await test('[메뉴] 확실히 주석인 줄의 따옴표 글자는 중복이 아님, 조금이라도 애매하면 전처럼 뺌', async () => {
+  const MINE = CS(ITEM('T/A'))
+  const NOTE = '// 메뉴 "T/A". 이미 있는 것은 두고 새로 만들어요'
+  // 주석 줄은 같은 파일이든 다른 파일이든
+  const fine = {
+    '클래스 위 설명': `${NOTE}\n${MINE}`,
+    '빈칸 뒤, 세 줄': `\ufeff${NOTE}\r\n\t /// <summary>"T/A"</summary>\r\n    ${NOTE}\r\n${MINE}`,
+    '옛 선언을 주석으로': MINE.replace('  [', '  // [MenuItem("T/A")]\n  ['),
+    '끝에': `${MINE}\n${NOTE}`,
+    '#if 안': `#if NOPE\n${NOTE}\n#endif\n${MINE}`
+  }
+  for (const [name, x] of Object.entries(fine)) assert.deepEqual(await offered({ 'Assets/A.cs': x }), ['T/A'], name)
+  assert.deepEqual(await offered({ 'Assets/A.cs': MINE, 'Assets/B.cs': NOTE, 'Packages/x/C.cs': NOTE }), ['T/A'])
+  const strict = {
+    '줄 뒤쪽 주석': `int a; ${NOTE}`,
+    '주석 끝 뒤 선언': `/*\n// */ [MenuItem("T/A")] static void G() {}`,
+    '축자 문자열 끝 뒤 선언': `string s = @"\n// "; [MenuItem("T/A")] static void G() {}`,
+    '축자 $@': `string s = $@"\n// "; [MenuItem("T/A")] static void G() {}`,
+    '축자 @$': `string s = @$"\n// "; [MenuItem("T/A")] static void G() {}`,
+    'raw 문자열': `string s = """\n// """; [MenuItem("T/A")] static void G() {}`,
+    '꺼진 #if 안의 /*': `#if NOPE\n/*\n#endif\n${NOTE}`,
+    '꺼진 #if 안의 */': `#if NOPE\n*/\n#endif\n${NOTE}`,
+    '꺼진 #if 안의 @"': `#if NOPE\n@"\n#endif\n${NOTE}`,
+    '주석과 다음 줄에 걸친 것 뒤': `// "\nconst string P = "T/A"; // "`
+  }
+  for (const nl of ['\r', '\u2028', '\u2029', '\u0085']) strict[`줄바꿈 U+${nl.charCodeAt(0).toString(16)}`] = `// 메모${nl}[MenuItem("T/A")] static void G() {}`
+  for (const [name, x] of Object.entries(strict)) {
+    assert.deepEqual(await offered({ 'Assets/A.cs': `${MINE}\n${x}` }), [], `${name} (같은 파일)`)
+    assert.deepEqual(await offered({ 'Assets/A.cs': MINE, 'Assets/B.cs': x }), [], name)
+  }
+  // 큰 파일(조각으로 읽음)과 UTF-8 이 아닌 파일은 엄격하게
+  const e = withAssets()
+  asset(e, 'Assets/A.cs', MINE)
+  asset(e, 'Assets/B.cs', `${NOTE}\n// ${'x'.repeat(3000)}`)
+  const max = { entries: 1000, scripts: 100, bytes: 1e8, clean: 2000, kept: 1e8 }
+  assert.equal((await menus.scanMenus(e.dir, signal(), max)).menus.size, 0)
+  writeFileSync(at(e, 'Assets/B.cs'), Buffer.concat([Buffer.from('// "T/A" '), Buffer.from([0xb0, 0xa1])]))
+  assert.equal((await menus.scanMenus(e.dir, signal())).menus.size, 0)
+})
+await test('[메뉴] 중복이라서만 빠진 것은 이름과 파일을 앎', async () => {
+  const e = withAssets()
+  asset(e, 'Assets/A.cs', CS(ITEM('T/A'), ITEM('T/B'), ITEM('T/B'), ITEM('T/C'), ITEM('Tools/Build')))
+  asset(e, 'Assets/B.cs', 'const string P = "T/A", Q = "Tools/Build";')
+  asset(e, 'Packages/x/C.cs', CS(ITEM('T/P')))
+  const got = await menus.scanMenus(e.dir, signal())
+  assert.deepEqual([...menus.menusIn(got.menus, ['T/A', 'T/B', 'T/C']).keys()], ['T/C'])
+  const twice = (listed) => [...menus.menusIn(got.twice, listed).values()].map((m) => [m.path, m.file, m.also])
+  assert.deepEqual(twice(['T/A', 'T/B', 'T/C', 'T/P', 'Tools/Build']), [['T/A', 'Assets/A.cs', 'Assets/B.cs'], ['T/B', 'Assets/A.cs', 'Assets/A.cs']])
+  assert.deepEqual(twice(['T/C']), [])
+})
 await test('[메뉴] 최악의 .cs 2MB 도 금방 읽고, 그 파일 때문에 다른 메뉴가 막히거나 앱이 멈추지 않음', async () => {
   const N = 2 * 1024 * 1024
   const fill = (u) => u.repeat(Math.floor(N / Buffer.byteLength(u)))
@@ -4571,7 +4621,9 @@ await test('[메뉴] 최악의 .cs 2MB 도 금방 읽고, 그 파일 때문에 �
     역슬래시: `"${fill('\\')}"`,
     '#if': fill('#if A\n'),
     '빈 줄': fill(`\n${' '.repeat(199)}`),
-    '열린 주석': fill('/*')
+    '열린 주석': fill('/*'),
+    '주석 줄': fill('// "a/b"\n'),
+    '빈칸 많은 주석 줄': fill(`${' '.repeat(300)}//\n"a/b"`)
   }
   for (const [name, x] of Object.entries(worst)) {
     const e = withAssets()
@@ -4792,7 +4844,7 @@ await test('[메뉴] 탐색이 끝난 뒤 Unity 를 조회하는 동안, 또는 
     if (String(p).endsWith('A.cs') && !done) {
       done = true
       while (!menusRead) await sleep(5)
-      asset(e, 'Assets/B.cs', '// "T/A"')
+      asset(e, 'Assets/B.cs', 'const string P = "T/A";')
     }
     const h = await open(p, ...a)
     if (String(p).endsWith('B.cs')) setTimeout(() => (menusRead = true), 100)

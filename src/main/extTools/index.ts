@@ -22,7 +22,7 @@ import { Tickets, accessOf, claudeServerPart, extRunOk, type DirectServers, type
 import { ExtHub, type CardAnswer, type ExtSession } from './hub'
 import { ExtPipe } from './pipe'
 import { EXT_SCRIPT, EXT_SERVER, EXT_TOOL_PREFIX, extToolNames, type ExtPaths, type ExtSecret } from './serverCore'
-import { HIDDEN_RE } from './servers/toolCore'
+import { HIDDEN_RE, quoted } from './servers/toolCore'
 import { MENU_PATH_MAX } from './servers/unityCore'
 import {
   disposeUnityLinks,
@@ -38,7 +38,7 @@ import {
   unityProjectKey,
   unitySeenReady
 } from './servers/unity'
-import { menusIn, scanMenus, stateOf, type MenuCode } from './servers/unityMenus'
+import { menusIn, scanMenus, stateOf, type MenuCode, type TwiceCode } from './servers/unityMenus'
 import * as store from './store'
 
 const UNITY: ExtServerId = 'unity'
@@ -567,6 +567,8 @@ const LIST_MS = 60_000
 const SHOWN_MAX = 300
 const PICKS_MAX = 100
 const LISTS_KEPT = 10
+/** menus that are named as written twice */
+const TWICE_MAX = 10
 
 /** What was read for a view. menus = null: the scripts were not read */
 interface Listing {
@@ -575,6 +577,8 @@ interface Listing {
   status: ExtMenusStatus
   text: string
   menus: ReadonlyMap<string, MenuCode> | null
+  /** Unity has them too, but their path is written twice */
+  twice?: readonly TwiceCode[]
 }
 /** What a view on the screen stood for: a pick names the view, never the code. offers = what could be picked in it, and that was
  *  really in it */
@@ -594,7 +598,8 @@ function menusView(roomId: string, l: Listing): ExtMenusView {
   const offers = l.status === 'ready' ? menus.flatMap((m) => l.menus?.get(m.path) ?? []) : []
   lists.set(list, { roomId, from: l, offers: new Map(offers.map((m) => [m.path, m])) })
   for (const k of lists.keys()) if (lists.size > LISTS_KEPT) lists.delete(k)
-  return { status: l.status, text: l.text, list, menus: menus.sort((a, b) => a.path.localeCompare(b.path, 'ko')), more: Math.max(0, others.length - SHOWN_MAX) }
+  const twice = l.status === 'ready' || l.status === 'read-only' ? (l.twice ?? []) : []
+  return { twice: twice.slice(0, TWICE_MAX).map(({ path, file, also }) => ({ path: quoted(path, 200), files: [...new Set([file, also])].map((f) => quoted(f, 200)) })), twiceMore: Math.max(0, twice.length - TWICE_MAX), status: l.status, text: l.text, list, menus: menus.sort((a, b) => a.path.localeCompare(b.path, 'ko')), more: Math.max(0, others.length - SHOWN_MAX) }
 }
 
 /** Only looks: Unity's list of its menus and the project's scripts, both now. */
@@ -638,7 +643,8 @@ async function readMenus(roomId: string): Promise<Listing> {
     const menus = 'menus' in code ? (Array.isArray(said) ? menusIn(code.menus, said) : code.menus) : null
     if (!Array.isArray(said)) return { project: project.folder, ...said, menus }
     if (!menus) return { project: project.folder, status: 'unread', text: 'problem' in code ? code.problem : '', menus }
-    return { project: project.folder, status: 'ready', text: '', menus }
+    const twice = 'menus' in code ? [...menusIn(code.twice, said).values()].sort((a, b) => a.path.localeCompare(b.path, 'ko')) : []
+    return { project: project.folder, status: 'ready', text: '', menus, twice }
   } catch {
     return { project: project.folder, status: 'unread', text: defaults.problems.unknown.join('\n'), menus: null }
   } finally {

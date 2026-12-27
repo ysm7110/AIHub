@@ -116,6 +116,12 @@ export interface ExtMenusView {
   menus: ExtMenuRow[]
   /** how many more there are that are not in `menus` (0 = all are) */
   more: number
+  /** Unity has these and their code was found, but the same path is written once more, so they cannot be picked: the first few,
+   *  with the scripts it is written in (one = twice in that one). Only for ready / read-only.
+   *  Both already in 「」, with characters nobody sees written as their code: only to be shown */
+  twice: { path: string; files: string[] }[]
+  /** how many more of those */
+  twiceMore: number
 }
 
 export interface ExtMenuPickResult {

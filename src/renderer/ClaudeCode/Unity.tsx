@@ -405,6 +405,13 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
             </ul>
           )}
           {!!view?.more && <p className="cx-hint">{M.more.replace('{n}', String(view.more))}</p>}
+          {!reading && known && !!view?.twice.length && (
+            <p className="cx-hint cc-unity-twice">
+              {M.twice}{' '}
+              {view.twice.map((m) => M.twiceOne.replace(/\{(name|files)\}/g, (_, k) => (k === 'name' ? m.path : m.files.join(', ')))).join(', ')}
+              {view.twiceMore > 0 && ` ${M.twiceMore.replace('{n}', String(view.twiceMore))}`}
+            </p>
+          )}
           {!reading && !busy && (status === 'unread' || status === 'closed' || (known && !rows.length)) && (
             <button
               className="cx-btn cx-small"

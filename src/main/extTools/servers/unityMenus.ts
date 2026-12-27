@@ -43,7 +43,8 @@ export function menuName(raw: string): string {
 // ---------- one script ----------
 // Two looks at the same text, and neither takes C# apart (what a comment, a text or an #if really covers is easy to get wrong):
 //  - declarations(): narrow. Only one clean shape on a line of its own, and only where nothing before it could switch it off
-//  - eachText(): wide. EVERYTHING between two neighbouring quotes, also in comments, behind #if and in constants. A path that is
+//  - eachText(): wide. EVERYTHING between two neighbouring quotes, also behind #if, in constants and in comments (but for lines
+//    that surely are one: notes()). A path that is
 //    written once more as a whole text anywhere is not offered. A path inside a longer text or without quotes ("// Tools/A
 //    does …", Debug.Log("Tools/A done")) does not count: only a whole text can name a menu, and people do write those.
 // All of it takes time in proportion to the length, whatever the file holds.
@@ -106,13 +107,36 @@ function declarations(s: string): Declared[] {
   return out
 }
 
+/** What is written above a class is no second menu: the lines that begin with // (from, to), one after another. Only where such a
+ *  line is a comment for certain: whatever an #if leaves out, only a comment of the other kind or a text over several lines could
+ *  hold it, so with a sign of one of those anywhere in the file there are none. */
+const NOTE = new RegExp(`(?:^|[${NL}])[^\\S${NL}]{0,200}//[^${NL}]*`, 'g')
+function notes(s: string): (from: number, to: number) => boolean {
+  if (/\/\*|\*\/|@\$*"|"""|\ufffd/.test(s)) return () => false
+  const next = new RegExp(NOTE) // its own place in the text: several files are read at the same time
+  let at = -1
+  let end = -1
+  let more = true
+  // asked from front to back
+  return (from, to) => {
+    while (more && end <= from) {
+      const m = next.exec(s)
+      more = !!m
+      if (!m) break
+      at = m.index
+      end = next.lastIndex
+    }
+    return at <= from && to < end
+  }
+}
+
 /** Calls f with everything that stands between two quotes, once per pair (from = where the first quote is); gives way now and then. */
-async function eachText(s: string, f: (text: string, from: number) => void, breathe: () => Promise<void>): Promise<void> {
+async function eachText(s: string, f: (text: string, from: number, to: number) => void, breathe: () => Promise<void>): Promise<void> {
   let n = 0
   for (let a = s.indexOf('"'); a >= 0; ) {
     const b = s.indexOf('"', a + 1)
     if (b < 0) return
-    f(s.slice(a + 1, b), a)
+    f(s.slice(a + 1, b), a, b)
     if ((++n & 1023) === 0) await breathe()
     a = b
   }
@@ -191,8 +215,16 @@ export interface MenuCode {
   /** as it is written, with the shortcut */
   raw: string
 }
+/** a menu that is only left out because its path is written again: in `also` */
+export interface TwiceCode extends MenuCode {
+  also: string
+}
 /** menus = the ones that are written once, in one clean declaration under Assets, by path */
-export type Scan = { menus: ReadonlyMap<string, MenuCode> } | { problem: string }
+export interface Found {
+  menus: ReadonlyMap<string, MenuCode>
+  twice: ReadonlyMap<string, TwiceCode>
+}
+export type Scan = Found | { problem: string }
 
 export interface ScanLimits {
   /** files and folders looked at / scripts read / bytes of all of them */
@@ -231,9 +263,9 @@ interface Place {
   other: boolean
 }
 /** project -> what was read of each file (by its real path), and what came out of it for these very places */
-const known = new Map<string, { files: Map<string, Known>; places: readonly Place[]; menus: ReadonlyMap<string, MenuCode> | null }>()
+const known = new Map<string, { files: Map<string, Known>; places: readonly Place[]; found: Found | null }>()
 /** the ones used last stay */
-function remember(project: string, k: { files: Map<string, Known>; places: readonly Place[]; menus: ReadonlyMap<string, MenuCode> | null }): void {
+function remember(project: string, k: { files: Map<string, Known>; places: readonly Place[]; found: Found | null }): void {
   known.delete(project)
   known.set(project, k)
   for (const p of known.keys()) if (known.size > KNOWN_MAX) known.delete(p)
@@ -260,7 +292,8 @@ async function readOne(file: string, was: Known | undefined, max: ScanLimits, ro
       const mine = new Set(found.map((d) => d.at))
       raws = found.filter((d) => !d.check).map((d) => d.raw)
       await breathe()
-      await eachText(text, (t, from) => mine.has(from) || marks.note(t), breathe)
+      const isNote = notes(text)
+      await eachText(text, (t, from, to) => mine.has(from) || isNote(from, to) || marks.note(t), breathe)
       // not UTF-8: Unity reads it with the letters of this PC
       if (text.includes('\ufffd')) await eachText(new TextDecoder('euc-kr').decode(b), (t) => marks.note(t), breathe)
     } else {
@@ -348,7 +381,7 @@ async function placesOf(project: string, go: () => void, max: ScanLimits): Promi
 }
 
 /** One look at all of them. same = every file is as the look before left it */
-async function scan(project: string, signal: AbortSignal, max: ScanLimits): Promise<{ menus: ReadonlyMap<string, MenuCode>; same: boolean }> {
+async function scan(project: string, signal: AbortSignal, max: ScanLimits): Promise<{ found: Found; same: boolean }> {
   const go = (): void => {
     if (signal.aborted) throw new Error('given up')
   }
@@ -400,40 +433,55 @@ async function scan(project: string, signal: AbortSignal, max: ScanLimits): Prom
         const k = now.get(real) ?? old?.files.get(real)
         return k ? [[real, k] as const] : []
       })
-      remember(project, { files: new Map(files), places: [], menus: null })
+      remember(project, { files: new Map(files), places: [], found: null })
     }
     throw bad.reason
   }
-  if (!fresh && old?.menus && old.places.length === places.length && places.every((p, i) => p.real === old.places[i].real && p.shown === old.places[i].shown && p.other === old.places[i].other)) {
+  if (!fresh && old?.found && old.places.length === places.length && places.every((p, i) => p.real === old.places[i].real && p.shown === old.places[i].shown && p.other === old.places[i].other)) {
     remember(project, old)
-    return { menus: old.menus, same: true }
+    return { found: old.found, same: true }
   }
 
   // one clean declaration, and its path written nowhere else
-  const wanted = new Map<number, MenuCode | null>()
+  /** code = its first clean declaration, also = where it is written again ('' = nowhere) */
+  const wanted = new Map<number, { code: MenuCode | null; also: string }>()
   for (const p of places) {
     const k = now.get(p.real)
     for (const raw of k?.raws ?? []) {
       const path = menuName(raw)
       const m = mark(path)
-      wanted.set(m, k && !p.other && pickable(path) && !wanted.has(m) ? { path, raw, file: p.shown, hash: k.hash, id: k.id } : null)
+      const code = k && !p.other && pickable(path) ? { path, raw, file: p.shown, hash: k.hash, id: k.id } : null
+      const was = wanted.get(m)
+      if (!was) wanted.set(m, { code, also: code ? '' : p.shown })
+      else {
+        was.also ||= p.shown
+        was.code ??= code
+      }
     }
     await breathe()
   }
-  for (const k of now.values()) {
-    if (k.marks.bytes) k.marks.find(wanted, (m) => wanted.set(m, null))
+  for (const p of places) {
+    const again = (m: number): void => {
+      const w = wanted.get(m)
+      if (w) w.also ||= p.shown
+    }
+    now.get(p.real)?.marks.find(wanted, again)
     await breathe()
   }
-  const menus = new Map([...wanted.values()].flatMap((m) => (m ? [[m.path, m] as const] : [])))
-  remember(project, { files: now, places, menus })
-  return { menus, same: false }
+  const ones = [...wanted.values()]
+  const found: Found = {
+    menus: new Map(ones.flatMap(({ code, also }) => (code && !also ? [[code.path, code] as const] : []))),
+    twice: new Map(ones.flatMap(({ code, also }) => (code && also ? [[code.path, { ...code, also }] as const] : [])))
+  }
+  remember(project, { files: now, places, found })
+  return { found, same: false }
 }
 /** Reading takes long, and what was read first may be another one at the end: good only when one more look (which only asks for
  *  the state of each file, so it is quick) finds everything as it was. */
-async function steady(project: string, signal: AbortSignal, max: ScanLimits): Promise<ReadonlyMap<string, MenuCode>> {
+async function steady(project: string, signal: AbortSignal, max: ScanLimits): Promise<Found> {
   for (let n = 0; n < PASSES; n++) {
     const got = await scan(project, signal, max)
-    if (got.same) return got.menus
+    if (got.same) return got.found
   }
   throw new Error('they keep changing')
 }
@@ -445,7 +493,7 @@ export function scanMenus(project: string, signal: AbortSignal, max: ScanLimits 
   const mine = (queues.get(project) ?? Promise.resolve())
     .then(() => steady(project, signal, max))
     .then(
-      (menus): Scan => ({ menus }),
+      (found): Scan => found,
       (e: unknown): Scan => ({ problem: e instanceof TooMuch ? TOO_MANY : NOT_READ })
     )
   queues.set(project, mine)
@@ -456,7 +504,7 @@ export function scanMenus(project: string, signal: AbortSignal, max: ScanLimits 
 /** THE judgement which menus there are, for the screen, menu_list, the card and right before one is sent: Unity's own list (read
  *  just then) has the path exactly once. Written "A %g" it is "A" that Unity shows; when it also has "A %g" itself (no shortcut
  *  after all, or another menu), which one is meant is not known. */
-export function menusIn(menus: ReadonlyMap<string, MenuCode>, listed: readonly string[]): Map<string, MenuCode> {
+export function menusIn<T extends MenuCode>(menus: ReadonlyMap<string, T>, listed: readonly string[]): Map<string, T> {
   const times = new Map<string, number>()
   for (const p of listed) times.set(p, (times.get(p) ?? 0) + 1)
   return new Map([...menus].filter(([path, m]) => times.get(path) === 1 && (m.raw === path || !times.has(m.raw))))
