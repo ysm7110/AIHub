@@ -275,7 +275,7 @@ await test('Claude 설정: 이 폴더에 닿는 등록만 끔', () => {
   const direct = { command: 'unity', args: ['mcp'] }
   const main = { mcpServers: { game: direct, other: { command: 'node', args: [] } }, projects: { '/w/a': { mcpServers: { here: direct } }, '/w/b': { mcpServers: { there: direct } } } }
   const d = gate.claudeDirect(main, [{ mcpServers: { file: direct } }], '/w/a/sub', false, unity.isUnityMcp, srv.EXT_SERVER)
-  assert.deepEqual(d, { off: ['game', 'file', 'here'], sure: true, taken: false, oursOff: false })
+  assert.deepEqual(d, { off: ['game', 'file', 'here'], sure: true, taken: false, oursOff: false, leaks: [], leaky: false })
   assert.equal(gate.claudeDirect({}, [], '/w/a', true, unity.isUnityMcp, srv.EXT_SERVER).sure, false)
   assert.equal(gate.claudeDirect({ mcpServers: { 'aihub-tools': {} } }, [], '/w', false, unity.isUnityMcp, srv.EXT_SERVER).taken, true)
   assert.equal(gate.claudeServerPart('my unity.x'), 'my_unity_x')
@@ -283,7 +283,7 @@ await test('Claude 설정: 이 폴더에 닿는 등록만 끔', () => {
 await test('Codex 설정: 확실히 못 끄면 sure=false', () => {
   const c = (user, project = []) => gate.codexDirect(user, project, false, unity.isUnityMcp, srv.EXT_SERVER)
   const reg = (name) => `[mcp_servers.${name}]\ncommand = "unity"\nargs = ["mcp"]\n`
-  assert.deepEqual(c(reg('game')), { off: ['game'], sure: true, taken: false, oursOff: false })
+  assert.deepEqual(c(reg('game')), { off: ['game'], sure: true, taken: false, oursOff: false, leaks: [], leaky: false })
   assert.equal(c(`${reg('game')}enabled = false\n`).off.length, 0)
   assert.equal(c(reg('"내 유니티"')).sure, false)
   assert.equal(c('', [reg('game')]).sure, false)

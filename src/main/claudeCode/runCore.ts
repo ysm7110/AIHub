@@ -17,8 +17,8 @@ import type {
   CcRunLog
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
-import type { DirectServers, ExtAccess } from '../extTools/gateCore'
-import type { ExtPast } from '../extTools/inheritCore'
+import type { DirectServers } from '../extTools/gateCore'
+import type { ExtOfRun } from '../extTools/host'
 import { boardEmpty, boardSummary, finishBoard, newBoard, publicBoard, type BoardState } from './board'
 import type { BgTask } from './bgWaitCore'
 import { endChanges } from './changes'
@@ -81,10 +81,8 @@ export interface Run {
   /** the lowest permission the room had since this run was made: external tools never get more than that */
   extPermission: CcPermission
   /** … and the lowest its other 외부 도구 settings allowed since then, starting with what the room may do then (../extTools/index.ts extBegin, ../extTools/index.ts takeBack): raising, unblocking or
-   *  [다시 쓰기] counts from the next message */
-  extLow: ExtAccess
-  /** … by what kept it there, for a room that goes on from this one */
-  extPast?: ExtPast
+   *  [다시 쓰기] counts from the next message. For each program on its own; absent = nothing */
+  extOf: ExtOfRun
   /** … it is decided which tools this run got, if any */
   extPlanned?: boolean
   /** direct ways to the program that were closed for this run: they stay closed until it ends (../extTools/index.ts holdDirect).
@@ -280,7 +278,7 @@ export function newRun(roomId: string, engine: CcEngine, permission: CcPermissio
     engine,
     permission,
     extPermission: permission,
-    extLow: 'none', // until ../extTools/index.ts extBegin says what the room may do
+    extOf: {}, // until ../extTools/index.ts extBegin says what the room may do
     scheduled,
     human: false,
     autoDenied: 0,

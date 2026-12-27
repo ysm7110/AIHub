@@ -11,7 +11,7 @@ import { EXT_SERVER } from './serverCore'
 import { isUnityMcp } from './servers/unityCore'
 
 const MAX_BYTES = 8 * 1024 * 1024
-const UNSURE: DirectServers = { off: [], sure: false, taken: false, oursOff: false }
+const UNSURE: DirectServers = { off: [], sure: false, taken: false, oursOff: false, leaks: [], leaky: true }
 
 /** `file` in the folder and in every folder above it */
 function upward(cwd: string, file: string): string[] {

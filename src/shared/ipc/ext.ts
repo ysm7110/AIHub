@@ -2,9 +2,8 @@
 // areas). The renderer sends ids and switches only; folder, project, permission and commands are decided in main
 // (src/main/extTools/).
 
-/** built-in external programs. Stage 1: unity only. */
+/** built-in external programs. Stage 1: unity only. Main takes only what is added there (src/main/extTools/index.ts addExtProgram) */
 export type ExtServerId = 'unity'
-export const EXT_SERVER_IDS: ExtServerId[] = ['unity']
 
 /** off = nobody uses it now (it starts when an AI needs it); that is not an error */
 export type ExtLinkState = 'off' | 'connecting' | 'connected' | 'reconnecting' | 'failed'

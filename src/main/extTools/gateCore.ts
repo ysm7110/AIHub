@@ -371,9 +371,9 @@ export class Locks {
     }
     return out
   }
-  /** a change whose result nobody has looked at yet ('' = any project) */
-  open(project: string): 'sending' | 'unsure' | null {
-    const list = [...this.map].filter(([p]) => !project || p === project).map(([, l]) => l)
+  /** a change whose result nobody has looked at yet ('' = any project that `counts`) */
+  open(project: string, counts: (project: string) => boolean = () => true): 'sending' | 'unsure' | null {
+    const list = [...this.map].filter(([p]) => (!project || p === project) && counts(p)).map(([, l]) => l)
     return list.some((l) => l.sending) ? 'sending' : list.some((l) => l.unsure && !l.looked) ? 'unsure' : null
   }
   /** who keeps others from changing the project now */
@@ -399,6 +399,8 @@ type IsDirect = (command: unknown, args: unknown) => boolean
 /** A registered server that asks for the relay's own variables could take its ticket: treated like a direct one. */
 const wantsTicket = (s: Record<string, unknown>): boolean =>
   Array.isArray(s.env_vars) && s.env_vars.some((v) => EXT_VARS.includes(String(isObj(v) ? v.name : v).toUpperCase()))
+/** servers whose command is of no interest */
+const none: IsDirect = () => false
 const directIn = (servers: unknown, isDirect: IsDirect): string[] =>
   isObj(servers) ? Object.entries(servers).flatMap(([n, s]) => (isObj(s) && s.enabled !== false && (isDirect(s.command, s.args) || wantsTicket(s)) ? [n] : [])) : []
 const hasName = (servers: unknown, name: string): boolean => isObj(servers) && Object.prototype.hasOwnProperty.call(servers, name)
@@ -414,6 +416,10 @@ export interface DirectServers {
   taken: boolean
   /** … and it can be switched off by name (Codex: it is in the person's own file) */
   oursOff: boolean
+  /** of `off`: could take the ticket of a run, so it is off in every run that gets one, whatever program that is for */
+  leaks: string[]
+  /** there is (or may be) such a one that cannot be switched off for certain: no ticket for the run */
+  leaky: boolean
 }
 
 /**
@@ -425,7 +431,7 @@ export function claudeDirect(main: unknown, mcpJsons: readonly unknown[], folder
   const maps: unknown[] = [isObj(main) ? main.mcpServers : undefined, ...mcpJsons.map((j) => (isObj(j) ? j.mcpServers : undefined))]
   if (isObj(main) && isObj(main.projects)) for (const [p, v] of Object.entries(main.projects)) if (isObj(v) && isUnder(folder, p)) maps.push(v.mcpServers)
   const taken = maps.some((m) => hasName(m, ours))
-  return { off: [...new Set(maps.flatMap((m) => directIn(m, isDirect)))], sure: !unreadable, taken, oursOff: taken }
+  return { off: [...new Set(maps.flatMap((m) => directIn(m, isDirect)))], sure: !unreadable, taken, oursOff: taken, leaks: [], leaky: false } // the ticket is only in the environment of our own server
 }
 
 /** a name the Codex SDK can put into `--config mcp_servers.<name>.enabled=false` as it is */
@@ -437,12 +443,13 @@ const BARE_RE = /^[A-Za-z0-9_-]{1,100}$/
  * and so does not read, and switching off a server that is not there makes Codex refuse to start.
  */
 export function codexDirect(user: string, project: readonly string[], unreadable: boolean, isDirect: IsDirect, ours: string): DirectServers {
-  const out: DirectServers = { off: [], sure: !unreadable, taken: false, oursOff: false }
+  const out: DirectServers = { off: [], sure: !unreadable, taken: false, oursOff: false, leaks: [], leaky: unreadable }
   const read = (text: string): Record<string, unknown> => {
     try {
       return parseToml(text.replace(/^\uFEFF/, '')) as Record<string, unknown>
     } catch {
       out.sure = false
+      out.leaky = true
       return {}
     }
   }
@@ -450,11 +457,15 @@ export function codexDirect(user: string, project: readonly string[], unreadable
   out.off = directIn(mine.mcp_servers, isDirect)
   if (out.off.some((n) => !BARE_RE.test(n))) out.sure = false
   out.off = out.off.filter((n) => BARE_RE.test(n))
+  const leaks = directIn(mine.mcp_servers, none)
+  out.leaks = leaks.filter((n) => BARE_RE.test(n))
+  if (leaks.length !== out.leaks.length) out.leaky = true
   out.taken = out.oursOff = hasName(mine.mcp_servers, ours)
   const others = project.map(read)
   if (isObj(mine.profiles)) others.push(...Object.values(mine.profiles).filter(isObj))
   for (const o of others) {
     if (directIn(o.mcp_servers, isDirect).some((n) => !out.off.includes(n))) out.sure = false
+    if (directIn(o.mcp_servers, none).some((n) => !out.leaks.includes(n))) out.leaky = true
     if (hasName(o.mcp_servers, ours)) out.taken = true
   }
   return out

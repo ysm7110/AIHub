@@ -7,7 +7,7 @@ import { TOP, isLower, lower, type ExtAccess } from './gateCore'
 export type GuidState = 'same' | 'other' | 'unsaved' | 'unread'
 export const guidState = (saved: string, now: string): GuidState => (!now ? 'unread' : !saved ? 'unsaved' : saved === now ? 'same' : 'other')
 
-/** The lowest a run had since it was made, by what kept it there (run.extPast). */
+/** The lowest a run had since it was made, by what kept it there (run.extOf). */
 export interface ExtPast {
   /** the room's own: its switch, level and permission, another folder */
   own: ExtAccess
