@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-28 | AIHub 방 | 채팅에 동영상 첨부 | main 첨부·midrun·runner(claude/codex/agy)·roomHelpers, resources/aihub-agents-mcp.cjs, shared/videoView.ts·cc.ts(자기 줄), Composer.tsx·Messages.tsx, claude-code.css(cc-att) |

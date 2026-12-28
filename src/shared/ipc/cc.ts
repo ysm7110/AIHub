@@ -658,7 +658,8 @@ export interface CcSearchHit {
 }
 
 /** 'image' = png/jpg/gif/webp (sent as an image), 'text' = text/code file (contents or path sent as text) */
-export type CcAttachmentKind = 'image' | 'text'
+/** 'video' = mp4 / webm / mov: copied into the app's own folder, given to the AI as a path (which AI watches it: ../videoView.ts) */
+export type CcAttachmentKind = 'image' | 'text' | 'video'
 
 /** A file staged in main for the next cc:send (validated: exists, size/type limits). */
 export interface CcAttachment {
@@ -690,6 +691,9 @@ export const CC_ATTACH_LIMITS = {
   maxFiles: 10,
   imageBytes: 5 * 1024 * 1024,
   textBytes: 1024 * 1024,
+  videoBytes: 200 * 1024 * 1024,
+  /** videos in one message */
+  maxVideos: 1,
   /** clipboard paste: max raw bytes accepted over IPC */
   pasteBytes: 5 * 1024 * 1024
 } as const
