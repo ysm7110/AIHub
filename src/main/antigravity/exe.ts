@@ -22,6 +22,7 @@ import { AGY_MODEL_RE, AGY_OFF_MSG, type CcStatus } from '../../shared/ipc'
 import { settings } from '../storage/settings'
 import { cachedLookup, fileKind, runQuick, whereAll, whereLookup } from '../claudeCode/proc'
 import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
+import { agyHasUsage } from '../usage/agyLimitsCore'
 
 /** What to spawn: command (always an .exe) + leading args (e.g. the .js script for node.exe). */
 export interface AgySpawn {
@@ -288,4 +289,22 @@ export async function listAgyModels(): Promise<{ models: string[]; error?: strin
   const models = [...found]
   modelCache = { at: Date.now(), models }
   return { models }
+}
+
+// ---------- plan limits ----------
+
+/** `agy usage --json`: its raw output (parsed by ../usage/agyLimitsCore.ts). No prompt is sent. Throws a Korean message. */
+export async function readAgyUsage(): Promise<string> {
+  assertAgyAllowed()
+  const f = await lookup.get()
+  if (!f.spawn) throw new Error('Antigravity CLI 없음')
+  if (!agyHasUsage(f.version)) throw new Error('Antigravity CLI 를 업데이트하면 볼 수 있어요')
+  const startedAt = Date.now()
+  const r = await run(f.spawn, ['usage', '--json'], 30_000)
+  if (r.ok) return r.out
+  if (loginLost('antigravity', [r.err, r.out])) {
+    reportRun('antigravity', startedAt, false, true)
+    throw new Error(loginLostText())
+  }
+  throw new Error('한도 조회 실패')
 }

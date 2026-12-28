@@ -1,0 +1,715 @@
+AI Hub(Electron+TS, Windows 앱)의 작은 기능 코드 검토를 부탁한다. 파일은 못 열 수 있으니 아래 자료만 보고 판단해라.
+사용자: 개발자가 아닌 한 사람, 여러 방을 동시에 돌림, 작은 모니터(1280x672, 사이드바 폭 170px)도 씀.
+요청: 방 목록 아래 "사용량 한도"에 "Antigravity 한도는 아직 지원 안 됨" 대신 Claude·Codex 처럼 5시간·주간 한도와 새로 고침을 보여 준다. 새 칸은 만들지 않는다. 방의 모델에 맞는 묶음(Gemini / Claude·GPT)을 보여 준다.
+범위 밖: 방에 보내는 잔여량 안내, 상세 패널, 한도 도우미, 알림.
+사실: 공식 명령 `agy usage --json`(1.5.22부터, 이 PC 1.6.4)은 토큰 0, 약 5초. Antigravity 는 설정에서 켰을 때만 agy 를 실행해야 한다(agyAllowed). schedules.ts·team.ts·Team.tsx 는 engine==='antigravity' 를 먼저 걸러 새 값의 영향을 받지 않는다.
+물을 것: 틀린 동작, 빠진 경우, 경합, 꺼진 상태에서 실행되는 구멍. 취향 지적은 빼라.
+답: "통과 / 고치면 통과(목록) / 다시 생각(이유)" 중 하나로 시작, 한국어, 짧게.
+
+=== git diff
+diff --git a/src/main/antigravity/exe.ts b/src/main/antigravity/exe.ts
+index 65eba84..22fce4f 100644
+--- a/src/main/antigravity/exe.ts
++++ b/src/main/antigravity/exe.ts
+@@ -22,6 +22,7 @@ import { AGY_MODEL_RE, AGY_OFF_MSG, type CcStatus } from '../../shared/ipc'
+ import { settings } from '../storage/settings'
+ import { cachedLookup, fileKind, runQuick, whereAll, whereLookup } from '../claudeCode/proc'
+ import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
++import { agyHasUsage } from '../usage/agyLimitsCore'
+ 
+ /** What to spawn: command (always an .exe) + leading args (e.g. the .js script for node.exe). */
+ export interface AgySpawn {
+@@ -289,3 +290,21 @@ export async function listAgyModels(): Promise<{ models: string[]; error?: strin
+   modelCache = { at: Date.now(), models }
+   return { models }
+ }
++
++// ---------- plan limits ----------
++
++/** `agy usage --json`: its raw output (parsed by ../usage/agyLimitsCore.ts). No prompt is sent. Throws a Korean message. */
++export async function readAgyUsage(): Promise<string> {
++  assertAgyAllowed()
++  const f = await lookup.get()
++  if (!f.spawn) throw new Error('Antigravity CLI 없음')
++  if (!agyHasUsage(f.version)) throw new Error('Antigravity CLI 를 업데이트하면 볼 수 있어요')
++  const startedAt = Date.now()
++  const r = await run(f.spawn, ['usage', '--json'], 30_000)
++  if (r.ok) return r.out
++  if (loginLost('antigravity', [r.err, r.out])) {
++    reportRun('antigravity', startedAt, false, true)
++    throw new Error(loginLostText())
++  }
++  throw new Error('한도 조회 실패')
++}
+diff --git a/src/main/usage/limits.ts b/src/main/usage/limits.ts
+index 02c213c..eadc6d9 100644
+--- a/src/main/usage/limits.ts
++++ b/src/main/usage/limits.ts
+@@ -1,5 +1,6 @@
+ // [usage] Subscription plan limits (5-hour / weekly) for Claude Code and Codex.
+ // Claude: Agent SDK control request (no prompt is sent, no usage spent). EXPERIMENTAL API -> always guarded.
++// Antigravity: `agy usage --json` (official, no prompt), only while it is switched on; shown, never used for forecasts or alerts.
+ // Codex: `codex app-server` JSON-RPC (account/rateLimits/read only; never account/read = personal data).
+ import { spawn } from 'node:child_process'
+ import fs from 'node:fs'
+@@ -15,6 +16,8 @@ import { showMainWindow } from '../windows/mainWindow'
+ import { registerLedgerIpc } from './ledger'
+ import { exePath } from '../claudeCode/exe'
+ import { codexExePath } from '../codex/exe'
++import { agyAllowed, readAgyUsage } from '../antigravity/exe'
++import { parseAgyUsage } from './agyLimitsCore'
+ import { applyLimitHint, liveHolds, nextHoldEnd, withHolds, type LimitHint, type LimitHolds } from './limitHintCore'
+ import type { LimitAdvisorPrefs, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
+ 
+@@ -38,6 +41,7 @@ const offs: Array<() => void> = []
+ let mainWin: BrowserWindow | null = null
+ let timer: NodeJS.Timeout | undefined
+ let runTimer: NodeJS.Timeout | undefined
++let agyRunTimer: NodeJS.Timeout | undefined
+ let pushTimer: NodeJS.Timeout | undefined
+ let visible = true
+ let reading = false
+@@ -445,6 +449,39 @@ async function readOne(engine: Engine): Promise<void> {
+   }
+ }
+ 
++let agyReading = false
++let agyLastReadAt = 0
++
++/** Antigravity on its own (a slow agy never holds up the other two). Off = nothing is started and old numbers go away. */
++async function readAgy(minGap: number): Promise<void> {
++  if (agyReading || disposed) return
++  if (!agyAllowed()) {
++    agyLastReadAt = 0
++    if (state.antigravity) {
++      delete state.antigravity
++      push()
++    }
++    return
++  }
++  if (Date.now() - agyLastReadAt < minGap) return
++  agyReading = true
++  agyLastReadAt = Date.now()
++  let next: LimitSource
++  try {
++    next = { windows: parseAgyUsage(await readAgyUsage()), updatedAt: Date.now() }
++  } catch (e) {
++    const error = e instanceof Error ? e.message.slice(0, 120) : '읽기 실패'
++    next = { ...(state.antigravity ?? { windows: [], updatedAt: 0 }), stale: true, error }
++  } finally {
++    agyReading = false
++  }
++  if (disposed) return
++  // switched off while agy ran
++  if (agyAllowed()) state.antigravity = next
++  else delete state.antigravity
++  push()
++}
++
+ async function readAll(minGap: number): Promise<void> {
+   if (reading || disposed) return
+   reading = true
+@@ -468,6 +505,7 @@ function scheduleNext(delay: number): void {
+   clearTimeout(timer)
+   if (disposed) return
+   timer = setTimeout(async () => {
++    void readAgy(MIN_AUTO_GAP_MS)
+     await readAll(MIN_AUTO_GAP_MS)
+     scheduleNext(intervalMs())
+   }, Math.max(delay, 5_000))
+@@ -526,7 +564,12 @@ export function initLimits(win: BrowserWindow): void {
+   disposed = false
+   offs.push(
+     hubEvents.on('limits:claude-hint', applyHint),
+-    hubEvents.on('cc:run-end', () => {
++    hubEvents.on('cc:run-end', ({ engine }) => {
++      if (engine === 'antigravity') {
++        clearTimeout(agyRunTimer)
++        agyRunTimer = setTimeout(() => void readAgy(MIN_RUN_GAP_MS), 5_000)
++        return
++      }
+       clearTimeout(runTimer)
+       runTimer = setTimeout(() => void readAll(MIN_RUN_GAP_MS), 5_000)
+     }),
+@@ -536,6 +579,7 @@ export function initLimits(win: BrowserWindow): void {
+     }),
+     hubEvents.on('settings:changed', ({ key }) => {
+       if (key === 'usage') scheduleNext(intervalMs())
++      if (key === 'antigravity') void readAgy(0) // switched on / off, or another agy path
+     })
+   )
+   scheduleNext(10_000)
+@@ -552,7 +596,7 @@ export function registerLimitsIpc(): void {
+       return { throttled: true, nextInMs: Math.max(0, MANUAL_GAP_MS - since), limits: getLimits() }
+     }
+     lastManualAt = Date.now()
+-    await readAll(0)
++    await Promise.all([readAll(0), readAgy(0)])
+     scheduleNext(intervalMs())
+     return { throttled: false, nextInMs: 0, limits: getLimits() }
+   })
+@@ -562,6 +606,7 @@ export function disposeLimits(): void {
+   disposed = true
+   clearTimeout(timer)
+   clearTimeout(runTimer)
++  clearTimeout(agyRunTimer)
+   clearTimeout(hintTimer)
+   clearTimeout(holdTimer)
+   clearTimeout(pushTimer)
+diff --git a/src/renderer/ClaudeCode/LimitsSection.tsx b/src/renderer/ClaudeCode/LimitsSection.tsx
+index a1ea5f9..ec3c899 100644
+--- a/src/renderer/ClaudeCode/LimitsSection.tsx
++++ b/src/renderer/ClaudeCode/LimitsSection.tsx
+@@ -1,7 +1,7 @@
+ // [cc] "사용량 한도" (plan limit windows: 5-hour / weekly %) at the top of the token usage card. Data and formatting
+ // come from the usage area (StatusBar useLimits + format helpers, read-only); this file only lays it out.
+ import { useEffect, useState } from 'react'
+-import type { CcEngine, LimitSource } from '../../shared/ipc'
++import type { AgyLimitGroup, CcEngine, LimitSource } from '../../shared/ipc'
+ import { emitApp } from '../layout/appBus'
+ import { useLimits } from '../StatusBar'
+ import { History, RefreshCw, Timer } from 'lucide-react'
+@@ -33,13 +33,16 @@ export function useAlertPct(): number {
+   return v
+ }
+ 
+-const NAME: Record<'claude' | 'codex', string> = { claude: 'Claude', codex: 'Codex' }
++const NAME: Record<CcEngine, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
++const GROUP_NAME: Record<AgyLimitGroup, string> = { gemini: 'Gemini', other: 'Claude·GPT' }
++/** which Antigravity limit a model uses; a room without a chosen model gets the Gemini one (the chip says which is shown) */
++const groupOfModel = (slug: string | undefined): AgyLimitGroup => (!slug?.trim() || /gemini/i.test(slug) ? 'gemini' : 'other')
+ const remainText = (ms: number | null): string => {
+   const r = fmtRemain(ms)
+   return !r ? '' : r === '곧 초기화' ? r : `${r} 후 초기화`
+ }
+ 
+-export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Element {
++export function LimitsSection({ engine, modelSlug }: { engine: CcEngine; modelSlug?: string }): React.JSX.Element {
+   const limits = useLimits()
+   const alertPct = useAlertPct()
+   const adv = useAdvisorPrefs()
+@@ -53,19 +56,12 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
+     return () => window.clearTimeout(t)
+   }, [note])
+ 
+-  if (engine === 'antigravity') {
+-    return (
+-      <div className="cc-lim">
+-        <div className="cc-lim-head">
+-          <span className="cc-usage-title">사용량 한도</span>
+-        </div>
+-        <div className="cc-lim-empty">Antigravity 한도는 아직 지원 안 됨</div>
+-      </div>
+-    )
+-  }
+-
+   const hooked = limits[engine]
+-  const src = fresh && (!hooked || fresh.updatedAt > hooked.updatedAt) ? fresh : hooked
++  const all = fresh && (!hooked || fresh.updatedAt > hooked.updatedAt) ? fresh : hooked
++  // Antigravity: only the limits of the room's model are drawn; the other group is in the chip's tooltip
++  const agy = engine === 'antigravity'
++  const group = agy ? groupOfModel(modelSlug) : undefined
++  const src = all && group ? { ...all, windows: all.windows.filter((w) => w.group === group) } : all
+   const wins = src ? cellWindows(src) : []
+   const name = NAME[engine]
+   const top = src && wins.length ? limitClass(limitTop(src), alertPct) : ''
+@@ -93,6 +89,25 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
+             {src.plan}
+           </span>
+         )}
++        {group && all && all.windows.length > 0 && (
++          <span
++            className="cc-lim-plan cc-lim-group"
++            title={[
++              modelSlug?.trim() ? '이 방의 모델이 쓰는 한도예요.' : '방에 모델을 정하지 않아 Gemini 한도를 보여 줘요.',
++              ...(['gemini', 'other'] as const).map(
++                (g) =>
++                  `${GROUP_NAME[g]}: ${
++                    all.windows
++                      .filter((w) => w.group === g)
++                      .map((w) => `${w.label} ${Math.round(w.usedPct)}% 사용`)
++                      .join(' · ') || '정보 없음'
++                  }`
++              )
++            ].join('\n')}
++          >
++            {GROUP_NAME[group]}
++          </span>
++        )}
+         {src?.stale && (
+           <span className="cc-lim-stale" title={`마지막으로 읽은 값이에요. 이후 읽기 실패: ${src.error ?? '알 수 없음'}`}>
+             <Ic icon={History} size="xs" />
+@@ -107,15 +122,16 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
+         >
+           <Ic icon={RefreshCw} size="xs" />
+         </button>
+-        <button
++        {/* 상세 패널과 한도 도우미는 아직 Claude·Codex 만 다뤄요 */}
++        {!agy && <button
+           className="cc-lim-link"
+           title="사용량 상세 패널 열기"
+           onClick={() => emitApp('panel:open', { panel: 'usage' })}
+         >
+           상세
+-        </button>
++        </button>}
+         {/* 낮은 목록에서만 보이는 한도 도우미 스위치 (아래 체크 줄 대신, claude-code.css) */}
+-        <button
++        {!agy && <button
+           className={`cc-lim-advbtn${adv.enabled ? ' on' : ''}`}
+           aria-pressed={adv.enabled}
+           title={`한도 도우미 ${adv.enabled ? '켜짐' : '꺼짐'} (눌러서 ${adv.enabled ? '끄기' : '켜기'})\n한도가 거의 찼을 때 입력창 위에 알려 주고, 가벼운 모델로 바꾸기·초기화 뒤에 보내기를 도와줘요. (자동으로 바꾸지는 않아요)`}
+@@ -123,7 +139,7 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
+           onClick={() => void setAdvisorEnabled(!adv.enabled)}
+         >
+           <Ic icon={Timer} size="xs" />
+-        </button>
++        </button>}
+       </div>
+ 
+       <div className="cc-lim-rows">
+@@ -134,9 +150,9 @@ export function LimitsSection({ engine }: { engine: CcEngine }): React.JSX.Eleme
+           const rem = remainText(w.resetsAt)
+           // 한도 도우미: the forecast sentence lives in the tooltip; only a risky window (runs out before its
+           // reset) gets a small mark on the row
+-          const fc = adv.enabled ? forecastLine(w) : null
++          const fc = adv.enabled && !agy ? forecastLine(w) : null
+           const risky = fc?.warn && fc.left !== undefined
+-          const tip = `${limitTooltip(name, src)}${fc ? `
++          const tip = `${limitTooltip(group ? `${name} ${GROUP_NAME[group]}` : name, src)}${fc ? `
+ 
+ ${w.label}: ${fc.text}
+ ${FORECAST_TIP}` : ''}`
+@@ -159,18 +175,18 @@ ${FORECAST_TIP}` : ''}`
+         })
+       ) : (
+         <div className="cc-lim-empty" title={src?.error ?? ''}>
+-          한도 정보 없음(로그인/CLI 확인)
++          {agy && src?.error ? src.error : '한도 정보 없음(로그인/CLI 확인)'}
+         </div>
+       )}
+       </div>
+       {note && <div className="cc-lim-note">{note}</div>}
+-      <label
++      {!agy && <label
+         className="cc-lim-adv"
+         title="한도가 거의 찼을 때 입력창 위에 알려 주고, 가벼운 모델로 바꾸기·초기화 뒤에 보내기를 도와줘요. (자동으로 바꾸지는 않아요)"
+       >
+         <input type="checkbox" checked={adv.enabled} onChange={(e) => void setAdvisorEnabled(e.target.checked)} />
+         한도 도우미 {adv.enabled ? '켜짐' : '꺼짐'}
+-      </label>
++      </label>}
+     </div>
+   )
+ }
+diff --git a/src/renderer/ClaudeCode/UsageCard.tsx b/src/renderer/ClaudeCode/UsageCard.tsx
+index 05509ae..14660e1 100644
+--- a/src/renderer/ClaudeCode/UsageCard.tsx
++++ b/src/renderer/ClaudeCode/UsageCard.tsx
+@@ -119,7 +119,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
+     // 접힌 토큰 사용량: 한 줄 (누르면 펼침) + 오늘 한 일 · 가계부 아이콘. 한도(위)는 항상 그대로 보여요.
+     return (
+       <section className="cc-usage folded" aria-label="토큰 사용량">
+-        <LimitsSection engine={engine} />
++        <LimitsSection engine={engine} modelSlug={room?.modelSlug} />
+         <div className="cc-usage-fold">
+           <button
+             className="cc-usage-foldbtn"
+@@ -162,7 +162,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
+ 
+   return (
+     <section className="cc-usage" aria-label="토큰 사용량">
+-      <LimitsSection engine={engine} />
++      <LimitsSection engine={engine} modelSlug={room?.modelSlug} />
+       <div className="cc-usage-body">
+         <button className="cc-usage-title cc-usage-titlebtn" aria-expanded title="토큰 사용량 한 줄로 접기" onClick={fold.toggle}>
+           <Ic icon={ChevronDown} size="xs" />
+diff --git a/src/renderer/ClaudeCode/claude-code.css b/src/renderer/ClaudeCode/claude-code.css
+index 46dca7c..9ed9b5d 100644
+--- a/src/renderer/ClaudeCode/claude-code.css
++++ b/src/renderer/ClaudeCode/claude-code.css
+@@ -1563,6 +1563,11 @@
+   border-radius: var(--radius-sm, 4px);
+   padding: 0 3px;
+ }
++/* Antigravity: 어느 모델 묶음의 한도인지 (Gemini / Claude·GPT) */
++.cc-lim-group {
++  max-width: none;
++  cursor: help;
++}
+ .cc-lim-stale {
+   color: var(--text-dim);
+   font-size: var(--font-xs, 11px);
+diff --git a/src/shared/ipc/usage.ts b/src/shared/ipc/usage.ts
+index 52ab399..b77d19a 100644
+--- a/src/shared/ipc/usage.ts
++++ b/src/shared/ipc/usage.ts
+@@ -40,6 +40,9 @@ export interface UsageHistoryRow {
+   tokens: number
+ }
+ 
++/** Antigravity counts Gemini models and the others (Claude, GPT) apart, each with its own 5-hour and weekly limit. */
++export type AgyLimitGroup = 'gemini' | 'other'
++
+ /** One plan-limit window (5-hour, weekly, ...). usedPct is an official number (0-100). */
+ export interface LimitWindow {
+   key: string
+@@ -47,6 +50,8 @@ export interface LimitWindow {
+   usedPct: number
+   /** epoch ms, null when unknown */
+   resetsAt: number | null
++  /** Antigravity only: which models share this limit */
++  group?: AgyLimitGroup
+   /** 한도 도우미: burn rate from recent readings (pct per hour); absent = not enough data */
+   ratePctPerHour?: number
+   /** epoch ms when 100% is reached at the current rate; null/absent = not before the reset */
+@@ -71,6 +76,8 @@ export interface LimitSource {
+ export interface UsageLimits {
+   claude?: LimitSource
+   codex?: LimitSource
++  /** windows of both model groups (LimitWindow.group); no forecast, no alerts */
++  antigravity?: LimitSource
+ }
+ 
+ /** 한도 도우미 preferences (settings usage.advisor / usage.deferOff). */
+=== 새 파일 agyLimitsCore.ts
+// [usage] Antigravity plan limits: pure rules, no electron / fs (tested by scripts/agy-limits.test.mjs).
+// Source: `agy usage --json` (official subcommand since CLI 1.5.22; no prompt is sent, no tokens are used).
+// Its JSON is { status, command: { name: 'usage', data: { groups: [{ name, buckets: [{ id, window, remaining_fraction,
+// reset_time }] }] } } }. The schema is not documented, so everything is checked and unknown parts are skipped.
+import type { AgyLimitGroup, LimitWindow } from '../../shared/ipc'
+
+/** `agy usage` exists from this version on; an older agy could take the word "usage" as something else */
+const USAGE_SINCE = [1, 5, 22]
+
+export function agyHasUsage(version: string | null): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')
+  if (!m) return false
+  for (let i = 0; i < 3; i++) {
+    const d = Number(m[i + 1]) - USAGE_SINCE[i]
+    if (d !== 0) return d > 0
+  }
+  return true
+}
+
+type Obj = Record<string, unknown>
+const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {})
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+const WINDOWS: Record<string, { key: string; label: string; order: number }> = {
+  '5h': { key: 'five_hour', label: '5시간', order: 0 },
+  weekly: { key: 'seven_day', label: '주간', order: 1 }
+}
+
+function groupOf(bucketId: string, groupName: string): AgyLimitGroup | null {
+  if (/^gemini-/i.test(bucketId)) return 'gemini'
+  if (/^3p-/i.test(bucketId)) return 'other'
+  if (/gemini/i.test(groupName)) return 'gemini'
+  return /claude|gpt/i.test(groupName) ? 'other' : null
+}
+
+/** The windows of both model groups. Throws a short Korean message when nothing usable is in the output. */
+export function parseAgyUsage(stdout: string): LimitWindow[] {
+  let root: Obj
+  try {
+    root = obj(JSON.parse(stdout))
+  } catch {
+    throw new Error('응답 형식 오류')
+  }
+  if (root.status !== undefined && root.status !== 'SUCCESS') throw new Error('한도 조회 실패')
+  const found = new Map<string, LimitWindow & { order: number }>()
+  for (const g of arr(obj(obj(root.command).data).groups).map(obj)) {
+    for (const b of arr(g.buckets).map(obj)) {
+      const group = groupOf(str(b.id), str(g.name))
+      const kind = Object.hasOwn(WINDOWS, str(b.window)) ? WINDOWS[str(b.window)] : null
+      const left = b.remaining_fraction
+      if (!group || !kind || typeof left !== 'number' || !Number.isFinite(left)) continue
+      const key = `${group}:${kind.key}`
+      if (found.has(key)) continue
+      const reset = Date.parse(str(b.reset_time))
+      found.set(key, {
+        key,
+        label: kind.label,
+        group,
+        usedPct: Math.min(100, Math.max(0, (1 - left) * 100)),
+        resetsAt: Number.isFinite(reset) ? reset : null,
+        order: (group === 'gemini' ? 0 : 10) + kind.order
+      })
+    }
+  }
+  if (!found.size) throw new Error('한도 값이 비어 있음')
+  return [...found.values()].sort((a, b) => a.order - b.order).map(({ order: _order, ...w }) => w)
+}
+=== limits.ts 의 읽기·예약 부분 전체
+// ---------- reading ----------
+async function readOne(engine: Engine): Promise<void> {
+  lastReadAt[engine] = Date.now()
+  delete billing[engine] // judged again on every read (the account may have changed)
+  try {
+    const src = engine === 'claude' ? await readClaude() : await readCodex()
+    if (disposed) return
+    state[engine] = src
+    recordReadings(engine, src)
+    checkAlerts(engine, src)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message.slice(0, 120) : '읽기 실패'
+    const notFound = /없음$/.test(msg)
+    const prev = state[engine]
+    if (notFound && !prev) {
+      /* CLI not installed: leave the source absent */
+    } else if (prev) state[engine] = { ...prev, stale: true, error: msg }
+    else state[engine] = { windows: [], updatedAt: 0, stale: true, error: msg }
+  }
+}
+
+let agyReading = false
+let agyLastReadAt = 0
+
+/** Antigravity on its own (a slow agy never holds up the other two). Off = nothing is started and old numbers go away. */
+async function readAgy(minGap: number): Promise<void> {
+  if (agyReading || disposed) return
+  if (!agyAllowed()) {
+    agyLastReadAt = 0
+    if (state.antigravity) {
+      delete state.antigravity
+      push()
+    }
+    return
+  }
+  if (Date.now() - agyLastReadAt < minGap) return
+  agyReading = true
+  agyLastReadAt = Date.now()
+  let next: LimitSource
+  try {
+    next = { windows: parseAgyUsage(await readAgyUsage()), updatedAt: Date.now() }
+  } catch (e) {
+    const error = e instanceof Error ? e.message.slice(0, 120) : '읽기 실패'
+    next = { ...(state.antigravity ?? { windows: [], updatedAt: 0 }), stale: true, error }
+  } finally {
+    agyReading = false
+  }
+  if (disposed) return
+  // switched off while agy ran
+  if (agyAllowed()) state.antigravity = next
+  else delete state.antigravity
+  push()
+}
+
+async function readAll(minGap: number): Promise<void> {
+  if (reading || disposed) return
+  reading = true
+  try {
+    for (const engine of ['claude', 'codex'] as Engine[]) {
+      if (Date.now() - lastReadAt[engine] < minGap) continue
+      await readOne(engine)
+    }
+  } finally {
+    reading = false
+    push()
+  }
+}
+
+function intervalMs(): number {
+  const min = visible ? Math.max(2, usageSettings().intervalMin || 5) : HIDDEN_INTERVAL_MIN
+  return min * 60_000
+}
+
+function scheduleNext(delay: number): void {
+  clearTimeout(timer)
+  if (disposed) return
+  timer = setTimeout(async () => {
+    void readAgy(MIN_AUTO_GAP_MS)
+    await readAll(MIN_AUTO_GAP_MS)
+    scheduleNext(intervalMs())
+  }, Math.max(delay, 5_000))
+}
+
+let hintTimer: ReturnType<typeof setTimeout> | undefined
+/** Claude limits a run reported as used up, with their reset time (memory only; ./limitHintCore.ts) */
+let holds: LimitHolds = {}
+let holdsAt = 0
+let holdTimer: ReturnType<typeof setTimeout> | undefined
+
+/** At the end of the earliest hold: drop it, tell the windows, and read the official numbers again. */
+function armHoldTimer(): void {
+  clearTimeout(holdTimer)
+  const end = nextHoldEnd(holds, Date.now())
+  if (end === null || disposed) return
+  // setTimeout takes at most 2^31-1 ms; a longer wait is simply re-armed
+  holdTimer = setTimeout(() => {
+    holds = liveHolds(holds, Date.now())
+    push()
+    armHoldTimer()
+    void readAll(MIN_RUN_GAP_MS)
+  }, Math.min(Math.max(end - Date.now() + 1_000, 1_000), 2_000_000_000))
+}
+
+/**
+ * A Claude Code rate_limit_event arrived during a run.
+ *  - status 'rejected' with a reset time: that limit is held as "used up" until then; 'allowed' of the same limit
+ *    releases it (rules: ./limitHintCore.ts).
+ *  - its utilization unit is undocumented (0-1 vs 0-100), so that value is not used: every event is also a signal
+ *    to re-read the official numbers (debounced, at most once per MIN_RUN_GAP_MS).
+ */
+function applyHint(hint?: LimitHint): void {
+  const r = applyLimitHint(holds, hint, Date.now())
+  holds = r.holds
+  if (r.changed) {
+    holdsAt = Date.now()
+    armHoldTimer()
+    push()
+  }
+  clearTimeout(hintTimer)
+  hintTimer = setTimeout(async () => {
+    if (reading || disposed || Date.now() - lastReadAt.claude < MIN_RUN_GAP_MS) return
+    reading = true
+    try {
+      await readOne('claude')
+    } finally {
+      reading = false
+      push()
+    }
+  }, 3_000)
+}
+
+export function initLimits(win: BrowserWindow): void {
+  mainWin = win
+  disposed = false
+  offs.push(
+    hubEvents.on('limits:claude-hint', applyHint),
+    hubEvents.on('cc:run-end', ({ engine }) => {
+      if (engine === 'antigravity') {
+        clearTimeout(agyRunTimer)
+        agyRunTimer = setTimeout(() => void readAgy(MIN_RUN_GAP_MS), 5_000)
+        return
+      }
+      clearTimeout(runTimer)
+      runTimer = setTimeout(() => void readAll(MIN_RUN_GAP_MS), 5_000)
+    }),
+    hubEvents.on('window:visibility', ({ visible: v }) => {
+      visible = v
+      scheduleNext(Math.max(intervalMs() - (Date.now() - Math.max(lastReadAt.claude, lastReadAt.codex)), 5_000))
+    }),
+    hubEvents.on('settings:changed', ({ key }) => {
+      if (key === 'usage') scheduleNext(intervalMs())
+      if (key === 'antigravity') void readAgy(0) // switched on / off, or another agy path
+    })
+  )
+  scheduleNext(10_000)
+}
+
+export function registerLimitsIpc(): void {
+  registerLedgerIpc()
+  loadHistory()
+  handle('usage:limits', () => getLimits())
+  handle('usage:advisorPrefs', (req) => setAdvisorPrefs(req))
+  handle('usage:limitsRefresh', async () => {
+    const since = Date.now() - lastManualAt
+    if (since < MANUAL_GAP_MS || reading) {
+      return { throttled: true, nextInMs: Math.max(0, MANUAL_GAP_MS - since), limits: getLimits() }
+    }
+    lastManualAt = Date.now()
+    await Promise.all([readAll(0), readAgy(0)])
+    scheduleNext(intervalMs())
+    return { throttled: false, nextInMs: 0, limits: getLimits() }
+  })
+}
+
+export function disposeLimits(): void {
+  disposed = true
+  clearTimeout(timer)
+  clearTimeout(runTimer)
+  clearTimeout(agyRunTimer)
+  clearTimeout(hintTimer)
+  clearTimeout(holdTimer)
+  clearTimeout(pushTimer)
+  if (historySaveTimer) {
+    clearTimeout(historySaveTimer)
+    const out: Record<string, Reading[]> = {}
+    for (const [k, v] of history) out[k] = v
+    try {
+      fs.writeFileSync(historyFile(), JSON.stringify(out))
+    } catch {
+      /* ignore */
+    }
+  }
+  offs.splice(0).forEach((f) => f())
+  mainWin = null
+}
+=== LimitsSection.tsx
+const NAME: Record<CcEngine, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
+const GROUP_NAME: Record<AgyLimitGroup, string> = { gemini: 'Gemini', other: 'Claude·GPT' }
+/** which Antigravity limit a model uses; a room without a chosen model gets the Gemini one (the chip says which is shown) */
+const groupOfModel = (slug: string | undefined): AgyLimitGroup => (!slug?.trim() || /gemini/i.test(slug) ? 'gemini' : 'other')
+const remainText = (ms: number | null): string => {
+  const r = fmtRemain(ms)
+  return !r ? '' : r === '곧 초기화' ? r : `${r} 후 초기화`
+}
+
+export function LimitsSection({ engine, modelSlug }: { engine: CcEngine; modelSlug?: string }): React.JSX.Element {
+  const limits = useLimits()
+  const alertPct = useAlertPct()
+  const adv = useAdvisorPrefs()
+  // a manual refresh returns fresh numbers right away; keep whichever copy is newer
+  const [fresh, setFresh] = useState<LimitSource | undefined>()
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  useEffect(() => {
+    if (!note) return
+    const t = window.setTimeout(() => setNote(''), 8000)
+    return () => window.clearTimeout(t)
+  }, [note])
+
+  const hooked = limits[engine]
+  const all = fresh && (!hooked || fresh.updatedAt > hooked.updatedAt) ? fresh : hooked
+  // Antigravity: only the limits of the room's model are drawn; the other group is in the chip's tooltip
+  const agy = engine === 'antigravity'
+  const group = agy ? groupOfModel(modelSlug) : undefined
+  const src = all && group ? { ...all, windows: all.windows.filter((w) => w.group === group) } : all
+  const wins = src ? cellWindows(src) : []
+  const name = NAME[engine]
+  const top = src && wins.length ? limitClass(limitTop(src), alertPct) : ''
+
+  const refresh = async (): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const r = await window.hub.invoke('usage:limitsRefresh')
+      setFresh(r.limits[engine])
+      setNote(r.throttled ? `방금 확인했어요. ${Math.ceil(r.nextInMs / 1000)}초 뒤에 다시 눌러 주세요.` : '')
+    } catch (e) {
+      setNote(`새로 고치지 못했어요: ${(e as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={`cc-lim${top ? ` ${top}` : ''}`}>
+      <div className="cc-lim-head">
+        <span className="cc-usage-title">사용량 한도</span>
+        {src?.plan && (
+          <span className="cc-lim-plan" title={`${name} 요금제: ${src.plan}`}>
+            {src.plan}
+          </span>
+        )}
+        {group && all && all.windows.length > 0 && (
+          <span
+            className="cc-lim-plan cc-lim-group"
+            title={[
+              modelSlug?.trim() ? '이 방의 모델이 쓰는 한도예요.' : '방에 모델을 정하지 않아 Gemini 한도를 보여 줘요.',
+              ...(['gemini', 'other'] as const).map(
+                (g) =>
+                  `${GROUP_NAME[g]}: ${
+                    all.windows
+                      .filter((w) => w.group === g)
+                      .map((w) => `${w.label} ${Math.round(w.usedPct)}% 사용`)
+                      .join(' · ') || '정보 없음'
+                  }`
+              )
+            ].join('\n')}
+          >
+            {GROUP_NAME[group]}
+          </span>
+        )}

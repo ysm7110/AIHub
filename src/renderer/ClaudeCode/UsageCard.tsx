@@ -119,7 +119,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
     // 접힌 토큰 사용량: 한 줄 (누르면 펼침) + 오늘 한 일 · 가계부 아이콘. 한도(위)는 항상 그대로 보여요.
     return (
       <section className="cc-usage folded" aria-label="토큰 사용량">
-        <LimitsSection engine={engine} />
+        <LimitsSection engine={engine} modelSlug={room?.modelSlug} />
         <div className="cc-usage-fold">
           <button
             className="cc-usage-foldbtn"
@@ -162,7 +162,7 @@ export function UsageCard({ engine, data, period, onPeriod, room }: Props): Reac
 
   return (
     <section className="cc-usage" aria-label="토큰 사용량">
-      <LimitsSection engine={engine} />
+      <LimitsSection engine={engine} modelSlug={room?.modelSlug} />
       <div className="cc-usage-body">
         <button className="cc-usage-title cc-usage-titlebtn" aria-expanded title="토큰 사용량 한 줄로 접기" onClick={fold.toggle}>
           <Ic icon={ChevronDown} size="xs" />

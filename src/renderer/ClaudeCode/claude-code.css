@@ -1563,6 +1563,11 @@
   border-radius: var(--radius-sm, 4px);
   padding: 0 3px;
 }
+/* Antigravity: 어느 모델 묶음의 한도인지 (Gemini / Claude·GPT) */
+.cc-lim-group {
+  max-width: none;
+  cursor: help;
+}
 .cc-lim-stale {
   color: var(--text-dim);
   font-size: var(--font-xs, 11px);

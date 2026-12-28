@@ -40,6 +40,9 @@ export interface UsageHistoryRow {
   tokens: number
 }
 
+/** Antigravity counts Gemini models and the others (Claude, GPT) apart, each with its own 5-hour and weekly limit. */
+export type AgyLimitGroup = 'gemini' | 'other'
+
 /** One plan-limit window (5-hour, weekly, ...). usedPct is an official number (0-100). */
 export interface LimitWindow {
   key: string
@@ -47,6 +50,8 @@ export interface LimitWindow {
   usedPct: number
   /** epoch ms, null when unknown */
   resetsAt: number | null
+  /** Antigravity only: which models share this limit */
+  group?: AgyLimitGroup
   /** 한도 도우미: burn rate from recent readings (pct per hour); absent = not enough data */
   ratePctPerHour?: number
   /** epoch ms when 100% is reached at the current rate; null/absent = not before the reset */
@@ -71,6 +76,8 @@ export interface LimitSource {
 export interface UsageLimits {
   claude?: LimitSource
   codex?: LimitSource
+  /** windows of both model groups (LimitWindow.group); no forecast, no alerts */
+  antigravity?: LimitSource
 }
 
 /** 한도 도우미 preferences (settings usage.advisor / usage.deferOff). */

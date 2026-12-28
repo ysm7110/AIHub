@@ -1,5 +1,6 @@
 // [usage] Subscription plan limits (5-hour / weekly) for Claude Code and Codex.
 // Claude: Agent SDK control request (no prompt is sent, no usage spent). EXPERIMENTAL API -> always guarded.
+// Antigravity: `agy usage --json` (official, no prompt), only while it is switched on; shown, never used for forecasts or alerts.
 // Codex: `codex app-server` JSON-RPC (account/rateLimits/read only; never account/read = personal data).
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -15,6 +16,8 @@ import { showMainWindow } from '../windows/mainWindow'
 import { registerLedgerIpc } from './ledger'
 import { exePath } from '../claudeCode/exe'
 import { codexExePath } from '../codex/exe'
+import { agyAllowed, readAgyUsage } from '../antigravity/exe'
+import { parseAgyUsage } from './agyLimitsCore'
 import { applyLimitHint, liveHolds, nextHoldEnd, withHolds, type LimitHint, type LimitHolds } from './limitHintCore'
 import type { LimitAdvisorPrefs, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
 
@@ -38,6 +41,7 @@ const offs: Array<() => void> = []
 let mainWin: BrowserWindow | null = null
 let timer: NodeJS.Timeout | undefined
 let runTimer: NodeJS.Timeout | undefined
+let agyRunTimer: NodeJS.Timeout | undefined
 let pushTimer: NodeJS.Timeout | undefined
 let visible = true
 let reading = false
@@ -445,6 +449,54 @@ async function readOne(engine: Engine): Promise<void> {
   }
 }
 
+/** the read going on now: later callers wait for it instead of starting another agy */
+let agyRun: Promise<void> | null = null
+let agyLastReadAt = 0
+/** goes up when the Antigravity settings change: a read started before that is not used */
+let agyEpoch = 0
+
+async function readAgyOnce(): Promise<void> {
+  const epoch = agyEpoch
+  agyLastReadAt = Date.now()
+  let next: LimitSource
+  try {
+    next = { windows: parseAgyUsage(await readAgyUsage()), updatedAt: Date.now() }
+  } catch (e) {
+    const error = e instanceof Error ? e.message.slice(0, 120) : '읽기 실패'
+    next = { ...(state.antigravity ?? { windows: [], updatedAt: 0 }), stale: true, error }
+  }
+  if (disposed || epoch !== agyEpoch || !agyAllowed()) return
+  state.antigravity = next
+  push()
+}
+
+/** reads again when the settings changed meanwhile, so whoever waits gets the numbers of the settings now */
+async function readAgyLatest(): Promise<void> {
+  let epoch: number
+  do {
+    epoch = agyEpoch
+    await readAgyOnce()
+  } while (epoch !== agyEpoch && !disposed && agyAllowed())
+}
+
+/** Antigravity on its own (a slow agy never holds up the other two). Off = nothing is started. */
+function readAgy(minGap: number): Promise<void> {
+  if (agyRun) return agyRun
+  if (disposed || !agyAllowed() || Date.now() - agyLastReadAt < minGap) return Promise.resolve()
+  agyRun = readAgyLatest().finally(() => (agyRun = null))
+  return agyRun
+}
+
+/** Switched on / off, or another agy path: the old numbers go away and are read again (when on). */
+function agySettingsChanged(): void {
+  agyEpoch++
+  if (state.antigravity) {
+    delete state.antigravity
+    push()
+  }
+  void readAgy(0)
+}
+
 async function readAll(minGap: number): Promise<void> {
   if (reading || disposed) return
   reading = true
@@ -468,6 +520,7 @@ function scheduleNext(delay: number): void {
   clearTimeout(timer)
   if (disposed) return
   timer = setTimeout(async () => {
+    void readAgy(MIN_AUTO_GAP_MS)
     await readAll(MIN_AUTO_GAP_MS)
     scheduleNext(intervalMs())
   }, Math.max(delay, 5_000))
@@ -526,7 +579,12 @@ export function initLimits(win: BrowserWindow): void {
   disposed = false
   offs.push(
     hubEvents.on('limits:claude-hint', applyHint),
-    hubEvents.on('cc:run-end', () => {
+    hubEvents.on('cc:run-end', ({ engine }) => {
+      if (engine === 'antigravity') {
+        clearTimeout(agyRunTimer)
+        agyRunTimer = setTimeout(() => void readAgy(MIN_RUN_GAP_MS), 5_000)
+        return
+      }
       clearTimeout(runTimer)
       runTimer = setTimeout(() => void readAll(MIN_RUN_GAP_MS), 5_000)
     }),
@@ -536,6 +594,7 @@ export function initLimits(win: BrowserWindow): void {
     }),
     hubEvents.on('settings:changed', ({ key }) => {
       if (key === 'usage') scheduleNext(intervalMs())
+      if (key === 'antigravity') agySettingsChanged()
     })
   )
   scheduleNext(10_000)
@@ -552,7 +611,7 @@ export function registerLimitsIpc(): void {
       return { throttled: true, nextInMs: Math.max(0, MANUAL_GAP_MS - since), limits: getLimits() }
     }
     lastManualAt = Date.now()
-    await readAll(0)
+    await Promise.all([readAll(0), readAgy(0)])
     scheduleNext(intervalMs())
     return { throttled: false, nextInMs: 0, limits: getLimits() }
   })
@@ -562,6 +621,7 @@ export function disposeLimits(): void {
   disposed = true
   clearTimeout(timer)
   clearTimeout(runTimer)
+  clearTimeout(agyRunTimer)
   clearTimeout(hintTimer)
   clearTimeout(holdTimer)
   clearTimeout(pushTimer)
