@@ -1,0 +1,386 @@
+아래 기획서 3장을 검토해 줘. 파일은 읽지 못할 수 있으니 붙인 자료로 판단해. 아직 구현 전이고 이번에는 기획까지만 한다. 한국어로 답해.
+사용자: 개발자가 아닌 한 사람. AI 방을 여러 개 동시에 돌리고 Unity 게임을 만든다. 작은 모니터(1280x672)도 쓴다.
+물을 것(장마다): 실제로 쓰게 될 기능인가 / 화면이 더 복잡해지지 않는가 / 대신 뺄 수 있는 것 / 빠진 경우와 틀린 가정 / 더 단순한 방법. 취향 지적은 빼 줘.
+답 형식: 장마다 "통과 / 고치면 통과(고칠 것 목록) / 다시 생각(이유)" 중 하나로 시작하고, 고칠 것은 꼭 필요한 것과 있으면 좋은 것을 나눠 줘.
+
+######## 기획서: same-repo-warning
+# 같은 프로젝트에서 다른 방이 작업 중이면 알려 주기 기획서
+
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 초안 (기획까지만 요청받음, 구현 미정)
+- 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
+
+## 1. 누가 언제 쓰나
+Unity 프로젝트 하나에 방을 여러 개 두고 쓰다가, 다른 방이 아직 파일을 고치는 중인 것을 잊고 이 방에 새 일을 보내려는 순간.
+
+## 2. 화면 어디에
+입력창 안 회색 안내 줄(Composer.tsx `cc-input-hint`, 승인 카드 안내가 쓰는 자리)에 한 줄. 새 띠·버튼·칩은 없다. **글을 쓰거나 파일을 붙였을 때만** 보이고 보내기는 막지 않는다.
+- 한 곳: "'{room}' 방이 같은 프로젝트 폴더에서 일하는 중이에요. 지금 보내면 수정이 섞일 수 있어요."
+- 여러 곳: "'{room}' 외 {n}곳이 같은 프로젝트 폴더에서 일하는 중이에요. 지금 보내면 수정이 섞일 수 있어요."
+- 마우스를 올리면: "파일을 고칠 수 있는 방만 세요. 앱 밖에서 돌린 AI 는 세지 않아요."
+
+**무엇을 세나**
+
+| 경우 | 정한 것 |
+|------|---------|
+| 같은 git 저장소의 다른 하위 폴더 | 센다(git 맨 위 폴더가 같음) |
+| git 이 아닌 폴더, git 이 없는 PC | 폴더가 같거나 한쪽이 다른 쪽 안에 있으면 센다 |
+| 같은 저장소를 따로 꺼내 둔 폴더(worktree) | 안 센다(파일이 서로 다르다) |
+| 읽기만 하는 방 | 안 센다. 이 방이 읽기만이면 안내도 없다 |
+| 승인을 기다리는 방, 뒤에서 도는 작업이 남은 방 | 센다(아직 실행 중) |
+| 예약 실행·비교 보내기 | 센다(실행 권한이 읽기가 아닐 때) |
+| AI 회의 | 파일을 고치는 참가자가 말할 때만 센다. 이름은 회의 이름으로 |
+| 도우미 | 따로 안 센다. 부른 방의 실행 안에서 돈다 |
+| 앱 밖 실행(watch.ts) | 안 센다. Claude 기록만 보고, 권한을 알 수 없어 틀린 안내가 잦을 것(추측) |
+
+**상태가 바뀔 때**: 다른 방이 시작하거나 끝나면 글을 쓰는 중에도 줄이 생기거나 사라진다. 이미 보낸 실행에는 아무 일도 하지 않는다.
+
+**AI 에게는 알리지 않는다(추천).** 메시지 끝에 붙이면 앞부분 캐시는 깨지지 않지만(잔여량 안내 `withLead` 와 같은 방식), 보낼 때마다 토큰이 들고 대화에 계속 남으며 상대 방이 끝난 뒤에는 틀린 말이 된다. 써 보고도 섞이면 그때 더한다.
+
+## 3. 대신 뺄 것 · 합칠 것
+비교 보내기의 긴 주의 문구(Compare.tsx 182줄)를 "여러 AI 가 같은 폴더를 함께 고쳐서 수정이 섞일 수 있어요. git 으로 되돌릴 수 있는 폴더에서만 쓰세요."로 줄인다. 폴더 겹침 판단은 새로 만들지 않고 도우미가 쓰는 `foldersOverlap`(codex/collabCore.ts)과 `realFolder`(roomHelpers.ts)를 쓴다. 되돌리기 잠금(index.ts `revertDeps`)은 건드리지 않는다.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+보내기 전 안내는 이 줄뿐. 수정 맡기기를 의견만으로 낮췄다는 회색 줄(`collabBusyLine`)은 보낸 뒤의 결과라 그대로 둔다. 승인·질문 카드 안내가 떠 있으면 그쪽이 먼저이고 이 줄은 숨긴다.
+
+## 5. 1280×672 에서
+한 줄. 좁으면 방 이름이 먼저 줄고(…) "같은 프로젝트 폴더에서 일하는 중"은 남는다. 두 줄로 넘치지 않는다. 글이 없으면 자리를 차지하지 않는다.
+
+## 6. 고칠 영역과 담당
+main 이 완성된 문장만 돌려준다(`cc:folderBusy` { roomId } → 글, 없으면 ''). 화면은 글을 쓰기 시작할 때, 방을 바꿀 때, 방 목록의 실행 상태가 바뀔 때만 묻는다. 주기적으로 묻지 않는다. git 맨 위 폴더는 `repoTop`(git.ts)으로 찾고 폴더마다 1분 기억해 글자마다 git 을 켜지 않는다.
+
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| 새 src/main/claudeCode/folderBusy.ts, index.ts(등록 한 줄), src/shared/ipc/cc.ts | run-dev | cc.ts·index.ts 는 자기 줄만 |
+| config/error-explain.default.json `notices.folderBusy`·`folderBusyMore` (빈 글이면 끔, `noticeText` 가 이미 그렇게 읽음) | run-dev | 되풀이 실패 기획과 같은 파일 |
+| Composer.tsx, Compare.tsx, claude-code.css | chat-ui-dev | css 는 자기 줄만 |
+
+보안(electron-secure-webview): 채널은 shared/ipc 에만 정의하고 `handle()` 로 등록한다. 방 id 는 main 에서 다시 확인하고, 화면이 보낸 경로는 받지 않으며 경로를 돌려주지도 않는다.
+순수 시험 `scripts/folder-busy.test.mjs`: 위 표의 경우 전부.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 시험용 앱에서 git 폴더의 하위 폴더 a, b 로 Claude 방 A(물어보고 실행), B 를 만든다. A 에 "test.txt 만들어 줘"를 보내 승인 카드를 띄운 채 둔다.
+2. B 를 연다 → 안내 없음. 한 글자 쓴다 → "'A' 방이 같은 프로젝트 폴더에서 일하는 중이에요…"가 보인다. 글을 지우면 사라진다.
+3. B 에서 그대로 보낸다 → 막히지 않고 실행된다.
+4. B 에 글을 쓴 채 A 를 중지한다 → 몇 초 안에 줄이 사라진다.
+5. A 를 읽기만으로 바꿔 실행 → B 에 안내 없음. git 이 아닌 같은 폴더의 두 방 → 안내 있음. 서로 다른 프로젝트 → 안내 없음.
+6. 1280×672 에서 방 이름이 60자여도 한 줄이고 보내기 버튼이 밀리지 않는다.
+
+## 8. 하지 않을 것
+보내기·실행 막기, 끝날 때까지 기다렸다 보내기, 이미 일하는 방에 알리기, AI 에게 알리기, 앱 밖 실행 세기, 방 목록 표시, 설정 화면 스위치, 어떤 파일이 겹쳤는지 찾기.
+알려진 한계: 글을 쓰는 도중 AI 회의가 시작되면 바로 뜨지 않고 다음에 물을 때 뜬다(회의 참가 방은 화면의 방 목록에 없다).
+
+## 검토 반영 (Codex)
+- (아직 없음)
+
+######## 기획서: repeat-failure-alert
+# 같은 실패를 되풀이하면 알려 주기 기획서
+
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 초안 (기획까지만 요청받음, 구현 미정)
+- 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
+
+## 1. 누가 언제 쓰나
+여러 방에 일을 맡겨 두고 다른 방을 보는 사이, 한 방의 AI 가 똑같은 명령을 똑같은 오류로 되풀이하며 한도를 쓰고 있을 때.
+
+## 2. 화면 어디에
+- **그 방의 대화**에 회색 한 줄(모델 바뀜 알림과 같은 자리, `persist(…'system'…)`):
+  - 본 AI: "같은 작업이 같은 오류로 {n}번 연속 실패했어요. 그대로 두면 사용량만 쓸 수 있으니, 살펴보고 필요하면 [중지]를 눌러 주세요."
+  - 하위 AI: "하위 AI 가 같은 작업을 같은 오류로 {n}번 연속 실패했어요. 살펴보고 필요하면 [중지]를 눌러 주세요."
+- **윈도우 알림** 한 번: "{방 이름} 같은 오류를 되풀이해요" / "눌러서 확인하기". 누르면 그 방으로 간다. 앱을 보고 있어도 **그 방을 보고 있지 않으면** 띄운다(activity/index.ts `isViewed`). 여러 방을 돌릴 때 놓치는 것이 이 기능의 이유라서다.
+- 소리와 휴대폰은 가지 않는다. "오래 멈춤" 알림도 소리가 없고, 휴대폰에서는 멈출 수 없다.
+- 자동으로 멈추지 않는다. 새 버튼·띠·상태·색은 없고 방은 계속 "일하는 중"이다.
+
+**세는 법**: 도구 + 입력 + 정리한 오류 글(종료 코드 포함)이 모두 같으면 이어서 센다. 성공이나 다른 호출이 오면 처음부터. 사용자가 카드에서 거절한 호출은 세지도 끊지도 않는다. 규칙이나 읽기 전용 때문에 막힌 호출은 센다(되풀이하면 헛도는 것). 본 AI 와 하위 AI 마다 따로 세고, 실행 하나에서 각각 한 번만 알린다. 작업 중 사용자가 메시지를 끼워 넣으면 처음부터 다시 센다.
+오류 글에서는 시각, 걸린 시간, 화면 색 코드, `[전체 로그: …]` 줄(긴 명령 결과 줄이기가 실행마다 다른 파일 이름을 넣음, trimOutput.ts)을 뺀다.
+
+**AI 마다 되는 것 (코드로 확인)**
+
+| AI | 실패 정보 | 1차 |
+|----|-----------|-----|
+| Claude 본 AI | `tool_result` 의 `is_error` + 글, 입력은 `tool_use` (claudeCode/runner.ts) | 지원. 종료 코드는 따로 오지 않아 오류 글로만 본다 |
+| Claude 하위 AI | 같은 정보에 `parent_tool_use_id` | 지원 |
+| Codex 명령 | `status`, `exit_code`, `aggregated_output`, `command` (codex/runner.ts) | 지원 |
+| Codex 바깥 도구(MCP) | `status`, `error`, 결과 글. 입력이 오는지는 미확인 | 입력이 오면 지원, 아니면 지원 안 함 |
+| Codex 파일 수정 | 실패 여부만 있고 이유와 바꾼 내용이 없음 | 지원 안 함 |
+| Codex 하위 AI | 안에서 쓴 도구가 오지 않음(docs/USABILITY.md 2026-12-14 조사) | 지원 안 함 |
+| Antigravity 도구 | `tool_info.error` 의 종류·글, `parameters` (antigravity/runner.ts) | 지원. 실제 실패가 이렇게 오는지는 미확인 |
+| Antigravity 명령 종료 코드·하위 AI | 코드에서 읽는 곳이 없음 | 지원 안 함 |
+| 외부 도구(Unity·Blender) | 앱이 실패를 정해진 낱말로 바꿔 서로 다른 오류가 같아 보임 | 세지 않음 |
+
+**한계**: 입력을 조금씩 바꿔 가며 실패하면 못 잡는다. 여러 호출을 한꺼번에 보내면 결과가 온 순서로 센다.
+
+## 3. 대신 뺄 것 · 합칠 것
+새 설정을 만들지 않고 "오래 멈춘 작업 알려 주기"(설정 → 알림·소리)와 합친다. 이름은 **"오래 멈추거나 같은 오류를 되풀이하면 알려 주기"**. 끄면 윈도우 알림만 안 오고 대화 속 줄은 남는다. 설명에 "같은 오류가 3번 이어질 때도 알려 줘요. 분 설정은 멈춤에만 써요."를 더한다.
+stall.ts 는 고치지 않는다. 그쪽은 움직임이 **없을 때**, 이쪽은 움직이는데 **헛돌 때**라 동시에 울리지 않는다.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+이유는 대화 속 한 줄에만. 윈도우 알림은 방 이름과 정해진 문구뿐(명령·오류 글 없음). 작업실과 방 목록에는 표시하지 않는다.
+
+## 5. 1280×672 에서
+대화 안의 보통 시스템 줄이라 접힐 것이 없다. 설정의 체크 문구가 길어져 분 입력 칸과 부딪히면 입력 칸이 다음 줄로 내려간다.
+
+## 6. 고칠 영역과 담당
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| 새 claudeCode/repeatFailCore.ts(순수 로직), claudeCode/runner.ts, codex/runner.ts, antigravity/runner.ts, main/events.ts(신호 하나), devFake.ts(`#되풀이`) | run-dev | runner.ts 는 자주 고침 |
+| config/error-explain.default.json `notices.repeatFail`·`repeatFailAgent`, `repeatFail.count` 3 | run-dev | 같은 프로젝트 알림 기획과 같은 파일 |
+| activity/index.ts·notify.ts, Settings/AlertsSection.tsx | app-base-dev | 거의 없음 |
+
+- 진행 로그(`run.log`)로 세지 않는다. 300단계에서 멈추기 때문(runCore.ts `MAX_LOG`). 각 실행기가 결과를 받는 자리에서 바로 넘긴다.
+- 입력과 오류 글은 비교용 값(해시)으로만 메모리에 두고 실행이 끝나면 버린다. 저장·기록·전송하지 않는다.
+- 세는 코드가 실패해도 실행은 계속된다. AI 회의 참가 방은 1차에서 뺀다(대화가 화면에 안 보임).
+- 보안(electron-secure-webview): 새 IPC 는 없다. 승인 판단은 바꾸지 않고 "사용자가 거절한 호출"의 id 만 기억한다.
+- 순수 시험 `scripts/repeat-fail.test.mjs`: 3번째에 한 번, 4번째 조용, 성공·다른 호출 뒤 처음부터, 거절 제외, 본·하위 따로, 시각과 걸린 시간만 다른 오류, 종료 코드만 다른 오류.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 시험용 앱을 `AIHUB_CC_FAKE=1`, `AIHUB_PROFILE=test` 로 켜고 Claude 방에 `#되풀이` 를 보낸다(가짜 실패 5번, 사용량 없음) → 회색 줄이 3번째 뒤에 **한 번만** 나온다.
+2. `#되풀이` 를 보내고 바로 다른 방을 연다 → 윈도우 알림이 한 번 온다. 누르면 그 방이 열린다. 그 방을 보고 있을 때는 알림이 없다.
+3. 설정에서 합친 스위치를 끄고 2를 다시 → 알림은 없고 대화 속 줄은 있다.
+4. Codex 방에 "없는 명령 abcxyz 를 고치지 말고 똑같이 3번 따로 실행해 줘" → 줄이 한 번 나오고 실행은 멈추지 않는다.
+5. Claude 방에서 같은 승인 요청을 세 번 거절 → 줄이 나오지 않는다.
+6. Antigravity 방에서 없는 파일을 똑같이 3번 읽게 한다 → 결과를 그대로 적는다(안 나오면 지원 표를 "지원 안 함"으로 고친다).
+
+## 8. 하지 않을 것
+자동 중지, AI 에게 "그만하라"고 보내기, 비슷한 입력 묶기, 소리·휴대폰 알림, 작업실·방 목록 표시, 횟수를 바꾸는 설정 화면, 앱 밖 실행, AI 회의.
+
+## 검토 반영 (Codex)
+- (아직 없음)
+
+######## 기획서: room-trash
+# 방 휴지통 기획서
+
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 초안 (기획까지만 요청받음, 구현 미정)
+- 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
+
+## 1. 누가 언제 쓰나
+방을 정리하다 엉뚱한 방을 지웠거나, 며칠 뒤 지운 방의 대화가 다시 필요할 때. 지금은 바로 지워져 되살릴 수 없다(rooms.ts `deleteRoom`).
+
+## 2. 화면 어디에
+- **지우기**: 방 설정의 [방 삭제] 자리 그대로, 이름만 **[휴지통으로]**. 확인 창: "'{방}' 방을 휴지통으로 옮길까요? 30일 안에는 되살릴 수 있어요. 하던 작업은 멈추고, 예약은 꺼지고, 기다리던 메시지와 첨부는 지워져요. (작업 폴더의 파일은 그대로예요)"
+- **열기**: 방 목록 머리 [⋯] 메뉴(ListMenu.tsx)의 "예약 모두 보기" 아래 **"휴지통"**, 오른쪽에 개수. 그 탭(AI)의 방만 보인다.
+- **휴지통 창**: 예약 창과 같은 모양의 팝업(`useOverlay(true)`, Esc 로 닫힘). 줄마다 방 이름, "3일 전에 지움 · 27일 뒤 완전히 지워져요", [되살리기] [완전히 지우기]. 비었으면 "휴지통이 비어 있어요."
+- 완전히 지우기 확인: "'{방}' 방과 대화 기록을 완전히 지울까요? 되살릴 수 없어요."
+- 되살린 뒤 창 안에: "방을 되살렸어요. 예약은 꺼져 있으니 필요하면 다시 켜 주세요." (뒤 문장은 예약이 있을 때만)
+
+**정한 것**
+
+| 항목 | 동작 |
+|------|------|
+| 보관 기간 | 30일. 앱을 켤 때와 하루 한 번, 지난 방을 완전히 지운다. `keepDays` 0 이면 자동으로 지우지 않는다 |
+| 실행 중인 방 | 지금처럼 바로 멈추고 옮긴다(`killRun`). 실행이 다 끝나기 전에는 되살리기를 막고 "멈추는 중이에요. 잠시 뒤 다시 눌러 주세요." |
+| 예약 | 지우지 않고 끈다(다음 실행 시각도 비움). 되살려도 꺼진 채라 저절로 실행되지 않는다 |
+| 기다리던 메시지, 끊긴 작업 안내, 캐시 유지, 진행 중 검토 | 버린다. 되살린 방은 쉬는 상태다 |
+| 첨부·동영상 | 지금처럼 지운다(동영상은 앱을 껐다 켜도 지워지는 파일) |
+| 대화, AI 가 만든 그림, 파일 되돌리기 지점 | 남긴다. 완전히 지울 때 함께 지운다 |
+| 섹션 | 원래 섹션으로. 그 섹션이 없으면 '섹션 없음' |
+| 섹션 삭제 | 지금과 같다. 안의 방은 지워지지 않고 '섹션 없음'으로 간다(`deleteSection`) |
+| AI 회의 | 1차에서 뺀다. 회의방 삭제는 지금처럼 되살릴 수 없다 |
+| 용량 | 상한 없음. 대화는 작지만 되돌리기 지점이 옛 파일 내용을 붙잡아 저장소가 커질 수 있다(방마다 최근 50개까지). 실제 크기는 미확인 |
+
+## 3. 대신 뺄 것 · 합칠 것
+[방 삭제]를 [휴지통으로]로 **바꾼다**. 바로 지우는 버튼을 따로 두지 않는다. 메뉴에 한 줄이 늘지만 늘 보이는 것은 늘지 않는다.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+지운 방은 휴지통 창에만 있고 목록·검색·작업실·예약 목록·비교·하루 정리에는 나오지 않는다. 개수는 [⋯] 메뉴에만.
+
+## 5. 1280×672 에서
+창은 화면 높이 안에서 목록만 스크롤한다. 좁으면 방 이름이 먼저 줄고(…), 남은 날과 두 버튼은 남는다. [⋯] 메뉴는 한 줄 늘어도 창 안에 맞춰진다(ListMenu.tsx 가 위치를 맞춤).
+
+## 6. 고칠 영역과 담당
+`cc_rooms` 에 `deleted_at` 칸을 더한다(지금 다음 번호는 0032, 구현할 때 다시 확인). 줄을 지우지 않으므로 딸린 표의 연쇄 삭제(대화·바뀐 파일·예약·대기 메시지·끊긴 작업·외부 도구)는 완전히 지울 때만 일어난다. **`getRoom`·`listRooms` 는 휴지통 방을 "없음"으로 돌려준다.** 보내기·예약·설정·작업실이 모두 이 둘을 거치므로 실행이 한곳에서 막힌다. 표를 직접 읽는 곳은 따로 정한다.
+
+| 읽는 곳 | 휴지통 방 |
+|---------|-----------|
+| rooms.ts `searchMessages`·`compareRooms`·`isRoomFolder`, daily.ts, schedules.ts 목록·실행 | 뺀다 |
+| rooms.ts `usageSummary`·`runCosts`, usage/ledger.ts | 계속 센다(이미 쓴 양) |
+| watch.ts `roomSessions`, ledger.ts `roomSessionMap` | 계속 넣는다. 빼면 "앱 밖 실행"으로 잘못 나온다 |
+| rooms.ts `allGenImagePaths` | 계속 넣는다. 빼면 그림 사본이 지워진다 |
+| unityCheck.ts `saveRoomOn` | "있는 방"으로 본다. 아니면 꺼 둔 자동 확인이 되살린 뒤 켜진다 |
+
+`cc:deleteRoom` 에서 `changes.forgetRoom`(되돌리기 지점)과 `rooms.deleteRoom` 은 완전히 지울 때로 옮기고, 예약 삭제는 끄기로 바꾼다. 대기 메시지는 지금 표의 연쇄 삭제에 기대므로 `cc_queue` 줄을 직접 지운다. 회의가 쓰는 `rooms.deleteRoom` 은 그대로 둔다.
+
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| 새 마이그레이션, rooms.ts, claudeCode/index.ts, schedules.ts, midrun.ts, daily.ts, unityCheck.ts, shared/ipc/cc.ts | run-dev | 마이그레이션 번호, cc.ts·index.ts 는 자기 줄만 |
+| 새 config/room-trash.default.json(기간·문구) | run-dev | 없음 |
+| 새 Trash.tsx, ListMenu.tsx, RoomList.tsx, RoomDialog.tsx, ClaudeCode/index.tsx, labels.ts, claude-code.css | chat-ui-dev | index.tsx·css 는 자기 줄만 |
+
+보안(electron-secure-webview): `cc:trashList`·`cc:trashRestore`·`cc:trashPurge` 는 shared/ipc 에 정의하고 `handle()` 로 등록한다. id 는 main 에서 확인하고 **휴지통에 있는 방일 때만** 되살리거나 지운다. 회의 참가 방은 거절한다. 목록에는 이름과 날짜만 보낸다. 작업 폴더의 파일은 건드리지 않는다.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 시험용 앱에서 섹션 안의 방에 대화를 하고 파일 하나를 바꾸게 한 뒤, 2분 뒤 예약을 켠다. 방 설정 → [휴지통으로] → 목록·검색에서 사라지고 [⋯] → "휴지통 1".
+2. 3분 기다린다 → 예약이 실행되지 않는다. 자동 실행 보기에 그 방이 "앱 밖 실행"으로 나오지 않고 토큰 합계도 줄지 않는다.
+3. 앱을 껐다 켜고 [되살리기] → 원래 섹션에 돌아온다. 대화가 그대로이고 이어서 답하며, 파일 되돌리기도 된다. 예약은 꺼져 있고 저절로 시작되는 것이 없다.
+4. 답변 중이고 기다리는 메시지가 있는 방을 옮긴다 → 멈춘다. 되살려도 그 메시지는 없고 실행되지 않는다.
+5. 방을 옮긴 뒤 그 섹션을 지우고 되살린다 → '섹션 없음'에 있다. [완전히 지우기] → 확인 뒤 사라지고 앱을 다시 켜도 없다.
+6. 시험용 DB 에서 `deleted_at` 을 31일 전으로 바꾸고 앱을 켠다 → 그 방만 완전히 지워진다. 1280×672 에서 창의 두 버튼이 보인다.
+
+## 8. 하지 않을 것
+회의방 휴지통, 휴지통 안에서 대화 미리 보기·검색, 한꺼번에 비우기·되살리기, 기간을 바꾸는 설정 화면, 용량 표시, 지운 직후 [되돌리기] 띠, 대기 메시지·첨부 되살리기.
+
+## 검토 반영 (Codex)
+- (아직 없음)
+
+######## 코드: cc_rooms 를 직접 읽는 SELECT/JOIN/DELETE 전부
+src/main/claudeCode/daily.ts:134:      `SELECT m.id, m.room_id, m.role, m.content, m.created_at FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+src/main/claudeCode/daily.ts:148:        `SELECT r.id, r.name, r.engine, r.cwd, r.last_model, r.team_id, t.name AS team_name FROM cc_rooms r
+src/main/claudeCode/daily.ts:351:         FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+src/main/claudeCode/helperMoveCore.ts:28:        "SELECT id, permission FROM cc_rooms WHERE helper_move = 1 AND engine = 'claude' AND team_id IS NULL AND permission <> 'read' AND helpers = ''"
+src/main/claudeCode/rooms.ts:397:      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL ORDER BY updated_at DESC').all(engine)
+src/main/claudeCode/rooms.ts:398:      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL ORDER BY updated_at DESC').all()
+src/main/claudeCode/rooms.ts:404:  const r = getDb().prepare('SELECT * FROM cc_rooms WHERE id = ?').get(id) as RoomRow | undefined
+src/main/claudeCode/rooms.ts:410:  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? LIMIT 1').get(cwd)
+src/main/claudeCode/rooms.ts:703:    const ids = (db.prepare('SELECT id FROM cc_rooms WHERE section_id = ?').all(id) as { id: string }[]).map((r) => r.id)
+src/main/claudeCode/rooms.ts:732:  const rows = getDb().prepare('SELECT * FROM cc_rooms WHERE compare_group_id = ? ORDER BY created_at').all(groupId) as RoomRow[]
+src/main/claudeCode/rooms.ts:741:  getDb().prepare('DELETE FROM cc_rooms WHERE id = ?').run(id)
+src/main/claudeCode/rooms.ts:1130:         FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+src/main/claudeCode/rooms.ts:1175:         FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+src/main/claudeCode/rooms.ts:1222:                  JOIN cc_rooms r ON r.id = m.room_id
+src/main/claudeCode/teamStore.ts:407:         FROM cc_messages m JOIN cc_rooms r ON r.id = m.room_id
+src/main/claudeCode/watch.ts:186:    const rs = getDb().prepare('SELECT name, session_id FROM cc_rooms WHERE session_id IS NOT NULL').all() as Array<{
+src/main/extTools/store.ts:214:         FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) ORDER BY c.id DESC LIMIT ?`
+src/main/usage/ledger.ts:186:    const rs = getDb().prepare('SELECT id, name, session_id FROM cc_rooms WHERE session_id IS NOT NULL').all() as Array<{
+######## 코드: cc_rooms 외래키
+src/main/storage/migrations/0004_cc.sql:16:  room_id    TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0009_cc_changes.sql:7:  room_id    TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0011_cc_compare_schedules.sql:10:  room_id     TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0012_cc_team.sql:25:  room_id  TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0014_cc_rollback_rules.sql:9:  room_id    TEXT PRIMARY KEY REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0016_cc_interrupted.sql:9:  room_id    TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0016_cc_interrupted.sql:23:  room_id    TEXT PRIMARY KEY REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0027_ext_tools.sql:5:  room_id   TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+src/main/storage/migrations/0027_ext_tools.sql:19:  room_id   TEXT NOT NULL REFERENCES cc_rooms (id) ON DELETE CASCADE,
+######## 코드: index.ts deleteRoom 처리기
+      if (moved.delegate === 'edit' && room.permission !== 'edit') {
+        throw new Error('수정 맡기기는 방 권한이 작업 폴더 수정 허용일 때만 고를 수 있어요. 방 권한을 먼저 바꿔 주세요.')
+      }
+      // other helpers of the room (Antigravity) stay; only Claude is switched
+      const others = (room.helpers ?? []).filter((h) => h !== 'claude')
+      rooms.setHelpers(id, [...others, ...moved.helpers], moved.delegate)
+    }
+    writeLive()
+    sendRoom(id)
+    return rooms.getRoom(id)!
+  })
+  handle(CcChannels.deleteRoom, (req) => {
+    const id = notTeamRoom(rooms.checkId(req?.id))
+    midrun.forgetRoom(id) // waiting messages are dropped with the room
+    forgetCacheWarn(id) // no more keep-alive messages
+    const cwd = rooms.getRoom(id)?.cwd
+    stopReview(id, 'deleted')
+    killRun(id)
+    attachments.forgetRoom(id) // also stops a video being copied
+    changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
+    schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
+    rooms.deleteRoom(id)
+    writeLive()
+    forgetComposedSoon()
+    sendRoom(id) // room: null => deleted
+    if (cwd) extProjectChanged(cwd)
+    schedules.emitSchedules()
+  })
+  handle(CcChannels.pickFolder, async (req) => {
+    const win = getMainWindow()
+    const def = typeof req?.defaultPath === 'string' && isAbsolute(req.defaultPath) ? req.defaultPath : undefined
+######## 코드: rooms.ts 읽기 함수
+
+/** engine undefined = every room. AI 회의 participant rooms (team_id) are never listed. */
+export function listRooms(engine?: CcEngine): CcRoom[] {
+  const rows = (
+    engine
+      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL ORDER BY updated_at DESC').all(engine)
+      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL ORDER BY updated_at DESC').all()
+  ) as RoomRow[]
+  return rows.map((r) => toRoom(r, isRunning(r.id)))
+}
+
+export function getRoom(id: string): CcRoom | null {
+  const r = getDb().prepare('SELECT * FROM cc_rooms WHERE id = ?').get(id) as RoomRow | undefined
+  return r ? toRoom(r, isRunning(r.id)) : null
+}
+
+/** true = some room (AI 회의 participants included) works in exactly this folder */
+export function isRoomFolder(cwd: string): boolean {
+  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? LIMIT 1').get(cwd)
+}
+
+######## 코드: schedules.ts 예약 삭제
+      `INSERT INTO cc_schedules (id, room_id, prompt, rule, enabled, next_run_at, last_run_at, last_status, last_note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, '', ?)`
+    ).run(input.id, input.roomId, input.prompt, JSON.stringify(input.rule), input.enabled ? 1 : 0, next, now)
+  }
+  emitSchedules()
+  return getSchedule(input.id)!
+}
+
+export function deleteSchedule(id: string): void {
+  getDb().prepare('DELETE FROM cc_schedules WHERE id = ?').run(id)
+  emitSchedules()
+}
+
+export function deleteRoomSchedules(roomId: string): void {
+  getDb().prepare('DELETE FROM cc_schedules WHERE room_id = ?').run(roomId)
+  for (const [k, v] of pendingRun) if (v.roomId === roomId) pendingRun.delete(k)
+}
+
+export function scheduleRuns(scheduleId?: string): CcScheduleRun[] {
+  const rows = (
+    scheduleId
+      ? getDb().prepare('SELECT * FROM cc_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 100').all(scheduleId)
+      : getDb().prepare('SELECT * FROM cc_schedule_runs ORDER BY id DESC LIMIT 100').all()
+  ) as { id: number; schedule_id: string; room_id: string; at: number; status: string; note: string; caught_up: number }[]
+  return rows.map((r) => ({
+    id: r.id,
+######## 코드: extTools/store.ts 기록 읽기
+  room: string
+  ai: string
+  file: string
+  tool: string
+  kind: string
+  decision: string
+  outcome: string
+  reason: string
+}
+/** newest first. key = projectKey() of the folder: how it was stored before 0029 (the folder itself = without those) */
+export const recentCalls = (serverId: ExtServerId, project: string, key: string, max: number): RecentCall[] =>
+  getDb()
+    .prepare(
+      `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.file, c.tool, c.kind, c.decision, c.outcome, c.reason
+         FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) ORDER BY c.id DESC LIMIT ?`
+    )
+    .all(serverId, project, key, max) as RecentCall[]
+
+/** Also at app start and once a day: records do not stay longer because nobody uses the tools any more. */
+export function prune(): void {
+  getDb().prepare('DELETE FROM ext_calls WHERE at < ? OR id <= (SELECT MAX(id) FROM ext_calls) - ?').run(Date.now() - KEEP_MS, KEEP_ROWS)
+}
+######## 코드: activity/stall.ts 머리
+// [activity] "오래 멈춘 작업" detection. Pure logic (no electron imports) so it can be tested without the app.
+//
+// Rule: a working target is judged only when its movement signal is trustworthy:
+//   - the target itself has shown movement (cc:run-activity) since it started, OR
+//   - another run of the same engine has shown movement in this app session (so the engine does emit it).
+// A run of an engine that never emits (e.g. not implemented) is never judged, so it cannot be reported as stalled by mistake.
+// The cost: a run that hangs before its very first step, in an engine not yet seen moving this session, is not reported.
+
+export interface StallEntry {
+  last: number
+  engine: string
+  proven: boolean
+  notified: boolean
+}
+
+export class StallTracker {
+  private entries = new Map<string, StallEntry>()
+  private provenEngines = new Set<string>()
+
+  /** A run / meeting begins (counts as movement). */
+  start(key: string, engine: string, now: number): void {
+    this.entries.set(key, { last: now, engine, proven: false, notified: false })
+  }
+
+  /** Any sign of life. real = a cc:run-activity event (proves the engine emits them). Returns true if a notified stall is released. */
+  touch(key: string, now: number, real = false, engine?: string): boolean {
+    const e = this.entries.get(key)
+    if (!e) return false
+    const released = e.notified
+    e.last = now
