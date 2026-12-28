@@ -16,6 +16,8 @@
   "card": {
     "file": "파일",
     "none": "없음",
+    "oldMaterial": "원래 재질",
+    "oldKept": "지우지 않고 파일에 남겨요",
     "change": "{before} → {after}",
     "labels": {
       "object": "물체",

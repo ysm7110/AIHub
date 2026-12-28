@@ -339,6 +339,7 @@ class Thing(Obj):
         self.location, self.rotation_euler, self.scale = [0.0] * 3, [0.0] * 3, [1.0] * 3
         self.lock_location = self.lock_rotation = self.lock_scale = (False,) * 3
         self.rotation_mode = 'XYZ'
+        self.users_scene = (scene,)
         for key, value in more.items():
             setattr(self, key, value)
 
@@ -433,6 +434,177 @@ def test_put_back():
         assert got == 'undone' and cube.location == [0.0] * 3, (got, cube.location)
 
 
+class Group(Counted):
+    """bpy.data.meshes and the like"""
+    uid = 1000
+
+    def __init__(self, items, make):
+        super().__init__(items)
+        self.make = make
+
+    def new(self, name, *more):
+        Group.uid += 1
+        item = self.make(name, *more)
+        item.session_uid = Group.uid
+        self.items.append(item)
+        return item
+
+    def remove(self, item):
+        self.items.remove(item)
+
+
+def outcome(changes, op, args):
+    p = changes.plan(op, args, addon.S.opens)
+    try:
+        return changes.apply(op, p, addon.S.opens)
+    except changes.Refused as e:
+        return str(e)
+
+
+def boom(*a, **k):
+    raise RuntimeError('broken on purpose')
+
+
+def test_create():
+    # whatever step fails, nothing is left behind; what cannot be taken away is never called undone
+    from aihub_link import changes
+    pushed, cube = prepare()
+    broken = set()
+
+    def step(name):
+        return lambda *a, **k: boom() if name in broken else None
+
+    class Bm:
+        loops = types.SimpleNamespace(layers=types.SimpleNamespace(uv=types.SimpleNamespace(new=step('uv'))))
+        to_mesh, free = staticmethod(step('to_mesh')), staticmethod(lambda: None)
+
+    bmesh = types.ModuleType('bmesh')
+    bmesh.new = lambda: boom() if 'bmesh' in broken else Bm()
+    bmesh.ops = types.SimpleNamespace(create_cube=step('cube'))
+    sys.modules['bmesh'] = bmesh
+    bpy.data.meshes = Group([], lambda name: types.SimpleNamespace(name=name, update=step('mesh.update')))
+    bpy.data.objects = Group([cube], lambda name, mesh: boom() if 'object' in broken else Thing(name, data=mesh))
+    linked = []
+    collection = types.SimpleNamespace(name='Collection', session_uid=3, library=None, override_library=None, children_recursive=[],
+                                       objects=types.SimpleNamespace(link=lambda o: boom() if 'link' in broken else linked.append(o)))
+    scene.collection = collection
+    window.view_layer = types.SimpleNamespace(update=step('layer'), active_layer_collection=types.SimpleNamespace(collection=collection, exclude=False))
+    bpy.data.scenes = [scene]
+    for name in ('bmesh', 'uv', 'cube', 'to_mesh', 'mesh.update', 'object', 'link', 'layer'):
+        broken.add(name)
+        assert outcome(changes, 'create_object', {'kind': 'cube'}) == 'undone', name
+        assert bpy.data.meshes.items == [] and bpy.data.objects.items == [cube], name
+        broken.clear()
+    # the object cannot be taken away: the mesh still is, and it is told as not known
+    broken.add('layer')
+    remove, bpy.data.objects.remove = bpy.data.objects.remove, boom
+    assert outcome(changes, 'create_object', {'kind': 'cube'}) == 'unsure' and bpy.data.meshes.items == []
+    bpy.data.objects.remove = remove
+    bpy.data.objects.items[:] = [cube]
+    # it says nothing, but the mesh is still there
+    remove, bpy.data.meshes.remove = bpy.data.meshes.remove, lambda m: None
+    assert outcome(changes, 'create_object', {'kind': 'cube'}) == 'unsure'
+    bpy.data.meshes.remove = remove
+    bpy.data.meshes.items.clear()
+    broken.clear()
+    linked.clear()
+    got = outcome(changes, 'create_object', {'kind': 'cube', 'name': 'Box'})
+    assert got['object'] == 'Box' and len(linked) == 1 and len(bpy.data.meshes) == 1 and len(pushed) == 1, got
+
+
+def test_color():
+    from aihub_link import changes
+    pushed, cube = prepare()
+
+    class Mat:
+        def __init__(self, name):
+            self.name, self.library, self.own, self.use_fake_user, self.use_nodes = name, None, 0, False, True
+            self.diffuse_color = [1, 1, 1, 1]
+            socket = types.SimpleNamespace(is_linked=False, default_value=[1, 1, 1, 1])
+            self.node_tree = types.SimpleNamespace(nodes=[types.SimpleNamespace(type='BSDF_PRINCIPLED', inputs={'Base Color': socket})])
+
+        @property
+        def users(self):
+            return self.own + bool(self.use_fake_user)
+
+    class Counting:
+        link = 'DATA'
+
+        def __init__(self, m):
+            self.m, m.own = m, m.own + 1
+
+        @property
+        def material(self):
+            return self.m
+
+        @material.setter
+        def material(self, m):
+            self.m.own -= 1
+            self.m, m.own = m, m.own + 1
+
+    bpy.data.materials = Group([], Mat)
+    wood = bpy.data.materials.new('Wood')
+    cube._slots = [Counting(wood)]
+    # failed: the material is back, and no mark is left on it
+    window.view_layer = types.SimpleNamespace(update=boom)
+    assert outcome(changes, 'set_color', {'name': 'Cube', 'color': [1, 0, 0]}) == 'undone'
+    assert cube._slots[0].material is wood and not wood.use_fake_user and bpy.data.materials.items == [wood] and wood.users == 1
+    window.view_layer = types.SimpleNamespace(update=lambda: None)
+    # done: nobody uses it any more, and it is kept in the file all the same
+    got = outcome(changes, 'set_color', {'name': 'Cube', 'color': [1, 0, 0]})
+    assert got['material'] == 'AIHub_Cube' and wood.own == 0 and wood.use_fake_user, got
+    # still used elsewhere: nothing about it is touched
+    shared = bpy.data.materials.new('Shared')
+    other = Counting(shared)
+    cube._slots = [Counting(shared)]
+    assert outcome(changes, 'set_color', {'name': 'Cube', 'color': [0, 1, 0]})['done'] and other.material is shared and not shared.use_fake_user
+
+
+def test_scenes():
+    # what another scene shows too is not changed: neither planned, nor when it got there after the card
+    from aihub_link import changes
+    pushed, cube = prepare()
+    other = types.SimpleNamespace(name='Other')
+    bpy.data.materials = Counted([])
+    for op, args in (('set_transform', {'name': 'Cube', 'location': [1, 2, 3]}), ('set_color', {'name': 'Cube', 'color': [1, 0, 0]})):
+        p = changes.plan(op, args, addon.S.opens)
+        assert p['names']['scene'] == 'Scene'
+        cube.users_scene = (scene, other)
+        for f in (lambda: changes.plan(op, args, addon.S.opens), lambda: changes.apply(op, p, addon.S.opens)):
+            try:
+                f()
+                raise AssertionError('changed in two scenes: ' + op)
+            except changes.Refused as e:
+                assert str(e) == 'other-scene', e
+        cube.users_scene = (scene,)
+    shared = types.SimpleNamespace(name='Shared', session_uid=4, library=None, override_library=None)
+    window.view_layer.active_layer_collection = types.SimpleNamespace(collection=shared, exclude=False)
+    bpy.data.objects, bpy.data.meshes = Counted([cube]), Counted([])
+    scene.collection = types.SimpleNamespace(children_recursive=[shared])
+    other.collection = types.SimpleNamespace(children_recursive=[])
+    bpy.data.scenes = [scene, other]
+    changes.plan('create_object', {'kind': 'cube'}, 0)
+    other.collection.children_recursive.append(shared)
+    try:
+        changes.plan('create_object', {'kind': 'cube'}, 0)
+        raise AssertionError('made in two scenes')
+    except changes.Refused as e:
+        assert str(e) == 'other-scene', e
+    assert not pushed and cube.location == [0.0] * 3
+
+
+def test_welcome():
+    # the app proved that it knows the code and is gone before it took us: the code is of no use any more
+    for phase, after in (('welcome', 'idle'), ('proving', 'waiting')):
+        addon.S.reset()
+        addon.S.phase, addon.S.code, addon.S.keys = phase, 'x' * 26, (b'1', b'2')
+        addon.S.pipe = types.SimpleNamespace(close=lambda: None)
+        addon.lost()
+        assert addon.S.phase == after, (phase, addon.S.phase)
+        assert (addon.S.code is None and addon.S.keys is None) == (after == 'idle')
+    addon.S.reset()
+
+
 def prepare():
     """a saved file with one cube in object mode, ready to be changed"""
     pushed = []
@@ -471,7 +643,8 @@ def test_changes():
     assert p['after']['location'] == [1.0, 2.0, 3.0] and p['before']['location'] == [0.0, 0.0, 0.0]
     assert cube.location == [0.0] * 3 and not pushed, 'a plan changes nothing'
     # changed after the person saw it
-    cube.location = [0.00001, 0, 0]  # smaller than what is shown
+    cube.location = [0.00001, 0, 0]
+    assert plan()['before']['location'][0] == 0.00001, 'a small difference is shown'
     refused('stale', lambda: changes.apply(p['op'], p, addon.S.opens))
     cube.location = [0.0] * 3
     refused('stale', lambda: changes.apply(p['op'], dict(p, mark='0' * 64), addon.S.opens))

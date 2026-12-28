@@ -178,6 +178,8 @@ export function createBlenderHub(d: LinkDeps) {
 
   const receive = (e: Entry, m: unknown): void => {
     if (!isObj(m)) return drop(e)
+    // from the new key on only the two buttons are spoken about
+    if (e.exchange && e.exchange.step !== 'commit' && !('edit' in m)) return drop(e)
     if (m.event === 'state') {
       const state = parseState(m.state)
       if (!state) return drop(e)
@@ -188,8 +190,6 @@ export function createBlenderHub(d: LinkDeps) {
       return changed()
     }
     if ('edit' in m) return editMessage(e, m)
-    // from the new key on only the two buttons are spoken about
-    if (e.exchange && e.exchange.step !== 'commit') return drop(e)
     // an answer to something that was given up is let go
     if (typeof m.id !== 'number') return drop(e)
     e.waiting.get(m.id)?.answer(m.ok === true ? { ok: true, data: m.data } : failed(typeof m.error === 'string' ? m.error.slice(0, 40) : 'failed'))
@@ -383,10 +383,10 @@ export function createBlenderHub(d: LinkDeps) {
     return send(r.e, { op, args: checked, target: r.meant }, signal, LOOK, d.callTimeoutMs ?? words.callTimeoutMs)
   }
 
-  const plan = async (id: string, op: string, args: unknown, target: BlenderTarget): Promise<BlenderPlanned> => {
+  const plan = async (id: string, op: string, args: unknown, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderPlanned> => {
     const no = (why: string): BlenderPlanned => ({ ok: false, why, text: errorText(why) })
     if (!target) return no('moved')
-    const r = reach(id, undefined, target)
+    const r = reach(id, signal, target)
     if ('why' in r) return no(r.why)
     if (r.e.edit !== 'open') return no('not-open')
     // a path that cannot be followed is nothing to change (never saved: the add-on says so itself)
@@ -394,7 +394,7 @@ export function createBlenderHub(d: LinkDeps) {
     if (!isChange(op)) return no('bad-op')
     const checked = changeArgs(op, args)
     if (!checked) return no('bad-args')
-    const a = await send(r.e, { op: 'plan', args: { op, args: checked }, target: r.meant }, undefined, LOOK, d.callTimeoutMs ?? words.callTimeoutMs)
+    const a = await send(r.e, { op: 'plan', args: { op, args: checked }, target: r.meant }, signal, LOOK, d.callTimeoutMs ?? words.callTimeoutMs)
     if (!a.ok) return { ok: false, why: a.why, text: a.text }
     const got = parsePlan(a.data, op, checked)
     if (!got) return no('bad-answer')
@@ -465,5 +465,5 @@ export const disposeBlender = (): void => links.dispose()
 export const startEdit = (id: string): Promise<BlenderEditStart> => links.startEdit(id)
 export const confirmEdit = async (id: string): Promise<{ ok: boolean; text: string }> => links.confirmEdit(id)
 export const cancelEdit = async (id: string): Promise<{ ok: boolean; text: string }> => links.cancelEdit(id)
-export const planBlender = (id: string, op: string, args: unknown, target: BlenderTarget): Promise<BlenderPlanned> => links.plan(id, op, args, target)
+export const planBlender = (id: string, op: string, args: unknown, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderPlanned> => links.plan(id, op, args, target, signal)
 export const runBlenderPlan = (id: string, plan: BlenderPlan, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderCalled> => links.run(id, plan, target, signal)

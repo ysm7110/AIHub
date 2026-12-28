@@ -361,10 +361,19 @@ function holdDirect(roomId: string): void {
 
 /** Changes a setting that these switched-on rooms depend on. Where it leaves nothing, the direct ways are closed like by a block. */
 function change(h: ExtHost, ids: readonly string[], set: () => void, why: string): void {
+  // what the person set counts by itself: lowered while the program holds changes back anyway, it is lowered all the same
+  const look = (id: string, unknown: ExtAccess): { all: ExtAccess; set: ExtAccess } =>
+    guard(() => {
+      const room = rooms.getRoom(id)
+      return { all: settled(h, room), set: room ? accessOf({ ...nowFor(h, room, rowOf(h, room).project), max: h.max }) : 'none' }
+    }, { all: unknown, set: unknown })
   // not known = it could do everything before, and nothing after
-  const list = ids.map((id) => ({ id, was: guard(() => settled(h, rooms.getRoom(id)), TOP) }))
+  const list = ids.map((id) => ({ id, was: look(id, TOP) }))
   set()
-  const less = list.map(({ id, was }) => ({ id, was, to: guard(() => settled(h, rooms.getRoom(id)), 'none') })).filter(({ was, to }) => isLower(to, was))
+  const less = list.flatMap(({ id, was }) => {
+    const to = look(id, 'none')
+    return isLower(to.all, was.all) || isLower(to.set, was.set) ? [{ id, to: lower(to.all, to.set) }] : []
+  })
   for (const { id, to } of less) takeBack(h, id, to, why)
   for (const { id, to } of less) if (to === 'none') closeNow(h, id, why)
   settleOf(h, less.map(({ id }) => id))

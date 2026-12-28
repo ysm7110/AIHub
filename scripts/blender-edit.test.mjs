@@ -176,9 +176,9 @@ const PLAN = (args) => {
     ok: true,
     data: {
       op: args.op,
-      before: args.op === 'create_object' ? {} : { location: [0, 0, 0] },
+      before: args.op === 'create_object' ? {} : args.op === 'set_color' ? { material: null, color: null } : Object.fromEntries(Object.keys(after).map((k) => [k, [0, 0, 0]])),
       after: args.op === 'create_object' ? { location: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], ...after } : after,
-      names: { object: v.name ?? 'Cube', ...(args.op === 'set_color' ? { material: 'AIHub_Cube' } : {}) },
+      names: { object: v.name ?? 'Cube', scene: 'Scene', ...(args.op === 'set_color' ? { material: 'AIHub_Cube' } : args.op === 'create_object' ? { collection: 'Collection' } : {}) },
       mark: createHash('sha256').update(JSON.stringify(args)).digest('hex')
     }
   }
@@ -378,8 +378,8 @@ await test('commit 과 다른 B, 범위 밖 공개값, 전환 경계를 넘은 �
   }
 })
 
-await test('순서가 아닌 말은 끊음: 시작하지 않은 확인, 두 번 확인, 확인 중의 답', async () => {
-  for (const act of [(b) => b.send({ edit: 'confirm' }), (b) => b.send({ edit: 'B', b: '00' }), async (b, hub, id) => (await hub.startEdit(id), b.send({ edit: 'confirm' }), b.send({ edit: 'confirm' })), async (b, hub, id) => (await hub.startEdit(id), b.send({ id: 1, ok: true, data: {} }))]) {
+await test('순서가 아닌 말은 끊음: 시작하지 않은 확인, 두 번 확인, 확인 중의 답과 상태 알림', async () => {
+  for (const act of [async (b, hub, id) => (await hub.startEdit(id), b.send({ event: 'state', state: { ...HELLO, dirty: true } })), (b) => b.send({ edit: 'confirm' }), (b) => b.send({ edit: 'B', b: '00' }), async (b, hub, id) => (await hub.startEdit(id), b.send({ edit: 'confirm' }), b.send({ edit: 'confirm' })), async (b, hub, id) => (await hub.startEdit(id), b.send({ id: 1, ok: true, data: {} }))]) {
     const hub = hubWith()
     const { b, id } = await pair(hub)
     await act(b, hub, id)
@@ -523,6 +523,41 @@ await test('보냈는데 답이 없으면 확인 필요, 보내기 전에 그만
   b.socket.destroy()
   assert.equal((await lost).why, 'unsure', '끊김')
   assert.equal((await hub.run(id, first, t)).why, 'gone')
+})
+
+await test('카드에 꼭 있어야 할 것이 빠지거나 더 있는 계획은 받지 않음', async () => {
+  const asked = { create_object: { kind: 'cube' }, set_transform: { name: 'Cube', location: [1, 2, 3] }, set_color: { name: 'Cube', color: [1, 0, 0] } }
+  for (const [op, args] of Object.entries(asked)) {
+    const good = PLAN({ op, args }).data
+    assert.ok(C.parsePlan(good, op, args), op)
+    for (const part of ['before', 'after', 'names']) {
+      for (const key of Object.keys(good[part])) {
+        const { [key]: _, ...rest } = good[part]
+        assert.equal(C.parsePlan({ ...good, [part]: rest }, op, args), null, `${op} ${part}.${key} 없음`)
+      }
+    }
+    assert.equal(C.parsePlan({ ...good, before: { ...good.before, scale: [1, 1, 1] } }, op, args), null, `${op} 묻지 않은 값`)
+  }
+  const move = PLAN({ op: 'set_transform', args: asked.set_transform }).data
+  assert.equal(C.parsePlan({ ...move, before: { location: [0, 0] } }, 'set_transform', asked.set_transform), null)
+})
+
+await test('계획을 기다리다 그만두면 바로 끝나고, 늦게 온 계획은 쓰지 못함', async () => {
+  const hub = hubWith({ callTimeoutMs: 3000 })
+  const { b, id } = await pair(hub, { plan: () => null })
+  await openEdit(hub, id, b)
+  const t = target(hub, id)
+  const args = { name: 'Cube', location: [1, 2, 3] }
+  const ctl = new AbortController()
+  const waiting = hub.plan(id, 'set_transform', args, t, ctl.signal)
+  await until(() => changes(b).length === 1)
+  ctl.abort()
+  assert.equal((await waiting).why, 'aborted')
+  const { data } = PLAN({ op: 'set_transform', args })
+  b.send({ id: changes(b)[0].id, ok: true, data })
+  await sleep(40)
+  assert.equal((await hub.run(id, data, t)).why, 'stale')
+  hub.dispose()
 })
 
 await test('값과 계획 검사: 요청과 다른 계획, 상한, 코드·경로', async () => {

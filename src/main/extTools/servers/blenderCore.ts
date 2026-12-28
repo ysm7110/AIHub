@@ -147,7 +147,18 @@ export function parsePlan(raw: unknown, op: string, args: ExtArgs): BlenderPlan 
   for (const [k, v] of Object.entries(args)) if (k !== 'name' && JSON.stringify(after[k]) !== JSON.stringify(v)) return null
   // nothing but what was asked for (a new object also says where it is put when that was left out)
   if (op !== 'create_object' && (Object.keys(after).some((k) => !(k in args)) || names.object !== args.name)) return null
-  if (op === 'set_color' && !names.material) return null
+  // everything the card must tell is there, and nothing else
+  const has = (o: object, keys: readonly string[]): boolean => Object.keys(o).length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k))
+  const vec = (v: PlanValue): boolean => Array.isArray(v) && v.length === 3
+  const spots = ['location', 'rotation', 'scale']
+  if (op === 'create_object') {
+    if (!has(names, ['object', 'collection', 'scene']) || !has(before, []) || !has(after, ['kind', ...spots]) || !spots.every((k) => vec(after[k]))) return null
+  } else if (op === 'set_transform') {
+    if (!has(names, ['object', 'scene']) || !has(before, Object.keys(after)) || !Object.values(before).every(vec)) return null
+  } else {
+    if (!has(names, ['object', 'material', 'scene']) || !has(before, ['material', 'color']) || !has(after, ['color'])) return null
+    if ((before.material !== null && typeof before.material !== 'string') || (before.color !== null && !Array.isArray(before.color))) return null
+  }
   return { op, before, after, names, mark: raw.mark }
 }
 

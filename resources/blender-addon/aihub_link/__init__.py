@@ -286,7 +286,11 @@ def lost():
     if S.phase == 'connected':
         stop('연결이 끊겼어요. 다시 연결하려면 번호를 새로 복사하세요.')
         return
-    # before the app took us: keep looking until the code is too old
+    if S.phase == 'welcome':
+        # the app has proved that it knows the code, and counts it as used up: so do we
+        stop('연결하지 못했어요. 번호를 새로 복사하세요.')
+        return
+    # nobody has proved anything yet: keep looking until the code is too old
     S.pipe.close()
     S.pipe = None
     S.line = bytearray()

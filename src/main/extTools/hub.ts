@@ -145,8 +145,8 @@ export type ExtPlanned = { ok: true; plan: unknown; values: ExtCardInfo['values'
 export type ExtPlanDone = { did: 'yes'; text: string } | { did: 'no'; why: ExtRefuse; text: string } | { did: 'undone'; text: string } | { did: 'unsure' }
 /** A program that plans its changes (Blender): the card shows the plan, and that very plan is what is sent. project = ExtSession.project */
 export interface ExtPlans {
-  /** changes nothing */
-  make: (project: string, def: ExtToolDef, args: ExtArgs, signal: AbortSignal) => Promise<ExtPlanned>
+  /** changes nothing. folder = the one the card names */
+  make: (project: string, def: ExtToolDef, args: ExtArgs, signal: AbortSignal, folder: string) => Promise<ExtPlanned>
   /** once, with a plan of `make`. The program looks again itself, and does nothing when anything is another way by then */
   run: (project: string, plan: unknown, signal: AbortSignal) => Promise<ExtPlanDone>
 }
@@ -773,7 +773,7 @@ export class ExtHub {
     const { s } = r
     const plan = async (): Promise<ExtPlanned & { ok: true }> => {
       const mark = this.locks.mark()
-      const got = await bounded(READ_MS, r.ctl.signal, (signal) => plans.make(s.project, def, args, signal))
+      const got = await bounded(READ_MS, r.ctl.signal, (signal) => plans.make(s.project, def, args, signal, s.target))
       this.check(r, 'change')
       if (!got) throw new Refused('not-connected')
       if (!got.ok) throw new Refused(got.why, got.text)

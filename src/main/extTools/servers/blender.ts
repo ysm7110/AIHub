@@ -170,7 +170,7 @@ const NOT_DONE: Readonly<Record<string, ExtRefuse>> = {
   ...Object.fromEntries(['moved', 'stale', 'not-open', 'late'].map((w) => [w, 'changed-meanwhile'])),
   ...Object.fromEntries(['busy', 'checking', 'rendering', 'windows', 'not-object-mode', 'no-undo'].map((w) => [w, 'editor-busy'])),
   ...Object.fromEntries(['gone', 'aborted', 'untrusted'].map((w) => [w, 'not-connected'])),
-  ...Object.fromEntries(['no-object', 'unsaved', 'linked', 'locked', 'animated', 'constrained', 'delta', 'rotation-mode', 'not-mesh', 'shared-mesh', 'slots'].map((w) => [w, 'target'])),
+  ...Object.fromEntries(['no-object', 'unsaved', 'linked', 'locked', 'animated', 'constrained', 'delta', 'rotation-mode', 'not-mesh', 'shared-mesh', 'slots', 'other-scene'].map((w) => [w, 'target'])),
   'bad-args': 'bad-args',
   'bad-op': 'unknown-tool'
 }
@@ -187,24 +187,33 @@ export function planCard(file: string, p: BlenderPlan): ExtCardInfo['values'] {
   const next: Record<string, PlanValue> = { ...p.names, ...p.after }
   const about = Object.keys(p.names).filter((k) => !has(p.before, k))
   const rest = [...new Set([...Object.keys(p.before), ...Object.keys(p.after)])].filter((k) => !about.includes(k))
+  // the material that is taken off is not lost (the add-on sees to it)
+  const kept = p.op === 'set_color' && typeof p.before.material === 'string' ? [{ label: C.oldMaterial, value: C.oldKept }] : []
   return [
-    { label: C.file, value: quoted(file, 255) },
+    { label: C.file, value: quoted(file, 1000) },
     ...about.map((k) => line(k, quoted(p.names[k], 255))),
     ...rest.map((k) => {
       const to = has(next, k) ? shownValue(k, next[k]) : C.none
       return line(k, has(p.before, k) ? C.change.replace(/\{(before|after)\}/g, (_, w) => (w === 'before' ? shownValue(k, p.before[k]) : to)) : to)
-    })
+    }),
+    ...kept
   ]
 }
 
+/** where the file lies in the room's folder: two files of one name are told apart */
+const placeIn = (folder: string, file: string): string => {
+  const at = relative(folder, file)
+  return !at || at.startsWith('..') || isAbsolute(at) ? file : at
+}
+
 const plans: ExtPlans = {
-  make: async (project, def, args) => {
+  make: async (project, def, args, signal, folder) => {
     const b = byKey(project)
     if (!b) return { ok: false, why: 'not-connected', text: errorText('gone') }
-    const got = await planBlender(b.id, BLENDER_OPS[def.name], args, { file: b.file, opens: b.opens })
+    const got = await planBlender(b.id, BLENDER_OPS[def.name], args, { file: b.file, opens: b.opens }, signal)
     if (!got.ok) return { ok: false, why: NO_PLAN[got.why] ?? 'target', text: got.text }
     try {
-      return { ok: true, plan: got.plan, values: planCard(b.name, got.plan) }
+      return { ok: true, plan: got.plan, values: planCard(b.file ? placeIn(folder, b.file) : b.name, got.plan) }
     } catch {
       return { ok: false, why: 'target', text: more.badPlan }
     }

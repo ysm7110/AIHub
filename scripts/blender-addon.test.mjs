@@ -11,7 +11,7 @@ if (spawnSync('python', ['-I', '-c', 'import _winapi'], { timeout: 30_000 }).sta
   process.exit(0)
 }
 let failed = 0
-for (const name of ['target', 'path_change', 'materials', 'vectors', 'edit', 'changes', 'late_confirm', 'late_change', 'after_card', 'put_back']) {
+for (const name of ['target', 'path_change', 'materials', 'vectors', 'edit', 'changes', 'late_confirm', 'late_change', 'after_card', 'put_back', 'create', 'color', 'scenes', 'welcome']) {
   const r = spawnSync('python', ['-I', join(here, 'blender-addon-fake.py'), addon, name], { encoding: 'utf8', timeout: 60_000 })
   if (r.status !== 0) failed++
   console.log(`${r.status === 0 ? '통과' : '실패'}: ${name}${r.status === 0 ? '' : ` - ${(r.stderr || String(r.error)).trim().split('\n').at(-1)}`}`)

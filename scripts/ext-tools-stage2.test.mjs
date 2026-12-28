@@ -2363,7 +2363,7 @@ const planOf = (op, args) => ({
   op,
   before: op === 'create_object' ? {} : op === 'set_color' ? { material: null, color: null } : Object.fromEntries(Object.keys(args).filter((k) => k !== 'name').map((k) => [k, [0, 0, 0]])),
   after: Object.fromEntries(Object.entries(args).filter(([k]) => k !== 'name')),
-  names: { object: args.name ?? 'Cube', ...(op === 'create_object' ? { collection: 'Collection', scene: 'Scene' } : op === 'set_color' ? { material: `AIHub_${args.name}` } : {}) },
+  names: { object: args.name ?? 'Cube', scene: 'Scene', ...(op === 'create_object' ? { collection: 'Collection' } : op === 'set_color' ? { material: `AIHub_${args.name}` } : {}) },
   mark: 'a'.repeat(64)
 })
 const bModules = {
@@ -2925,7 +2925,7 @@ await test('[3C] 열린 연결이면 도구 여덟, 카드는 계획의 전 → 
     const rid = await waitCard(r, BL)
     const { ext: card, kind } = r.run.pending.get(rid).request
     assert.deepEqual([kind, card.program, card.action, card.scene, card.why], ['external', 'Blender', 'Blender 물체 옮기기·돌리기·크기', '', undefined])
-    assert.deepEqual(card.values, [{ label: '파일', value: '「robot.blend」' }, { label: '물체', value: '「Cube」' }, { label: '위치', value: '0, 0.5, 0 → 1, 2, 3.25' }])
+    assert.deepEqual(card.values, [{ label: '파일', value: '「robot.blend」' }, { label: '물체', value: '「Cube」' }, { label: '장면', value: '「Scene」' }, { label: '위치', value: '0, 0.5, 0 → 1, 2, 3.25' }])
     assert.equal(B.runs.length, 0)
     r.allow(rid)
     const got = await p
@@ -2941,10 +2941,41 @@ await test('[3C] 열린 연결이면 도구 여덟, 카드는 계획의 전 → 
 await test('[3C] 카드 글: 만들기·색, 없던 것은 없음, 모르는 칸도 숨기지 않음, 숨은 글자는 드러냄', async () => {
   const card = bModules.blender.planCard
   const rows = (p) => card('a.blend', p).map((x) => `${x.label}=${x.value}`)
-  assert.deepEqual(rows({ ...planOf('create_object', { kind: 'cube', name: '상자', location: [0, 0, 1] }) }), ['파일=「a.blend」', '물체=「상자」', '들어갈 모음=「Collection」', '장면=「Scene」', '종류=정육면체', '위치=0, 0, 1'])
-  assert.deepEqual(rows({ op: 'set_color', before: { material: '나무', color: null }, after: { color: [1, 0, 0.5] }, names: { object: 'Cube', material: 'AIHub_Cube' }, mark: '' }), ['파일=「a.blend」', '물체=「Cube」', '재질=「나무」 → 「AIHub_Cube」', '색(빨강, 초록, 파랑 0~1)=없음 → 1, 0, 0.5'])
+  assert.deepEqual(rows({ ...planOf('create_object', { kind: 'cube', name: '상자', location: [0, 0, 1] }) }), ['파일=「a.blend」', '물체=「상자」', '장면=「Scene」', '들어갈 모음=「Collection」', '종류=정육면체', '위치=0, 0, 1'])
+  assert.deepEqual(rows({ op: 'set_color', before: { material: '나무', color: null }, after: { color: [1, 0, 0.5] }, names: { object: 'Cube', material: 'AIHub_Cube' }, mark: '' }), ['파일=「a.blend」', '물체=「Cube」', '재질=「나무」 → 「AIHub_Cube」', '색(빨강, 초록, 파랑 0~1)=없음 → 1, 0, 0.5', '원래 재질=지우지 않고 파일에 남겨요'])
   assert.deepEqual(rows({ op: 'set_transform', before: { x: 1 }, after: { x: 2, y: true }, names: { object: 'a\u202eb' }, mark: '' }).slice(1), ['물체=「a\\u{202e}b」', 'x=1 → 2', 'y=true'])
   assert.ok(rows({ op: 'set_transform', before: {}, after: {}, names: { object: '{after}$&' }, mark: '' })[1].includes('{after}$&'))
+})
+await test('[3C] 이름이 같은 두 파일은 카드에서 폴더로 구별됨', async () => {
+  freshB()
+  const dir = folder()
+  const [one, two] = ['원본', '연습'].map((d, i) => open(put(dir, join(d, 'robot.blend')), { id: `c${i + 1}`, pid: i + 1 }))
+  setB(one, two)
+  const id = await roomB(dir)
+  const v = await bl.state(id)
+  await pickFile(id, v.files.list.find((f) => f.place === '연습').id)
+  const r = await begin(id)
+  const p = r.tool(...MOVE)
+  const rid = await waitCard(r, BL)
+  assert.equal(r.run.pending.get(rid).request.ext.values[0].value, `「${join('연습', 'robot.blend')}」`)
+  r.allow(rid)
+  await p
+  assert.equal(B.runs[0][2].file, two.file)
+  await over(r)
+})
+await test('[3C] 프로그램이 잠깐 막힌 사이 낮췄다 올린 권한도 이번 실행에서는 돌아오지 않음', async () => {
+  for (const [down, up] of [[(id) => bl.setAi(id, 'claude', 'read'), (id) => bl.setAi(id, 'claude', 'ask')], [(id) => bl.setRoom(id, 'read'), (id) => bl.setRoom(id, 'ask')]]) {
+    const { file, id, r } = await changing()
+    const p = r.tool(...MOVE)
+    await waitCard(r, BL)
+    B.list = [blend(file)] // 알림 없이 막힘 (경로·지문을 잠깐 못 읽는 것과 같음)
+    await down(id)
+    await up(id)
+    B.list = [open(file)]
+    assert.equal((await p).t, 'refused')
+    assert.deepEqual([(await r.tool(...MOVE)).reason, B.runs.length], ['read-only', 0])
+    await over(r)
+  }
 })
 await test('[3C] 조건을 하나씩 어기면 보기만: 도구도 없고, 불러도 계획조차 안 물음, 이유가 보임', async () => {
   const link = (to) => {

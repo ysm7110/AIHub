@@ -89,7 +89,19 @@ def _object(scene, name):
         raise Refused('no-object')
     if _foreign(o) or (o.data is not None and _foreign(o.data)):
         raise Refused('linked')
+    # the card names one scene: what lies in another one too would change there unseen
+    if any(s != scene for s in o.users_scene):
+        raise Refused('other-scene')
     return o
+
+
+def _in_other_scene(collection, scene):
+    return any(s != scene and (s.collection == collection or collection in s.collection.children_recursive) for s in bpy.data.scenes)
+
+
+def _shown(v):
+    """as exact as Blender keeps it (32 bit): a small difference is never shown as none"""
+    return float('%.7g' % v) + 0.0
 
 
 def _unique(wanted, taken):
@@ -118,6 +130,8 @@ def _create(window, args):
     collection = window.view_layer.active_layer_collection.collection
     if _foreign(collection) or window.view_layer.active_layer_collection.exclude:
         raise Refused('linked')
+    if _in_other_scene(collection, scene):
+        raise Refused('other-scene')
     wanted = _text(args['name']) if 'name' in args else NAMES[args['kind']]
     name = _unique(wanted, set(o.name for o in bpy.data.objects) | set(m.name for m in bpy.data.meshes))
     after = {'kind': args['kind'], 'location': _channel('location', args.get('location', [0, 0, 0])),
@@ -145,10 +159,10 @@ def _transform(window, args):
             raise Refused('locked')
         if c == 'rotation' and o.rotation_mode != 'XYZ':
             raise Refused('rotation-mode')
-        before[c] = [round(math.degrees(v) if c == 'rotation' else v, 4) + 0.0 for v in raw[c]]
+        before[c] = [_shown(math.degrees(v) if c == 'rotation' else v) for v in raw[c]]
     state = [window.scene.session_uid, o.session_uid, o.data.session_uid if o.data else 0, raw, locks,
              o.rotation_mode, o.parent.session_uid if o.parent else 0]
-    return before, after, {'object': o.name}, state
+    return before, after, {'object': o.name, 'scene': window.scene.name}, state
 
 
 def _base_color(m):
@@ -188,7 +202,7 @@ def _color(window, args):
              slot.link if slot else '', old.session_uid if old else 0, _raw_color(old),
              # a modifier may decide what is seen: one added or switched after the card is another state
              [[m.type, m.name, m.show_viewport, m.show_render] for m in o.modifiers]]
-    return before, {'color': color}, {'object': o.name, 'material': name}, state
+    return before, {'color': color}, {'object': o.name, 'material': name, 'scene': window.scene.name}, state
 
 
 MAKE = {'create_object': _create, 'set_transform': _transform, 'set_color': _color}
@@ -211,9 +225,8 @@ def _args_of(sent):
     return dict(after, name=names['object'])
 
 
-def _mesh(kind, name):
+def _fill(mesh, kind):
     import bmesh
-    mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     try:
         bm.loops.layers.uv.new('UVMap')
@@ -227,22 +240,39 @@ def _mesh(kind, name):
             bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=1.0, radius2=1.0 if kind == 'cylinder' else 0.0,
                                   depth=2.0, calc_uvs=True)
         bm.to_mesh(mesh)
-    except Exception:
-        bpy.data.meshes.remove(mesh)
-        raise
     finally:
         bm.free()
     mesh.update()
-    return mesh
+
+
+# Each step of a change is noted right away as (put it back, is it back?), before anything else can go wrong.
+
+def _made(undo, group, item):
+    uid = item.session_uid
+    undo.append((lambda: group.remove(item), lambda: all(x.session_uid != uid for x in group)))
+
+
+def _put_back(undo):
+    """Every step is tried, also when another one fails. True only when everything was looked at and is as it was."""
+    for put, _ in reversed(undo):
+        try:
+            put()
+        except Exception as e:
+            print('AI Hub Link: put back', type(e).__name__)
+    try:
+        return all([back() for _, back in undo])
+    except Exception:
+        return False
 
 
 def _do_create(window, p, undo):
     after, name = p['after'], p['names']['object']
     collection = window.view_layer.active_layer_collection.collection
-    mesh = _mesh(after['kind'], name)
-    undo.append(lambda: bpy.data.meshes.remove(mesh))
+    mesh = bpy.data.meshes.new(name)
+    _made(undo, bpy.data.meshes, mesh)
+    _fill(mesh, after['kind'])
     o = bpy.data.objects.new(name, mesh)
-    undo.append(lambda: bpy.data.objects.remove(o))
+    _made(undo, bpy.data.objects, o)
     if o.name != name:
         raise RuntimeError('another name')
     o.location = after['location']
@@ -257,7 +287,7 @@ def _do_transform(window, p, undo):
     for c, value in p['after'].items():
         attr = attrs[c]
         old = list(getattr(o, attr))
-        undo.append(lambda attr=attr, old=old: setattr(o, attr, old))
+        undo.append((lambda attr=attr, old=old: setattr(o, attr, old), lambda attr=attr, old=old: list(getattr(o, attr)) == old))
         setattr(o, attr, [math.radians(v) for v in value] if c == 'rotation' else value)
 
 
@@ -265,7 +295,7 @@ def _do_color(window, p, undo):
     o = window.scene.objects[p['names']['object']]
     color = [*p['after']['color'], 1.0]
     mat = bpy.data.materials.new(p['names']['material'])
-    undo.append(lambda: bpy.data.materials.remove(mat))
+    _made(undo, bpy.data.materials, mat)
     if mat.name != p['names']['material']:
         raise RuntimeError('another name')
     mat.diffuse_color = color
@@ -278,10 +308,14 @@ def _do_color(window, p, undo):
     if len(o.material_slots):
         slot = o.material_slots[0]
         old = slot.material
-        undo.append(lambda: setattr(o.material_slots[0], 'material', old))
+        undo.append((lambda: setattr(o.material_slots[0], 'material', old), lambda: o.material_slots[0].material == old))
         slot.material = mat
+        # Blender leaves out what nobody uses when the file is saved: the person's material is kept
+        if old is not None and old.library is None and old.users == 0:
+            undo.append((lambda: setattr(old, 'use_fake_user', False), lambda: not old.use_fake_user))
+            old.use_fake_user = True
     else:
-        undo.append(lambda: o.data.materials.clear())
+        undo.append((lambda: o.data.materials.clear(), lambda: len(o.data.materials) == 0))
         o.data.materials.append(mat)
 
 
@@ -316,10 +350,5 @@ def apply(op, sent, opens, late=lambda: False):
         _push(window, op)
     except Exception as e:
         print('AI Hub Link:', op, type(e).__name__)
-        try:
-            for step in reversed(undo):
-                step()
-        except Exception:
-            raise Refused('unsure')
-        raise Refused('undone')
+        raise Refused('undone' if _put_back(undo) else 'unsure')
     return {'done': True, 'op': op, **fresh['names']}
