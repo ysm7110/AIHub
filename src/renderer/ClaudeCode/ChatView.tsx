@@ -26,7 +26,7 @@ import { RunChanges } from './Changes'
 import { Composer } from './Composer'
 import { QueueChips } from './QueueChips'
 import { canRequestClaudeReview, PlanReviewBox, ReviewLiveLine } from './Review'
-import { addFiles } from './drafts'
+import { addFiles, useDraft } from './drafts'
 import { retryTarget } from './errorExplain'
 import { ErrorItem, useErrorExplain } from './ErrorRetry'
 import { ExternalCard, MarkdownText, MessageItem, PermissionCard } from './Messages'
@@ -139,6 +139,9 @@ export function ChatView({
   onToggleWorkroom,
   findReq = 0
 }: Props): React.JSX.Element {
+  /** a message sent now answers the open card; one with a video waits for the end of the run instead */
+  const hasVideo = useDraft(room.id).items.some((a) => a.kind === 'video')
+  const replyHint = CC_STEER_ENGINES.includes(room.engine) && !hasVideo
   const [dragging, setDragging] = useState(false)
   /** compare send dialog: text to start with (undefined = closed); onSent clears the composer */
   const [compare, setCompareDlg] = useState<{ text: string; onSent: () => void } | undefined>(undefined)
@@ -663,14 +666,14 @@ export function ChatView({
                 onAnswer={(decision) =>
                   window.hub.invoke('cc:answerPermission', { roomId: room.id, requestId: p.requestId, decision })
                 }
-                replyHint={CC_STEER_ENGINES.includes(room.engine)}
+                replyHint={replyHint}
               />
             ) : (
               <PermissionCard
                 key={p.requestId}
                 req={p}
                 onAnswer={(d) => answer(p.requestId, d)}
-                replyHint={CC_STEER_ENGINES.includes(room.engine)}
+                replyHint={replyHint}
                 onSaveRule={claude ? (rule) => saveRule(p.requestId, rule) : undefined}
                 onExplain={claude ? () => explainCard(p.requestId) : undefined}
               />

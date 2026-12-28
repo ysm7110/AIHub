@@ -230,6 +230,7 @@ export function registerClaudeCodeIpc(): void {
     const cwd = rooms.getRoom(id)?.cwd
     stopReview(id, 'deleted')
     killRun(id)
+    attachments.forgetRoom(id) // also stops a video being copied
     changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
     schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
     rooms.deleteRoom(id)
@@ -327,11 +328,13 @@ export function registerClaudeCodeIpc(): void {
       properties: ['openFile', 'multiSelections'],
       filters: [
         { name: '모든 파일', extensions: ['*'] },
-        { name: '이미지', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }
+        { name: '이미지', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] },
+        { name: '동영상', extensions: ['mp4', 'webm', 'mov'] }
       ]
     }
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-    if (r.canceled || !r.filePaths.length) return { added: [], errors: [] }
+    // the room may have been deleted while the dialog was open
+    if (r.canceled || !r.filePaths.length || !rooms.getRoom(id)) return { added: [], errors: [] }
     return attachments.attachPaths(id, req?.keep, r.filePaths)
   })
   handle(CcChannels.attachPaths, (req) => attachments.attachPaths(notTeamRoom(roomOf(req?.roomId)), req?.keep, req?.paths))
@@ -510,6 +513,8 @@ export function registerClaudeCodeIpc(): void {
   })
   // ---- 기능 A: compare send ----
   handle(CcChannels.compareSend, async (req) => {
+    // the screen refuses a video before this; one that still comes is not dropped silently
+    if (attachments.hasVideo((req as { attachments?: unknown } | undefined)?.attachments)) throw new Error(attachments.attachText('videoNoCompare'))
     const c = checkCompare(req)
     notTeamRoom(c.origin.id)
     return compareSend(c)
@@ -641,7 +646,7 @@ export function registerClaudeCodeIpc(): void {
 
 /** Called once after the main window exists. */
 export function initClaudeCode(): void {
-  // runs are created on cc:send; only leftover pasted images from a previous session are removed
+  // runs are created on cc:send; only leftover pasted images and videos from a previous session are removed
   attachments.clearPasteDir()
   // 긴 명령 결과 줄이기: logs from earlier days (%TEMP%\aihub-logs)
   cleanOldLogs()

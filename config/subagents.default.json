@@ -21,6 +21,8 @@
   "antigravityHelper": false,
   "_codexWinReadOnlyHint": "한글 깨짐 안내: Windows 에서 Codex 를 읽기 전용으로 돌릴 때(Codex 읽기만 방 · 자동 검토 · Codex 도우미) Codex 에게 보내는 글 앞에 붙는 안내예요. 빈 글(\"\")이면 붙이지 않아요.",
   "codexWinReadOnlyHint": "[AI Hub 안내] 이 실행은 Windows 읽기 전용이라 PowerShell 출력(Get-Content, dir, 오류 글 등)의 한글이 깨져 보여요. 파일 내용은 `cmd /c type <파일>` 이나 `rg` 로, 파일 목록과 검색은 `rg --files` / `rg <찾을 글>` 로 보세요. 깨진 글자를 추측해서 답하지 마세요.",
+  "_videoHowTo": "Antigravity 가 동영상을 볼 때 함께 보내는 안내예요(Antigravity 방과 Antigravity 도우미 양쪽). 없으면 영상 읽기가 오류로 끝나요. 빈 글(\"\")이면 붙이지 않아요.",
+  "videoHowTo": "[동영상 보는 법] 파일 읽기 도구로 영상 전체를 화면과 소리까지 한 번에 읽는다. 더 봐야 하면 2초보다 긴 구간으로 두 번까지만 다시 읽는다. 1초 단위로 잘게 나누면 오류가 난다. 본 것은 시각(초)과 화면 위치를 함께 적고, 볼 수 없으면 추측하지 말고 그렇게 쓴다.",
   "_text": "도우미 설정 화면에 보이는 글. subagents.json 의 \"text\" 에 같은 키로 적으면 바뀌어요(한 줄, 300자까지).",
   "text": {
     "helpersTitle": "이 방에서 부를 수 있는 AI",

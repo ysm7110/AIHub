@@ -795,7 +795,7 @@ const parseAttachments = (v: unknown): CcAttachmentInfo[] | undefined => {
     .slice(0, 20)
     .map((a) => ({
       name: String(a.name).slice(0, 200),
-      kind: a.kind === 'image' ? ('image' as const) : ('text' as const),
+      kind: a.kind === 'image' ? ('image' as const) : a.kind === 'video' ? ('video' as const) : ('text' as const),
       size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
       ...(a.kind === 'image' && typeof a.preview === 'string' && THUMB_RE.test(a.preview) && a.preview.length <= 800_000
         ? { preview: a.preview as string }

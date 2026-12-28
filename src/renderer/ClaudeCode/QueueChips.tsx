@@ -3,7 +3,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Hourglass, Paperclip, Pencil, X } from 'lucide-react'
 import { Ic } from './icons'
+import attachConfig from './attach.config.json'
 import type { CcQueueHold, CcQueuedMessage } from '../../shared/ipc'
+
+const attachText = attachConfig.text
 
 interface Props {
   roomId: string
@@ -83,7 +86,7 @@ function QueueChip({ roomId, q, n }: { roomId: string; q: CcQueuedMessage; n: nu
             </span>
           ) : null}
           {q.lostAttachments ? (
-            <span className="cc-queue-lost" title="앱이 꺼지면서 붙여 둔 파일은 남지 않았어요. 글만 보내요. 필요하면 빼고 다시 붙여서 보내 주세요.">
+            <span className="cc-queue-lost" title={q.lostVideo ? attachText.queueLostVideo : attachText.queueLost}>
               첨부 {q.lostAttachments}개 빠짐
             </span>
           ) : null}
@@ -117,6 +120,8 @@ export function QueueChips({ roomId, items, hold, running }: Props): React.JSX.E
   }
   // restored after an app restart: on hold whatever the room is doing (only [지금 보내기] sends them)
   const kept = hold?.reason === 'interrupted'
+  /** the first one cannot be sent (its video went with the restart): taking it out is the only way on */
+  const stuck = !!items[0].lostVideo
   const paused = !!hold && (!running || kept)
   return (
     <div className={`cc-queue${paused ? ' paused' : ''}`} aria-label="대기 중인 메시지">
@@ -125,16 +130,20 @@ export function QueueChips({ roomId, items, hold, running }: Props): React.JSX.E
         <span>대기 중 {items.length}개</span>
         <small>
           {paused
-            ? kept
+            ? stuck
+              ? ` · ${attachText.queueStuck}`
+              : kept
               ? ' · 앱이 꺼졌다 켜져서 자동으로 보내지 않아요. 보내려면 [지금 보내기]를 눌러 주세요'
               : hold?.reason === 'stopped'
               ? ' · 실행을 중지해서 자동으로 보내지 않았어요'
-              : ` · 지난 실행이 오류로 끝나서 자동으로 보내지 않았어요${hold?.note ? ` (${hold.note})` : ''}`
+              : hold?.note
+                ? ` · 자동으로 보내지 못했어요 (${hold.note})`
+                : ' · 지난 실행이 오류로 끝나서 자동으로 보내지 않았어요'
             : running
               ? ' · 지금 실행이 잘 끝나면 순서대로 보내요'
               : ' · 곧 보내요'}
         </small>
-        {paused && (
+        {paused && !stuck && (
           <button
             className="cx-btn primary cc-queue-now"
             disabled={busy || running}

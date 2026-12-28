@@ -49,18 +49,25 @@ export const AGY_EDIT_SETTINGS: readonly string[] = COMBOS.flatMap((c) => {
   return s ? [s] : []
 })
 
+/** a path in (or the whole of) ../claudeCode/videoStoreCore.ts STAGED_DIR / SENT_DIR */
+const VIDEO_PATH_RE = /[\\/]cc-video(?:-staged)?(?:[\\/]|$)/i
+
 const count = (flags: string[], name: string): number => flags.filter((f) => f === name).length
 
 /**
  * Throws if any flag (not the prompt text) could skip permissions, or the mode isn't pinned exactly once:
  *  - read-only: no --mode, exactly one --settings that is one of AGY_READ_SETTINGS (letter for letter);
- *  - edit: exactly one --mode accept-edits, and at most one --settings that is one of AGY_EDIT_SETTINGS.
+ *  - edit: exactly one --mode accept-edits, and at most one --settings that is one of AGY_EDIT_SETTINGS;
+ *  - --add-dir into the app's video folders: only this room's own sent videos (videoDir), never staged ones.
  */
-export function assertSafeAgyFlags(flags: string[]): void {
+export function assertSafeAgyFlags(flags: string[], videoDir: string | null = null): void {
+  flags.forEach((f, i) => {
+    if (f === '--add-dir' && VIDEO_PATH_RE.test(flags[i + 1] ?? '') && flags[i + 1] !== videoDir) throw new Error('blocked agy --add-dir')
+  })
   for (const f of flags) {
     if (UNSAFE_RE.test(f)) throw new Error(`blocked agy flag ${f}`)
     // `--mode=x` / `--settings=x` would slip past the value checks below
-    if (/^--(mode|settings)=/i.test(f)) throw new Error(`blocked agy flag ${f}`)
+    if (/^--(mode|settings|add-dir)=/i.test(f)) throw new Error(`blocked agy flag ${f}`)
   }
   const modes = count(flags, '--mode')
   const settings = count(flags, '--settings')

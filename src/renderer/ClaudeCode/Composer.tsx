@@ -18,24 +18,28 @@ import {
   type CcSendMode,
   type PromptItem
 } from '../../shared/ipc'
-import { ChevronDown, FileText, Hand, Image as ImageIcon, Paperclip, Scale, X } from 'lucide-react'
+import { ChevronDown, FileText, Hand, Paperclip, Scale, X } from 'lucide-react'
 import { Ic } from './icons'
 import { useAppEvent } from '../layout/appBus'
 import { LimitAdvisor, useLimitLineAdvises } from './LimitAdvisor'
 import { ContextHint } from './ContextMeter'
-import { addFiles, clearNote, clearSent, fmtSize, pickFiles, removeItem, setPrefill, takePrefill, useDraft } from './drafts'
+import { addFiles, attachIcon, clearNote, clearSent, fmtSize, pickFiles, removeItem, setPrefill, takePrefill, useDraft } from './drafts'
 import { ccModelFields } from '../../shared/ccModels'
+import { videoSoundUnsure, videoViewOf } from '../../shared/videoView'
 import { startHandoff } from './Handoff'
 import { canRequestClaudeReview, confirmClaudeReview } from './Review'
 import { useModelCatalogs } from './models'
 import { goToRoom } from './nav'
-import { upsertRoom } from './store'
+import { upsertRoom, useCc } from './store'
 import { suggestModel, type ModelSuggestion } from './suggestModel'
 import { setModelHint, useSaverHints } from './TokenSaver'
 import commandsCfg from '../../../config/commands.default.json'
+import attachCfg from './attach.config.json'
 
 /** wording of the / popup (config/commands.default.json "text") */
 const SLASH_TEXT = commandsCfg.text
+/** wording of the attachments (attach.config.json) */
+const ATTACH_TEXT = attachCfg.text
 
 /** 모델 제안: rooms that already got their one suggestion in this app session */
 const modelHinted = new Set<string>()
@@ -87,9 +91,9 @@ const MODE_INFO: Record<CcSendMode, { label: string; help: string }> = {
   interrupt: { label: '중지하고 보내기', help: '지금 실행을 멈추고 이 메시지로 새로 시작해요' }
 }
 
-/** ways offered while running, default first; Alt+Enter = the second */
-function modesOf(engine: CcEngine): CcSendMode[] {
-  return CC_STEER_ENGINES.includes(engine) ? ['steer', 'queue', 'interrupt'] : ['queue', 'interrupt']
+/** ways offered while running, default first; Alt+Enter = the second. A video always starts a run of its own: no steer. */
+function modesOf(engine: CcEngine, hasVideo: boolean): CcSendMode[] {
+  return CC_STEER_ENGINES.includes(engine) && !hasVideo ? ['steer', 'queue', 'interrupt'] : ['queue', 'interrupt']
 }
 
 /** Template with {{input}} filled; caret = where to put the cursor (first placeholder when input is empty). */
@@ -179,6 +183,11 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
   const caretRef = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const draft = useDraft(room.id)
+  const agyOn = useCc().agyEnabled
+  const hasVideo = draft.items.some((a) => a.kind === 'video')
+  /** who watches an attached video; an Antigravity helper counts only while Antigravity is on in the settings */
+  const videoView = videoViewOf(room.engine, room.helpers?.filter((h) => h !== 'antigravity' || agyOn))
+  const soundUnsure = videoSoundUnsure(videoView)
   const saverHints = useSaverHints()
   // the 한도 도우미 line already offers a lighter model: no second, different advice (모델 제안) under it
   const limitLineAdvises = useLimitLineAdvises(room)
@@ -194,6 +203,15 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
     setSuggestErr('')
     inputRef.current?.focus()
   }, [room.id])
+
+  // the video was taken out: what was said about it no longer holds
+  useEffect(() => {
+    if (!hasVideo) setError((cur) => (cur === ATTACH_TEXT.videoNoHelper || cur === ATTACH_TEXT.videoNoCompare ? '' : cur))
+  }, [hasVideo])
+  // … or a helper that can watch it was switched on
+  useEffect(() => {
+    if (videoView.by !== 'none') setError((cur) => (cur === ATTACH_TEXT.videoNoHelper ? '' : cur))
+  }, [videoView.by])
 
   // handoff context / prefilled text: put into the box once, never sent automatically
   useEffect(() => {
@@ -317,11 +335,15 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
   }
 
   // ---- send ----
-  const modes = modesOf(room.engine)
-  const defMode = ccDefaultSendMode(room.engine)
+  const modes = modesOf(room.engine, hasVideo)
+  const defMode = hasVideo ? modes[0] : ccDefaultSendMode(room.engine)
   const altMode = modes[1]
   const canSend = !sending && !draft.busy && (!!text.trim() || draft.items.length > 0) && !(review && (running || reviewing))
-  const openCompare = (t: string): void => onCompare(t, () => setText(''))
+  const openCompare = (t: string): void => {
+    if (draft.busy) return // a video may still be being copied
+    if (hasVideo) return setError(ATTACH_TEXT.videoNoCompare)
+    onCompare(t, () => setText(''))
+  }
   /** mode: only used while running (absent = engine default) */
   const send = async (mode?: CcSendMode): Promise<void> => {
     setMenuOpen(false)
@@ -331,6 +353,8 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
       return
     }
     if (!canSend) return
+    // nobody in this room can watch the video: the text and the chip stay (Claude 검토 has its own refusal below)
+    if (hasVideo && !review && videoView.by === 'none') return setError(ATTACH_TEXT.videoNoHelper)
     // a prompt's {{변수}} that nobody filled in: say so once, a second send goes as it is
     const unfilled = openVars.filter((v) => text.includes(v))
     if (unfilled.length && !varsWarned.current) {
@@ -545,22 +569,35 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
         )}
         {(draft.items.length > 0 || draft.busy) && (
           <div className="cc-att-list cc-att-draft">
-            {draft.items.map((a) => (
-              <span key={a.id} className={`cc-att-chip ${a.kind}`} title={`${a.name} · ${fmtSize(a.size)}`}>
-                {a.kind === 'image' && a.preview ? (
-                  <img src={a.preview} alt="" />
-                ) : (
-                  <span className="cc-att-icon">
-                    <Ic icon={a.kind === 'image' ? ImageIcon : FileText} />
-                  </span>
-                )}
-                <span className="cc-att-name">{a.name}</span>
-                <span className="cc-att-size">{fmtSize(a.size)}</span>
-                <button className="cc-att-x" title="첨부 빼기" aria-label="첨부 빼기" onClick={() => removeItem(room.id, a.id)}>
-                  <Ic icon={X} size="xs" />
-                </button>
-              </span>
-            ))}
+            {draft.items.map((a) => {
+              const sound = a.kind === 'video' && soundUnsure
+              return (
+                <span
+                  key={a.id}
+                  className={`cc-att-chip ${a.kind}${sound ? ' sound' : ''}`}
+                  title={`${a.name} · ${fmtSize(a.size)}${sound ? ` · ${ATTACH_TEXT.soundUnsure}` : ''}`}
+                >
+                  {a.kind === 'image' && a.preview ? (
+                    <img src={a.preview} alt="" />
+                  ) : (
+                    <span className="cc-att-icon">
+                      <Ic icon={attachIcon(a.kind)} />
+                    </span>
+                  )}
+                  <span className="cc-att-name">{a.name}</span>
+                  <span className="cc-att-size">{fmtSize(a.size)}</span>
+                  {sound && (
+                    <span className="cc-att-size cc-att-sound">
+                      <span className="full">{ATTACH_TEXT.soundUnsure}</span>
+                      <span className="short">{ATTACH_TEXT.soundUnsureShort}</span>
+                    </span>
+                  )}
+                  <button className="cc-att-x" title="첨부 빼기" aria-label="첨부 빼기" onClick={() => removeItem(room.id, a.id)}>
+                    <Ic icon={X} size="xs" />
+                  </button>
+                </span>
+              )
+            })}
             {draft.busy && <span className="cc-att-busy">첨부하는 중…</span>}
           </div>
         )}
@@ -655,7 +692,7 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
             title={
               full
                 ? `첨부는 ${CC_ATTACH_LIMITS.maxFiles}개까지예요`
-                : '파일 첨부 (끌어다 놓기 · Ctrl+V 이미지 붙여넣기도 돼요)'
+                : ATTACH_TEXT.attach
             }
             disabled={full || draft.busy}
             onClick={() => void pickFiles(room.id)}

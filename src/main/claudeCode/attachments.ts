@@ -2,8 +2,10 @@
 // files (path via preload webUtils.getPathForFile, re-checked here) or from pasted clipboard bytes (saved to
 // a temp file here). Each accepted file is "staged" under a main-issued id bound to one room; cc:send passes
 // the ids and main reads the files again right before the run (size/type re-checked).
+// A video is copied into the app's own folder when it is attached (./videoStore.ts) and is never read into memory: the
+// AI gets the copy's path. Words: config/attachments.default.json + %APPDATA%\ai-hub\attachments.user.json.
 import { randomUUID } from 'node:crypto'
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, normalize } from 'node:path'
 import { app, nativeImage } from 'electron'
 import {
@@ -13,6 +15,10 @@ import {
   type CcAttachmentInfo,
   type CcAttachmentKind
 } from '../../shared/ipc'
+import defaults from '../../../config/attachments.default.json'
+import subagentDefaults from '../../../config/subagents.default.json'
+import { checkVideo, clearVideos, dropVideo, forgetRoomVideos, moveToSent, stageVideo, type VideoRefusal } from './videoStore'
+import { sniffVideo } from './videoStoreCore'
 
 export type ImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
 
@@ -24,7 +30,7 @@ interface Staged {
   size: number
   path: string
   mime?: ImageMime
-  /** pasted image saved by us (deleted on discard / app start / quit) */
+  /** pasted image saved by us, or our copy of a video (deleted on discard / app start / quit) */
   temp: boolean
 }
 
@@ -38,9 +44,13 @@ export interface PreparedAttachments {
   imageNote: string
   /** every attached file with its checked local path (path-only engines: Antigravity) */
   files: { name: string; path: string; kind: CcAttachmentKind }[]
+  /** a video (not in `files`): path = our copy, not open to any AI until sendVideo() moved it */
+  video?: { name: string; path: string }
 }
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
+/** a file named like this that is no video we take gets the video reason */
+const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi'])
 const EXT_OF: Record<ImageMime, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
@@ -64,6 +74,57 @@ const pasteDir = (): string => join(app.getPath('userData'), 'cc-paste')
 
 const fmtSize = (n: number): string =>
   n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`
+
+// ---------- words ----------
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** a settings file of the person ({} = none / broken / too large) */
+function userJson(file: string): Record<string, unknown> {
+  try {
+    const p = join(app.getPath('userData'), file)
+    if (!existsSync(p) || statSync(p).size > 1024 * 1024) return {}
+    const j = JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as unknown
+    return isObj(j) ? j : {}
+  } catch {
+    return {}
+  }
+}
+
+const fill = (s: string, v: Record<string, string>): string => s.replace(/\{(\w+)\}/g, (all, k: string) => v[k] ?? all)
+
+function words(part: 'text' | 'ai', key: string, ok: (s: string) => boolean): string {
+  const mine = userJson('attachments.user.json')[part]
+  const own = isObj(mine) ? mine[key] : undefined
+  if (typeof own === 'string' && own.trim() && ok(own.slice(0, 2000))) return own.slice(0, 2000)
+  const std = (defaults as Record<string, unknown>)[part]
+  const s = isObj(std) ? std[key] : undefined
+  return typeof s === 'string' ? s : ''
+}
+
+export type AttachTextKey = keyof typeof defaults.text
+/** a sentence for the person */
+export const attachText = (key: AttachTextKey, v: Record<string, string> = {}): string => fill(words('text', key, () => true), v)
+
+const REFUSED: Record<VideoRefusal, AttachTextKey> = {
+  missing: 'videoMissing', notVideo: 'videoNotVideo', tooBig: 'videoTooBig', store: 'videoStore', disk: 'videoDisk',
+  changed: 'videoChanged', failed: 'videoFailed'
+}
+
+/** [동영상 보는 법] for Antigravity (config/subagents.default.json, subagents.json over it; the helper server reads the same) */
+function videoHowTo(): string {
+  const own = userJson('subagents.json').videoHowTo
+  const s = typeof own === 'string' ? own : (subagentDefaults as { videoHowTo?: unknown }).videoHowTo
+  return typeof s === 'string' ? s.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 1000) : ''
+}
+
+/** What the AI is told about the message's video ('' = there is none). tool = the helper Claude has to call. */
+export function videoNote(p: PreparedAttachments | null, engine: 'codex' | 'antigravity' | 'claude', tool = ''): string {
+  if (!p?.video) return ''
+  const v = { name: p.video.name, path: p.video.path, tool }
+  const own = words('ai', engine, (s) => s.includes('{path}') && (engine !== 'claude' || s.includes('{tool}')))
+  return [fill(own, v), engine === 'antigravity' ? videoHowTo() : '', fill(words('ai', 'again', () => true), v)].filter(Boolean).join('\n')
+}
 
 /** Detect image type from magic bytes (the extension alone is not trusted). */
 function sniffImage(b: Buffer): ImageMime | null {
@@ -140,6 +201,7 @@ function evict(): void {
 
 function drop(s: Staged): void {
   staged.delete(s.id)
+  if (s.kind === 'video') return dropVideo(s.roomId, s.path)
   if (s.temp) {
     try {
       rmSync(s.path, { force: true })
@@ -149,14 +211,30 @@ function drop(s: Staged): void {
   }
 }
 
-function stagedCount(roomId: string): number {
+function stagedCount(roomId: string, kind?: CcAttachmentKind): number {
   let n = 0
-  for (const s of staged.values()) if (s.roomId === roomId) n++
+  for (const s of staged.values()) if (s.roomId === roomId && (!kind || s.kind === kind)) n++
   return n
 }
 
-/** Validate one local file and stage it. Returns an error message (Korean) when refused. */
-function stagePath(roomId: string, raw: unknown): CcAttachment | string {
+/** Copy a video and stage the copy. */
+async function stageVideoFile(roomId: string, path: string, name: string, gone: () => boolean): Promise<CcAttachment | string> {
+  if (stagedCount(roomId, 'video') >= CC_ATTACH_LIMITS.maxVideos) {
+    return attachText('videoCount', { name, max: String(CC_ATTACH_LIMITS.maxVideos) })
+  }
+  const r = await stageVideo(roomId, path)
+  if (typeof r !== 'string' && gone()) {
+    dropVideo(roomId, r.path)
+    return attachText('videoFailed', { name })
+  }
+  if (typeof r === 'string') return attachText(REFUSED[r], { name, max: fmtSize(CC_ATTACH_LIMITS.videoBytes) })
+  const s: Staged = { id: randomUUID(), roomId, name, kind: 'video', size: r.size, path: r.path, temp: true }
+  staged.set(s.id, s)
+  return { id: s.id, name, kind: 'video', size: r.size }
+}
+
+/** Validate one local file and stage it. Returns an error message (Korean) when refused. A promise only for a video. */
+function stagePath(roomId: string, raw: unknown, gone: () => boolean): CcAttachment | string | Promise<CcAttachment | string> {
   if (typeof raw !== 'string' || !raw || raw.length > MAX_PATH || !isAbsolute(raw)) return '파일 경로가 올바르지 않아요.'
   const path = normalize(raw)
   const name = basename(path).slice(0, 200)
@@ -182,6 +260,8 @@ function stagePath(roomId: string, raw: unknown): CcAttachment | string {
     return { id: s.id, name, kind: 'image', size, preview: preview(path, undefined, mime) }
   }
   if (IMAGE_EXT.has(extname(path).toLowerCase())) return `${name}: 이미지 파일이 아니거나 손상됐어요.`
+  if (sniffVideo(head)) return stageVideoFile(roomId, path, name, gone)
+  if (VIDEO_EXT.has(extname(path).toLowerCase())) return attachText('videoNotVideo', { name })
   if (!looksText(head)) return `${name}: 이미지(png·jpg·gif·webp)나 텍스트·코드 파일만 첨부할 수 있어요.`
   if (size > CC_ATTACH_LIMITS.textBytes) return `${name}: 텍스트 파일은 ${fmtSize(CC_ATTACH_LIMITS.textBytes)}까지 첨부할 수 있어요.`
   const s: Staged = { id: randomUUID(), roomId, name, kind: 'text', size, path, temp: false }
@@ -195,33 +275,49 @@ function prune(roomId: string, keep: unknown): void {
   for (const s of [...staged.values()]) if (s.roomId === roomId && !ids.has(s.id)) drop(s)
 }
 
-function collect(
-  roomId: string,
-  keep: unknown,
-  items: unknown[],
-  one: (v: unknown) => CcAttachment | string
-): CcAttachResult {
-  prune(roomId, keep)
-  const out: CcAttachResult = { added: [], errors: [] }
-  for (const v of items) {
-    if (stagedCount(roomId) >= CC_ATTACH_LIMITS.maxFiles) {
-      out.errors.push(`한 번에 ${CC_ATTACH_LIMITS.maxFiles}개까지 첨부할 수 있어요.`)
-      break
-    }
-    const r = one(v)
-    if (typeof r === 'string') out.errors.push(r)
-    else out.added.push(r)
-  }
-  evict()
-  return out
+const tooMany = (roomId: string): string | null =>
+  stagedCount(roomId) >= CC_ATTACH_LIMITS.maxFiles ? `한 번에 ${CC_ATTACH_LIMITS.maxFiles}개까지 첨부할 수 있어요.` : null
+
+const put = (out: CcAttachResult, r: CcAttachment | string): void => {
+  if (typeof r === 'string') out.errors.push(r)
+  else out.added.push(r)
 }
+
+/** one attach at a time per room (a video takes a while to copy) */
+const attaching = new Map<string, Promise<unknown>>()
+/** deleted rooms: goes up at a deletion, so files still waiting for their turn are not copied for a room that is gone */
+const deletions = new Map<string, number>()
 
 // ---------- public API (called from ./index.ts handlers; input already sender-checked) ----------
 
 /** keep = chip ids the renderer currently shows for this room (others are dropped first) */
-export function attachPaths(roomId: string, keep: unknown, paths: unknown): CcAttachResult {
+export function attachPaths(roomId: string, keep: unknown, paths: unknown): Promise<CcAttachResult> {
   const list = Array.isArray(paths) ? paths.slice(0, 50) : []
-  return collect(roomId, keep, list, (p) => stagePath(roomId, p))
+  const born = deletions.get(roomId)
+  const gone = (): boolean => deletions.get(roomId) !== born
+  const work = async (): Promise<CcAttachResult> => {
+    if (gone()) return { added: [], errors: [] }
+    prune(roomId, keep)
+    const out: CcAttachResult = { added: [], errors: [] }
+    for (const p of list) {
+      if (gone()) break
+      const full = tooMany(roomId)
+      if (full) {
+        out.errors.push(full)
+        break
+      }
+      put(out, await stagePath(roomId, p, gone))
+    }
+    evict()
+    return out
+  }
+  const next = (attaching.get(roomId) ?? Promise.resolve()).then(work, work)
+  attaching.set(roomId, next)
+  const clear = (): void => {
+    if (attaching.get(roomId) === next) attaching.delete(roomId)
+  }
+  next.then(clear, clear)
+  return next
 }
 
 /** Pasted clipboard image -> temp file (Codex needs a real path for local_image). */
@@ -243,7 +339,7 @@ export function attachData(roomId: string, keep: unknown, nameRaw: unknown, data
       .replace(/\.[A-Za-z0-9]{1,5}$/, '')
       .trim()
       .slice(0, 60) || '붙여넣은 이미지'
-  return collect(roomId, keep, [0], () => {
+  const save = (): CcAttachment | string => {
     const id = randomUUID()
     const dir = pasteDir()
     const path = join(dir, `${id}${EXT_OF[mime]}`)
@@ -256,7 +352,12 @@ export function attachData(roomId: string, keep: unknown, nameRaw: unknown, data
     const name = `${base}${EXT_OF[mime]}`
     staged.set(id, { id, roomId, name, kind: 'image', size: buf.length, path, mime, temp: true })
     return { id, name, kind: 'image', size: buf.length, preview: preview(path, buf, mime) }
-  })
+  }
+  prune(roomId, keep)
+  const out: CcAttachResult = { added: [], errors: [] }
+  put(out, tooMany(roomId) ?? save())
+  evict()
+  return out
 }
 
 export function discard(ids: unknown): void {
@@ -270,6 +371,29 @@ export function discard(ids: unknown): void {
 /** Keep pasted temp files of a sent message alive until quit (a Codex run reads them by path). */
 export function consume(ids: string[]): void {
   for (const id of ids) staged.delete(id)
+}
+
+/** Is one of these staged files a video? (ways that take none: compare send) */
+export const hasVideo = (ids: unknown): boolean =>
+  Array.isArray(ids) && ids.slice(0, 100).some((id) => typeof id === 'string' && staged.get(id)?.kind === 'video')
+
+/** The run starts now: the video moves to the room's folder the AI may open. null = the copy is gone. */
+export function sendVideo(roomId: string, p: PreparedAttachments): PreparedAttachments | null {
+  if (!p.video) return p
+  const path = moveToSent(roomId, p.video.path)
+  return path ? { ...p, video: { name: p.video.name, path } } : null
+}
+
+/** A waiting message is not sent after all: its video copy goes. */
+export function dropPrepared(roomId: string, p: PreparedAttachments | null): void {
+  if (p?.video) dropVideo(roomId, p.video.path)
+}
+
+/** Room deleted. */
+export function forgetRoom(roomId: string): void {
+  deletions.set(roomId, (deletions.get(roomId) ?? 0) + 1)
+  for (const s of [...staged.values()]) if (s.roomId === roomId) drop(s)
+  forgetRoomVideos(roomId)
 }
 
 const fence = (s: string): string => {
@@ -297,6 +421,14 @@ export function prepare(roomId: string, ids: unknown, forReview = false): { ids:
   let inlined = 0
   for (const s of list) {
     if (forReview && s.kind !== 'text') throw new Error('Claude 검토에는 UTF-8 텍스트 파일만 첨부해 주세요.')
+    if (s.kind === 'video') {
+      const size = checkVideo(s.path)
+      if (size === null) throw new Error(attachText('videoGone'))
+      if (p.video) throw new Error(attachText('videoCount', { name: s.name, max: String(CC_ATTACH_LIMITS.maxVideos) }))
+      p.infos.push({ name: s.name, kind: 'video', size })
+      p.video = { name: s.name, path: s.path }
+      continue
+    }
     let data: Buffer
     try {
       if (statSync(s.path).size > (s.kind === 'image' ? CC_ATTACH_LIMITS.imageBytes : CC_ATTACH_LIMITS.textBytes)) {
@@ -344,7 +476,7 @@ export function prepare(roomId: string, ids: unknown, forReview = false): { ids:
   return { ids: list.map((s) => s.id), prepared: p }
 }
 
-/** Text that goes to the model: what the user typed + attachment notes / file contents. */
+/** Text that goes to the model: what the user typed + attachment notes / file contents (a video: videoNote). */
 export function promptText(userText: string, p: PreparedAttachments | null): string {
   if (!p) return userText
   const body = userText || '첨부한 파일을 확인해 주세요.'
@@ -357,15 +489,17 @@ export function promptText(userText: string, p: PreparedAttachments | null): str
  * --add-dir by the runner.
  */
 export function pathPrompt(userText: string, p: PreparedAttachments | null): string {
-  if (!p?.files.length) return userText
+  const video = videoNote(p, 'antigravity')
   const body = userText || '첨부한 파일을 확인해 주세요.'
+  if (!p?.files.length) return video ? `${body}\n\n${video}` : userText
   const lines = p.files.map((f) => `- ${f.kind === 'image' ? '[이미지]' : '[파일]'} ${f.name}: ${f.path}`)
-  return `${body}\n\n[첨부 파일] 아래 경로의 파일을 직접 열어 확인해 주세요.\n${lines.join('\n')}`
+  return `${body}\n\n[첨부 파일] 아래 경로의 파일을 직접 열어 확인해 주세요.\n${lines.join('\n')}${video ? `\n\n${video}` : ''}`
 }
 
-/** App start / quit: remove leftover pasted images. */
+/** App start / quit: remove leftover pasted images and every video copy. */
 export function clearPasteDir(): void {
   for (const s of [...staged.values()]) if (s.temp) staged.delete(s.id)
+  clearVideos()
   try {
     rmSync(pasteDir(), { recursive: true, force: true })
   } catch {

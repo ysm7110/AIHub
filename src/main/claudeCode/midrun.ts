@@ -5,10 +5,12 @@
 //                        stop it waits for [지금 보내기] (cc:queueSendNow)
 //  - only background work is left (a dev server …) -> the run takes the next message itself, also a waiting one, unless
 //                        the room's settings changed since it started (runner.bgTakes): then it waits for the run's end
+//  - a message with a video is never pushed into a running CLI: steer becomes queue, and it starts a run of its own
 //  - interrupt        -> stop the run, then start a new one with this message
 // The waiting messages are also kept in cc_queue (0016; text only, attached files are not kept), so they are still
 // there after the app was closed or died. Restored ones are shown on hold ('interrupted') and are never sent by
-// themselves, also not after a later run ends well: only [지금 보내기] sends them.
+// themselves, also not after a later run ends well: only [지금 보내기] sends them. One whose video is gone is not sent at
+// all (the words alone would make no sense): it stays with the reason until the person takes it out.
 import { randomUUID } from 'node:crypto'
 import {
   CC_STEER_ENGINES,
@@ -20,10 +22,10 @@ import {
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
 import { getDb } from '../storage/db'
-import { promptText, type PreparedAttachments } from './attachments'
+import { attachText, dropPrepared, promptText, type PreparedAttachments } from './attachments'
 import * as rooms from './rooms'
 import { runs, send } from './runCore'
-import { bgTakes, bgWaiting, startRun, steerRun, stopRun } from './runner'
+import { bgTakes, bgWaiting, startRun, steerRun, stopRun, videoRefusal } from './runner'
 
 /** waiting messages per room (more is refused) */
 export const CC_QUEUE_MAX = 20
@@ -35,6 +37,8 @@ interface Item {
   createdAt: number
   /** restored after a restart: attached files that were not kept */
   lost?: number
+  /** … one of them was a video */
+  lostVideo?: boolean
   /** [반영해 줘] of a 자동 교차 검토 card (its run is not reviewed again) */
   reviewFix?: boolean
 }
@@ -78,7 +82,8 @@ const pub = (i: Item): CcQueuedMessage => ({
   text: i.text,
   ...(i.att?.infos.length ? { attachments: i.att.infos } : {}),
   createdAt: i.createdAt,
-  ...(i.lost ? { lostAttachments: i.lost } : {})
+  ...(i.lost ? { lostAttachments: i.lost } : {}),
+  ...(i.lostVideo ? { lostVideo: true as const } : {})
 })
 
 export function queueSnapshot(roomId: string): { queue: CcQueuedMessage[]; queueHold: CcQueueHold | null } {
@@ -98,6 +103,7 @@ function saveQueue(roomId: string): void {
       text: i.text,
       createdAt: i.createdAt,
       att: (i.att?.infos.length ?? 0) + (i.lost ?? 0),
+      ...(i.att?.video || i.lostVideo ? { video: true } : {}),
       ...(i.reviewFix ? { reviewFix: true } : {})
     }))
     getDb()
@@ -117,7 +123,7 @@ function emitQueue(roomId: string): void {
 
 /**
  * App start: messages that were waiting when the app closed come back on hold. Nothing is sent. A message that had
- * only attached files (no text) cannot be restored and is dropped.
+ * only attached files (no text) cannot be restored and is dropped, except one with a video: it stays to say so.
  */
 export function restoreQueues(): void {
   let rows: { room_id: string; items: string }[] = []
@@ -137,7 +143,8 @@ export function restoreQueues(): void {
     for (const v of Array.isArray(raw) ? raw.slice(0, CC_QUEUE_MAX) : []) {
       const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
       const text = typeof o.text === 'string' ? o.text.trim().slice(0, 100_000) : ''
-      if (!text) continue
+      const lostVideo = o.video === true
+      if (!text && !lostVideo) continue
       const lost = typeof o.att === 'number' && o.att > 0 ? Math.min(99, Math.round(o.att)) : 0
       list.push({
         id: typeof o.id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(o.id) ? o.id : randomUUID(),
@@ -145,6 +152,7 @@ export function restoreQueues(): void {
         att: null,
         createdAt: typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : Date.now(),
         ...(lost ? { lost } : {}),
+        ...(lostVideo ? { lostVideo } : {}),
         ...(o.reviewFix === true ? { reviewFix: true } : {})
       })
     }
@@ -182,6 +190,12 @@ async function startItem(roomId: string, it: Item): Promise<SendResult> {
 
 async function sendNext(roomId: string): Promise<SendResult> {
   const list = queues.get(roomId)
+  if (list?.[0]?.lostVideo) {
+    const error = attachText('videoLost')
+    holds.set(roomId, { reason: 'interrupted', note: error })
+    emitQueue(roomId)
+    return { ok: false, error }
+  }
   const next = list?.shift()
   if (!next) return { ok: false, error: '기다리는 메시지가 없어요.' }
   if (!list!.length) queues.delete(roomId)
@@ -200,8 +214,13 @@ export async function sendMessage(
 ): Promise<SendResult> {
   const room = rooms.getRoom(roomId)
   if (!room) return { ok: false, error: '방을 찾을 수 없어요.' }
+  // nobody here can watch the video: said now, also when it would only wait
+  const refused = videoRefusal(room, att)
+  if (refused) return { ok: false, error: refused }
   if (!runs.has(roomId) && !restartWith.has(roomId)) {
     const r = await startRun(roomId, text, att, reviewFix ? { reviewFix: true } : {})
+    // no run, so no run-end: messages that came in while it was getting ready would wait forever
+    if (!r.ok && (restartWith.has(roomId) || !holds.has(roomId))) void onRunEnd(roomId, false, false).catch(() => undefined)
     return r.ok ? { ok: true, how: 'started' } : { ok: false, error: r.error }
   }
   // [반영해 줘] always waits for the running work (its own run, never folded into another one)
@@ -210,6 +229,7 @@ export async function sendMessage(
   // answer and then starts a run of its own (never folded into it)
   if (runs.get(roomId)?.keepAlive && m === 'steer') m = 'queue'
   if (m === 'steer' && !CC_STEER_ENGINES.includes(room.engine)) m = 'queue'
+  if (att?.video && m === 'steer') m = 'queue'
   const live = runs.get(roomId)
   if (m === 'steer' && live && !bgTakes(live)) m = 'queue'
   if (m === 'steer' && !restartWith.has(roomId)) {
@@ -240,7 +260,7 @@ function giveWaiting(roomId: string): void {
   const run = runs.get(roomId)
   const list = queues.get(roomId)
   const next = list?.[0]
-  if (!run || !list || !next || next.reviewFix || !run.ok || restartWith.has(roomId)) return
+  if (!run || !list || !next || next.reviewFix || next.att?.video || next.lostVideo || !run.ok || restartWith.has(roomId)) return
   // held after a stop / an error / a restart: not without the person
   if (holds.has(roomId) || !bgWaiting(run) || !bgTakes(run)) return
   if (!steerRun(roomId, next.text, next.att).ok) return
@@ -299,6 +319,7 @@ export function editQueued(roomId: string, id: string, text: string): { ok: bool
 export function removeQueued(roomId: string, id: string): void {
   const list = queues.get(roomId)
   if (!list) return
+  dropPrepared(roomId, list.find((x) => x.id === id)?.att ?? null)
   const next = list.filter((x) => x.id !== id)
   if (next.length) queues.set(roomId, next)
   else {
@@ -316,6 +337,7 @@ export async function sendQueuedNow(roomId: string): Promise<SendResult> {
 
 /** Room deleted. */
 export function forgetRoom(roomId: string): void {
+  for (const i of [...(queues.get(roomId) ?? []), restartWith.get(roomId)]) dropPrepared(roomId, i?.att ?? null)
   queues.delete(roomId)
   holds.delete(roomId)
   restartWith.delete(roomId)

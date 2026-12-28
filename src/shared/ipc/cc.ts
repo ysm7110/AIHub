@@ -755,6 +755,8 @@ export interface CcQueuedMessage {
   createdAt: number
   /** restored after an app restart: this many attached files were not kept (only the text is sent) */
   lostAttachments?: number
+  /** … one of them was a video: this message is not sent at all ([지금 보내기] answers why); it has to be removed */
+  lostVideo?: true
 }
 
 /** Why the queue is not sent automatically: the last run failed / was stopped (or the next one could not start);

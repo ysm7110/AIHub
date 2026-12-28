@@ -1148,6 +1148,21 @@
 .cc-att-busy {
   align-self: center;
 }
+/* 동영상 칩의 소리 안내: 그만큼 칩을 넓히고, 좁은 칸에서는 짧은 글로 (전체 글은 툴팁) */
+.cc-att-chip.sound {
+  max-width: min(360px, 100%);
+}
+.cc-att-sound .short {
+  display: none;
+}
+@container cc-chat (max-width: 380px) {
+  .cc-att-sound .full {
+    display: none;
+  }
+  .cc-att-sound .short {
+    display: inline;
+  }
+}
 /* 작은 닫기(×) 버튼: 첨부 칩, 대화 용량 안내, 어제 한 일 안내 공통 */
 .cc-att-x,
 .cc-ctxhint-x,

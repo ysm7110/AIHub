@@ -2,6 +2,7 @@
 // become inline cards); Codex rooms are handed to ../codex/runner.ts, Antigravity rooms to
 // ../antigravity/runner.ts. Shared run state: ./runCore.ts
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import { statSync } from 'node:fs'
 import {
   query,
@@ -44,7 +45,7 @@ import { quotaNoteFor } from '../usage/quotaNote'
 import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
 import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
-import { promptText, type PreparedAttachments } from './attachments'
+import { attachText, promptText, sendVideo, videoNote, type PreparedAttachments } from './attachments'
 import { BG_FOLLOW_MS, BG_LIMITS, deadlineOf, liveTasks, type BgTask } from './bgWaitCore'
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
 import { beginChanges, isReverting, noteToolResult, noteToolUse } from './changes'
@@ -55,6 +56,7 @@ import { getCatalog, settingLabel, supportedEffort } from './models'
 import { devFakeKind, driveFake } from './devFake'
 import { firstSwitchTo, modelSwitchOf, modelSwitchText } from './modelSwitchCore'
 import { ccNameOfId } from '../../shared/ccModels'
+import { videoViewOf } from '../../shared/videoView'
 import { richHint } from './richHint'
 import { loginLost, loginLostText, noticeText, reportRun } from './runAuth'
 import { helperStart } from './runAuthCore'
@@ -162,6 +164,13 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
     if (block?.type === 'text') block.text = withLead(said, text)
     else this.items[0].message.content = withLead(said, text)
     return true
+  }
+  /** Words put after the first message, while that one has not been read yet. */
+  tail(text: string): void {
+    const m = this.items[0]?.message
+    const block = Array.isArray(m?.content) ? m.content.find((b) => b.type === 'text') : undefined
+    if (block?.type === 'text') block.text = `${block.text}\n\n${text}`
+    else if (typeof m?.content === 'string') m.content = `${m.content}\n\n${text}`
   }
   close(): void {
     if (this.done) return
@@ -277,6 +286,9 @@ export function bgTakes(run: Run): boolean {
   const room = rooms.getRoom(run.roomId)
   return !!room && attended(run) && !run.appMade && !run.compacting && !room.planFirst && run.setup === setupOf(room)
 }
+
+/** runs with a video for a helper: the copy's file name, the helper calls that named it, and whether one of them answered */
+const videoRuns = new WeakMap<Run, { file: string; calls: Set<string>; seen: boolean }>()
 
 /** room -> the 외부 도구 hint its conversation was last given (memory only) */
 const extLeadTold = new Map<string, string>()
@@ -995,6 +1007,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
           run.live = ''
           const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
           const summary = summarizeToolInput(b.name, input).summary
+          const video = videoRuns.get(run)
+          if (video && b.name.startsWith(ROOM_TOOL_PREFIX) && JSON.stringify(input).toLowerCase().includes(video.file.toLowerCase())) video.calls.add(b.id)
           noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
           closeThink(run)
           const le =
@@ -1063,6 +1077,8 @@ function handleMessage(run: Run, m: SDKMessage): void {
         // (is_error is set by the script, not by the helper's answer; an answer never ends a failed result: the script
         // keeps the mark off the end of every other failure)
         const helper = msg.tool.name.startsWith(ROOM_TOOL_PREFIX) ? helperOfTool(msg.tool.name.slice(ROOM_TOOL_PREFIX.length)) : null
+        const video = videoRuns.get(run)
+        if (video && !b.is_error && video.calls.has(b.tool_use_id)) video.seen = true
         if (helper && !run.stopping) {
           const started = helperStart(null, run.helperStarts?.get(b.tool_use_id), run.cliStartedAt ?? run.startedAt, Date.now())
           reportRun(helper, started, !b.is_error, !!b.is_error && helperSaysLogin(resultText(b.content)))
@@ -1183,7 +1199,7 @@ function trimSetup(room: CcRoom): TrimSetup | null {
   }
 }
 
-async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
+async function drive(run: Run, room: CcRoom, exe: string, att: PreparedAttachments | null): Promise<void> {
   // 방 도우미: only for runs a person sent here (../codex/collabCore.ts collabPlanFor); never throws
   const helpers = await prepareHelpers(run, room).catch(() => undefined)
   // 계획 먼저 받기: nothing may change files before the plan card is answered, so helpers only read in this run
@@ -1191,7 +1207,13 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
   run.helperTools = helpers ? roomToolNames(helpers.helpers) : null
   // 외부 도구: only for runs a person sent here, in a room whose switch is on. Servers of the person's settings that would
   // go around the gate are off for every run of such a room.
-  const { ext, closed, off, stop } = await planExt(run, room)
+  const plan = await planExt(run, room)
+  const { ext, closed, off } = plan
+  // a video: Claude cannot open it, so without a helper that works right now Claude is not called at all
+  const view = att?.video ? videoViewOf('claude', helpers?.helpers) : null
+  const stop = plan.stop || (view && view.by !== 'helper' ? attachText('videoHelperFailed') : '')
+  if (att?.video) videoRuns.set(run, { file: basename(att.video.path), calls: new Set(), seen: false })
+  if (view?.by === 'helper') (run.input as InputQueue).tail(videoNote(att, 'claude', roomToolNames([view.watcher])[0]))
   const extLead = ext?.lead ?? closed ?? ''
   if (run.extGuard) run.extOff = new Set(off.filter((n) => n !== EXT_SERVER).map(claudeServerPart))
   if (run.stopping) {
@@ -1309,6 +1331,7 @@ async function drive(run: Run, room: CcRoom, exe: string): Promise<void> {
     closeInput(run)
     if (run.ctxJob) await run.ctxJob.catch(() => undefined)
     finishCompact(run)
+    if (att?.video && run.ok && !run.stopping && !videoRuns.get(run)?.seen) persist(run.roomId, 'system', attachText('videoUnseen'))
     await endRun(run)
   }
 }
@@ -1330,6 +1353,18 @@ export interface StartOptions {
   reviewFix?: boolean
   /** sent by [2시간만 유지] of 캐시 만료 전 안내 (./cacheWarn.ts): tagged message, no tools, no plan mode, quiet end */
   keepAlive?: boolean
+}
+
+/** Why a message with a video cannot be sent from this room ('' = it can, or there is none). room = as it is now. */
+export function videoRefusal(room: CcRoom, att: PreparedAttachments | null, opts: StartOptions = {}): string {
+  if (!att?.video) return ''
+  if (room.teamId || opts.override || opts.scheduled || opts.compact || opts.keepAlive || opts.reviewFix || opts.claudeReviewOnce) {
+    return attachText('videoOtherWay')
+  }
+  // a room linked by 비교 보내기 gets no helpers (../codex/collabCore.ts collabPlanFor)
+  if (room.engine === 'claude' && room.compareGroupId) return attachText('videoCompareRoom')
+  const helpers = room.helpers?.filter((h) => h !== 'antigravity' || agyAllowed())
+  return videoViewOf(room.engine, helpers).by === 'none' ? attachText('videoNoHelper') : ''
 }
 
 /** text = what the user typed (persisted as is); att = files read by attachments.prepare() */
@@ -1373,6 +1408,8 @@ export async function startRun(
   if (unityBlock) return { ok: false, error: unityBlock }
   const toolBlock = toolStartBlock(room.engine) // Claude Code / Codex being updated (./toolUpdate.ts)
   if (toolBlock) return { ok: false, error: toolBlock }
+  const noVideo = videoRefusal(saved, att, opts)
+  if (noVideo) return { ok: false, error: noVideo }
   if (agy && agyArgs(room, prompt, att).prompt.length > AGY_MAX_PROMPT) {
     return {
       ok: false,
@@ -1438,6 +1475,15 @@ export async function startRun(
     }
   }
 
+  // nothing refuses the message any more: from here on the AI may open its video
+  if (att?.video) {
+    att = sendVideo(roomId, att)
+    if (!att) {
+      runs.delete(roomId)
+      return { ok: false, error: attachText('videoGone') }
+    }
+  }
+
   // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" / "#모델바뀜" typed by a person in a Claude room
   const fake = !codex && !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text) : null
   if (opts.compact) run.compacting = true
@@ -1480,7 +1526,7 @@ export async function startRun(
     } else if (fake) await driveFake(run, fake, (m) => handleMessage(run, m))
     else if (agy && agyExe) await driveAgy(run, room, agyExe, prompt, att)
     else if (codex) await driveCodex(run, room, exe, prompt, att)
-    else await drive(run, room, exe)
+    else await drive(run, room, exe, att)
   })().catch(() => {
     /* drivers end the run in their own finally */
   })
@@ -1573,7 +1619,8 @@ export type SteerResult =
  */
 export function steerRun(roomId: string, text: string, att: PreparedAttachments | null): SteerResult {
   const run = runs.get(roomId)
-  if (!run || !run.input || run.input.closed) return { ok: false, closed: true }
+  // a video is never pushed into a running CLI (./midrun.ts): it waits for a run of its own
+  if (!run || !run.input || run.input.closed || att?.video) return { ok: false, closed: true }
   if (run.stopping) return { ok: false, error: '중지하는 중이에요. 끝난 뒤에 보내 주세요.' }
   const deny = run.pending.size > 0
   const room = rooms.getRoom(roomId)

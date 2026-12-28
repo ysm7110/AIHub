@@ -44,6 +44,9 @@
 //    limit are not taken from env: they are read from <AIHUB_COLLAB_DATA>/rooms.live.json (this very run must be
 //    listed as running with them) for tools/list and again on every call, like the other sides (liveCheck).
 //  - nothing is logged: stdout carries only JSON-RPC, stderr only short fixed messages (never prompts / answers)
+//  - videos (room mode only): ask_antigravity may also open the folder of the videos THIS room has sent
+//    (<data>/cc-video/<room id>), worked out and checked here (roomVideos), never taken from the prompt. Outside the app
+//    and for videos that are attached but not sent (cc-video-staged) nothing is opened.
 'use strict'
 const { spawn, execFile } = require('node:child_process')
 const fs = require('node:fs')
@@ -351,14 +354,60 @@ function codexArgs(opts, cwd, lastFile, reserved, winSandbox, cache) {
  *  was dropped: headless plan runs returned an empty answer.) */
 const AGY_READ_ONLY_SETTINGS = '{"agentMode":"","permissions":{"deny":["write_file(*)","command(*)"]}}'
 
-/** One whole task in a fresh, read-only run: -p <prompt> --output-format stream-json --settings <read-only> [--model m].
+/** One whole task in a fresh, read-only run: -p <prompt> --output-format stream-json --settings <read-only> [--model m]
+ *  [--add-dir <the room's sent videos>].
  *  allowEdits never applies to Antigravity; no --conversation (nothing is continued). */
-function agyArgs(opts, prompt) {
+function agyArgs(opts, prompt, videoDir) {
   // `-p -foo` could be parsed as a flag: a leading space keeps it a value (same as antigravity/runner.ts)
   const p = String(prompt).startsWith('-') ? ` ${prompt}` : String(prompt)
   const a = ['-p', p, '--output-format', 'stream-json', '--settings', AGY_READ_ONLY_SETTINGS]
   if (opts.antigravityModel && MODEL_RE.test(opts.antigravityModel)) a.push('--model', opts.antigravityModel)
+  if (videoDir) a.push('--add-dir', videoDir)
   return a
+}
+
+/** must equal SENT_DIR in src/main/claudeCode/videoStoreCore.ts */
+const VIDEO_DIR = 'cc-video'
+const VIDEO_FILE_RE = /^[A-Za-z0-9-]{1,64}\.(?:mp4|mov|webm)$/
+
+/**
+ * The videos this room has sent: { dir (links resolved), files } or null. Same check as roomVideoDir in
+ * videoStoreCore.ts: neither folder is a link and the real place is right inside <data>/cc-video.
+ */
+function roomVideos(data, room) {
+  if (typeof data !== 'string' || !path.isAbsolute(data) || typeof room !== 'string' || !ROOM_ID_RE.test(room)) return null
+  const plain = (p) => {
+    const st = fs.lstatSync(p)
+    return st.isDirectory() && !st.isSymbolicLink()
+  }
+  try {
+    const base = path.join(data, VIDEO_DIR)
+    const dir = path.join(base, room)
+    if (!plain(base) || !plain(dir)) return null
+    const real = fs.realpathSync.native(dir)
+    if (!sameFolder(path.dirname(real), fs.realpathSync.native(base)) || !sameFolder(path.basename(real), room)) return null
+    if (AGY_UNSAFE_RE.test(real)) return null // the flag check would refuse every call
+    const files = fs.readdirSync(real).filter((f) => VIDEO_FILE_RE.test(f) && fs.lstatSync(path.join(real, f)).isFile())
+    return files.length ? { dir: real, files } : null
+  } catch {
+    return null
+  }
+}
+
+/** does the request name one of the room's videos? */
+function asksVideo(prompt, videos) {
+  const asked = String(prompt).toLowerCase()
+  return !!videos && videos.files.some((f) => asked.includes(f.toLowerCase()))
+}
+
+/** [동영상 보는 법] after a request that names one of the room's videos (videoHowTo in config/subagents.default.json,
+ *  subagents.json over it); any other request stays as it is. */
+function withVideoHowTo(prompt, videos, ...layers) {
+  if (!asksVideo(prompt, videos)) return prompt
+  let text = ''
+  for (const l of layers) if (l && typeof l === 'object' && typeof l.videoHowTo === 'string') text = l.videoHowTo
+  text = text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 1000)
+  return text ? `${prompt}\n\n${text}` : prompt
 }
 
 const AGY_UNSAFE_RE = /danger|bypass|skip[-_]?permission|yolo|full[-_]?access|approve-for-me/i
@@ -367,15 +416,17 @@ const AGY_HELPER_FLAGS = {
   '-p': null,
   '--output-format': ['json', 'stream-json'],
   '--settings': [AGY_READ_ONLY_SETTINGS],
-  '--model': null
+  '--model': null,
+  '--add-dir': null
 }
 
 /**
  * Whitelist for ask_antigravity: args = [-p, prompt, then flag/value pairs]. Only the flags above, each at most
  * once, --settings must be exactly the read-only settings (so the mode is always pinned: same rule as flagsCore.ts), the
- * model must look like a model slug, nothing but the prompt may look like a permission skip. Throws on anything else.
+ * model must look like a model slug, --add-dir must be exactly videoDir (the folder worked out by roomVideos),
+ * nothing but the prompt may look like a permission skip. Throws on anything else.
  */
-function assertAgyHelperFlags(args) {
+function assertAgyHelperFlags(args, videoDir) {
   if (!Array.isArray(args) || args[0] !== '-p' || typeof args[1] !== 'string') throw new Error('blocked agy args')
   const seen = new Set(['-p'])
   for (let i = 2; i < args.length; i += 2) {
@@ -387,6 +438,7 @@ function assertAgyHelperFlags(args) {
     const allowed = AGY_HELPER_FLAGS[f]
     if (allowed && !allowed.includes(v)) throw new Error(`blocked agy value ${f}`)
     if (f === '--model' && !MODEL_RE.test(v)) throw new Error('blocked agy model')
+    if (f === '--add-dir' && (!videoDir || v !== videoDir)) throw new Error('blocked agy folder')
     if (AGY_UNSAFE_RE.test(f) || AGY_UNSAFE_RE.test(v) || v.startsWith('-')) throw new Error(`blocked agy flag ${f}`)
   }
   if (!seen.has('--settings')) throw new Error('agy mode not pinned')
@@ -1108,9 +1160,14 @@ function main() {
     if (!sp) {
       return ['Antigravity(agy)를 찾지 못했어요. AI Hub 의 MCP 화면을 한 번 열면 경로를 다시 찾아요. (agy not found)', true]
     }
-    const flags = agyArgs(opts, withRole(input.prompt, opts.antigravityRole))
+    // room mode only, and only for a request that names one of the room's videos; the folder itself comes from the data
+    // folder and the room id, never from the request
+    const videos = collab && !collab.error ? roomVideos(dataDir, collab.room) : null
+    const videoDir = asksVideo(input.prompt, videos) ? videos.dir : null
+    const prompt = withVideoHowTo(input.prompt, videos, runtime().defaults, readJson('subagents.json'))
+    const flags = agyArgs(opts, withRole(prompt, opts.antigravityRole), videoDir)
     assertSafe(flags, 1)
-    assertAgyHelperFlags(flags)
+    assertAgyHelperFlags(flags, videoDir)
     if (!agyHelperOn(options())) return [AGY_OFF_TEXT, true] // checked again right before the spawn
     const r = await runChild(sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 }, input)
     const j = parseAgyStream(r.stdout)
@@ -1292,6 +1349,8 @@ module.exports = {
   codexArgs,
   agyArgs,
   assertAgyHelperFlags,
+  roomVideos,
+  withVideoHowTo,
   assertSafe,
   parseClaudeJson,
   parseAgyStream,

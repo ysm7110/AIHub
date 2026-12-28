@@ -1,0 +1,13 @@
+{
+  "_설명": "입력창 첨부의 화면 문구. 빌드할 때 들어가요. 첨부를 거절한 이유 같은 문구는 config/attachments.default.json 에 있어요. text: attach 첨부 버튼 설명, videoNoHelper 동영상을 볼 AI 가 없을 때, videoNoCompare 비교 보내기를 눌렀을 때, soundUnsure 동영상 칩의 소리 안내, soundUnsureShort 자리가 없을 때 줄인 소리 안내, queueLost·queueLostVideo 앱을 다시 켠 뒤 대기 메시지의 빠진 첨부 설명(queueLostVideo 는 동영상일 때), queueStuck 그 메시지가 맨 앞일 때 대기 줄 머리의 안내.",
+  "text": {
+    "attach": "이미지·텍스트·동영상 파일 첨부 (끌어다 놓기 · Ctrl+V 이미지 붙여넣기도 돼요)",
+    "videoNoHelper": "동영상을 보려면 도우미를 켜 주세요. (방 설정 → AI 협업)",
+    "videoNoCompare": "비교에는 동영상을 보낼 수 없어요. 빼고 다시 눌러 주세요.",
+    "soundUnsure": "소리는 틀릴 수 있어요",
+    "soundUnsureShort": "소리 ⚠",
+    "queueLost": "앱이 꺼지면서 붙여 둔 파일은 남지 않았어요. 글만 보내요. 필요하면 빼고 다시 붙여서 보내 주세요.",
+    "queueLostVideo": "앱이 꺼지면서 붙여 둔 동영상이 지워졌어요. 이 메시지는 보내지 않아요. 빼고 동영상을 다시 붙여서 보내 주세요.",
+    "queueStuck": "앱이 꺼지면서 동영상이 지워졌어요. 첫 메시지를 빼고 동영상을 다시 붙여서 보내 주세요"
+  }
+}

@@ -11,7 +11,7 @@ import {
   type CcRule,
   type CcRuleAction
 } from '../../shared/ipc'
-import { editPicture, fmtSize, setPrefill } from './drafts'
+import { attachIcon, editPicture, fmtSize, setPrefill } from './drafts'
 import { useCc } from './store'
 import {
   AlarmClock,
@@ -21,13 +21,11 @@ import {
   CornerDownRight,
   Download,
   ExternalLink,
-  FileText,
   FolderInput,
   FolderOpen,
   PenLine,
   Hand,
   Hourglass,
-  Image as ImageIcon,
   Languages,
   Timer,
   LockKeyhole,
@@ -134,7 +132,7 @@ function SentAttachments({ list, roomId }: { list: CcAttachmentInfo[]; roomId: s
       {list.filter((a) => !(a.kind === 'image' && a.preview)).map((a, i) => (
         <span key={i} className={`cc-att-chip ${a.kind}`} title={`${a.name} · ${fmtSize(a.size)}`}>
           <span className="cc-att-icon">
-            <Ic icon={a.kind === 'image' ? ImageIcon : FileText} />
+            <Ic icon={attachIcon(a.kind)} />
           </span>
           <span className="cc-att-name">{a.name}</span>
         </span>

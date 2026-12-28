@@ -12,7 +12,7 @@ import {
   type ThreadOptions
 } from '@openai/codex-sdk'
 import type { CcRoom } from '../../shared/ipc'
-import { promptText, type PreparedAttachments } from '../claudeCode/attachments'
+import { promptText, videoNote, type PreparedAttachments } from '../claudeCode/attachments'
 import { codexAgentActivity, codexAgentCall, codexTodos } from '../claudeCode/board'
 import { reviewClaudeOnce } from '../claudeCode/review'
 import { codexReservedFor, prepareHelpers } from '../claudeCode/roomHelpers'
@@ -428,9 +428,10 @@ async function measureContext(run: Run): Promise<void> {
 
 // ---------- run ----------
 
-/** Images -> local_image items (codex exec --image <path>); text files are folded into the text item. */
+/** Images -> local_image items (codex exec --image <path>); text files are folded into the text item. A video is
+ *  only named with its path: Codex opens it with its own tool. */
 function codexInput(text: string, att: PreparedAttachments | null): Input {
-  const full = promptText(text, att)
+  const full = att?.video ? `${promptText(text, att)}\n\n${videoNote(att, 'codex')}` : promptText(text, att)
   if (!att?.images.length) return full
   return [{ type: 'text', text: full }, ...att.images.map((i) => ({ type: 'local_image' as const, path: i.path }))]
 }

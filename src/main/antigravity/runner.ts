@@ -1,7 +1,7 @@
 // [cc/antigravity] One Antigravity CLI turn for an Antigravity room:
 //   agy -p <prompt> --output-format stream-json [--conversation <id>] [--model <slug>]
 //       (--mode accept-edits | --settings {"agentMode":""})
-//       [--add-dir <folder of an attachment>]...
+//       [--add-dir <folder of an attachment>]... [--add-dir <the room's sent videos>]
 // spawned with shell:false, an argument array and cwd = the room's work folder (agy has no cwd flag).
 // stdout is NDJSON ({"event": "init" | "step_update" | "result", ...}); it is mapped into the shared CcMessage /
 // CcLogEntry shapes (see ../claudeCode/runCore.ts). Headless agy has no approval prompts: actions that need
@@ -11,6 +11,7 @@ import { dirname, isAbsolute, relative } from 'node:path'
 import { createInterface } from 'node:readline'
 import { AGY_OFF_MSG, type CcRoom } from '../../shared/ipc'
 import { pathPrompt, type PreparedAttachments } from '../claudeCode/attachments'
+import { sentVideoDir } from '../claudeCode/videoStore'
 import { prepareHelpers } from '../claudeCode/roomHelpers'
 import type { Helper } from '../codex/collabCore'
 import * as rooms from '../claudeCode/rooms'
@@ -295,12 +296,14 @@ function addDirs(cwd: string, att: PreparedAttachments | null): string[] {
 }
 
 /** Prompt + flags for one turn (exported for the length check before the user message is saved). helpers = the
- *  room helpers this run really gets (../claudeCode/roomHelpers.ts prepareHelpers): their exact allow rules only. */
+ *  room helpers this run really gets (../claudeCode/roomHelpers.ts prepareHelpers): their exact allow rules only.
+ *  videoDir = the checked folder of the videos this room sent (../claudeCode/videoStore.ts sentVideoDir). */
 export function agyArgs(
   room: CcRoom,
   text: string,
   att: PreparedAttachments | null,
-  helpers: readonly Helper[] = []
+  helpers: readonly Helper[] = [],
+  videoDir: string | null = null
 ): { prompt: string; flags: string[] } {
   let prompt = pathPrompt(text, att)
   // `-p -foo` could be parsed as a flag: a leading space keeps it a value
@@ -317,6 +320,7 @@ export function agyArgs(
   const settings = agyRoomSettings(edit ? 'edit' : 'read', helpers)
   if (settings) flags.push('--settings', settings)
   for (const d of addDirs(room.cwd, att)) flags.push('--add-dir', d)
+  if (videoDir) flags.push('--add-dir', videoDir)
   return { prompt, flags }
 }
 
@@ -332,8 +336,10 @@ export async function driveAgy(
   try {
     // 방 도우미: only a run a person sent in the room's own chat, only when everything is certain (else none)
     const h = await prepareHelpers(run, room).catch(() => undefined)
-    const { prompt, flags } = agyArgs(room, text, att, h?.helpers ?? [])
-    assertSafeAgyFlags(flags)
+    // also without a new video: "다시 봐줘" means the last one sent here
+    const videoDir = sentVideoDir(run.roomId) || null
+    const { prompt, flags } = agyArgs(room, text, att, h?.helpers ?? [], videoDir)
+    assertSafeAgyFlags(flags, videoDir)
     // last line of defence: never start agy while Antigravity is off (or the run was stopped meanwhile)
     if (run.stopping) throw new Error('중지했어요.')
     if (!agyAllowed()) throw new Error(AGY_OFF_MSG)

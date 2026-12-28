@@ -113,9 +113,9 @@ const dir = mkdtempSync(join(tmpdir(), 'aihub-doc-test-'))
 try {
   const file = join(dir, '계획.md')
   writeFileSync(file, '기존 문서 본문')
-  const stage = id => modules.attachments.attachPaths(id, [], [file]).added[0].id
-  assert.equal((await send({ attachments: [stage('other')] })).ok, false)
-  const attachments = [stage('r')]
+  const stage = async id => (await modules.attachments.attachPaths(id, [], [file])).added[0].id
+  assert.equal((await send({ attachments: [await stage('other')] })).ok, false)
+  const attachments = [await stage('r')]
   assert.equal((await send({ attachments, reviewMessageId: chosen.id })).ok, false)
   response = { ok: true, text: '문서 요약' }
   assert.equal((await send({ attachments, text: '요약해 주세요' })).ok, true)
@@ -127,7 +127,7 @@ try {
   assert.equal((await send({ attachments })).ok, false)
   for (const data of ['a'.repeat(60001), Buffer.from([0xff, 0xfe])]) {
     writeFileSync(file, data)
-    assert.equal((await send({ attachments: [stage('r')] })).ok, false)
+    assert.equal((await send({ attachments: [await stage('r')] })).ok, false)
   }
 } finally {
   rmSync(dir, { recursive: true })

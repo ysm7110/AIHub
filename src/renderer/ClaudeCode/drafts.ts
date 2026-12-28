@@ -2,7 +2,8 @@
 // switches). The renderer never reads files: it only passes paths (from preload webUtils) or pasted
 // clipboard bytes to main, which validates, stages and returns names/sizes/thumbnails.
 import { useSyncExternalStore } from 'react'
-import { CC_ATTACH_LIMITS, type CcAttachResult, type CcAttachment } from '../../shared/ipc'
+import { FileText, Film, Image as ImageIcon, type LucideIcon } from 'lucide-react'
+import { CC_ATTACH_LIMITS, type CcAttachResult, type CcAttachment, type CcAttachmentKind } from '../../shared/ipc'
 
 export interface Draft {
   items: CcAttachment[]
@@ -133,6 +134,10 @@ export function clearSent(roomId: string, ids: string[]): void {
 export function clearNote(roomId: string): void {
   if (get(roomId).note) patch(roomId, { note: '' })
 }
+
+/** icon of an attachment chip without a picture (input box and sent messages) */
+export const attachIcon = (kind: CcAttachmentKind): LucideIcon =>
+  kind === 'image' ? ImageIcon : kind === 'video' ? Film : FileText
 
 export const fmtSize = (n: number): string =>
   n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`
