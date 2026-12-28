@@ -465,7 +465,10 @@ export function registerActivityIpc(): void {
 export function initActivity(win: BrowserWindow): void {
   wireSources()
   // click/button on a toast whose request cannot be identified: bring the user to whatever waits for them
-  initToastActivation(() => jumpNext(), openRoom)
+  initToastActivation(() => {
+    jumpCursor = '' // from the start: the oldest waiting approval, not the one after the last jump
+    jumpNext()
+  }, openRoom)
   win.on('focus', () => {
     flash(win, false)
     clearViewed()

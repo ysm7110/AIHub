@@ -66,18 +66,15 @@ export function initToastActivation(fallback: () => void, openRepeatFail: (roomI
       logActivation(`central type=${type} button=${idx} argLen=${argLen} result=repeat-fail-toast`)
       return
     }
-    // the instance event of a still-living toast may already have done the work
-    if (Date.now() - lastHandled.at < 1500) {
-      logActivation(`central type=${type} button=${idx} argLen=${argLen} result=already-handled-by-instance`)
-      return
-    }
     if (type !== 'action' && type !== 'click') {
       logActivation(`central type=${type} button=${idx} argLen=${argLen} result=ignored-type`)
       return
     }
     // Which request? Only an id found in the raw arguments identifies it. A button is NEVER applied to "the only
     // waiting request" by guesswork: an old toast left in the Action Center (answered in the app, or from an earlier
-    // run) would then approve a different command than the one its text shows.
+    // run) would then approve a different command than the one its text shows. The id is there because it is the
+    // toast's own id (= Windows tag, see notifyApproval). Looked up before the "already handled" check below: that one
+    // only knows the time, and would swallow a second toast answered right after the first.
     const ids = [...pending.keys()]
     const byArg = typeof d?.arguments === 'string' ? ids.filter((id) => d.arguments.includes(id)) : []
     const target = byArg.length === 1 ? byArg[0] : null
@@ -89,6 +86,11 @@ export function initToastActivation(fallback: () => void, openRepeatFail: (roomI
         result = 'request-found:click'
       }
       logActivation(`central type=${type} button=${idx} argLen=${argLen} pending=${ids.length} result=${result}`)
+      return
+    }
+    // the instance event of a still-living toast may already have done the work
+    if (Date.now() - lastHandled.at < 1500) {
+      logActivation(`central type=${type} button=${idx} argLen=${argLen} result=already-handled-by-instance`)
       return
     }
     // Not identifiable here. A toast that is still alive gets its own instance event (which knows its request):
@@ -130,6 +132,7 @@ export function notifyApproval(a: ApprovalToast): void {
   if (!Notification.isSupported()) return
   closeApproval(a.requestId)
   const n = new Notification({
+    id: a.requestId, // Windows tag: comes back in the activation arguments, so a button pressed in the Action Center finds its request
     title: `Claude Code 승인 필요 · ${a.roomName}`.slice(0, 120),
     body: `${a.toolName}: ${a.summary}`.slice(0, 250),
     icon: iconPath,

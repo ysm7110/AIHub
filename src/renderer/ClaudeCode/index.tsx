@@ -380,10 +380,9 @@ export function ClaudeCodePane({
             setDialog(null)
             setRoomId(r.id)
           }}
-          onDeleted={() => {
-            setDialog(null)
-            setRoomId(null)
-          }}
+          // The room leaves the shared list by its own event, and the fallback effect above then picks the next room.
+          // Not setRoomId(null) here: it could land right after that pick and leave the "방을 만들어" screen.
+          onDeleted={() => setDialog(null)}
         />
       )}
     </div>
