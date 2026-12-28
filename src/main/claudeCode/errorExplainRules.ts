@@ -12,7 +12,7 @@ import { mergeErrorExplain } from './errorExplain'
 const USER_FILE_MAX = 512 * 1024
 const userPath = (): string => join(app.getPath('userData'), 'error-explain.user.json')
 
-let cache: { stamp: string; entries: CcErrorExplain[] } | null = null
+let cache: { stamp: string; entries: CcErrorExplain[]; repeat: unknown } | null = null
 
 /** The merged entries, in the order they are tried. Never throws. */
 export function errorExplainEntries(): CcErrorExplain[] {
@@ -29,17 +29,25 @@ export function errorExplainEntries(): CcErrorExplain[] {
     }
     if (cache?.stamp === stamp) return cache.entries
     let user: unknown[] = []
+    let repeat: unknown
     if (stamp !== 'none') {
       try {
-        const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { errors?: unknown }
+        const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { errors?: unknown; repeatFail?: { count?: unknown } }
         if (Array.isArray(j.errors)) user = j.errors
+        repeat = j.repeatFail?.count
       } catch {
         /* broken JSON: defaults only (the user fixes the file) */
       }
     }
-    cache = { stamp, entries: mergeErrorExplain((defaults as { errors: unknown[] }).errors, user) }
+    cache = { stamp, entries: mergeErrorExplain((defaults as { errors: unknown[] }).errors, user), repeat }
     return cache.entries
   } catch {
     return []
   }
+}
+
+/** repeatFail.count: the same failure this many times is told (checked by ./repeatFailCore.ts). Never throws. */
+export function repeatFailCount(): unknown {
+  errorExplainEntries()
+  return cache?.repeat ?? defaults.repeatFail.count
 }

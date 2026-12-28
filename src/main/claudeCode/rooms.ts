@@ -87,6 +87,8 @@ interface RoomRow {
   quota_note?: number | null
   /** 0022: 캐시 만료 전 안내 (Claude rooms; 0 = off) */
   cache_warn?: number | null
+  /** 0032: moved to the trash then (./trash.ts); NULL = an ordinary room */
+  deleted_at?: number | null
   session_id: string | null
   section_id?: string | null
   compare_group_id?: string | null
@@ -390,24 +392,25 @@ export function setRunningProbe(fn: (roomId: string) => boolean): void {
   isRunning = fn
 }
 
-/** engine undefined = every room. AI 회의 participant rooms (team_id) are never listed. */
+/** engine undefined = every room. AI 회의 participant rooms (team_id) and rooms in the trash are never listed. */
 export function listRooms(engine?: CcEngine): CcRoom[] {
   const rows = (
     engine
-      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL ORDER BY updated_at DESC').all(engine)
-      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL ORDER BY updated_at DESC').all()
+      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC').all(engine)
+      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC').all()
   ) as RoomRow[]
   return rows.map((r) => toRoom(r, isRunning(r.id)))
 }
 
+/** null = no such room, or it is in the trash: nothing can be sent, scheduled or set there */
 export function getRoom(id: string): CcRoom | null {
-  const r = getDb().prepare('SELECT * FROM cc_rooms WHERE id = ?').get(id) as RoomRow | undefined
+  const r = getDb().prepare('SELECT * FROM cc_rooms WHERE id = ? AND deleted_at IS NULL').get(id) as RoomRow | undefined
   return r ? toRoom(r, isRunning(r.id)) : null
 }
 
 /** true = some room (AI 회의 participants included) works in exactly this folder */
 export function isRoomFolder(cwd: string): boolean {
-  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? LIMIT 1').get(cwd)
+  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? AND deleted_at IS NULL LIMIT 1').get(cwd)
 }
 
 /** teamId: AI 회의 participant room (hidden from the engine tabs) */
@@ -696,11 +699,12 @@ export function setSectionCollapsed(id: string, collapsed: boolean): void {
   getDb().prepare('UPDATE cc_sections SET collapsed = ? WHERE id = ?').run(collapsed ? 1 : 0, id)
 }
 
-/** Deletes the section; returns the ids of rooms that were inside (now section_id = NULL). */
+/** Deletes the section; returns the ids of rooms that were inside (now section_id = NULL). Rooms in the trash leave it
+ *  too, but are not returned: the screen does not know them. */
 export function deleteSection(id: string): string[] {
   const db = getDb()
   return db.transaction(() => {
-    const ids = (db.prepare('SELECT id FROM cc_rooms WHERE section_id = ?').all(id) as { id: string }[]).map((r) => r.id)
+    const ids = (db.prepare('SELECT id FROM cc_rooms WHERE section_id = ? AND deleted_at IS NULL').all(id) as { id: string }[]).map((r) => r.id)
     db.prepare('UPDATE cc_rooms SET section_id = NULL WHERE section_id = ?').run(id)
     db.prepare('DELETE FROM cc_sections WHERE id = ?').run(id)
     return ids
@@ -729,7 +733,7 @@ export function setCompareGroup(roomId: string, groupId: string | null): void {
 }
 
 export function compareRooms(groupId: string): CcRoom[] {
-  const rows = getDb().prepare('SELECT * FROM cc_rooms WHERE compare_group_id = ? ORDER BY created_at').all(groupId) as RoomRow[]
+  const rows = getDb().prepare('SELECT * FROM cc_rooms WHERE compare_group_id = ? AND deleted_at IS NULL ORDER BY created_at').all(groupId) as RoomRow[]
   return rows.map((r) => toRoom(r, isRunning(r.id)))
 }
 
@@ -737,8 +741,79 @@ export function moveRoom(roomId: string, sectionId: string | null): void {
   getDb().prepare('UPDATE cc_rooms SET section_id = ? WHERE id = ?').run(sectionId, roomId)
 }
 
+/** For good, with everything that hangs on the row. An ordinary room goes to the trash first (trashRoom). */
 export function deleteRoom(id: string): void {
   getDb().prepare('DELETE FROM cc_rooms WHERE id = ?').run(id)
+}
+
+// ---------- 휴지통 (0032, ./trash.ts) ----------
+
+export interface TrashedRoom {
+  id: string
+  name: string
+  cwd: string
+  deletedAt: number
+}
+const TRASHED = 'SELECT id, name, cwd, deleted_at AS deletedAt FROM cc_rooms WHERE deleted_at IS NOT NULL AND team_id IS NULL'
+
+/** newest first; engine undefined = every one */
+export function trashedRooms(engine?: CcEngine): TrashedRoom[] {
+  const order = ' ORDER BY deleted_at DESC'
+  return (
+    engine ? getDb().prepare(`${TRASHED} AND engine = ?${order}`).all(engine) : getDb().prepare(TRASHED + order).all()
+  ) as TrashedRoom[]
+}
+
+/** null = not in the trash */
+export const trashedRoom = (id: string): TrashedRoom | null =>
+  (getDb().prepare(`${TRASHED} AND id = ?`).get(id) as TrashedRoom | undefined) ?? null
+
+/** also a room in the trash */
+export const roomExists = (id: string): boolean => !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE id = ?').get(id)
+
+/** The room's conversation, also of a room in the trash (its run may still be ending). */
+export const sessionIdOf = (id: string): string | null =>
+  (getDb().prepare('SELECT session_id FROM cc_rooms WHERE id = ?').get(id) as { session_id: string | null } | undefined)?.session_id ?? null
+
+/** Everything that could make the room do something by itself is taken away. Returns how many schedules it has. */
+function quietRoom(id: string): number {
+  const db = getDb()
+  db.prepare('DELETE FROM cc_queue WHERE room_id = ?').run(id)
+  db.prepare("DELETE FROM cc_run_marks WHERE room_id = ? AND state = 'interrupted'").run(id)
+  db.prepare('UPDATE cc_schedules SET enabled = 0, next_run_at = NULL WHERE room_id = ?').run(id)
+  return (db.prepare('SELECT COUNT(*) AS n FROM cc_schedules WHERE room_id = ?').get(id) as { n: number }).n
+}
+
+/** false = no such room, already in the trash, or an AI 회의 participant */
+export function trashRoom(id: string, now: number): boolean {
+  const db = getDb()
+  return db.transaction(() => {
+    const r = db.prepare('UPDATE cc_rooms SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL AND team_id IS NULL').run(now, id)
+    if (!r.changes) return false
+    quietRoom(id)
+    return true
+  })()
+}
+
+/** null = not in the trash. The caller made sure that no run of it is left. When another room of the same AI took its
+ *  place in the compare group meanwhile, it comes back without the link: compare sends keep going to that one. */
+export function restoreRoom(id: string): { schedules: number } | null {
+  const db = getDb()
+  return db.transaction(() => {
+    const r = db.prepare('UPDATE cc_rooms SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL AND team_id IS NULL').run(id)
+    if (!r.changes) return null
+    db.prepare(
+      `UPDATE cc_rooms SET compare_group_id = NULL WHERE id = ? AND EXISTS (SELECT 1 FROM cc_rooms o
+        WHERE o.compare_group_id = cc_rooms.compare_group_id AND o.engine = cc_rooms.engine AND o.id <> cc_rooms.id AND o.deleted_at IS NULL)`
+    ).run(id)
+    // again: the app may have closed while its last run was ending. That run's tool lines would spin forever.
+    const schedules = quietRoom(id)
+    db.prepare(
+      `UPDATE cc_messages SET content = json_set(content, '$.tool.status', 'error')
+        WHERE room_id = ? AND role = 'tool' AND CASE WHEN json_valid(content) THEN json_extract(content, '$.tool.status') END = 'running'`
+    ).run(id)
+    return { schedules }
+  })()
 }
 
 export function setSessionId(id: string, sessionId: string | null): void {
@@ -826,9 +901,9 @@ const parseGenImages = (v: unknown): StoredGenImage[] => {
     }))
 }
 
-/** Picture `index` of an assistant message in this room (null = none). */
+/** Picture `index` of an assistant message in this room (null = none, or the room is in the trash). */
 export function genImageOf(roomId: string, messageId: number, index: number): StoredGenImage | null {
-  if (!Number.isInteger(messageId) || !Number.isInteger(index) || index < 0) return null
+  if (!Number.isInteger(messageId) || !Number.isInteger(index) || index < 0 || !getRoom(roomId)) return null
   const r = getDb()
     .prepare("SELECT content FROM cc_messages WHERE id = ? AND room_id = ? AND role = 'assistant'")
     .get(messageId, roomId) as { content: string } | undefined
@@ -1220,7 +1295,7 @@ export function searchMessages(engine: CcEngine, q: string): CcSearchHit[] {
                   FROM cc_msg_fts
                   JOIN cc_messages m ON m.id = cc_msg_fts.rowid
                   JOIN cc_rooms r ON r.id = m.room_id
-                 WHERE r.engine = ? AND r.team_id IS NULL AND m.role IN ('user', 'assistant') AND `
+                 WHERE r.engine = ? AND r.team_id IS NULL AND r.deleted_at IS NULL AND m.role IN ('user', 'assistant') AND `
   const tail = ' ORDER BY m.id DESC LIMIT ?'
   const rows = (
     [...q].length >= 3

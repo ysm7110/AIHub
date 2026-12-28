@@ -327,7 +327,7 @@ async function dropRunRefs(rows: Pick<Row, 'repo' | 'run_id' | 'shadow'>[]): Pro
   for (const { repo, refs } of byRepo.values()) await g.dropRefs(repo, refs).catch(() => undefined)
 }
 
-/** Room deletion: the rows go with the room (FK cascade); the refs in the repo are removed here. Call before deleting. */
+/** A meeting's participant room is deleted: the rows go with the room (FK cascade); the refs in the repo are removed here. Call before deleting. */
 export function forgetRoom(roomId: string): void {
   let rows: Row[] = []
   try {
@@ -337,6 +337,22 @@ export function forgetRoom(roomId: string): void {
   }
   void dropRunRefs(rows)
   void dropUndo(roomId, true).catch(() => undefined)
+}
+
+/** one room after the other: many git processes at once would fail on each other's lock, and the refs would stay */
+let refsGoing: Promise<void> = Promise.resolve()
+
+/** The room's refs in the repositories, read while its rows are still there. The answer removes them: call it only once
+ *  the room is deleted for good (a room that stays keeps all its 되돌리기 지점). Throws when they cannot be read. */
+export function refsOfRoom(roomId: string): () => void {
+  const rows = getDb().prepare('SELECT * FROM cc_run_changes WHERE room_id = ?').all(roomId) as Row[]
+  const undo = undoRowOf(roomId)
+  return () => {
+    refsGoing = refsGoing.then(async () => {
+      await dropRunRefs(rows)
+      if (undo) await g.dropRefs(repoOf(undo), [undoRef(roomId)]).catch(() => undefined)
+    })
+  }
 }
 
 // ---------- IPC: diff / revert ----------

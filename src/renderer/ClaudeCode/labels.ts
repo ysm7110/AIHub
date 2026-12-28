@@ -1,5 +1,5 @@
 // [cc] Korean labels for engines, models, permission levels and progress-log steps.
-import type { CcEffort, CcEngine, CcPermission, CcSectionScope } from '../../shared/ipc'
+import type { CcEffort, CcEngine, CcPermission, CcSectionScope, CcTrashList } from '../../shared/ipc'
 import extText from '../../../config/external-tools-text.default.json'
 
 export const ENGINE_NAME: Record<CcEngine, string> = {
@@ -169,7 +169,7 @@ export const HANDOFF_CLOSE_TIP = '한도가 초기화될 때까지 이 방에서
 export type RoomView = 'sections' | 'folder' | 'date'
 export const ROOM_VIEW_LABEL: Record<RoomView, string> = { sections: '내 섹션', folder: '작업 폴더별', date: '날짜별' }
 export const LIST_MORE_LABEL = '목록 메뉴'
-export const LIST_MORE_TIP = '목록 메뉴: 보기 방식, 새 섹션, 예약 모두 보기'
+export const LIST_MORE_TIP = '목록 메뉴: 보기 방식, 새 섹션, 예약 모두 보기, 휴지통'
 export const LIST_MORE_TIP_NO_SCHEDULES = '목록 메뉴: 보기 방식, 새 섹션'
 export const LIST_MORE_VIEW = '보기 방식'
 export const LIST_MORE_NEW_SECTION = '새 섹션'
@@ -178,6 +178,44 @@ export const LIST_MORE_NEW_SECTION_OFF_TIP = '검색 결과를 보는 동안에�
 export const LIST_MORE_SCHEDULES = '예약 모두 보기…'
 export const listMoreSchedulesTip = (n: number): string =>
   `모든 방의 예약 실행을 한 창에서 보고 고쳐요${n ? ` · 지금 ${n}개` : ''}`
+
+// ---------- 휴지통 (Trash.tsx, ListMenu.tsx, RoomDialog.tsx) ----------
+// 문구는 config/room-trash.default.json 에 있고 cc:trashList 가 함께 보내요. 아래는 못 불러왔을 때만 쓰는 짧은 글이에요.
+
+const TRASH_FALLBACK: Record<string, string> = {
+  menu: '휴지통',
+  title: '휴지통',
+  restore: '되살리기',
+  purge: '완전히 지우기',
+  purgeConfirm: "'{room}' 방을 완전히 지울까요?",
+  moveButton: '휴지통으로',
+  moveConfirm: "'{room}' 방을 휴지통으로 옮길까요?",
+  moveConfirmForever: "'{room}' 방을 휴지통으로 옮길까요?",
+  failed: '하지 못했어요. 잠시 뒤 다시 눌러 주세요.'
+}
+export const TRASH_LOAD_FAILED = '휴지통을 불러오지 못했어요. 창을 닫았다가 다시 열어 주세요.'
+export const TRASH_MOVE_UNREAD = '휴지통 설정을 불러오지 못해 방을 옮기지 않았어요. 잠시 뒤 다시 눌러 주세요.'
+export const trashText = (list: CcTrashList | null, key: string): string => list?.text[key] || TRASH_FALLBACK[key] || ''
+
+/** {name} places of a wording; a value is put in as it is (never read for places again) */
+export const fillText = (template: string, vars: Record<string, string | number>): string =>
+  template.replace(/\{(\w+)\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? String(vars[k]) : m))
+
+const DAY_MS = 86_400_000
+/** "27일 뒤 삭제 예정"; less than a day left = soon; purgeAt null = never by itself, nothing is said */
+export const trashLeftText = (purgeAt: number | null, now: number, inDays: string, soon: string): string =>
+  purgeAt === null ? '' : purgeAt - now < DAY_MS ? soon : fillText(inDays, { days: Math.round((purgeAt - now) / DAY_MS) })
+
+// ---------- 입력창의 "다른 방이 작업 중" 안내 (Composer.tsx) ----------
+
+/** cc:folderBusy wording around the room name, so only the name is cut (…) when it is narrow; null = nothing to say */
+export function folderBusyParts(names: string[], text: string): { before: string; name: string; after: string } | null {
+  if (!names.length || !text) return null
+  const rest = names.length - 1
+  const at = text.indexOf('{room}')
+  if (at < 0) return { before: '', name: '', after: fillText(text, { n: rest }) }
+  return { before: fillText(text.slice(0, at), { n: rest }), name: names[0], after: fillText(text.slice(at + 6), { n: rest }) }
+}
 
 // ---------- 방 머리의 "대화 N%" 칩 (ContextMeter.tsx) ----------
 

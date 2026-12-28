@@ -14,6 +14,7 @@ import {
 import type { CcRoom } from '../../shared/ipc'
 import { promptText, videoNote, type PreparedAttachments } from '../claudeCode/attachments'
 import { codexAgentActivity, codexAgentCall, codexTodos } from '../claudeCode/board'
+import { repeatOf } from '../claudeCode/repeatFailCore'
 import { reviewClaudeOnce } from '../claudeCode/review'
 import { codexReservedFor, prepareHelpers } from '../claudeCode/roomHelpers'
 import * as rooms from '../claudeCode/rooms'
@@ -183,9 +184,12 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
     }
     case 'command_execution': {
       const e = entryFor(run, item, 'command', shortCommand(item.command ?? ''))
+      repeatOf(run)?.used('', item.id, 'command', item.command)
       if (!done && item.status === 'in_progress') return
       const code = item.exit_code
       const ok = item.status === 'completed' && (code === undefined || code === 0)
+      // (a failure with an exit code and no output is not counted: ../claudeCode/repeatFailCore.ts)
+      if (done) repeatOf(run)?.result(item.id, !ok, item.aggregated_output, code)
       const out = tail(item.aggregated_output ?? '', 600)
       const head = code !== undefined ? `종료 코드 ${code}` : item.status === 'failed' ? '실패' : ''
       logEnd(run, e, ok ? 'ok' : 'error', { result: [head, out].filter(Boolean).join('\n') || undefined })
@@ -349,7 +353,8 @@ function judgeLogin(run: Run): void {
   send({ roomId: run.roomId, type: 'result', ok: false, error: loginLostText() })
 }
 
-function handleEvent(run: Run, ev: ThreadEvent): void {
+/** exported for ../claudeCode/devFake.ts only (through ../claudeCode/runner.ts) */
+export function handleEvent(run: Run, ev: ThreadEvent): void {
   switch (ev.type) {
     case 'thread.started': {
       run.gotInit = true

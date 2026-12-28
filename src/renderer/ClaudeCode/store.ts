@@ -21,6 +21,7 @@ import type {
   CcSection,
   CcStatus
 } from '../../shared/ipc'
+import { dropDraft } from './drafts'
 import { setCatalog } from './models'
 
 /** last compare send (기능 A), kept so the result window can be reopened */
@@ -79,6 +80,10 @@ interface State {
   chats: Record<string, RoomChat>
   /** bumped when a run log is saved or a room is deleted: token usage cards refetch */
   usageTick: number
+  /** bumped when a run that may change files starts / ends anywhere: the Composer asks cc:folderBusy again */
+  folderBusyTick: number
+  /** bumped when 휴지통 changed: its count and list are read again (Trash.tsx) */
+  trashTick: number
   /** search result clicked: the chat showing this room scrolls to the message and flashes it */
   jump: { roomId: string; messageId: number; seq: number } | null
   /** every schedule (기능 C) */
@@ -99,6 +104,8 @@ const initialState = (): State => ({
   sections: [],
   chats: {},
   usageTick: 0,
+  folderBusyTick: 0,
+  trashTick: 0,
   jump: null,
   schedules: [],
   compare: null,
@@ -154,6 +161,21 @@ export function setSectionCollapsed(id: string, collapsed: boolean): void {
   void window.hub.invoke('cc:collapseSection', { id, collapsed }).catch(() => undefined)
 }
 
+/** The last compare result without a room that went to 휴지통; null = no room of it is left (nothing to reopen). */
+function compareWithout(cmp: CompareState | null, roomId: string): CompareState | null {
+  if (!cmp?.columns.some((c) => c.roomId === roomId)) return cmp
+  const columns = cmp.columns.filter((c) => c.roomId !== roomId)
+  return columns.some((c) => c.roomId) ? { ...cmp, columns } : null
+}
+
+/** rooms that went away in this session (a restored one is taken out again): an answer that arrives late may still name them */
+const goneRooms = new Set<string>()
+
+/** true = the rooms are loaded and this engine has no such room (휴지통, deleted). Reads the state of this moment, not
+ *  of the last render: a room added just before a jump to it counts as there. */
+export const roomMissing = (engine: CcEngine, roomId: string): boolean =>
+  state.roomsLoaded && !state.rooms.some((r) => r.id === roomId && r.engine === engine)
+
 function onEvent(ev: CcEvent): void {
   const id = ev.roomId
   switch (ev.type) {
@@ -174,13 +196,29 @@ function onEvent(ev: CcEvent): void {
     case 'schedules':
       set({ schedules: ev.schedules })
       return
+    case 'folder-busy':
+      set({ folderBusyTick: state.folderBusyTick + 1 })
+      return
+    case 'trash':
+      set({ trashTick: state.trashTick + 1 })
+      return
     case 'room': {
       if (!ev.room) {
+        dropDraft(id)
+        goneRooms.add(id)
         const chats = { ...state.chats }
         delete chats[id]
-        set({ rooms: state.rooms.filter((r) => r.id !== id), chats, usageTick: state.usageTick + 1 })
+        const compare = compareWithout(state.compare, id)
+        set({
+          rooms: state.rooms.filter((r) => r.id !== id),
+          chats,
+          usageTick: state.usageTick + 1,
+          compare,
+          compareOpen: state.compareOpen && !!compare
+        })
       } else {
         const room = ev.room
+        goneRooms.delete(id)
         // AI 회의 participant rooms never show in the engine tabs (their chat is still followed for the meeting view)
         if (room.teamId) return patchChat(id, (c) => ({ ...c, running: room.running }))
         const exists = state.rooms.some((r) => r.id === id)
@@ -333,7 +371,9 @@ export function upsertRoom(room: CcRoom): void {
 }
 
 export function setCompare(c: CompareState | null, open = !!c): void {
-  set({ compare: c, compareOpen: open })
+  // the answer of a compare send may arrive after one of its rooms already went to 휴지통
+  const compare = (c?.columns ?? []).reduce((cur, col) => (goneRooms.has(col.roomId) ? compareWithout(cur, col.roomId) : cur), c)
+  set({ compare, compareOpen: open && !!compare })
 }
 export function setCompareOpen(open: boolean): void {
   set({ compareOpen: open && !!state.compare })

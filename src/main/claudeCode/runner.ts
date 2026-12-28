@@ -24,7 +24,7 @@ import {
 } from '../../shared/ipc'
 import { agyAllowed, agySpawn } from '../antigravity/exe'
 import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
-import { driveCodex } from '../codex/runner'
+import { driveCodex, handleEvent as handleCodexEvent } from '../codex/runner'
 import {
   ROOM_SERVER,
   ROOM_SERVER_SOURCE,
@@ -50,6 +50,7 @@ import { BG_FOLLOW_MS, BG_LIMITS, deadlineOf, liveTasks, type BgTask } from './b
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
 import { beginChanges, isReverting, noteToolResult, noteToolUse } from './changes'
 import { exePath } from './exe'
+import { repeatFailCount } from './errorExplainRules'
 import { diffFor, explainFor, reasonFor, toolNoteHint } from './explainRules'
 import { clearInterrupted, settleInterrupted } from './interrupted'
 import { getCatalog, settingLabel, supportedEffort } from './models'
@@ -57,6 +58,7 @@ import { devFakeKind, driveFake } from './devFake'
 import { firstSwitchTo, modelSwitchOf, modelSwitchText } from './modelSwitchCore'
 import { ccNameOfId } from '../../shared/ccModels'
 import { videoViewOf } from '../../shared/videoView'
+import { dropRepeat, repeatOf, startRepeat } from './repeatFailCore'
 import { richHint } from './richHint'
 import { loginLost, loginLostText, noticeText, reportRun } from './runAuth'
 import { helperStart } from './runAuthCore'
@@ -554,7 +556,8 @@ function askPerson(
   kind: 'question' | 'plan',
   toolName: string,
   input: Record<string, unknown>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  toolUseId?: string
 ): Promise<PermissionResult> | PermissionResult {
   if (run.stopping || signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
   const summary = summarizeToolInput(toolName, input).summary
@@ -582,6 +585,7 @@ function askPerson(
       kind,
       resolve: (r) => {
         askCards.delete(request.requestId)
+        if (r.behavior === 'deny') repeatOf(run)?.refused(toolUseId)
         resolve(r)
       },
       onAllow: (answers) => {
@@ -631,7 +635,7 @@ function makeCanUseTool(run: Run): CanUseTool {
         logRuleDeny(run, toolName, input, hit)
         return { behavior: 'deny', message: ruleDeny(hit) }
       }
-      return askPerson(run, ask, toolName, callInput, opts.signal)
+      return askPerson(run, ask, toolName, callInput, opts.signal, opts.toolUseID)
     }
     // 방 도우미 (mcp__aihub-room__*): allowed without a card (the same as Codex rooms, the person's choice 2026-12-21:
     // ticking the helper in 방 설정 → AI 협업 is the permission), also in a 읽기만 room (the helper itself reads only
@@ -710,7 +714,11 @@ function makeCanUseTool(run: Run): CanUseTool {
         request,
         direct: () => goesAround(run, toolName, input, opts.mcpServer, !!extCard),
         // allow keeps the original input (we never let the UI edit it)
-        resolve: (r) => resolve(r.behavior === 'allow' ? allow() : r)
+        resolve: (r) => {
+          // the person's own no (or a card that went away) is no failure; a no of the 외부 도구 gate is one
+          if (r.behavior === 'deny' && !gateRefused.has(request)) repeatOf(run)?.refused(opts.toolUseID)
+          resolve(r.behavior === 'allow' ? allow() : r)
+        }
       })
       opts.signal.addEventListener('abort', () => resolvePending(run, request.requestId, 'cancelled'), { once: true })
       const le = logAdd(run, 'permission', {
@@ -832,6 +840,22 @@ function noteModelSwitch(run: Run, m: unknown): void {
   if (!firstSwitchTo(seen, sw.to)) return
   const text = modelSwitchText(noticeText('modelSwitch'), sw, (id) => ccNameOfId(getCatalog('claude'), id))
   if (text) persist(run.roomId, 'system', text)
+}
+
+// ---------- 같은 실패 되풀이 (./repeatFailCore.ts) ----------
+
+/** The same call failed with the same error again and again: one line in the chat and a signal for the Windows
+ *  notification. Neither holds the command or the error. Nothing for a run that is over or being stopped. */
+function tellRepeat(run: Run, agent: boolean, n: number): void {
+  if (runs.get(run.roomId) !== run || run.stopping || run.abort.signal.aborted) return
+  const text = noticeText(agent ? 'repeatFailAgent' : 'repeatFail').replaceAll('{n}', String(n)).trim()
+  if (text) persist(run.roomId, 'system', text)
+  hubEvents.emit('cc:run-repeat-fail', { roomId: run.roomId, runId: run.runId })
+}
+
+/** A Claude tool call. 외부 도구 are left out: their errors are fixed words, so different ones look the same. */
+function countCall(run: Run, parent: string | null, id: string, name: string, input: unknown): void {
+  if (!name.startsWith(EXT_TOOL_PREFIX)) repeatOf(run)?.used(parent ?? '', id, name, input)
 }
 
 function handleMessage(run: Run, m: SDKMessage): void {
@@ -958,6 +982,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
           if (b.type !== 'tool_use' || !b.id || !b.name) continue
           const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
           noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
+          countCall(run, m.parent_tool_use_id, b.id, b.name, input)
           changed = toolUse(run.board, Date.now() - run.startedAt, m.parent_tool_use_id, b.id, b.name, input) || changed
         }
         if (changed) boardChanged(run)
@@ -1010,6 +1035,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
           const video = videoRuns.get(run)
           if (video && b.name.startsWith(ROOM_TOOL_PREFIX) && JSON.stringify(input).toLowerCase().includes(video.file.toLowerCase())) video.calls.add(b.id)
           noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
+          countCall(run, null, b.id, b.name, input)
           closeThink(run)
           const le =
             run.toolEntries.get(b.id) ??
@@ -1046,6 +1072,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
       for (const b of results) {
         if (!b.tool_use_id) continue
         noteToolResult(run, b.tool_use_id, !!b.is_error)
+        repeatOf(run)?.result(b.tool_use_id, !!b.is_error, b.content)
         boardHit =
           toolResult(run.board, Date.now() - run.startedAt, parent, b.tool_use_id, !!b.is_error, structured, resultText(b.content)) ||
           boardHit
@@ -1484,8 +1511,10 @@ export async function startRun(
     }
   }
 
-  // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" / "#모델바뀜" typed by a person in a Claude room
-  const fake = !codex && !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text) : null
+  // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" … typed by a person in a Claude / Codex room
+  const fake = !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text, codex) : null
+  // Antigravity and AI 회의 participants (their chat is not on the screen) are not counted
+  if (!agy && !saved.teamId) startRepeat(run, repeatFailCount(), (agent, n) => tellRepeat(run, agent, n))
   if (opts.compact) run.compacting = true
   else {
     const um = persist(roomId, 'user', text, undefined, att?.infos, {
@@ -1523,13 +1552,15 @@ export async function startRun(
     if (run.stopping) {
       persist(roomId, 'system', '중지했어요.')
       await endRun(run)
-    } else if (fake) await driveFake(run, fake, (m) => handleMessage(run, m))
+    } else if (fake) await driveFake(run, fake, (m) => handleMessage(run, m), (ev) => handleCodexEvent(run, ev))
     else if (agy && agyExe) await driveAgy(run, room, agyExe, prompt, att)
     else if (codex) await driveCodex(run, room, exe, prompt, att)
     else await drive(run, room, exe, att)
-  })().catch(() => {
-    /* drivers end the run in their own finally */
-  })
+  })()
+    .catch(() => {
+      /* drivers end the run in their own finally */
+    })
+    .finally(() => dropRepeat(run))
   return { ok: true, runId: run.runId }
 }
 
@@ -1587,9 +1618,17 @@ bindExtRunner({
   refuse: refuseDirectCards
 })
 
+/** cards refused by the 외부 도구 gate, not by the person */
+const gateRefused = new WeakSet<CcPermissionRequest>()
+function refuseByGate(run: Run, requestId: string): void {
+  const p = run.pending.get(requestId)
+  if (p) gateRefused.add(p.request)
+  resolvePending(run, requestId, 'deny', extDirectDeny(run))
+}
+
 /** The room was blocked or switched on: ordinary cards that would go around the gate are refused at once. */
 function refuseDirectCards(run: Run): void {
-  for (const [id, p] of [...run.pending]) if (p.direct?.()) resolvePending(run, id, 'deny', extDirectDeny(run))
+  for (const [id, p] of [...run.pending]) if (p.direct?.()) refuseByGate(run, id)
 }
 
 /** Immediate stop (room delete / app quit). */
@@ -1647,6 +1686,7 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   run.askedMore = runAsk(text, att?.infos) // 작업실: "추가로 보낸 말" (the card's 맡긴 일 stays what started the run)
   rooms.touchRoom(roomId)
   turnStarted(run)
+  repeatOf(run)?.reset()
   run.bgSince = undefined // the person is here: the wait is counted anew from the next answer
   if (deny) {
     for (const [id, p] of [...run.pending.entries()]) {
@@ -1682,7 +1722,7 @@ export function answerPermission(roomId: string, requestId: string, decision: Cc
   }
   // the room may use the gate since this card came up
   if (decision !== 'deny' && p.direct) {
-    if (p.direct()) return resolvePending(run, requestId, 'deny', extDirectDeny(run))
+    if (p.direct()) return refuseByGate(run, requestId)
     if (run.extOff && !run.extScanned && isOtherServer(p.request.toolName)) {
       // which servers go around it is being asked right now (4 seconds at most): then this answer counts
       void scanServers(run).then(() => answerPermission(roomId, requestId, decision, viaCard))

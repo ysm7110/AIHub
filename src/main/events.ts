@@ -28,6 +28,8 @@ export interface HubEventMap {
   'cc:run-end': { roomId: string; runId: string; engine: CcEngine; ok: boolean; stopped: boolean; quiet?: boolean }
   /** cc: a running room showed progress (new step or answer text). Throttled by the sender: at most once per 15 s per room */
   'cc:run-activity': { roomId: string; at: number }
+  /** cc: the same call failed with the same error N times in this run (once per run; ./claudeCode/repeatFailCore.ts). No command or error text. */
+  'cc:run-repeat-fail': { roomId: string; runId: string }
   /** cc: a card is waiting for the user. kind absent / 'tool' = tool permission (summary = short input summary);
    *  'question' / 'plan' / 'external' = question / plan / 외부 도구 card: summary is '' (their content is never put on this bus) and
    *  they can only be answered on the card in the room */

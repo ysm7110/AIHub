@@ -1103,7 +1103,40 @@ export interface CcRoomSnapshot {
   review?: CcReviewLive | null
 }
 
+/** one room in 휴지통. folder = last part of its work folder only */
+export interface CcTrashRoom {
+  id: string
+  name: string
+  folder: string
+  deletedAt: number
+  /** epoch ms when it goes for good; null = never by itself */
+  purgeAt: number | null
+  /** its run is still ending: neither restore nor purge yet */
+  stopping: boolean
+}
+
+/** text = Korean strings of config/room-trash.default.json for the window and the confirm boxes */
+export interface CcTrashList {
+  rooms: CcTrashRoom[]
+  keepDays: number
+  text: Record<string, string>
+  /** the person's settings file cannot be used (Korean reason): how long a room would be kept is not known, so none may be
+   *  moved now. keepDays is 0 then; the list, restoring and deleting work as ever. */
+  configError?: string
+}
+
+export interface CcTrashResult {
+  ok: boolean
+  error?: string
+  /** restore: the room has schedules, all switched off */
+  schedulesOff?: boolean
+}
+
 export type CcEvent =
+  /** a run that may change files started or ended in any room, meeting rooms too (roomId = ''): ask cc:folderBusy again */
+  | { roomId: string; type: 'folder-busy' }
+  /** 휴지통 changed (roomId = '') */
+  | { roomId: string; type: 'trash' }
   | { roomId: string; type: 'run-start'; runId: string; startedAt: number }
   | { roomId: string; type: 'run-end' }
   | { roomId: string; type: 'delta'; text: string }
@@ -1527,6 +1560,10 @@ export const CcChannels = {
   createRoom: 'cc:createRoom',
   updateRoom: 'cc:updateRoom',
   deleteRoom: 'cc:deleteRoom',
+  trashList: 'cc:trashList',
+  trashRestore: 'cc:trashRestore',
+  trashPurge: 'cc:trashPurge',
+  folderBusy: 'cc:folderBusy',
   pickFolder: 'cc:pickFolder',
   messages: 'cc:messages',
   send: 'cc:send',
@@ -1658,7 +1695,14 @@ export interface CcInvoke {
   'cc:listRooms': { req: { engine?: CcEngine } | void; res: CcRoom[] }
   'cc:createRoom': { req: CcRoomInput; res: CcRoom }
   'cc:updateRoom': { req: { id: string } & CcRoomInput; res: CcRoom }
+  /** moves the room to 휴지통 (main/claudeCode/trash.ts); its rows go only with cc:trashPurge or after keepDays */
   'cc:deleteRoom': { req: { id: string }; res: void }
+  'cc:trashList': { req: { engine: CcEngine }; res: CcTrashList }
+  /** only a room that is in the trash and whose run has ended; error = Korean reason */
+  'cc:trashRestore': { req: { id: string }; res: CcTrashResult }
+  'cc:trashPurge': { req: { id: string }; res: CcTrashResult }
+  /** names of other rooms / meetings now changing files in the same project ([] = none). Never a path. */
+  'cc:folderBusy': { req: { roomId: string }; res: { names: string[]; text: string } }
   /** null = cancelled */
   'cc:pickFolder': { req: { defaultPath?: string } | void; res: string | null }
   'cc:messages': { req: { roomId: string }; res: CcRoomSnapshot }

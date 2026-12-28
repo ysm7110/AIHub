@@ -17,6 +17,11 @@ const approvals = new Map<string, Notification>()
 const pending = new Map<string, { onDecision: (d: 'allow' | 'deny') => void; onClick: () => void }>()
 let lastHandled = { at: 0, type: '' }
 let onUnmatched: (() => void) | null = null
+let onRepeatFail: ((roomId: string) => void) | null = null
+/** Toast id (= Windows tag) of a repeat-failure toast: this prefix + the room id, nothing else. It comes back in the
+ *  activation arguments, so a click still finds its room after the Notification object is gone. */
+const REPEAT_FAIL_TAG = 'aihub-repeatfail-'
+const REPEAT_FAIL_RE = /aihub-repeatfail-([A-Za-z0-9-]{1,64})(?![A-Za-z0-9-])/
 
 // ---------- activation diagnostics (no room names, tool names or summaries: only type / button / result) ----------
 
@@ -46,13 +51,21 @@ function handleButton(requestId: string, idx: unknown, source: 'instance' | 'cen
  * One central receiver for every toast click / button, also for toasts whose Notification object is gone
  * (Action Center, GC). Electron 45 documents this as the reliable path. Call once after app ready.
  */
-export function initToastActivation(fallback: () => void): void {
+export function initToastActivation(fallback: () => void, openRepeatFail: (roomId: string) => void): void {
   onUnmatched = fallback
+  onRepeatFail = openRepeatFail
   if (process.platform !== 'win32' || typeof Notification.handleActivation !== 'function') return
   Notification.handleActivation((d) => {
     const type = String(d?.type ?? '')
     const idx = typeof d?.actionIndex === 'number' ? d.actionIndex : -1
     const argLen = typeof d?.arguments === 'string' ? d.arguments.length : 0
+    // carries its own room: never goes on to the guessing below (opening the same room twice does no harm)
+    const repeatRoom = typeof d?.arguments === 'string' ? REPEAT_FAIL_RE.exec(d.arguments)?.[1] : undefined
+    if (repeatRoom) {
+      if (type === 'click') onRepeatFail?.(repeatRoom)
+      logActivation(`central type=${type} button=${idx} argLen=${argLen} result=repeat-fail-toast`)
+      return
+    }
     // the instance event of a still-living toast may already have done the work
     if (Date.now() - lastHandled.at < 1500) {
       logActivation(`central type=${type} button=${idx} argLen=${argLen} result=already-handled-by-instance`)
@@ -223,6 +236,19 @@ export function notifyStall(key: string, label: string, onClick: () => void): vo
   n.on('click', () => {
     lastHandled = { at: Date.now(), type: 'click' }
     logActivation(`instance type=click result=stall-toast key=${key.split(':')[0]}`)
+    onClick()
+  })
+  n.show()
+}
+
+/** "Same error again and again" toast, sent once per run (no sound, no command or error text, click opens the room). */
+export function notifyRepeatFail(roomId: string, label: string, onClick: () => void): void {
+  if (!Notification.isSupported()) return
+  const n = new Notification({ id: `${REPEAT_FAIL_TAG}${roomId}`, title: `${label} 같은 오류를 되풀이해요`.slice(0, 120), body: '눌러서 확인하기', icon: iconPath, silent: true })
+  keep(n)
+  n.on('click', () => {
+    lastHandled = { at: Date.now(), type: 'click' }
+    logActivation('instance type=click result=repeat-fail-toast')
     onClick()
   })
   n.show()

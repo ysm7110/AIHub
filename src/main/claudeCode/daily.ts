@@ -51,13 +51,13 @@ export function checkDailyEngine(v: unknown): CcDailyEngine | undefined {
   throw new Error('알 수 없는 엔진')
 }
 
-/** engine filter on the joined cc_rooms alias r. Engine tabs exclude meeting participants; 'team' = only those. */
+/** room filter on the joined cc_rooms alias r: never rooms in the trash. Engine tabs exclude meeting participants; 'team' = only those. */
 const engineWhere = (e: CcDailyEngine | undefined): { sql: string; args: string[] } =>
   e === undefined
-    ? { sql: '', args: [] }
+    ? { sql: ' AND r.deleted_at IS NULL', args: [] }
     : e === 'team'
-      ? { sql: ' AND r.team_id IS NOT NULL', args: [] }
-      : { sql: ' AND r.team_id IS NULL AND r.engine = ?', args: [e] }
+      ? { sql: ' AND r.deleted_at IS NULL AND r.team_id IS NOT NULL', args: [] }
+      : { sql: ' AND r.deleted_at IS NULL AND r.team_id IS NULL AND r.engine = ?', args: [e] }
 
 // ---------- text helpers ----------
 function plain(md: string): string {

@@ -1,4 +1,4 @@
-// [cc] "⋯" of the room list head: 보기 방식 (radio) / 새 섹션 / 예약 모두 보기. It replaces the row that used to sit
+// [cc] "⋯" of the room list head: 보기 방식 (radio) / 새 섹션 / 예약 모두 보기 / 휴지통. It replaces the row that used to sit
 // under the search box, so the list is one row longer. RoomList.tsx owns the state and draws this button into the
 // list head (a slot element of index.tsx / Team.tsx) through a portal.
 // The menu looks like the list's right-click menus (.cc-menu) and is drawn on document.body, kept inside the pane
@@ -6,7 +6,7 @@
 // Keys: ↑ ↓ Home End move, Esc closes; closing gives the focus back to the button.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlarmClock, Check, Ellipsis, Plus } from 'lucide-react'
+import { AlarmClock, Check, Ellipsis, Plus, Trash2 } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import { Ic } from './icons'
 import {
@@ -33,6 +33,10 @@ interface Props {
   /** absent = no schedules here (AI 회의 tab) */
   onSchedules?: () => void
   scheduleCount: number
+  /** absent = no 휴지통 here (AI 회의 tab) */
+  onTrash?: () => void
+  trashCount?: number
+  trashLabel?: string
 }
 
 const GAP = 4
@@ -45,7 +49,10 @@ export function ListMoreMenu({
   onNewSection,
   newSectionOff,
   onSchedules,
-  scheduleCount
+  scheduleCount,
+  onTrash,
+  trashCount = 0,
+  trashLabel
 }: Props): React.JSX.Element {
   const btnRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -204,6 +211,15 @@ export function ListMoreMenu({
                 </span>
                 <span className="cc-menu-label">{LIST_MORE_SCHEDULES}</span>
                 {scheduleCount > 0 && <span className="cc-menu-arrow">{scheduleCount}</span>}
+              </button>
+            )}
+            {onTrash && (
+              <button className="cc-menu-item" role="menuitem" onClick={() => pick(onTrash)}>
+                <span className="cc-menu-check">
+                  <Ic icon={Trash2} size="xs" />
+                </span>
+                <span className="cc-menu-label">{trashLabel}</span>
+                {trashCount > 0 && <span className="cc-menu-arrow">{trashCount}</span>}
               </button>
             )}
           </div>,

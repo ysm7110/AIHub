@@ -204,7 +204,9 @@ const runner = load('claudeCode/runner', runnerModules)
 ext.registerExtToolsIpc()
 const { handoff } = load('claudeCode/handoff', { ...shared, runner, compare: { isInstalled: async () => true }, limits: { getLimits: () => ({}) } })
 const { compareSend, checkCompare } = load('claudeCode/compare', { ...shared, runner: { startRun: async () => ({ ok: true }) } })
-load('claudeCode/index', { ...shared, runner, handoff: { handoff } }).registerClaudeCodeIpc()
+const trashCore = { mergeTrashConfig: () => ({ keepDays: 30, text: {} }) }
+const trash = load('claudeCode/trash', { ...shared, runner, trashCore }) // 방 삭제 = 휴지통으로
+load('claudeCode/index', { ...shared, runner, handoff: { handoff }, trash }).registerClaudeCodeIpc()
 
 // ---------- 도우미 ----------
 const MENU = 'Tools/나무'
@@ -1281,6 +1283,21 @@ await test('cc:extChanged: 프로젝트 설정·멈춤·새 방·지운 방이 �
   assert.equal((await told(() => pause(a1.id), [a1.id, a2.id, b1.id]))(b1.id).paused, true)
   await told(() => pause(a1.id, false), [a1.id, a2.id, b1.id])
   assert.deepEqual((await told(() => call('cc:deleteRoom', { id: a1.id }), [a2.id]))(a2.id).project.rooms, { claude: 0, codex: 0 })
+})
+await test('휴지통으로 옮긴 방: 아직 멈추는 중이어도 cc:messages 는 진행 중 답변·로그까지 빈 응답', async () => {
+  const { id } = await newRoom(TMP)
+  const run = core.newRun(id, 'claude', 'ask')
+  core.runs.set(id, run)
+  rooms.addMessage(id, 'user', '말')
+  core.logAdd(run, 'start', { status: 'running' })
+  run.live = '쓰던 답'
+  const before = await call('cc:messages', { roomId: id })
+  assert.deepEqual([before.messages.length, before.running, before.live, before.log.length], [1, true, '쓰던 답', 1])
+  await call('cc:deleteRoom', { id })
+  assert.equal(run.stopping, true)
+  const s = await call('cc:messages', { roomId: id })
+  assert.deepEqual([s.messages, s.pending, s.running, s.live, s.log, s.board, s.queue, s.runId], [[], [], false, '', [], null, [], undefined])
+  core.runs.delete(id)
 })
 // ---------- 2B-1 일부 자동 허용 ----------
 const setAutoNew = async (id, on) => call('cc:extSetAutoNewRooms', at(id, { target: (await state(id)).target, on }))

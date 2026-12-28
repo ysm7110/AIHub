@@ -237,6 +237,8 @@ await test('보관 한도와 디스크 여유, 복사 중 방이 지워지면 �
   assert.deepEqual((await attach(file('a.mp4', MP4))).errors, [T.videoDisk.replace('{name}', 'a.mp4')])
   free = null
   onRead = () => att.forgetRoom('r')
+  // 앞서 받은 그림까지 돌려주지 않음(이미 버렸으니 화면에 칩이 생기면 안 됨)
+  assert.deepEqual(await attach([file('앞.png', PNG), file('뒤.mp4', MP4)]), { added: [], errors: [] })
   assert.equal((await attach(file('a.mp4', MP4))).added.length, 0)
   onRead = null
   assert.deepEqual(files('cc-video-staged'), [])
@@ -251,6 +253,32 @@ await test('보관 한도와 디스크 여유, 복사 중 방이 지워지면 �
   assert.deepEqual((await attach(file('a.mp4', MP4))).errors, [T.videoChanged.replace('{name}', 'a.mp4')])
   onRead = null
   assert.deepEqual(files('cc-video-staged'), [])
+})
+
+await test('기다리는 사이 방이 휴지통에 갔다 오면 옛 첨부 요청은 버려지고, 새로 붙인 첨부는 남음', async () => {
+  reset()
+  // 파일 고르기 창처럼 먼저 삭제 횟수를 잡아 둔 요청
+  const born = att.deletionsOf('r')
+  att.forgetRoom('r')
+  const fresh = (await attach(file('새것.png', PNG))).added[0].id
+  assert.deepEqual(await att.attachPaths('r', [], [file('옛것.png', PNG)], born), { added: [], errors: [] })
+  assert.equal(att.prepare('r', [fresh]).prepared.infos.length, 1)
+  // [그림 수정 요청]: 진짜 채널, 그림 경로를 확인하는 사이
+  const dir = join(DATA, 'codex-images', 't')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'g.png'), PNG)
+  const handlers = new Map()
+  m.handle = { handle: (c, f) => handlers.set(c, f) }
+  m.composed = { composedRoot: () => join(DATA, 'codex-images') }
+  m.rooms.genImageOf = () => ({ path: join(dir, 'g.png'), name: 'g', size: 1 })
+  load('codex/genImages').registerGenImageIpc()
+  const ask = (keep) => handlers.get('cc:genImageAttach')({ roomId: 'r', messageId: 1, index: 0, keep })
+  assert.equal((await ask([fresh])).added.length, 1) // 평소에는 붙음
+  const late = ask([])
+  att.forgetRoom('r')
+  const mine = attach(file('새것2.png', PNG))
+  assert.deepEqual(await late, { added: [], errors: [] })
+  assert.equal(att.prepare('r', [(await mine).added[0].id]).prepared.infos.length, 1)
 })
 
 await test('실행 준비가 실패하면 그사이 들어온 메시지는 이유와 함께 멈춤', async () => {

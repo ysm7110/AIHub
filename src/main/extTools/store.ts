@@ -206,12 +206,12 @@ export interface RecentCall {
   outcome: string
   reason: string
 }
-/** newest first. key = projectKey() of the folder: how it was stored before 0029 (the folder itself = without those) */
+/** newest first, without rooms in the trash. key = projectKey() of the folder: how it was stored before 0029 (the folder itself = without those) */
 export const recentCalls = (serverId: ExtServerId, project: string, key: string, max: number): RecentCall[] =>
   getDb()
     .prepare(
       `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.file, c.tool, c.kind, c.decision, c.outcome, c.reason
-         FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) ORDER BY c.id DESC LIMIT ?`
+         FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) AND r.deleted_at IS NULL ORDER BY c.id DESC LIMIT ?`
     )
     .all(serverId, project, key, max) as RecentCall[]
 

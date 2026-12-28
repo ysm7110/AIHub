@@ -335,12 +335,13 @@ export async function sendQueuedNow(roomId: string): Promise<SendResult> {
   return sendNext(roomId)
 }
 
-/** Room deleted. */
+/** Room moved to the trash / deleted: nothing waits any more, also not on disk (a trashed room keeps its row). */
 export function forgetRoom(roomId: string): void {
   for (const i of [...(queues.get(roomId) ?? []), restartWith.get(roomId)]) dropPrepared(roomId, i?.att ?? null)
   queues.delete(roomId)
   holds.delete(roomId)
   restartWith.delete(roomId)
+  saveQueue(roomId)
 }
 
 /** Antigravity switched off: drop every waiting message of that engine's rooms (nothing starts by itself). */

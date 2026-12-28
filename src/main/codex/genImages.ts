@@ -312,7 +312,7 @@ async function pictureOf(req: { roomId?: unknown; messageId?: unknown; index?: u
   }
   const g = rooms.genImageOf(req.roomId, req.messageId, req.index)
   const real = g ? await realInRoot(g.path) : null
-  if (!real) throw new Error('그림 파일을 찾지 못했어요 (지워졌을 수 있어요).')
+  if (!real || !rooms.getRoom(req.roomId)) throw new Error('그림 파일을 찾지 못했어요 (지워졌을 수 있어요).')
   return real
 }
 
@@ -389,13 +389,14 @@ export function registerGenImageIpc(): void {
   })
 
   handle(CcChannels.genImageAttach, async (req) => {
+    const born = attachments.deletionsOf(String(req?.roomId))
     let path: string
     try {
       path = await pictureOf(req)
     } catch (e) {
       return { added: [], errors: [(e as Error).message] }
     }
-    return attachments.attachPaths(String(req?.roomId), req?.keep, [path])
+    return attachments.attachPaths(String(req?.roomId), req?.keep, [path], born)
   })
 
   handle(CcChannels.genImageOpen, async (req) => {

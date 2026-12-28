@@ -23,6 +23,8 @@ import { cardTitle, checkSkipReason, mergeCheckConfig, nextStep, scriptChanged, 
 /** the newest check of each room (an older one sees a different number and ends quietly) */
 const gens = new Map<string, number>()
 let genSeq = 0
+/** checks that were called off while they go on (they still count in activeChecks until they notice) */
+const calledOff = new Set<number>()
 let quitting = false
 
 /** checks going on now (the Unity CLI updater waits for them: ./unityUpdate.ts) */
@@ -62,12 +64,13 @@ function saveAutoCheck(on: boolean): void {
   saveUser({ autoCheck: on })
 }
 
-/** this room only: add to / remove from autoCheckOffRooms (rooms deleted later are dropped on the next save) */
+/** this room only: add to / remove from autoCheckOffRooms (rooms deleted for good are dropped on the next save; one in the
+ *  trash stays off when it is restored) */
 function saveRoomOn(roomId: string, on: boolean): void {
   const set = offRooms()
   if (on) set.delete(roomId)
   else set.add(roomId)
-  saveUser({ autoCheckOffRooms: [...set].filter((id) => id === roomId || !!rooms.getRoom(id)) })
+  saveUser({ autoCheckOffRooms: [...set].filter((id) => id === roomId || rooms.roomExists(id)) })
 }
 
 /** unity.user.json fields (other keys kept; temp file then rename, so a failed write never half-writes it). */
@@ -99,7 +102,13 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /** this check is still wanted: newest for the room, no new run started meanwhile, app not closing, room exists */
 const alive = (roomId: string, gen: number): boolean =>
-  !quitting && gens.get(roomId) === gen && !runs.has(roomId) && !!rooms.getRoom(roomId)
+  !quitting && gens.get(roomId) === gen && !calledOff.has(gen) && !runs.has(roomId) && !!rooms.getRoom(roomId)
+
+/** Room moved to the trash: its check ends without a line, also when the room is restored at once. 자동 확인 on / off stays. */
+export function forgetUnityCheck(roomId: string): void {
+  const gen = gens.get(roomId)
+  if (gen !== undefined) calledOff.add(gen)
+}
 
 async function runCheck(room: CcRoom, projectPath: string, runId: string, gen: number, cfg: CheckConfig): Promise<void> {
   const roomId = room.id
@@ -187,6 +196,7 @@ function onRunEnded(run: Run): void {
   void runCheck(room, det.projectPath, run.runId, gen, cfg)
     .catch(() => undefined)
     .finally(() => {
+      calledOff.delete(gen)
       if (gens.get(room.id) === gen) gens.delete(room.id)
     })
 }

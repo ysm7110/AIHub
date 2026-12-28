@@ -2541,6 +2541,41 @@
   flex-shrink: 0;
 }
 
+/* ---------- 휴지통 (Trash.tsx): 창과 줄 모양은 예약 창(.cc-sch)을 함께 써요. 좁으면 이름과 폴더가 줄고 남은 날과 버튼은 남아요 ---------- */
+.cc-trash:focus {
+  outline: none;
+}
+.cc-trash-item {
+  align-items: center;
+}
+.cc-trash-name,
+.cc-trash-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-trash-name {
+  font-size: var(--font-md, 13px);
+}
+.cc-trash-sub {
+  display: flex;
+  gap: 8px;
+  font-size: var(--font-sm, 12px);
+  color: var(--text-dim);
+}
+.cc-trash-left {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.cc-trash .cc-trash-note {
+  flex-shrink: 0;
+  max-height: 15vh;
+  padding: 8px 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- scheduled runs (Schedules.tsx) ---------- */
 .cc-room-sch {
   flex-shrink: 0;
@@ -2773,6 +2808,26 @@
   font-size: var(--font-sm, 12px);
   line-height: 1.4;
   color: var(--text-dim);
+}
+/* 다른 방이 작업 중: 한 줄. 좁으면 방 이름이 먼저 줄고(…), 더 좁으면 앞쪽이 잘려 끝말은 늘 남아요 */
+.cc-busy-hint {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cc-busy-hint .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-busy-hint .fixed {
+  flex-shrink: 0;
+  white-space: pre;
+}
+.cc-busy-hint .end {
+  margin-right: auto;
 }
 .cc-perm-hint {
   font-size: var(--font-xs, 11px);

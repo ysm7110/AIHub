@@ -203,6 +203,10 @@ interface Props {
   onEdit: (room: CcRoom) => void
   /** schedule manager: a room's schedules, or null = every room (not used by the team tab) */
   onSchedules: (room: CcRoom | null) => void
+  /** 휴지통 of the "⋯" menu (absent in the team tab) */
+  onTrash?: () => void
+  trashCount?: number
+  trashLabel?: string
   /** tooltip of a row (absent = folder + permission) */
   tipOf?: (room: CcRoom) => string
   /** element in the list head where the "⋯" menu button is drawn (null until the head is mounted) */
@@ -235,6 +239,9 @@ export function RoomList({
   onOpen,
   onEdit,
   onSchedules,
+  onTrash,
+  trashCount,
+  trashLabel,
   tipOf,
   menuSlot
 }: Props): React.JSX.Element {
@@ -815,6 +822,9 @@ export function RoomList({
             newSectionOff={hidden}
             onSchedules={team ? undefined : () => onSchedules(null)}
             scheduleCount={team ? 0 : cc.schedules.length}
+            onTrash={onTrash}
+            trashCount={trashCount}
+            trashLabel={trashLabel}
           />,
           menuSlot
         )}

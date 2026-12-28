@@ -290,11 +290,15 @@ const deletions = new Map<string, number>()
 
 // ---------- public API (called from ./index.ts handlers; input already sender-checked) ----------
 
-/** keep = chip ids the renderer currently shows for this room (others are dropped first) */
-export function attachPaths(roomId: string, keep: unknown, paths: unknown): Promise<CcAttachResult> {
+/** How often the room was deleted so far. Whoever has to wait before attachPaths (a dialog, a look at a file) takes it
+ *  BEFORE that: `keep` is from then, and after a deletion and restore it says nothing about the chips of now. */
+export const deletionsOf = (roomId: string): number => deletions.get(roomId) ?? 0
+
+/** keep = chip ids the renderer currently shows for this room (others are dropped first). born = deletionsOf() when the
+ *  request came in */
+export function attachPaths(roomId: string, keep: unknown, paths: unknown, born = deletionsOf(roomId)): Promise<CcAttachResult> {
   const list = Array.isArray(paths) ? paths.slice(0, 50) : []
-  const born = deletions.get(roomId)
-  const gone = (): boolean => deletions.get(roomId) !== born
+  const gone = (): boolean => deletionsOf(roomId) !== born
   const work = async (): Promise<CcAttachResult> => {
     if (gone()) return { added: [], errors: [] }
     prune(roomId, keep)
@@ -308,6 +312,8 @@ export function attachPaths(roomId: string, keep: unknown, paths: unknown): Prom
       }
       put(out, await stagePath(roomId, p, gone))
     }
+    // the room was deleted while a file was being copied: what was taken before is gone already, so no chip may come of it
+    if (gone()) return { added: [], errors: [] }
     evict()
     return out
   }

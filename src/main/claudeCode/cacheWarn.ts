@@ -171,7 +171,8 @@ function failKeep(roomId: string, s: State, why: string): void {
 }
 
 async function sendKeep(roomId: string, s: State, cfg: CacheWarnConfig, now: number): Promise<void> {
-  if (!s.keep) return
+  // s may be an old copy: the room was deleted (or restored since) or a run of the user came in between
+  if (!s.keep || states.get(roomId) !== s) return
   // the time asked for is used up (also after the PC slept): no message past it, the usual warning comes back
   if (now > s.keep.until) {
     s.keep = undefined
@@ -199,6 +200,7 @@ async function tick(): Promise<void> {
   const cfg = cacheWarnConfig()
   const now = Date.now()
   for (const [roomId, s] of [...states]) {
+    if (states.get(roomId) !== s) continue // gone while the one before was being sent
     if (s.phase === 'waiting' && now >= warnAtOf(cfg, s.lastEnd)) fireWarn(roomId, s, cfg, now)
     else if (s.phase === 'keeping' && s.keep && !s.keep.sending && now >= s.keep.nextAt) await sendKeep(roomId, s, cfg, now)
   }

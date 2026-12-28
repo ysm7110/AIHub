@@ -46,20 +46,35 @@ function apply(roomId: string, results: CcAttachResult[], extraErrors: string[] 
   patch(roomId, { items, note: [...new Set(errors)].join('\n'), busy: false })
 }
 
-async function guarded(roomId: string, fn: () => Promise<void>): Promise<void> {
+/** room id -> how many times its draft was dropped (휴지통 / deleted): an attach that began before is no longer its own */
+const dropped = new Map<string, number>()
+/** true = the draft this attach began for still stands */
+type Live = () => boolean
+
+/** Files that arrived after the draft was dropped: never put into the box, and main may forget its copies. */
+function discardLate(results: CcAttachResult[]): void {
+  const ids = results.flatMap((r) => r.added.map((a) => a.id))
+  if (ids.length) void window.hub.invoke('cc:discardAttachments', { ids }).catch(() => undefined)
+}
+
+async function guarded(roomId: string, fn: (live: Live) => Promise<void>): Promise<void> {
   if (get(roomId).busy) return
+  const gen = dropped.get(roomId)
+  const live: Live = () => dropped.get(roomId) === gen
   patch(roomId, { busy: true, note: '' })
   try {
-    await fn()
+    await fn(live)
   } catch (e) {
+    if (!live()) return
     patch(roomId, { busy: false, note: String((e as Error).message ?? e) })
   }
 }
 
 /** 📎 button: main shows the file dialog. */
 export function pickFiles(roomId: string): Promise<void> {
-  return guarded(roomId, async () => {
+  return guarded(roomId, async (live) => {
     const r = await window.hub.invoke('cc:pickFiles', { roomId, keep: draftIds(roomId) })
+    if (!live()) return discardLate([r])
     apply(roomId, [r])
   })
 }
@@ -67,7 +82,7 @@ export function pickFiles(roomId: string): Promise<void> {
 /** Dropped or pasted files: local files go by path, pathless images (clipboard screenshots) by bytes. */
 export function addFiles(roomId: string, files: File[]): Promise<void> {
   if (!files.length) return Promise.resolve()
-  return guarded(roomId, async () => {
+  return guarded(roomId, async (live) => {
     const paths: string[] = []
     const blobs: File[] = []
     const errors: string[] = []
@@ -80,6 +95,7 @@ export function addFiles(roomId: string, files: File[]): Promise<void> {
     const results: CcAttachResult[] = []
     if (paths.length) {
       results.push(await window.hub.invoke('cc:attachPaths', { roomId, keep: draftIds(roomId), paths }))
+      if (!live()) return discardLate(results)
       apply(roomId, results.splice(0), [])
       patch(roomId, { busy: true })
     }
@@ -89,8 +105,10 @@ export function addFiles(roomId: string, files: File[]): Promise<void> {
         continue
       }
       const data = await b.arrayBuffer()
+      if (!live()) return discardLate(results)
       const keep = [...draftIds(roomId), ...results.flatMap((r) => r.added.map((a) => a.id))]
       results.push(await window.hub.invoke('cc:attachData', { roomId, keep, name: b.name || '붙여넣은 이미지', data }))
+      if (!live()) return discardLate(results)
     }
     // keep the note from the path batch too
     const prev = get(roomId).note
@@ -103,7 +121,7 @@ export function editPicture(
   roomId: string,
   from: { messageId: number; index: number; generated: true } | { dataUrl: string; name: string }
 ): Promise<void> {
-  return guarded(roomId, async () => {
+  return guarded(roomId, async (live) => {
     const keep = draftIds(roomId)
     let r: CcAttachResult
     if ('generated' in from) {
@@ -116,6 +134,7 @@ export function editPicture(
       const data = bytes.buffer
       r = await window.hub.invoke('cc:attachData', { roomId, keep, name: from.name, data })
     }
+    if (!live()) return discardLate([r])
     apply(roomId, [r])
     if (r.added.length) setPrefill(roomId, '이 그림을 이렇게 고쳐줘: ')
   })
@@ -124,6 +143,13 @@ export function editPicture(
 export function removeItem(roomId: string, id: string): void {
   patch(roomId, { items: get(roomId).items.filter((a) => a.id !== id), note: '' })
   void window.hub.invoke('cc:discardAttachments', { ids: [id] })
+}
+
+/** The room was moved to 휴지통 / deleted: main threw its staged files away, so a restored room starts with none.
+ *  An attach still on its way for it is ignored when it answers. */
+export function dropDraft(roomId: string): void {
+  dropped.set(roomId, (dropped.get(roomId) ?? 0) + 1)
+  if (drafts.delete(roomId)) listeners.forEach((l) => l())
 }
 
 /** After a successful send (main already consumed the staged files). */

@@ -80,6 +80,7 @@
   margin-right: 6px;
 }
 .cc-room-dialog .cc-room-error {
+  flex-shrink: 0; /* 낮은 창에서 눌려 문장이 잘리지 않게 */
   padding: 8px 16px;
   max-height: 15vh;
   overflow: auto;

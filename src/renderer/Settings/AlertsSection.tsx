@@ -74,34 +74,33 @@ export function AlertsSection(): React.JSX.Element {
       {toggle('notifyApproval', 'Claude Code 가 승인을 기다리면 알림 받기', '알림의 [허용]/[거절] 버튼으로 바로 답할 수 있어요. (개발 실행 중에는 버튼이 안 보일 수 있어요)')}
       {toggle('taskbar', '작업 표시줄에 표시 (진행 막대, 배지, 깜빡임)')}
 
-      <div className="cx-row">
+      <div className="cx-row cx-stall">
         <label className="cx-check grow">
           <input type="checkbox" checked={a.stall.enabled} onChange={(e) => void patch({ stall: { enabled: e.target.checked } })} />
-          오래 멈춘 작업 알려 주기
+          작업이 멈추거나 계속 실패하면 알려 주기
         </label>
-        <span>새 움직임이 없은 지</span>
-        <input
-          className="cx-input"
-          type="number"
-          min={2}
-          max={720}
-          style={{ width: 70 }}
-          value={minutes}
-          disabled={!a.stall.enabled}
-          aria-label="멈춤 기준 시간 (분)"
-          onChange={(e) => setMinutes(e.target.value)}
-          onBlur={() => {
-            const n = Math.round(Number(minutes))
-            if (Number.isFinite(n) && n > 0) void patch({ stall: { minutes: n } })
-            else setMinutes(String(a.stall.minutes))
-          }}
-        />
-        <span>분</span>
+        <div className="cx-stall-min">
+          <span>새 움직임이 없은 지</span>
+          <input
+            className="cx-input"
+            type="number"
+            min={2}
+            max={720}
+            style={{ width: 70 }}
+            value={minutes}
+            disabled={!a.stall.enabled}
+            aria-label="멈춤 기준 시간 (분)"
+            onChange={(e) => setMinutes(e.target.value)}
+            onBlur={() => {
+              const n = Math.round(Number(minutes))
+              if (Number.isFinite(n) && n > 0) void patch({ stall: { minutes: n } })
+              else setMinutes(String(a.stall.minutes))
+            }}
+          />
+          <span>분</span>
+        </div>
       </div>
-      <p className="cx-hint">
-        Claude Code·Codex 방이 "일하는 중"인데 이 시간(2~720분) 동안 새 단계나 답변 글이 없으면 "오래 멈춘 듯해요"를 한 번 알려 줘요. 윈도우 알림을 누르면 그 방으로 가요.
-        움직임이 다시 생기면 풀리고, 그 뒤 또 멈추면 다시 알려 줘요. 승인을 기다리는 방은 제외돼요. 오래 걸리는 명령 하나를 돌리는 중에도 알림이 올 수 있어요.
-      </p>
+      <p className="cx-hint">멈춤은 정한 시간 뒤에, 같은 오류는 여러 번 되풀이되면 알려 줘요.</p>
 
       <div className="cx-row">
         <label className="cx-check grow">
@@ -349,7 +348,7 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
       {check('onDone', '작업이 끝났을 때')}
       {check('onApproval', '승인을 기다리며 멈췄을 때')}
       {check('onError', '오류로 멈췄을 때')}
-      {check('onStall', '오래 멈춘 듯할 때', '"오래 멈춘 작업 알려 주기"를 켠 경우에만 가요. 문구는 "오래 멈춘 듯해요"뿐이에요.')}
+      {check('onStall', '오래 멈춘 듯할 때', '"작업이 멈추거나 계속 실패하면 알려 주기"를 켠 경우에만 가요. 문구는 "오래 멈춘 듯해요"뿐이에요.')}
       {check('includeRoomName', '방 이름 함께 보내기', '끄면 방 이름 없이 상태 문구만 가요.')}
       {check('onlyWhenAway', '자리에 없을 때만 보내기', `앱 창이 뒤에 있거나, 키보드·마우스를 ${ph.idleSeconds}초 이상 안 썼을 때만 보내요.`)}
       <p className="cx-hint">

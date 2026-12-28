@@ -152,6 +152,18 @@
   flex: 1;
   min-width: 0;
 }
+/* 알림·소리의 멈춤·실패 알림 줄: 좁으면 분 입력 칸이 다음 줄로 */
+.cx-row.cx-stall {
+  flex-wrap: wrap;
+}
+.cx-row.cx-stall > .grow {
+  flex: 1 1 auto;
+}
+.cx-stall-min {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .cx-hint {
   color: var(--text-dim);
   font-size: var(--font-sm);

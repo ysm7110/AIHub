@@ -179,8 +179,7 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
             {permission === 'edit' && (
               <p className="cx-warn">
                 <Ic icon={TriangleAlert} className="lead" />
-                같은 폴더를 여러 AI가 동시에 고칠 수 있어요. 서로의 수정을 덮어쓰거나 결과가 섞일 수 있으니, git 으로
-                되돌릴 수 있는 폴더에서만 쓰세요.
+                여러 AI 의 수정이 겹칠 수 있어요. 중요한 파일은 먼저 백업해 주세요.
               </p>
             )}
           </div>
@@ -284,7 +283,8 @@ export function CompareView(): React.JSX.Element | null {
 
   if (!cmp || !cc.compareOpen) return null
   const cols = cmp.columns
-  const shown = narrow ? cols.filter((_, i) => i === Math.min(tab, cols.length - 1)) : cols
+  const tabAt = Math.min(tab, cols.length - 1) // a column may have gone (its room went to 휴지통)
+  const shown = narrow ? cols.filter((_, i) => i === tabAt) : cols
 
   const column = (c: (typeof cols)[number]): React.JSX.Element => {
     const room = cc.rooms.find((r) => r.id === c.roomId)
@@ -378,8 +378,8 @@ export function CompareView(): React.JSX.Element | null {
               <button
                 key={c.engine}
                 role="tab"
-                aria-selected={i === tab}
-                className={`cc-cmp-tab${i === tab ? ' on' : ''}`}
+                aria-selected={i === tabAt}
+                className={`cc-cmp-tab${i === tabAt ? ' on' : ''}`}
                 onClick={() => setTab(i)}
               >
                 {ENGINE_SPEAKER[c.engine].avatar} {ENGINE_NAME[c.engine]}

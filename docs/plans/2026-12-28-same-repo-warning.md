@@ -1,6 +1,6 @@
 # 같은 프로젝트에서 다른 방이 작업 중이면 알려 주기 기획서
 
-- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 검토 통과 (Codex "고치면 통과" → 반영함. 기획까지만 요청받음, 구현 미정)
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 끝남 (docs/log/2026-12-29-same-repo-repeat-trash.md)
 - 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
 
 ## 1. 누가 언제 쓰나

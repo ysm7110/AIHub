@@ -1,0 +1,2360 @@
+아래 diff 를 코드 검토해 줘. Electron+TypeScript 개인용 Windows 앱(AI 방 여러 개를 동시에 실행)이고, 기능은 세 개다: ①같은 프로젝트에서 다른 방이 작업 중이면 입력창 안내 ②같은 도구 호출이 같은 오류로 3번 실패하면 알림 ③방 휴지통(30일).
+가능하면 저장소 파일을 읽어 확인하고, 못 읽으면 붙인 자료로 판단해. 파일은 고치지 마.
+볼 것: 틀린 동작, 빠진 경우, 동시성(실행이 멈추는 중 이동·되살리기·완전 삭제·자동 비우기, 예약이 시작되는 순간), 데이터가 잘못 지워지는 길, 되살린 방이 저절로 실행되는 길, IPC 입력 검증과 경로 노출, 승인 판단이 바뀌지 않았는지, 실행기 예외, 마이그레이션 안전성. 윈도우 알림을 띄우는 쪽(main/activity)과 설정 화면은 아직 작업 중이라 diff 에 없다(지적하지 말 것).
+취향·이름·스타일 지적, 이번 변경 밖의 기존 문제는 빼 줘.
+답 형식: 첫 줄에 "통과 / 고치면 통과 / 다시 생각". 그 뒤 지적마다 [심각도 높음·보통·낮음] 파일:줄 — 문제 — 실제로 일어나는 순서 — 고치는 방향. 확실하지 않으면 "추측"이라고 적어. 한국어.
+######## 기획서 same-repo-warning
+# 같은 프로젝트에서 다른 방이 작업 중이면 알려 주기 기획서
+
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 검토 통과 (Codex "고치면 통과" → 반영함. 기획까지만 요청받음, 구현 미정)
+- 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
+
+## 1. 누가 언제 쓰나
+Unity 프로젝트 하나에 방을 여러 개 두고 쓰다가, 다른 방이 아직 파일을 고치는 중인 것을 잊고 이 방에 새 일을 보내려는 순간.
+
+## 2. 화면 어디에
+입력창 안 회색 안내 줄(Composer.tsx `cc-input-hint`, 승인 카드 안내가 쓰는 자리)에 한 줄. 새 띠·버튼·칩은 없다. **글을 쓰거나 파일을 붙였을 때만** 보이고 보내기는 막지 않는다.
+- 한 곳: "'{room}' 방이 작업 중이라 수정이 겹칠 수 있어요."
+- 여러 곳: "'{room}' 외 {n}곳이 작업 중이라 수정이 겹칠 수 있어요."
+- 마우스를 올리면: 겹치는 방 이름 전부.
+
+**겹침 판단 순서** (앞에서 정해지면 끝)
+1. 두 방의 폴더가 같거나 한쪽이 다른 쪽 안에 있으면 겹침.
+2. 둘 다 Unity 프로젝트를 찾으면(unity.ts `detectCwd`, 이미 있음) 그 폴더가 같을 때만 겹침. 한 저장소에 게임이 둘이어도 서로 다른 게임이면 안내하지 않는다.
+3. 그 밖에는 git 맨 위 폴더가 같으면 겹침.
+
+**무엇을 세나**
+
+| 경우 | 정한 것 |
+|------|---------|
+| 같은 git 저장소의 다른 하위 폴더 | 센다. 단, 서로 다른 Unity 프로젝트면 안 센다 |
+| git 이 아닌 폴더, git 이 없는 PC | 폴더가 겹치거나 같은 Unity 프로젝트면 센다 |
+| 같은 저장소를 따로 꺼내 둔 폴더(worktree) | 안 센다(파일이 서로 다르다) |
+| 읽기만 하는 방 | 안 센다. 이 방이 읽기만이면 안내도 없다 |
+| 승인을 기다리는 방, 뒤에서 도는 작업이 남은 방 | 센다(아직 실행 중) |
+| 예약 실행·비교 보내기 | 센다(실행 권한이 읽기가 아닐 때) |
+| AI 회의 | 파일을 고치는 참가자가 말할 때만 센다. 이름은 회의 이름으로 |
+| 도우미 | 따로 안 센다. 부른 방의 실행 안에서 돈다 |
+| 앱 밖 실행(watch.ts) | 안 센다. Claude 기록만 보고, 권한을 알 수 없어 틀린 안내가 잦을 것(추측) |
+
+**상태가 바뀔 때**: 다른 방·예약·회의 참가자의 실행이 시작하거나 끝나면 글을 쓰는 중에도 줄이 생기거나 사라진다. 이미 보낸 실행에는 아무 일도 하지 않는다.
+
+**AI 에게는 알리지 않는다(추천).** 메시지 끝에 붙이면 앞부분 캐시는 깨지지 않지만(잔여량 안내 `withLead` 와 같은 방식), 보낼 때마다 토큰이 들고 대화에 계속 남으며 상대 방이 끝난 뒤에는 틀린 말이 된다. 써 보고도 섞이면 그때 더한다.
+
+## 3. 대신 뺄 것 · 합칠 것
+비교 보내기의 긴 주의 문구(Compare.tsx 182줄)를 "여러 AI 의 수정이 겹칠 수 있어요. 중요한 파일은 먼저 백업해 주세요."로 줄인다. 폴더 겹침 판단은 새로 만들지 않고 도우미가 쓰는 `foldersOverlap`(codex/collabCore.ts)과 `realFolder`(roomHelpers.ts)를 쓴다. 되돌리기 잠금(index.ts `revertDeps`)은 건드리지 않는다.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+보내기 전 안내는 이 줄뿐. 수정 맡기기를 의견만으로 낮췄다는 회색 줄(`collabBusyLine`)은 보낸 뒤의 결과라 그대로 둔다. 승인·질문 카드 안내가 떠 있으면 그쪽이 먼저이고 이 줄은 숨긴다.
+
+## 5. 1280×672 에서
+한 줄. 좁으면 방 이름이 먼저 줄고(…) "수정이 겹칠 수 있어요"는 끝까지 남는다. 좌우 분할에서도 같다. 두 줄로 넘치지 않는다. 글이 없으면 자리를 차지하지 않는다.
+
+## 6. 고칠 영역과 담당
+main 은 겹치는 방 이름 목록만 돌려준다(`cc:folderBusy` { roomId } → 이름들, 없으면 빈 목록). 이름을 따로 받아야 화면이 이름만 줄일 수 있다. 화면은 **방을 열 때 미리** 묻고, main 이 실행의 시작·끝마다 보내는 신호(회의 참가 방 포함)와 이 방의 권한이 바뀔 때 다시 묻는다. 그래서 긴 글을 붙여 넣자마자 보내는 경우에도 답이 준비돼 있다. 주기적으로 묻지 않는다. git 맨 위 폴더는 `repoTop`(git.ts)으로 찾고 폴더마다 1분 기억해 글자마다 git 을 켜지 않는다.
+
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| 새 src/main/claudeCode/folderBusy.ts, index.ts(등록 한 줄), src/shared/ipc/cc.ts | run-dev | cc.ts·index.ts 는 자기 줄만 |
+| config/error-explain.default.json `notices.folderBusy`·`folderBusyMore` (빈 글이면 끔, `noticeText` 가 이미 그렇게 읽음) | run-dev | 되풀이 실패 기획과 같은 파일 |
+| Composer.tsx, Compare.tsx, claude-code.css | chat-ui-dev | css 는 자기 줄만 |
+
+보안(electron-secure-webview): 채널은 shared/ipc 에만 정의하고 `handle()` 로 등록한다. 방 id 는 main 에서 다시 확인하고, 화면이 보낸 경로는 받지 않으며 경로를 돌려주지도 않는다.
+순수 시험 `scripts/folder-busy.test.mjs`: 위 표의 경우 전부.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 시험용 앱에서 git 폴더의 하위 폴더 a, b 로 Claude 방 A(물어보고 실행), B 를 만든다. A 에 "test.txt 만들어 줘"를 보내 승인 카드를 띄운 채 둔다.
+2. B 를 연다 → 안내 없음. 한 글자 쓴다 → "'A' 방이 작업 중이라 수정이 겹칠 수 있어요."가 보인다. 글을 지우면 사라진다.
+3. B 에서 그대로 보낸다 → 막히지 않고 실행된다.
+4. B 에 글을 쓴 채 A 를 중지한다 → 몇 초 안에 줄이 사라진다.
+5. A 를 읽기만으로 바꿔 실행 → B 에 안내 없음. git 이 아닌 같은 폴더의 두 방 → 안내 있음. 서로 다른 프로젝트 → 안내 없음. 한 git 저장소 안의 Unity 프로젝트 두 개 → 안내 없음.
+6. 1280×672 에서 방 이름이 60자여도 한 줄이고 보내기 버튼이 밀리지 않는다.
+
+## 8. 하지 않을 것
+보내기·실행 막기, 끝날 때까지 기다렸다 보내기, 이미 일하는 방에 알리기, AI 에게 알리기, 앱 밖 실행 세기, 방 목록 표시, 설정 화면 스위치, 어떤 파일이 겹쳤는지 찾기.
+알려진 한계: 작업 폴더 밖의 파일을 고치는 경우는 모른다.
+
+## 검토 반영 (Codex)
+- 판정: 고치면 통과(2026-12-28, 원문 2026-12-28-hb-three.review.txt).
+- 반영: Unity 프로젝트 우선 판단, 방을 열 때 미리 확인, 회의·예약의 시작과 끝도 신호로 갱신, 이름을 따로 전달, 문구 줄임, 비교 보내기 문구에서 git 보장 표현 뺌.
+######## 기획서 repeat-failure-alert
+# 같은 실패를 되풀이하면 알려 주기 기획서
+
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 검토 통과 (Codex "고치면 통과" → 반영함. 기획까지만 요청받음, 구현 미정)
+- 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
+
+## 1. 누가 언제 쓰나
+여러 방에 일을 맡겨 두고 다른 방을 보는 사이, 한 방의 AI 가 똑같은 명령을 똑같은 오류로 되풀이하며 한도를 쓰고 있을 때.
+
+## 2. 화면 어디에
+- **그 방의 대화**에 회색 한 줄(모델 바뀜 알림과 같은 자리, `persist(…'system'…)`):
+  - 본 AI: "같은 작업이 같은 오류로 {n}번 실패했어요. 필요하면 작업을 중지해 주세요."
+  - 하위 AI: "하위 AI 의 같은 작업이 같은 오류로 {n}번 실패했어요. 필요하면 작업을 중지해 주세요."
+  - 정상적인 확인 작업일 수도 있어 "사용량을 낭비한다"고 단정하지 않는다.
+- **윈도우 알림** 한 번: "{방 이름} 같은 오류를 되풀이해요" / "눌러서 확인하기". 누르면 그 방으로 간다. 앱을 보고 있어도 **그 방을 보고 있지 않으면** 띄운다(activity/index.ts `isViewed`). 여러 방을 돌릴 때 놓치는 것이 이 기능의 이유라서다.
+- 소리와 휴대폰은 가지 않는다. "오래 멈춤" 알림도 소리가 없고, 휴대폰에서는 멈출 수 없다.
+- 자동으로 멈추지 않는다. 새 버튼·띠·상태·색은 없고 방은 계속 "일하는 중"이다.
+
+**세는 법**: 도구 + 입력 + 정리한 오류 글(종료 코드 포함)이 모두 같으면 센다. **사이에 다른 작업이 끼어도 이어서 센다.** "빌드 실패 → 파일 고침 → 같은 빌드가 같은 오류로 실패"가 Unity 에서 가장 흔한 헛돎이기 때문이다. 그 작업이 한 번 성공하거나 오류 글이 달라지면 그 작업만 처음부터. 오류 글이 비어 있는 실패(찾는 글자가 없음 등)는 세지 않는다. 사용자가 카드에서 거절한 호출은 세지도 끊지도 않는다. 규칙이나 읽기 전용 때문에 막힌 호출은 센다(되풀이하면 헛도는 것). 본 AI 와 하위 AI 마다 따로 세지만, 알림(대화 속 줄·윈도우 알림)은 **실행 하나에 방 전체에서 한 번**이다. 작업 중 사용자가 메시지를 끼워 넣으면 횟수는 처음부터 세고, 이미 알렸으면 다시 알리지 않는다. 한꺼번에 보낸 똑같은 호출은 한 번으로 센다. 실행이 이미 끝났으면 윈도우 알림을 띄우지 않는다.
+오류 글에서는 시각, 걸린 시간, 화면 색 코드, `[전체 로그: …]` 줄(긴 명령 결과 줄이기가 실행마다 다른 파일 이름을 넣음, trimOutput.ts)을 뺀다.
+
+**AI 마다 되는 것 (코드로 확인)**
+
+| AI | 실패 정보 | 1차 |
+|----|-----------|-----|
+| Claude 본 AI | `tool_result` 의 `is_error` + 글, 입력은 `tool_use` (claudeCode/runner.ts) | 지원. 종료 코드는 따로 오지 않아 오류 글로만 본다 |
+| Claude 하위 AI | 같은 정보에 `parent_tool_use_id` | 지원 |
+| Codex 명령 | `status`, `exit_code`, `aggregated_output`, `command` (codex/runner.ts) | 지원 |
+| Codex 바깥 도구(MCP) | `status`, `error`, 결과 글. 입력이 오는지는 미확인 | 1차에서 뺌. 확인한 뒤 더한다 |
+| Codex 파일 수정 | 실패 여부만 있고 이유와 바꾼 내용이 없음 | 지원 안 함 |
+| Codex 하위 AI | 안에서 쓴 도구가 오지 않음(docs/USABILITY.md 2026-12-14 조사) | 지원 안 함 |
+| Antigravity 도구 | `tool_info.error` 의 종류·글, `parameters` (antigravity/runner.ts) | 1차에서 뺌. 실제 실패가 이렇게 오는지 확인한 뒤 더한다 |
+| Antigravity 명령 종료 코드·하위 AI | 코드에서 읽는 곳이 없음 | 지원 안 함 |
+| 외부 도구(Unity·Blender) | 앱이 실패를 정해진 낱말로 바꿔 서로 다른 오류가 같아 보임 | 세지 않음 |
+
+**한계**: 명령을 조금씩 바꿔 가며 실패하면 못 잡는다. Unity·Blender 외부 도구의 반복 실패도 1차에서는 못 잡는다.
+
+## 3. 대신 뺄 것 · 합칠 것
+새 설정을 만들지 않고 "오래 멈춘 작업 알려 주기"(설정 → 알림·소리)와 합친다. 이름은 **"작업이 멈추거나 계속 실패하면 알려 주기"**. 끄면 윈도우 알림만 안 오고 대화 속 줄은 남는다. 설명은 "멈춤은 정한 시간 뒤에, 같은 오류는 3번 나오면 알려 줘요." 한 줄. 이미 켜 둔 사람에게는 반복 실패 알림이 함께 켜지므로 릴리스 설명에 적는다.
+stall.ts 는 고치지 않는다. 그쪽은 움직임이 **없을 때**, 이쪽은 움직이는데 **헛돌 때**다. 반복 실패를 알린 뒤 정말 멈추면 정한 시간 뒤 멈춤 알림이 또 올 수 있고, 상황이 달라진 것이라 그대로 둔다.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+이유는 대화 속 한 줄에만. 윈도우 알림은 방 이름과 정해진 문구뿐(명령·오류 글 없음). 작업실과 방 목록에는 표시하지 않는다.
+
+## 5. 1280×672 에서
+대화 안의 보통 시스템 줄이라 접힐 것이 없다. 설정의 체크 문구가 길어져 분 입력 칸과 부딪히면 입력 칸이 다음 줄로 내려간다.
+
+## 6. 고칠 영역과 담당
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| 새 claudeCode/repeatFailCore.ts(순수 로직), claudeCode/runner.ts, codex/runner.ts, main/events.ts(신호 하나), devFake.ts(`#되풀이`) | run-dev | runner.ts 는 자주 고침 |
+| config/error-explain.default.json `notices.repeatFail`·`repeatFailAgent`, `repeatFail.count` 3 | run-dev | 같은 프로젝트 알림 기획과 같은 파일 |
+| activity/index.ts·notify.ts, Settings/AlertsSection.tsx | app-base-dev | 거의 없음 |
+
+- 진행 로그(`run.log`)로 세지 않는다. 300단계에서 멈추기 때문(runCore.ts `MAX_LOG`). 각 실행기가 결과를 받는 자리에서 바로 넘긴다.
+- 입력과 오류 글은 비교용 값(해시)으로만 메모리에 두고 실행이 끝나면 버린다. 저장·기록·전송하지 않는다.
+- 세는 코드가 실패해도 실행은 계속된다. AI 회의 참가 방은 1차에서 뺀다(대화가 화면에 안 보임).
+- 보안(electron-secure-webview): 새 IPC 는 없다. 승인 판단은 바꾸지 않고 "사용자가 거절한 호출"의 id 만 기억한다.
+- 순수 시험 `scripts/repeat-fail.test.mjs`: 3번째에 한 번, 4번째 조용, 사이에 다른 작업이 끼어도 셈, 같은 작업이 성공하면 처음부터, 오류 글이 빈 실패 제외, 한꺼번에 보낸 같은 호출은 한 번, 하위 AI 여럿이어도 알림 한 번, 거절 제외, 본·하위 따로, 시각과 걸린 시간만 다른 오류, 종료 코드만 다른 오류.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 시험용 앱을 `AIHUB_CC_FAKE=1`, `AIHUB_PROFILE=test` 로 켜고 Claude 방에 `#되풀이` 를 보낸다(가짜 실패 5번, 사용량 없음) → 회색 줄이 3번째 뒤에 **한 번만** 나온다.
+2. `#되풀이` 를 보내고 바로 다른 방을 연다 → 윈도우 알림이 한 번 온다. 누르면 그 방이 열린다. 그 방을 보고 있을 때는 알림이 없다.
+3. 설정에서 합친 스위치를 끄고 2를 다시 → 알림은 없고 대화 속 줄은 있다.
+4. Codex 방에도 `#되풀이` 를 보낸다(Codex 용 가짜 실패도 함께 만든다) → 줄이 한 번 나오고 실행은 멈추지 않는다. 실제 AI 실행은 짧게 한 번만 해 본다.
+5. Claude 방에서 같은 승인 요청을 세 번 거절 → 줄이 나오지 않는다.
+
+## 8. 하지 않을 것
+자동 중지, AI 에게 "그만하라"고 보내기, 비슷한 입력 묶기, 소리·휴대폰 알림, 작업실·방 목록 표시, 횟수를 바꾸는 설정 화면, 앱 밖 실행, AI 회의, Antigravity·Codex 바깥 도구(확인한 뒤).
+
+## 검토 반영 (Codex)
+- 판정: 고치면 통과(2026-12-28, 원문 2026-12-28-hb-three.review.txt).
+- 반영: 알림은 실행당 방 전체에서 한 번, 단정하는 문구 뺌, 멈춤 알림과 겹치지 않는다는 틀린 설명 고침, 미확인 AI 를 1차에서 뺌, 가짜 실패로 시험, 설정 이름 줄임.
+- 총괄이 바꿈: "연속"만 세던 것을 사이에 다른 작업이 끼어도 세게 했다. Codex 가 짚은 "실패 → 확인 → 같은 실패"를 잡기 위해서다. 이 바뀐 셈법은 Codex 가 다시 보지 않았다.
+######## 기획서 room-trash
+# 방 휴지통 기획서
+
+- 날짜: 2026-12-28 / 쓴 이: planner / 상태: 검토 통과 (Codex "고치면 통과" → 반영함. 기획까지만 요청받음, 구현 미정)
+- 참고: 외부 앱 HB_Chat(https://github.com/MoewMeowH/HB_Orchestration, 라이선스 없음)은 아이디어만 참고한다. 코드·문구·그림은 복사하지 않고 우리 구조로 새로 만든다.
+
+## 1. 누가 언제 쓰나
+방을 정리하다 엉뚱한 방을 지웠거나, 며칠 뒤 지운 방의 대화가 다시 필요할 때. 지금은 바로 지워져 되살릴 수 없다(rooms.ts `deleteRoom`).
+
+## 2. 화면 어디에
+- **지우기**: 방 설정의 [방 삭제] 자리 그대로, 이름만 **[휴지통으로]**. 확인 창: "'{방}' 방을 휴지통으로 옮길까요? {days}일 동안 되살릴 수 있어요. 작업은 중지되고 예약은 꺼져요. 기다리던 메시지와 첨부한 동영상은 되살릴 수 없어요. 프로젝트 파일은 그대로예요." `keepDays` 가 0 이면 "직접 지우기 전까지 되살릴 수 있어요."로 바뀐다
+- **열기**: 방 목록 머리 [⋯] 메뉴(ListMenu.tsx)의 "예약 모두 보기" 아래 **"휴지통"**, 오른쪽에 개수. 그 탭(AI)의 방만 보인다.
+- **휴지통 창**: 예약 창과 같은 모양의 팝업(`useOverlay(true)`, Esc 로 닫힘). 줄마다 방 이름, 프로젝트 폴더 이름과 "27일 뒤 삭제 예정"(하루가 안 남으면 "곧 삭제 예정", 0 이면 날짜 없음), [되살리기] [완전히 지우기]. 비었으면 "휴지통이 비어 있어요."
+- 완전히 지우기 확인: "'{방}' 방과 대화 기록을 완전히 지울까요? 되살릴 수 없어요."
+- 되살린 뒤 창 안에: "방을 되살렸어요. 예약은 꺼져 있으니 필요하면 다시 켜 주세요." (뒤 문장은 예약이 있을 때만)
+
+**정한 것**
+
+| 항목 | 동작 |
+|------|------|
+| 보관 기간 | 30일. 앱을 켤 때와 하루 한 번, 지난 방을 완전히 지운다. `keepDays` 0 이면 자동으로 지우지 않는다 |
+| 실행 중인 방 | 지금처럼 바로 멈추고 옮긴다(`killRun`). 실행이 다 끝나기 전에는 **되살리기와 완전히 지우기를 모두** 막고 "멈추는 중이에요. 잠시 뒤 다시 눌러 주세요." 자동 비우기도 그 방은 건너뛴다. Unity 등에 이미 넘어간 작업까지 멈추는지는 미확인이라 그렇게 약속하지 않는다 |
+| 예약 | 지우지 않고 끈다. 다음 실행 시각을 비우고, **이미 실행을 기다리는 것(schedules.ts `pendingRun`)도 뺀다**. 되살려도 꺼진 채라 저절로 실행되지 않는다 |
+| 기다리던 메시지, 끊긴 작업 안내, 캐시 유지, 진행 중 검토 | 버린다. 되살린 방은 쉬는 상태다 |
+| 첨부 | 아직 안 보낸 첨부와 동영상 사본은 지금처럼 지운다(동영상은 앱을 끌 때도 지워짐). 이미 보낸 그림은 원래 앱이 사본을 오래 두지 않아(attachments.ts) 새로 잃는 것은 없다 |
+| 대화, AI 가 만든 그림, 파일 되돌리기 지점 | 남긴다. 완전히 지울 때 함께 지운다 |
+| 섹션 | 원래 섹션으로. 그 섹션이 없으면 '섹션 없음' |
+| 섹션 삭제 | 지금과 같다. 안의 방은 지워지지 않고 '섹션 없음'으로 간다(`deleteSection`) |
+| AI 회의 | 1차에서 뺀다. 회의방 삭제는 지금처럼 되살릴 수 없다 |
+| 용량 | 상한 없음. 대화는 작지만 되돌리기 지점이 옛 파일 내용을 붙잡아 저장소가 커질 수 있다(방마다 최근 50개까지). 실제 크기는 미확인. **구현 첫 단계에서 실제 Unity 프로젝트로 재 보고**, 부담이 크면 되돌리기 지점만 더 일찍 지운다 |
+
+## 3. 대신 뺄 것 · 합칠 것
+[방 삭제]를 [휴지통으로]로 **바꾼다**. 바로 지우는 버튼을 따로 두지 않는다. 메뉴에 한 줄이 늘지만 늘 보이는 것은 늘지 않는다.
+
+## 4. 같은 정보가 두 곳에 나오지 않나
+지운 방은 휴지통 창에만 있고 목록·검색·작업실·예약 목록·비교·하루 정리에는 나오지 않는다. 개수는 [⋯] 메뉴에만.
+
+## 5. 1280×672 에서
+창은 화면 높이 안에서 목록만 스크롤한다. 좁으면 방 이름이 먼저 줄고(…), 남은 날과 두 버튼은 남는다. [⋯] 메뉴는 한 줄 늘어도 창 안에 맞춰진다(ListMenu.tsx 가 위치를 맞춤).
+
+## 6. 고칠 영역과 담당
+`cc_rooms` 에 `deleted_at` 칸을 더한다(지금 다음 번호는 0032, 구현할 때 다시 확인). 줄을 지우지 않으므로 딸린 표의 연쇄 삭제(대화·바뀐 파일·예약·대기 메시지·끊긴 작업·외부 도구)는 완전히 지울 때만 일어난다. **`getRoom`·`listRooms` 는 휴지통 방을 "없음"으로 돌려준다.** 보내기·예약·설정·작업실이 모두 이 둘을 거치므로 실행이 한곳에서 막힌다. 표를 직접 읽는 곳은 따로 정한다.
+
+| 읽는 곳 | 휴지통 방 |
+|---------|-----------|
+| rooms.ts `searchMessages`·`compareRooms`·`isRoomFolder`, daily.ts, schedules.ts 목록·실행·지난 기록(`scheduleRuns`) | 뺀다 |
+| extTools/store.ts `recentCalls`(Unity·Blender 최근 기록에 방 이름이 나옴) | 뺀다. 되살리면 다시 보인다 |
+| rooms.ts `deleteSection` | 휴지통 방의 섹션도 비우되, 화면에 알리는 목록에서는 뺀다 |
+| helperMoveCore.ts(처음 한 번 옮기기), teamStore.ts(회의 방만 읽음) | 그대로 둔다 |
+| rooms.ts `usageSummary`·`runCosts`, usage/ledger.ts | 계속 센다(이미 쓴 양) |
+| watch.ts `roomSessions`, ledger.ts `roomSessionMap` | 계속 넣는다. 빼면 "앱 밖 실행"으로 잘못 나온다 |
+| rooms.ts `allGenImagePaths` | 계속 넣는다. 빼면 그림 사본이 지워진다 |
+| unityCheck.ts `saveRoomOn` | "있는 방"으로 본다. 아니면 꺼 둔 자동 확인이 되살린 뒤 켜진다 |
+
+`cc:deleteRoom` 에서 `changes.forgetRoom`(되돌리기 지점)과 `rooms.deleteRoom` 은 완전히 지울 때로 옮기고, 예약 삭제는 끄기로 바꾼다. 대기 메시지는 지금 표의 연쇄 삭제에 기대므로 `cc_queue` 줄을 직접 지운다. 회의가 쓰는 `rooms.deleteRoom` 은 그대로 둔다.
+
+| 영역·파일 | 담당 | 다른 방과 겹칠 수 있나 |
+|-----------|------|------------------------|
+| 새 마이그레이션, rooms.ts, claudeCode/index.ts, schedules.ts, midrun.ts, daily.ts, unityCheck.ts, extTools/store.ts, shared/ipc/cc.ts | run-dev | 마이그레이션 번호, cc.ts·index.ts 는 자기 줄만 |
+| 새 config/room-trash.default.json(기간·문구) | run-dev | 없음 |
+| 새 Trash.tsx, ListMenu.tsx, RoomList.tsx, RoomDialog.tsx, ClaudeCode/index.tsx, labels.ts, claude-code.css | chat-ui-dev | index.tsx·css 는 자기 줄만 |
+
+보안(electron-secure-webview): `cc:trashList`·`cc:trashRestore`·`cc:trashPurge` 는 shared/ipc 에 정의하고 `handle()` 로 등록한다. id 는 main 에서 확인하고 **휴지통에 있는 방일 때만** 되살리거나 지운다. 회의 참가 방은 거절한다. 목록에는 이름과 날짜만 보낸다. 작업 폴더의 파일은 건드리지 않는다.
+
+## 7. "됐다"의 기준 (점검 담당이 그대로 따라 한다)
+1. 시험용 앱에서 섹션 안의 방에 대화를 하고 파일 하나를 바꾸게 한 뒤, 2분 뒤 예약을 켠다. 방 설정 → [휴지통으로] → 목록·검색에서 사라지고 [⋯] → "휴지통 1".
+2. 3분 기다린다 → 예약이 실행되지 않는다. 자동 실행 보기에 그 방이 "앱 밖 실행"으로 나오지 않고 토큰 합계도 줄지 않는다.
+3. 앱을 껐다 켜고 [되살리기] → 원래 섹션에 돌아온다. 대화가 그대로이고 이어서 답하며, 파일 되돌리기도 된다. 예약은 꺼져 있고 저절로 시작되는 것이 없다.
+4. 답변 중이고 기다리는 메시지가 있는 방을 옮긴다 → 멈춘다. 멈추는 동안 [되살리기]·[완전히 지우기]는 안내만 나온다. 실행 중이라 기다리던 예약도 시작되지 않는다. 되살려도 그 메시지는 없고 실행되지 않는다.
+5. 방을 옮긴 뒤 그 섹션을 지우고 되살린다 → '섹션 없음'에 있다. [완전히 지우기] → 확인 뒤 사라지고 앱을 다시 켜도 없다.
+6. 시험용 DB 에서 `deleted_at` 을 31일 전으로 바꾸고 앱을 켠다 → 그 방만 완전히 지워진다. 1280×672 에서 창의 두 버튼이 보인다.
+
+## 8. 하지 않을 것
+회의방 휴지통, 휴지통 안에서 대화 미리 보기·검색, 한꺼번에 비우기·되살리기, 기간을 바꾸는 설정 화면, 용량 표시, 지운 직후 [되돌리기] 띠, 대기 메시지·첨부 되살리기.
+
+## 검토 반영 (Codex)
+- 판정: 고치면 통과(2026-12-28, 원문 2026-12-28-hb-three.review.txt).
+- 반영: 기다리던 예약 빼기, 빠졌던 읽는 곳(외부 도구 기록·예약 기록), 멈추는 동안 완전히 지우기도 막기, 첨부 범위 확인, 용량 먼저 재기, 기간과 문구 맞추기, 확인 창·목록 문구 줄임.
+- 반영 안 함: 도우미 옮기기(helperMoveCore.ts)에서 빼기. 처음 한 번만 도는 설정 옮기기라 실행이나 화면에 영향이 없다.
+######## DIFF
+diff --git a/config/error-explain.default.json b/config/error-explain.default.json
+index 63d2e4e..3fe7e55 100644
+--- a/config/error-explain.default.json
++++ b/config/error-explain.default.json
+@@ -14,10 +14,15 @@
+     "같은 id 를 쓰면 기본 설명을 바꾸고, \"hidden\": true 를 넣으면 그 설명이 빠져요. 새 id 는 기본 설명보다 먼저 맞춰 봐요."
+   ],
+   "notices": {
++    "folderBusy": "'{room}' 방이 작업 중이라 수정이 겹칠 수 있어요.",
++    "folderBusyMore": "'{room}' 외 {n}곳이 작업 중이라 수정이 겹칠 수 있어요.",
+     "modelSwitch": "안전 점검 때문에 이번 답은 원래 모델({from}) 대신 다른 모델({to})로 바꿔서 이어 가요. 방 설정은 바꾸지 않았어요.",
+     "loginLost": "로그인이 풀렸어요. 설정 > 서비스에서 [로그인 창 열기]를 눌러 주세요.",
+-    "backgroundLimit": "답을 마친 뒤에도 뒤에서 도는 작업이 오래 끝나지 않아 멈췄어요. 계속 켜 두어야 하는 프로그램은 터미널에서 직접 켜 주세요."
++    "backgroundLimit": "답을 마친 뒤에도 뒤에서 도는 작업이 오래 끝나지 않아 멈췄어요. 계속 켜 두어야 하는 프로그램은 터미널에서 직접 켜 주세요.",
++    "repeatFail": "같은 작업이 같은 오류로 {n}번 실패했어요. 필요하면 작업을 중지해 주세요.",
++    "repeatFailAgent": "하위 AI 의 같은 작업이 같은 오류로 {n}번 실패했어요. 필요하면 작업을 중지해 주세요."
+   },
++  "repeatFail": { "count": 3 },
+   "errors": [
+     {
+       "id": "limit",
+diff --git a/scripts/ext-tools-stage2.test.mjs b/scripts/ext-tools-stage2.test.mjs
+index 4ab767e..6e1c522 100644
+--- a/scripts/ext-tools-stage2.test.mjs
++++ b/scripts/ext-tools-stage2.test.mjs
+@@ -204,7 +204,9 @@ const runner = load('claudeCode/runner', runnerModules)
+ ext.registerExtToolsIpc()
+ const { handoff } = load('claudeCode/handoff', { ...shared, runner, compare: { isInstalled: async () => true }, limits: { getLimits: () => ({}) } })
+ const { compareSend, checkCompare } = load('claudeCode/compare', { ...shared, runner: { startRun: async () => ({ ok: true }) } })
+-load('claudeCode/index', { ...shared, runner, handoff: { handoff } }).registerClaudeCodeIpc()
++const trashCore = { mergeTrashConfig: () => ({ keepDays: 30, text: {} }) }
++const trash = load('claudeCode/trash', { ...shared, runner, trashCore }) // 방 삭제 = 휴지통으로
++load('claudeCode/index', { ...shared, runner, handoff: { handoff }, trash }).registerClaudeCodeIpc()
+ 
+ // ---------- 도우미 ----------
+ const MENU = 'Tools/나무'
+diff --git a/src/main/claudeCode/daily.ts b/src/main/claudeCode/daily.ts
+index 0adc55a..fe2cabf 100644
+--- a/src/main/claudeCode/daily.ts
++++ b/src/main/claudeCode/daily.ts
+@@ -51,13 +51,13 @@ export function checkDailyEngine(v: unknown): CcDailyEngine | undefined {
+   throw new Error('알 수 없는 엔진')
+ }
+ 
+-/** engine filter on the joined cc_rooms alias r. Engine tabs exclude meeting participants; 'team' = only those. */
++/** room filter on the joined cc_rooms alias r: never rooms in the trash. Engine tabs exclude meeting participants; 'team' = only those. */
+ const engineWhere = (e: CcDailyEngine | undefined): { sql: string; args: string[] } =>
+   e === undefined
+-    ? { sql: '', args: [] }
++    ? { sql: ' AND r.deleted_at IS NULL', args: [] }
+     : e === 'team'
+-      ? { sql: ' AND r.team_id IS NOT NULL', args: [] }
+-      : { sql: ' AND r.team_id IS NULL AND r.engine = ?', args: [e] }
++      ? { sql: ' AND r.deleted_at IS NULL AND r.team_id IS NOT NULL', args: [] }
++      : { sql: ' AND r.deleted_at IS NULL AND r.team_id IS NULL AND r.engine = ?', args: [e] }
+ 
+ // ---------- text helpers ----------
+ function plain(md: string): string {
+diff --git a/src/main/claudeCode/devFake.ts b/src/main/claudeCode/devFake.ts
+index c466607..edf1ce5 100644
+--- a/src/main/claudeCode/devFake.ts
++++ b/src/main/claudeCode/devFake.ts
+@@ -1,35 +1,70 @@
+ // [cc] DEV TEST ONLY: fake SDK messages for things that cannot be caused on purpose (a usage limit, the CLI moving
+ // to another model). On only when the app is NOT packaged, AIHUB_CC_FAKE=1 and the test
+ // profile (AIHUB_PROFILE=test): the fake limit goes into the real limit display, so never with a person's own data. A person types
+-// one of these as the whole message in a Claude room:
++// one of these as the whole message in a Claude room (#되풀이 also in a Codex room):
+ //   #한도      a 'rejected' rate_limit_event (5-hour limit, resets in 90 min) and a failed result
+ //   #모델바뀜  model_refusal_fallback twice for the same model + once with scope 'local', then an answer
++//   #되풀이    the same command fails 5 times with the same error (about 8 seconds), then an answer
+ // No CLI is started, no tokens are spent, no tool runs and no file is written: the messages only go through the
+ // runner's own handleMessage (given as `feed`), so the chat and the limit line show what a real run would.
+ import { randomUUID } from 'node:crypto'
+ import { app } from 'electron'
+ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
+-import { endRun, logEnd, persist, type Run } from './runCore'
++import type { ThreadEvent } from '@openai/codex-sdk'
++import { endRun, logEnd, persist, send, type Run } from './runCore'
+ 
+-export type DevFakeKind = 'limit' | 'model'
++export type DevFakeKind = 'limit' | 'model' | 'repeat'
+ 
+-const TAGS: Record<string, DevFakeKind> = { '#한도': 'limit', '#모델바뀜': 'model' }
++const TAGS: Record<string, DevFakeKind> = { '#한도': 'limit', '#모델바뀜': 'model', '#되풀이': 'repeat' }
+ 
+ /** Never in the installed app, whatever the environment says. */
+ export const devFakeOn = (): boolean =>
+   !app.isPackaged && process.env.AIHUB_CC_FAKE === '1' && process.env.AIHUB_PROFILE === 'test'
+ 
+ /** Which fake this message asks for (the whole message must be the tag), or null = a normal run. */
+-export function devFakeKind(text: string): DevFakeKind | null {
++export function devFakeKind(text: string, codex = false): DevFakeKind | null {
+   if (!devFakeOn()) return null
+   const key = text.trim()
+-  return Object.hasOwn(TAGS, key) ? TAGS[key] : null
++  const kind = Object.hasOwn(TAGS, key) ? TAGS[key] : null
++  return codex && kind !== 'repeat' ? null : kind
+ }
+ 
+ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+ const msg = (o: Record<string, unknown>): SDKMessage => ({ uuid: randomUUID(), session_id: '', ...o }) as unknown as SDKMessage
+ 
+-export async function driveFake(run: Run, kind: DevFakeKind, feed: (m: SDKMessage) => void): Promise<void> {
++const REPEAT_STEP_MS = 1500
++const REPEAT_ANSWER = '개발용 가짜 답변이에요. (#되풀이: 같은 실패를 5번 흘려 넣었고, 3번째 뒤에 회색 줄이 한 번만 보여야 해요)'
++
++/** The same failure 5 times; only the time in its text differs. false = stopped on the way. */
++async function repeatFailures(run: Run, feed: (m: SDKMessage) => void, feedCodex: (ev: ThreadEvent) => void): Promise<boolean> {
++  const command = 'npm run build'
++  for (let i = 1; i <= 5; i++) {
++    const id = `fake-${run.runId}-${i}`
++    const error = `error CS0246: 개발용 가짜 오류예요 (#되풀이)\nTime Elapsed 00:00:0${i}.40`
++    if (run.engine === 'codex') {
++      const item = { id, type: 'command_execution' as const, command }
++      feedCodex({ type: 'item.started', item: { ...item, aggregated_output: '', status: 'in_progress' } })
++      await sleep(REPEAT_STEP_MS)
++      if (run.stopping) return false
++      feedCodex({ type: 'item.completed', item: { ...item, aggregated_output: error, exit_code: 1, status: 'failed' } })
++    } else {
++      const input = { command, description: `빌드 ${i}번째` }
++      feed(msg({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input }] } }))
++      await sleep(REPEAT_STEP_MS)
++      if (run.stopping) return false
++      const result = { type: 'tool_result', tool_use_id: id, is_error: true, content: `Exit code 1\n${error}` }
++      feed(msg({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [result] } }))
++    }
++  }
++  return true
++}
++
++export async function driveFake(
++  run: Run,
++  kind: DevFakeKind,
++  feed: (m: SDKMessage) => void,
++  feedCodex: (ev: ThreadEvent) => void
++): Promise<void> {
+   try {
+     if (!devFakeOn()) throw new Error('dev fake is off')
+     logEnd(run, run.log[0]?.kind === 'start' ? run.log[0] : null, 'ok')
+@@ -38,6 +73,19 @@ export async function driveFake(run: Run, kind: DevFakeKind, feed: (m: SDKMessag
+       persist(run.roomId, 'system', '중지했어요.')
+       return
+     }
++    if (kind === 'repeat') {
++      if (!(await repeatFailures(run, feed, feedCodex))) {
++        persist(run.roomId, 'system', '중지했어요.')
++      } else if (run.engine === 'codex') {
++        feedCodex({ type: 'item.completed', item: { id: `fake-${run.runId}`, type: 'agent_message', text: REPEAT_ANSWER } })
++        run.ok = true
++        send({ roomId: run.roomId, type: 'result', ok: true })
++      } else {
++        feed(msg({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: REPEAT_ANSWER }] } }))
++        feed(msg({ type: 'result', subtype: 'success', is_error: false, result: '' }))
++      }
++      return
++    }
+     if (kind === 'limit') {
+       feed(
+         msg({
+diff --git a/src/main/claudeCode/errorExplainRules.ts b/src/main/claudeCode/errorExplainRules.ts
+index 53bc344..93347e4 100644
+--- a/src/main/claudeCode/errorExplainRules.ts
++++ b/src/main/claudeCode/errorExplainRules.ts
+@@ -12,7 +12,7 @@ import { mergeErrorExplain } from './errorExplain'
+ const USER_FILE_MAX = 512 * 1024
+ const userPath = (): string => join(app.getPath('userData'), 'error-explain.user.json')
+ 
+-let cache: { stamp: string; entries: CcErrorExplain[] } | null = null
++let cache: { stamp: string; entries: CcErrorExplain[]; repeat: unknown } | null = null
+ 
+ /** The merged entries, in the order they are tried. Never throws. */
+ export function errorExplainEntries(): CcErrorExplain[] {
+@@ -29,17 +29,25 @@ export function errorExplainEntries(): CcErrorExplain[] {
+     }
+     if (cache?.stamp === stamp) return cache.entries
+     let user: unknown[] = []
++    let repeat: unknown
+     if (stamp !== 'none') {
+       try {
+-        const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { errors?: unknown }
++        const j = JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) as { errors?: unknown; repeatFail?: { count?: unknown } }
+         if (Array.isArray(j.errors)) user = j.errors
++        repeat = j.repeatFail?.count
+       } catch {
+         /* broken JSON: defaults only (the user fixes the file) */
+       }
+     }
+-    cache = { stamp, entries: mergeErrorExplain((defaults as { errors: unknown[] }).errors, user) }
++    cache = { stamp, entries: mergeErrorExplain((defaults as { errors: unknown[] }).errors, user), repeat }
+     return cache.entries
+   } catch {
+     return []
+   }
+ }
++
++/** repeatFail.count: the same failure this many times is told (checked by ./repeatFailCore.ts). Never throws. */
++export function repeatFailCount(): unknown {
++  errorExplainEntries()
++  return cache?.repeat ?? defaults.repeatFail.count
++}
+diff --git a/src/main/claudeCode/index.ts b/src/main/claudeCode/index.ts
+index 1159245..6755372 100644
+--- a/src/main/claudeCode/index.ts
++++ b/src/main/claudeCode/index.ts
+@@ -48,7 +48,7 @@ import { registerMcpSyncIpc } from './mcpSync'
+ import { registerSubagentIpc } from './subagents'
+ import { registerRoomHelpers, writeLive } from './roomHelpers'
+ import { fromLegacyCollab } from '../codex/collabCore'
+-import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
++import { disposeReviews, registerReviewIpc, reviewLive } from './review'
+ import { registerUnityIpc } from './unity'
+ import { disposeExtTools, extFolderOff, extInherit, extProjectChanged, extRoomChanged, startExtTools } from '../extTools'
+ import { forgetComposedSoon, postCodexImages, postComposedImages, registerGenImageIpc } from '../codex/genImages'
+@@ -68,6 +68,8 @@ import { registerTemplateIpc } from './templates'
+ import { registerGalleryIpc } from './gallery'
+ import { disposeWatch, registerWatchIpc } from './watch'
+ import { registerWorkroomIpc } from './workroom'
++import { registerFolderBusyIpc } from './folderBusy'
++import { disposeTrash, initTrash, moveToTrash, registerTrashIpc } from './trash'
+ import { outsideUsage } from '../usage/ledger'
+ import { registerUnityCheckIpc } from './unityCheck'
+ import { registerUnityUpdateIpc } from './unityUpdate'
+@@ -126,6 +128,8 @@ export function registerClaudeCodeIpc(): void {
+   registerToolUpdateIpc() // cc:toolUpd* / cc:toolNews* (AI 도구 자동 업데이트 + 업데이트 소식, ./toolUpdate.ts)
+   registerCacheWarnIpc() // cc:cacheWarn* / cc:setCacheWarn (캐시 만료 전 안내, ./cacheWarn.ts)
+   registerWorkroomIpc() // cc:workroom* (작업실 옆 칸: 모든 방의 AI 가 지금 하는 일, ./workroom.ts)
++  registerFolderBusyIpc() // cc:folderBusy (같은 프로젝트에서 다른 방이 작업 중, ./folderBusy.ts)
++  registerTrashIpc() // cc:trash* (방 휴지통, ./trash.ts)
+   handle(CcChannels.status, (req) => {
+     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
+     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
+@@ -224,21 +228,7 @@ export function registerClaudeCodeIpc(): void {
+     return rooms.getRoom(id)!
+   })
+   handle(CcChannels.deleteRoom, (req) => {
+-    const id = notTeamRoom(rooms.checkId(req?.id))
+-    midrun.forgetRoom(id) // waiting messages are dropped with the room
+-    forgetCacheWarn(id) // no more keep-alive messages
+-    const cwd = rooms.getRoom(id)?.cwd
+-    stopReview(id, 'deleted')
+-    killRun(id)
+-    attachments.forgetRoom(id) // also stops a video being copied
+-    changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
+-    schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
+-    rooms.deleteRoom(id)
+-    writeLive()
+-    forgetComposedSoon()
+-    sendRoom(id) // room: null => deleted
+-    if (cwd) extProjectChanged(cwd)
+-    schedules.emitSchedules()
++    moveToTrash(notTeamRoom(rooms.checkId(req?.id))) // its rows go later (./trash.ts)
+   })
+   handle(CcChannels.pickFolder, async (req) => {
+     const win = getMainWindow()
+@@ -260,7 +250,9 @@ export function registerClaudeCodeIpc(): void {
+       await postCodexImages(id)
+       void postComposedImages(id) // arrives as a message event
+     }
+-    return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id), review: reviewLive(id) }
++    const snap = snapshot(id)
++    if (!rooms.getRoom(id)) snap.messages = [] // in the trash: as if it were gone
++    return { ...snap, ...midrun.queueSnapshot(id), interrupted: interruptedOf(id), review: reviewLive(id) }
+   })
+   handle(CcChannels.send, async (req) => {
+     const id = rooms.checkId(req?.roomId)
+@@ -656,6 +648,7 @@ export function initClaudeCode(): void {
+   // before anything can start a run (the scheduler below); nothing is started from them.
+   initInterrupted()
+   midrun.restoreQueues()
++  initTrash() // 휴지통: rooms whose time is over
+   schedules.initScheduler()
+   // a model list re-read in the background reaches every open picker / chip
+   onCatalogChange((catalog) => send({ roomId: '', type: 'models', catalog }))
+@@ -668,6 +661,7 @@ export function disposeClaudeCode(): void {
+   // first, while the runs are untouched and the database is open: what is still working is marked as cut off
+   quitInterrupted()
+   schedules.disposeScheduler()
++  disposeTrash()
+   disposeWatch()
+   disposeTeams()
+   disposeMcp()
+diff --git a/src/main/claudeCode/midrun.ts b/src/main/claudeCode/midrun.ts
+index 03d22cd..09fafa7 100644
+--- a/src/main/claudeCode/midrun.ts
++++ b/src/main/claudeCode/midrun.ts
+@@ -335,12 +335,13 @@ export async function sendQueuedNow(roomId: string): Promise<SendResult> {
+   return sendNext(roomId)
+ }
+ 
+-/** Room deleted. */
++/** Room moved to the trash / deleted: nothing waits any more, also not on disk (a trashed room keeps its row). */
+ export function forgetRoom(roomId: string): void {
+   for (const i of [...(queues.get(roomId) ?? []), restartWith.get(roomId)]) dropPrepared(roomId, i?.att ?? null)
+   queues.delete(roomId)
+   holds.delete(roomId)
+   restartWith.delete(roomId)
++  saveQueue(roomId)
+ }
+ 
+ /** Antigravity switched off: drop every waiting message of that engine's rooms (nothing starts by itself). */
+diff --git a/src/main/claudeCode/rooms.ts b/src/main/claudeCode/rooms.ts
+index 1637fa5..94f457b 100644
+--- a/src/main/claudeCode/rooms.ts
++++ b/src/main/claudeCode/rooms.ts
+@@ -87,6 +87,8 @@ interface RoomRow {
+   quota_note?: number | null
+   /** 0022: 캐시 만료 전 안내 (Claude rooms; 0 = off) */
+   cache_warn?: number | null
++  /** 0032: moved to the trash then (./trash.ts); NULL = an ordinary room */
++  deleted_at?: number | null
+   session_id: string | null
+   section_id?: string | null
+   compare_group_id?: string | null
+@@ -390,24 +392,25 @@ export function setRunningProbe(fn: (roomId: string) => boolean): void {
+   isRunning = fn
+ }
+ 
+-/** engine undefined = every room. AI 회의 participant rooms (team_id) are never listed. */
++/** engine undefined = every room. AI 회의 participant rooms (team_id) and rooms in the trash are never listed. */
+ export function listRooms(engine?: CcEngine): CcRoom[] {
+   const rows = (
+     engine
+-      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL ORDER BY updated_at DESC').all(engine)
+-      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL ORDER BY updated_at DESC').all()
++      ? getDb().prepare('SELECT * FROM cc_rooms WHERE engine = ? AND team_id IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC').all(engine)
++      : getDb().prepare('SELECT * FROM cc_rooms WHERE team_id IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC').all()
+   ) as RoomRow[]
+   return rows.map((r) => toRoom(r, isRunning(r.id)))
+ }
+ 
++/** null = no such room, or it is in the trash: nothing can be sent, scheduled or set there */
+ export function getRoom(id: string): CcRoom | null {
+-  const r = getDb().prepare('SELECT * FROM cc_rooms WHERE id = ?').get(id) as RoomRow | undefined
++  const r = getDb().prepare('SELECT * FROM cc_rooms WHERE id = ? AND deleted_at IS NULL').get(id) as RoomRow | undefined
+   return r ? toRoom(r, isRunning(r.id)) : null
+ }
+ 
+ /** true = some room (AI 회의 participants included) works in exactly this folder */
+ export function isRoomFolder(cwd: string): boolean {
+-  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? LIMIT 1').get(cwd)
++  return !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE cwd = ? AND deleted_at IS NULL LIMIT 1').get(cwd)
+ }
+ 
+ /** teamId: AI 회의 participant room (hidden from the engine tabs) */
+@@ -696,11 +699,12 @@ export function setSectionCollapsed(id: string, collapsed: boolean): void {
+   getDb().prepare('UPDATE cc_sections SET collapsed = ? WHERE id = ?').run(collapsed ? 1 : 0, id)
+ }
+ 
+-/** Deletes the section; returns the ids of rooms that were inside (now section_id = NULL). */
++/** Deletes the section; returns the ids of rooms that were inside (now section_id = NULL). Rooms in the trash leave it
++ *  too, but are not returned: the screen does not know them. */
+ export function deleteSection(id: string): string[] {
+   const db = getDb()
+   return db.transaction(() => {
+-    const ids = (db.prepare('SELECT id FROM cc_rooms WHERE section_id = ?').all(id) as { id: string }[]).map((r) => r.id)
++    const ids = (db.prepare('SELECT id FROM cc_rooms WHERE section_id = ? AND deleted_at IS NULL').all(id) as { id: string }[]).map((r) => r.id)
+     db.prepare('UPDATE cc_rooms SET section_id = NULL WHERE section_id = ?').run(id)
+     db.prepare('DELETE FROM cc_sections WHERE id = ?').run(id)
+     return ids
+@@ -729,7 +733,7 @@ export function setCompareGroup(roomId: string, groupId: string | null): void {
+ }
+ 
+ export function compareRooms(groupId: string): CcRoom[] {
+-  const rows = getDb().prepare('SELECT * FROM cc_rooms WHERE compare_group_id = ? ORDER BY created_at').all(groupId) as RoomRow[]
++  const rows = getDb().prepare('SELECT * FROM cc_rooms WHERE compare_group_id = ? AND deleted_at IS NULL ORDER BY created_at').all(groupId) as RoomRow[]
+   return rows.map((r) => toRoom(r, isRunning(r.id)))
+ }
+ 
+@@ -737,10 +741,76 @@ export function moveRoom(roomId: string, sectionId: string | null): void {
+   getDb().prepare('UPDATE cc_rooms SET section_id = ? WHERE id = ?').run(sectionId, roomId)
+ }
+ 
++/** For good, with everything that hangs on the row. An ordinary room goes to the trash first (trashRoom). */
+ export function deleteRoom(id: string): void {
+   getDb().prepare('DELETE FROM cc_rooms WHERE id = ?').run(id)
+ }
+ 
++// ---------- 휴지통 (0032, ./trash.ts) ----------
++
++export interface TrashedRoom {
++  id: string
++  name: string
++  cwd: string
++  deletedAt: number
++}
++const TRASHED = 'SELECT id, name, cwd, deleted_at AS deletedAt FROM cc_rooms WHERE deleted_at IS NOT NULL AND team_id IS NULL'
++
++/** newest first; engine undefined = every one */
++export function trashedRooms(engine?: CcEngine): TrashedRoom[] {
++  const order = ' ORDER BY deleted_at DESC'
++  return (
++    engine ? getDb().prepare(`${TRASHED} AND engine = ?${order}`).all(engine) : getDb().prepare(TRASHED + order).all()
++  ) as TrashedRoom[]
++}
++
++/** null = not in the trash */
++export const trashedRoom = (id: string): TrashedRoom | null =>
++  (getDb().prepare(`${TRASHED} AND id = ?`).get(id) as TrashedRoom | undefined) ?? null
++
++/** also a room in the trash */
++export const roomExists = (id: string): boolean => !!getDb().prepare('SELECT 1 FROM cc_rooms WHERE id = ?').get(id)
++
++/** The room's conversation, also of a room in the trash (its run may still be ending). */
++export const sessionIdOf = (id: string): string | null =>
++  (getDb().prepare('SELECT session_id FROM cc_rooms WHERE id = ?').get(id) as { session_id: string | null } | undefined)?.session_id ?? null
++
++/** Everything that could make the room do something by itself is taken away. Returns how many schedules it has. */
++function quietRoom(id: string): number {
++  const db = getDb()
++  db.prepare('DELETE FROM cc_queue WHERE room_id = ?').run(id)
++  db.prepare("DELETE FROM cc_run_marks WHERE room_id = ? AND state = 'interrupted'").run(id)
++  db.prepare('UPDATE cc_schedules SET enabled = 0, next_run_at = NULL WHERE room_id = ?').run(id)
++  return (db.prepare('SELECT COUNT(*) AS n FROM cc_schedules WHERE room_id = ?').get(id) as { n: number }).n
++}
++
++/** false = no such room, already in the trash, or an AI 회의 participant */
++export function trashRoom(id: string, now: number): boolean {
++  const db = getDb()
++  return db.transaction(() => {
++    const r = db.prepare('UPDATE cc_rooms SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL AND team_id IS NULL').run(now, id)
++    if (!r.changes) return false
++    quietRoom(id)
++    return true
++  })()
++}
++
++/** null = not in the trash. The caller made sure that no run of it is left. */
++export function restoreRoom(id: string): { schedules: number } | null {
++  const db = getDb()
++  return db.transaction(() => {
++    const r = db.prepare('UPDATE cc_rooms SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL AND team_id IS NULL').run(id)
++    if (!r.changes) return null
++    // again: the app may have closed while its last run was ending. That run's tool lines would spin forever.
++    const schedules = quietRoom(id)
++    db.prepare(
++      `UPDATE cc_messages SET content = json_set(content, '$.tool.status', 'error')
++        WHERE room_id = ? AND role = 'tool' AND CASE WHEN json_valid(content) THEN json_extract(content, '$.tool.status') END = 'running'`
++    ).run(id)
++    return { schedules }
++  })()
++}
++
+ export function setSessionId(id: string, sessionId: string | null): void {
+   // a new conversation starts empty: the old meter value says nothing about it
+   if (sessionId === null) getDb().prepare('UPDATE cc_rooms SET session_id = NULL, context = NULL WHERE id = ?').run(id)
+@@ -1220,7 +1290,7 @@ export function searchMessages(engine: CcEngine, q: string): CcSearchHit[] {
+                   FROM cc_msg_fts
+                   JOIN cc_messages m ON m.id = cc_msg_fts.rowid
+                   JOIN cc_rooms r ON r.id = m.room_id
+-                 WHERE r.engine = ? AND r.team_id IS NULL AND m.role IN ('user', 'assistant') AND `
++                 WHERE r.engine = ? AND r.team_id IS NULL AND r.deleted_at IS NULL AND m.role IN ('user', 'assistant') AND `
+   const tail = ' ORDER BY m.id DESC LIMIT ?'
+   const rows = (
+     [...q].length >= 3
+diff --git a/src/main/claudeCode/runCore.ts b/src/main/claudeCode/runCore.ts
+index 1e68539..6733337 100644
+--- a/src/main/claudeCode/runCore.ts
++++ b/src/main/claudeCode/runCore.ts
+@@ -260,7 +260,34 @@ export function runAsk(text: string, infos: readonly { kind: string }[] = []): R
+   return { text: said.trimStart().slice(0, RUN_ASK_MAX), images, files: infos.length - images }
+ }
+ 
+-export const runs = new Map<string, Run>()
++/** Called when a run was put into `runs` or taken out (also one that never got to start its CLI). */
++const runsChanged: ((run: Run) => void)[] = []
++export function onRunsChanged(fn: (run: Run) => void): void {
++  if (!runsChanged.includes(fn)) runsChanged.push(fn)
++}
++const tellRuns = (run: Run): void => {
++  for (const fn of runsChanged) {
++    try {
++      fn(run)
++    } catch {
++      /* only the screen: never touches the run */
++    }
++  }
++}
++class RunMap extends Map<string, Run> {
++  override set(roomId: string, run: Run): this {
++    super.set(roomId, run)
++    tellRuns(run)
++    return this
++  }
++  override delete(roomId: string): boolean {
++    const run = this.get(roomId)
++    const gone = super.delete(roomId)
++    if (run) tellRuns(run)
++    return gone
++  }
++}
++export const runs: Map<string, Run> = new RunMap()
+ 
+ /** Called once a run has fully ended (log saved, room idle), in the order added. Added by ./review.ts (자동 교차
+  *  검토) and ./unityCheck.ts (Unity 작업 후 자동 확인). */
+@@ -513,7 +540,7 @@ export function finishLog(run: Run): void {
+   // conversation the run belonged to (set from the result message): a different one = costUsd restarted from 0
+   let sessionId: string | undefined
+   try {
+-    sessionId = rooms.getRoom(run.roomId)?.sessionId ?? undefined
++    sessionId = rooms.sessionIdOf(run.roomId) ?? undefined // also of a room that is in the trash by now
+   } catch {
+     /* room deleted */
+   }
+diff --git a/src/main/claudeCode/runner.ts b/src/main/claudeCode/runner.ts
+index 146e9fa..b7e3d3a 100644
+--- a/src/main/claudeCode/runner.ts
++++ b/src/main/claudeCode/runner.ts
+@@ -24,7 +24,7 @@ import {
+ } from '../../shared/ipc'
+ import { agyAllowed, agySpawn } from '../antigravity/exe'
+ import { AGY_MAX_PROMPT, agyArgs, driveAgy } from '../antigravity/runner'
+-import { driveCodex } from '../codex/runner'
++import { driveCodex, handleEvent as handleCodexEvent } from '../codex/runner'
+ import {
+   ROOM_SERVER,
+   ROOM_SERVER_SOURCE,
+@@ -50,6 +50,7 @@ import { BG_FOLLOW_MS, BG_LIMITS, deadlineOf, liveTasks, type BgTask } from './b
+ import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
+ import { beginChanges, isReverting, noteToolResult, noteToolUse } from './changes'
+ import { exePath } from './exe'
++import { repeatFailCount } from './errorExplainRules'
+ import { diffFor, explainFor, reasonFor, toolNoteHint } from './explainRules'
+ import { clearInterrupted, settleInterrupted } from './interrupted'
+ import { getCatalog, settingLabel, supportedEffort } from './models'
+@@ -57,6 +58,7 @@ import { devFakeKind, driveFake } from './devFake'
+ import { firstSwitchTo, modelSwitchOf, modelSwitchText } from './modelSwitchCore'
+ import { ccNameOfId } from '../../shared/ccModels'
+ import { videoViewOf } from '../../shared/videoView'
++import { dropRepeat, repeatOf, startRepeat } from './repeatFailCore'
+ import { richHint } from './richHint'
+ import { loginLost, loginLostText, noticeText, reportRun } from './runAuth'
+ import { helperStart } from './runAuthCore'
+@@ -554,7 +556,8 @@ function askPerson(
+   kind: 'question' | 'plan',
+   toolName: string,
+   input: Record<string, unknown>,
+-  signal: AbortSignal
++  signal: AbortSignal,
++  toolUseId?: string
+ ): Promise<PermissionResult> | PermissionResult {
+   if (run.stopping || signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
+   const summary = summarizeToolInput(toolName, input).summary
+@@ -582,6 +585,7 @@ function askPerson(
+       kind,
+       resolve: (r) => {
+         askCards.delete(request.requestId)
++        if (r.behavior === 'deny') repeatOf(run)?.refused(toolUseId)
+         resolve(r)
+       },
+       onAllow: (answers) => {
+@@ -631,7 +635,7 @@ function makeCanUseTool(run: Run): CanUseTool {
+         logRuleDeny(run, toolName, input, hit)
+         return { behavior: 'deny', message: ruleDeny(hit) }
+       }
+-      return askPerson(run, ask, toolName, callInput, opts.signal)
++      return askPerson(run, ask, toolName, callInput, opts.signal, opts.toolUseID)
+     }
+     // 방 도우미 (mcp__aihub-room__*): allowed without a card (the same as Codex rooms, the person's choice 2026-12-21:
+     // ticking the helper in 방 설정 → AI 협업 is the permission), also in a 읽기만 room (the helper itself reads only
+@@ -710,7 +714,11 @@ function makeCanUseTool(run: Run): CanUseTool {
+         request,
+         direct: () => goesAround(run, toolName, input, opts.mcpServer, !!extCard),
+         // allow keeps the original input (we never let the UI edit it)
+-        resolve: (r) => resolve(r.behavior === 'allow' ? allow() : r)
++        resolve: (r) => {
++          // the person's own no (or a card that went away) is no failure; a no of the 외부 도구 gate is one
++          if (r.behavior === 'deny' && !gateRefused.has(request)) repeatOf(run)?.refused(opts.toolUseID)
++          resolve(r.behavior === 'allow' ? allow() : r)
++        }
+       })
+       opts.signal.addEventListener('abort', () => resolvePending(run, request.requestId, 'cancelled'), { once: true })
+       const le = logAdd(run, 'permission', {
+@@ -834,6 +842,22 @@ function noteModelSwitch(run: Run, m: unknown): void {
+   if (text) persist(run.roomId, 'system', text)
+ }
+ 
++// ---------- 같은 실패 되풀이 (./repeatFailCore.ts) ----------
++
++/** The same call failed with the same error again and again: one line in the chat and a signal for the Windows
++ *  notification. Neither holds the command or the error. Nothing for a run that is over or being stopped. */
++function tellRepeat(run: Run, agent: boolean, n: number): void {
++  if (runs.get(run.roomId) !== run || run.stopping || run.abort.signal.aborted) return
++  const text = noticeText(agent ? 'repeatFailAgent' : 'repeatFail').replaceAll('{n}', String(n)).trim()
++  if (text) persist(run.roomId, 'system', text)
++  hubEvents.emit('cc:run-repeat-fail', { roomId: run.roomId, runId: run.runId })
++}
++
++/** A Claude tool call. 외부 도구 are left out: their errors are fixed words, so different ones look the same. */
++function countCall(run: Run, parent: string | null, id: string, name: string, input: unknown): void {
++  if (!name.startsWith(EXT_TOOL_PREFIX)) repeatOf(run)?.used(parent ?? '', id, name, input)
++}
++
+ function handleMessage(run: Run, m: SDKMessage): void {
+   const roomId = run.roomId
+   if (m.type === 'rate_limit_event') {
+@@ -958,6 +982,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
+           if (b.type !== 'tool_use' || !b.id || !b.name) continue
+           const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>
+           noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
++          countCall(run, m.parent_tool_use_id, b.id, b.name, input)
+           changed = toolUse(run.board, Date.now() - run.startedAt, m.parent_tool_use_id, b.id, b.name, input) || changed
+         }
+         if (changed) boardChanged(run)
+@@ -1010,6 +1035,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
+           const video = videoRuns.get(run)
+           if (video && b.name.startsWith(ROOM_TOOL_PREFIX) && JSON.stringify(input).toLowerCase().includes(video.file.toLowerCase())) video.calls.add(b.id)
+           noteToolUse(run, b.id, b.name, input) // files written in git-ignored places (./changes.ts)
++          countCall(run, null, b.id, b.name, input)
+           closeThink(run)
+           const le =
+             run.toolEntries.get(b.id) ??
+@@ -1046,6 +1072,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
+       for (const b of results) {
+         if (!b.tool_use_id) continue
+         noteToolResult(run, b.tool_use_id, !!b.is_error)
++        repeatOf(run)?.result(b.tool_use_id, !!b.is_error, b.content)
+         boardHit =
+           toolResult(run.board, Date.now() - run.startedAt, parent, b.tool_use_id, !!b.is_error, structured, resultText(b.content)) ||
+           boardHit
+@@ -1484,8 +1511,10 @@ export async function startRun(
+     }
+   }
+ 
+-  // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" / "#모델바뀜" typed by a person in a Claude room
+-  const fake = !codex && !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text) : null
++  // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" … typed by a person in a Claude / Codex room
++  const fake = !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text, codex) : null
++  // Antigravity and AI 회의 participants (their chat is not on the screen) are not counted
++  if (!agy && !saved.teamId) startRepeat(run, repeatFailCount(), (agent, n) => tellRepeat(run, agent, n))
+   if (opts.compact) run.compacting = true
+   else {
+     const um = persist(roomId, 'user', text, undefined, att?.infos, {
+@@ -1523,13 +1552,15 @@ export async function startRun(
+     if (run.stopping) {
+       persist(roomId, 'system', '중지했어요.')
+       await endRun(run)
+-    } else if (fake) await driveFake(run, fake, (m) => handleMessage(run, m))
++    } else if (fake) await driveFake(run, fake, (m) => handleMessage(run, m), (ev) => handleCodexEvent(run, ev))
+     else if (agy && agyExe) await driveAgy(run, room, agyExe, prompt, att)
+     else if (codex) await driveCodex(run, room, exe, prompt, att)
+     else await drive(run, room, exe, att)
+-  })().catch(() => {
+-    /* drivers end the run in their own finally */
+-  })
++  })()
++    .catch(() => {
++      /* drivers end the run in their own finally */
++    })
++    .finally(() => dropRepeat(run))
+   return { ok: true, runId: run.runId }
+ }
+ 
+@@ -1587,9 +1618,17 @@ bindExtRunner({
+   refuse: refuseDirectCards
+ })
+ 
++/** cards refused by the 외부 도구 gate, not by the person */
++const gateRefused = new WeakSet<CcPermissionRequest>()
++function refuseByGate(run: Run, requestId: string): void {
++  const p = run.pending.get(requestId)
++  if (p) gateRefused.add(p.request)
++  resolvePending(run, requestId, 'deny', extDirectDeny(run))
++}
++
+ /** The room was blocked or switched on: ordinary cards that would go around the gate are refused at once. */
+ function refuseDirectCards(run: Run): void {
+-  for (const [id, p] of [...run.pending]) if (p.direct?.()) resolvePending(run, id, 'deny', extDirectDeny(run))
++  for (const [id, p] of [...run.pending]) if (p.direct?.()) refuseByGate(run, id)
+ }
+ 
+ /** Immediate stop (room delete / app quit). */
+@@ -1647,6 +1686,7 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments
+   run.askedMore = runAsk(text, att?.infos) // 작업실: "추가로 보낸 말" (the card's 맡긴 일 stays what started the run)
+   rooms.touchRoom(roomId)
+   turnStarted(run)
++  repeatOf(run)?.reset()
+   run.bgSince = undefined // the person is here: the wait is counted anew from the next answer
+   if (deny) {
+     for (const [id, p] of [...run.pending.entries()]) {
+@@ -1682,7 +1722,7 @@ export function answerPermission(roomId: string, requestId: string, decision: Cc
+   }
+   // the room may use the gate since this card came up
+   if (decision !== 'deny' && p.direct) {
+-    if (p.direct()) return resolvePending(run, requestId, 'deny', extDirectDeny(run))
++    if (p.direct()) return refuseByGate(run, requestId)
+     if (run.extOff && !run.extScanned && isOtherServer(p.request.toolName)) {
+       // which servers go around it is being asked right now (4 seconds at most): then this answer counts
+       void scanServers(run).then(() => answerPermission(roomId, requestId, decision, viaCard))
+diff --git a/src/main/claudeCode/schedules.ts b/src/main/claudeCode/schedules.ts
+index fab3bb2..fc4df10 100644
+--- a/src/main/claudeCode/schedules.ts
++++ b/src/main/claudeCode/schedules.ts
+@@ -143,17 +143,20 @@ const toSchedule = (r: Row): CcSchedule | null => {
+   }
+ }
+ 
++/** schedules (and their history) of rooms in the trash are never listed, changed or run */
++const LIVE_ROOM = 'room_id IN (SELECT id FROM cc_rooms WHERE deleted_at IS NULL)'
++
+ export function listSchedules(roomId?: string): CcSchedule[] {
+   const rows = (
+     roomId
+-      ? getDb().prepare('SELECT * FROM cc_schedules WHERE room_id = ? ORDER BY created_at').all(roomId)
+-      : getDb().prepare('SELECT * FROM cc_schedules ORDER BY created_at').all()
++      ? getDb().prepare(`SELECT * FROM cc_schedules WHERE room_id = ? AND ${LIVE_ROOM} ORDER BY created_at`).all(roomId)
++      : getDb().prepare(`SELECT * FROM cc_schedules WHERE ${LIVE_ROOM} ORDER BY created_at`).all()
+   ) as Row[]
+   return rows.map(toSchedule).filter((s): s is CcSchedule => !!s)
+ }
+ 
+ export function getSchedule(id: string): CcSchedule | null {
+-  const r = getDb().prepare('SELECT * FROM cc_schedules WHERE id = ?').get(id) as Row | undefined
++  const r = getDb().prepare(`SELECT * FROM cc_schedules WHERE id = ? AND ${LIVE_ROOM}`).get(id) as Row | undefined
+   return r ? toSchedule(r) : null
+ }
+ 
+@@ -205,16 +208,22 @@ export function deleteSchedule(id: string): void {
+   emitSchedules()
+ }
+ 
+-export function deleteRoomSchedules(roomId: string): void {
+-  getDb().prepare('DELETE FROM cc_schedules WHERE room_id = ?').run(roomId)
+-  for (const [k, v] of pendingRun) if (v.roomId === roomId) pendingRun.delete(k)
++/** Room moved to the trash (rooms.trashRoom switched its schedules off): a scheduled run going on is stopped with it, so
++ *  its history line is closed here and its end changes nothing any more. */
++export function forgetRoomRuns(roomId: string): void {
++  const p = pendingRun.get(roomId)
++  if (!p) return
++  pendingRun.delete(roomId)
++  const note = '방을 휴지통으로 옮겨 중지했어요.'
++  getDb().prepare("UPDATE cc_schedule_runs SET status = 'stopped', note = ? WHERE id = ?").run(note, p.historyId)
++  getDb().prepare("UPDATE cc_schedules SET last_status = 'stopped', last_note = ? WHERE id = ?").run(note, p.scheduleId)
+ }
+ 
+ export function scheduleRuns(scheduleId?: string): CcScheduleRun[] {
+   const rows = (
+     scheduleId
+-      ? getDb().prepare('SELECT * FROM cc_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 100').all(scheduleId)
+-      : getDb().prepare('SELECT * FROM cc_schedule_runs ORDER BY id DESC LIMIT 100').all()
++      ? getDb().prepare(`SELECT * FROM cc_schedule_runs WHERE schedule_id = ? AND ${LIVE_ROOM} ORDER BY id DESC LIMIT 100`).all(scheduleId)
++      : getDb().prepare(`SELECT * FROM cc_schedule_runs WHERE ${LIVE_ROOM} ORDER BY id DESC LIMIT 100`).all()
+   ) as { id: number; schedule_id: string; room_id: string; at: number; status: string; note: string; caught_up: number }[]
+   return rows.map((r) => ({
+     id: r.id,
+@@ -313,6 +322,10 @@ const deferredTo = new Map<string, number>()
+ async function fire(s: CcSchedule, caughtUp: boolean): Promise<void> {
+   const db = getDb()
+   const now = Date.now()
++  // it waited for the ones before it: switched off, changed or its room put in the trash meanwhile = not run (and above all
++  // not switched on again below)
++  const cur = getSchedule(s.id)
++  if (!cur?.enabled || cur.nextRunAt !== s.nextRunAt) return
+   // plan the next time first: whatever happens below, this due time is consumed exactly once
+   const next = s.rule.type === 'once' ? null : nextRun(s.rule, now)
+   db.prepare('UPDATE cc_schedules SET next_run_at = ?, enabled = ? WHERE id = ?').run(
+@@ -372,7 +385,7 @@ async function tick(startup: boolean): Promise<void> {
+     const now = Date.now()
+     const due = (
+       getDb()
+-        .prepare('SELECT * FROM cc_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at')
++        .prepare(`SELECT * FROM cc_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? AND ${LIVE_ROOM} ORDER BY next_run_at`)
+         .all(now) as Row[]
+     )
+       .map(toSchedule)
+diff --git a/src/main/claudeCode/unityCheck.ts b/src/main/claudeCode/unityCheck.ts
+index b8299c3..f0badc3 100644
+--- a/src/main/claudeCode/unityCheck.ts
++++ b/src/main/claudeCode/unityCheck.ts
+@@ -62,12 +62,13 @@ function saveAutoCheck(on: boolean): void {
+   saveUser({ autoCheck: on })
+ }
+ 
+-/** this room only: add to / remove from autoCheckOffRooms (rooms deleted later are dropped on the next save) */
++/** this room only: add to / remove from autoCheckOffRooms (rooms deleted for good are dropped on the next save; one in the
++ *  trash stays off when it is restored) */
+ function saveRoomOn(roomId: string, on: boolean): void {
+   const set = offRooms()
+   if (on) set.delete(roomId)
+   else set.add(roomId)
+-  saveUser({ autoCheckOffRooms: [...set].filter((id) => id === roomId || !!rooms.getRoom(id)) })
++  saveUser({ autoCheckOffRooms: [...set].filter((id) => id === roomId || rooms.roomExists(id)) })
+ }
+ 
+ /** unity.user.json fields (other keys kept; temp file then rename, so a failed write never half-writes it). */
+diff --git a/src/main/codex/runner.ts b/src/main/codex/runner.ts
+index b8a1087..28a4660 100644
+--- a/src/main/codex/runner.ts
++++ b/src/main/codex/runner.ts
+@@ -14,6 +14,7 @@ import {
+ import type { CcRoom } from '../../shared/ipc'
+ import { promptText, videoNote, type PreparedAttachments } from '../claudeCode/attachments'
+ import { codexAgentActivity, codexAgentCall, codexTodos } from '../claudeCode/board'
++import { repeatOf } from '../claudeCode/repeatFailCore'
+ import { reviewClaudeOnce } from '../claudeCode/review'
+ import { codexReservedFor, prepareHelpers } from '../claudeCode/roomHelpers'
+ import * as rooms from '../claudeCode/rooms'
+@@ -183,9 +184,12 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
+     }
+     case 'command_execution': {
+       const e = entryFor(run, item, 'command', shortCommand(item.command ?? ''))
++      repeatOf(run)?.used('', item.id, 'command', item.command)
+       if (!done && item.status === 'in_progress') return
+       const code = item.exit_code
+       const ok = item.status === 'completed' && (code === undefined || code === 0)
++      // (a failure with an exit code and no output is not counted: ../claudeCode/repeatFailCore.ts)
++      if (done) repeatOf(run)?.result(item.id, !ok, item.aggregated_output, code)
+       const out = tail(item.aggregated_output ?? '', 600)
+       const head = code !== undefined ? `종료 코드 ${code}` : item.status === 'failed' ? '실패' : ''
+       logEnd(run, e, ok ? 'ok' : 'error', { result: [head, out].filter(Boolean).join('\n') || undefined })
+@@ -349,7 +353,8 @@ function judgeLogin(run: Run): void {
+   send({ roomId: run.roomId, type: 'result', ok: false, error: loginLostText() })
+ }
+ 
+-function handleEvent(run: Run, ev: ThreadEvent): void {
++/** exported for ../claudeCode/devFake.ts only (through ../claudeCode/runner.ts) */
++export function handleEvent(run: Run, ev: ThreadEvent): void {
+   switch (ev.type) {
+     case 'thread.started': {
+       run.gotInit = true
+diff --git a/src/main/events.ts b/src/main/events.ts
+index fed0d22..166ae8a 100644
+--- a/src/main/events.ts
++++ b/src/main/events.ts
+@@ -28,6 +28,8 @@ export interface HubEventMap {
+   'cc:run-end': { roomId: string; runId: string; engine: CcEngine; ok: boolean; stopped: boolean; quiet?: boolean }
+   /** cc: a running room showed progress (new step or answer text). Throttled by the sender: at most once per 15 s per room */
+   'cc:run-activity': { roomId: string; at: number }
++  /** cc: the same call failed with the same error N times in this run (once per run; ./claudeCode/repeatFailCore.ts). No command or error text. */
++  'cc:run-repeat-fail': { roomId: string; runId: string }
+   /** cc: a card is waiting for the user. kind absent / 'tool' = tool permission (summary = short input summary);
+    *  'question' / 'plan' / 'external' = question / plan / 외부 도구 card: summary is '' (their content is never put on this bus) and
+    *  they can only be answered on the card in the room */
+diff --git a/src/main/extTools/store.ts b/src/main/extTools/store.ts
+index 3886ad0..409d522 100644
+--- a/src/main/extTools/store.ts
++++ b/src/main/extTools/store.ts
+@@ -206,12 +206,12 @@ export interface RecentCall {
+   outcome: string
+   reason: string
+ }
+-/** newest first. key = projectKey() of the folder: how it was stored before 0029 (the folder itself = without those) */
++/** newest first, without rooms in the trash. key = projectKey() of the folder: how it was stored before 0029 (the folder itself = without those) */
+ export const recentCalls = (serverId: ExtServerId, project: string, key: string, max: number): RecentCall[] =>
+   getDb()
+     .prepare(
+       `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.file, c.tool, c.kind, c.decision, c.outcome, c.reason
+-         FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) ORDER BY c.id DESC LIMIT ?`
++         FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) AND r.deleted_at IS NULL ORDER BY c.id DESC LIMIT ?`
+     )
+     .all(serverId, project, key, max) as RecentCall[]
+ 
+diff --git a/src/renderer/ClaudeCode/Compare.tsx b/src/renderer/ClaudeCode/Compare.tsx
+index 76bfbed..2e502dc 100644
+--- a/src/renderer/ClaudeCode/Compare.tsx
++++ b/src/renderer/ClaudeCode/Compare.tsx
+@@ -179,8 +179,7 @@ export function CompareSetup({ origin, initialText, onClose, onSent }: SetupProp
+             {permission === 'edit' && (
+               <p className="cx-warn">
+                 <Ic icon={TriangleAlert} className="lead" />
+-                같은 폴더를 여러 AI가 동시에 고칠 수 있어요. 서로의 수정을 덮어쓰거나 결과가 섞일 수 있으니, git 으로
+-                되돌릴 수 있는 폴더에서만 쓰세요.
++                여러 AI 의 수정이 겹칠 수 있어요. 중요한 파일은 먼저 백업해 주세요.
+               </p>
+             )}
+           </div>
+diff --git a/src/renderer/ClaudeCode/Composer.tsx b/src/renderer/ClaudeCode/Composer.tsx
+index 17b80ea..25bc3d9 100644
+--- a/src/renderer/ClaudeCode/Composer.tsx
++++ b/src/renderer/ClaudeCode/Composer.tsx
+@@ -27,6 +27,7 @@ import { addFiles, attachIcon, clearNote, clearSent, fmtSize, pickFiles, removeI
+ import { ccModelFields } from '../../shared/ccModels'
+ import { videoSoundUnsure, videoViewOf } from '../../shared/videoView'
+ import { startHandoff } from './Handoff'
++import { folderBusyParts } from './labels'
+ import { canRequestClaudeReview, confirmClaudeReview } from './Review'
+ import { useModelCatalogs } from './models'
+ import { goToRoom } from './nav'
+@@ -183,7 +184,7 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
+   const caretRef = useRef<number | null>(null)
+   const listRef = useRef<HTMLDivElement>(null)
+   const draft = useDraft(room.id)
+-  const agyOn = useCc().agyEnabled
++  const { agyEnabled: agyOn, folderBusyTick } = useCc()
+   const hasVideo = draft.items.some((a) => a.kind === 'video')
+   /** who watches an attached video; an Antigravity helper counts only while Antigravity is on in the settings */
+   const videoView = videoViewOf(room.engine, room.helpers?.filter((h) => h !== 'antigravity' || agyOn))
+@@ -204,6 +205,22 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
+     inputRef.current?.focus()
+   }, [room.id])
+ 
++  // 다른 방이 같은 프로젝트에서 작업 중: asked when the room is opened (before anything is typed), when a run starts or
++  // ends anywhere, and when this room's folder / permission changes. The answer keeps the key it was asked for, so a
++  // late one never shows in another room. It only informs: sending is never held back.
++  const busyKey = `${room.id}\n${room.cwd}\n${room.permission}`
++  const [folderBusy, setFolderBusy] = useState<{ key: string; names: string[]; text: string }>({ key: '', names: [], text: '' })
++  useEffect(() => {
++    let alive = true
++    window.hub
++      .invoke('cc:folderBusy', { roomId: room.id })
++      .then((r) => alive && setFolderBusy({ key: busyKey, names: r.names, text: r.text }))
++      .catch(() => alive && setFolderBusy({ key: busyKey, names: [], text: '' }))
++    return () => {
++      alive = false
++    }
++  }, [busyKey, folderBusyTick])
++
+   // the video was taken out: what was said about it no longer holds
+   useEffect(() => {
+     if (!hasVideo) setError((cur) => (cur === ATTACH_TEXT.videoNoHelper || cur === ATTACH_TEXT.videoNoCompare ? '' : cur))
+@@ -465,6 +482,10 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
+   }, [running])
+ 
+   const denyHint = running && pendingCount > 0 && defMode === 'steer'
++  const busyLine =
++    !denyHint && folderBusy.key === busyKey && (text.trim() || draft.items.length > 0)
++      ? folderBusyParts(folderBusy.names, folderBusy.text)
++      : null
+   const modeLabel = (m: CcSendMode): string =>
+     m === 'steer' && pendingCount > 0
+       ? pendingKind === 'question'
+@@ -611,6 +632,13 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
+                 : '승인 요청이 열려 있어요. 지금 보내면 그 요청을 거절하고, 이 메시지를 이유로 Claude 에게 전해요.'}
+           </div>
+         )}
++        {busyLine && (
++          <div className="cc-input-hint cc-busy-hint" title={folderBusy.names.join(', ')}>
++            <span className="fixed">{busyLine.before}</span>
++            <span className="name">{busyLine.name}</span>
++            <span className="fixed end">{busyLine.after}</span>
++          </div>
++        )}
+         {openVars.length > 0 && (
+           <div className="cc-input-hint">
+             <Ic icon={FileText} className="lead" />
+diff --git a/src/renderer/ClaudeCode/ListMenu.tsx b/src/renderer/ClaudeCode/ListMenu.tsx
+index 7dbaac0..6514024 100644
+--- a/src/renderer/ClaudeCode/ListMenu.tsx
++++ b/src/renderer/ClaudeCode/ListMenu.tsx
+@@ -1,4 +1,4 @@
+-// [cc] "⋯" of the room list head: 보기 방식 (radio) / 새 섹션 / 예약 모두 보기. It replaces the row that used to sit
++// [cc] "⋯" of the room list head: 보기 방식 (radio) / 새 섹션 / 예약 모두 보기 / 휴지통. It replaces the row that used to sit
+ // under the search box, so the list is one row longer. RoomList.tsx owns the state and draws this button into the
+ // list head (a slot element of index.tsx / Team.tsx) through a portal.
+ // The menu looks like the list's right-click menus (.cc-menu) and is drawn on document.body, kept inside the pane
+@@ -6,7 +6,7 @@
+ // Keys: ↑ ↓ Home End move, Esc closes; closing gives the focus back to the button.
+ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+ import { createPortal } from 'react-dom'
+-import { AlarmClock, Check, Ellipsis, Plus } from 'lucide-react'
++import { AlarmClock, Check, Ellipsis, Plus, Trash2 } from 'lucide-react'
+ import { useOverlay } from '../layout/overlay'
+ import { Ic } from './icons'
+ import {
+@@ -33,6 +33,10 @@ interface Props {
+   /** absent = no schedules here (AI 회의 tab) */
+   onSchedules?: () => void
+   scheduleCount: number
++  /** absent = no 휴지통 here (AI 회의 tab) */
++  onTrash?: () => void
++  trashCount?: number
++  trashLabel?: string
+ }
+ 
+ const GAP = 4
+@@ -45,7 +49,10 @@ export function ListMoreMenu({
+   onNewSection,
+   newSectionOff,
+   onSchedules,
+-  scheduleCount
++  scheduleCount,
++  onTrash,
++  trashCount = 0,
++  trashLabel
+ }: Props): React.JSX.Element {
+   const btnRef = useRef<HTMLButtonElement>(null)
+   const menuRef = useRef<HTMLDivElement>(null)
+@@ -206,6 +213,15 @@ export function ListMoreMenu({
+                 {scheduleCount > 0 && <span className="cc-menu-arrow">{scheduleCount}</span>}
+               </button>
+             )}
++            {onTrash && (
++              <button className="cc-menu-item" role="menuitem" onClick={() => pick(onTrash)}>
++                <span className="cc-menu-check">
++                  <Ic icon={Trash2} size="xs" />
++                </span>
++                <span className="cc-menu-label">{trashLabel}</span>
++                {trashCount > 0 && <span className="cc-menu-arrow">{trashCount}</span>}
++              </button>
++            )}
+           </div>,
+           document.body
+         )}
+diff --git a/src/renderer/ClaudeCode/RoomDialog.tsx b/src/renderer/ClaudeCode/RoomDialog.tsx
+index 8438dbf..7803ea0 100644
+--- a/src/renderer/ClaudeCode/RoomDialog.tsx
++++ b/src/renderer/ClaudeCode/RoomDialog.tsx
+@@ -17,9 +17,11 @@ import {
+   COMMON_LINK_TIP,
+   ENGINE_NAME,
+   ENGINE_SPEAKER,
++  fillText,
+   permHelp,
+   permOption,
+   RULES_FOLD_TIP,
++  trashText,
+   rulesFoldLabel,
+   WEIGHT_FOLD_TIP,
+   weightFoldLabel,
+@@ -38,6 +40,7 @@ import { commonSettingsIdle, Fold } from './CommonSettings'
+ import { X } from 'lucide-react'
+ import { Ic } from './icons'
+ import { useCc } from './store'
++import type { TrashData } from './Trash'
+ import '../Settings/settings.css'
+ import './room-dialog.css'
+ 
+@@ -45,6 +48,8 @@ interface Props {
+   /** engine for a new room (an existing room keeps its own) */
+   engine?: CcEngine
+   room?: CcRoom
++  /** 휴지통 of this engine: the wording of [휴지통으로] and how long a room is kept */
++  trash: TrashData
+   onClose: () => void
+   onSaved: (room: CcRoom) => void
+   onDeleted?: (id: string) => void
+@@ -52,7 +57,7 @@ interface Props {
+ 
+ const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? ''
+ 
+-export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSaved, onDeleted }: Props): React.JSX.Element {
++export function RoomDialog({ engine: newEngine = 'claude', room, trash, onClose, onSaved, onDeleted }: Props): React.JSX.Element {
+   useOverlay(true) // web views draw on top of app UI otherwise
+   const engine: CcEngine = room?.engine ?? newEngine
+   const codex = engine === 'codex'
+@@ -247,10 +252,20 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
+   }
+ 
+   const remove = async (): Promise<void> => {
+-    if (!room) return
+-    if (!window.confirm(`'${room.name}' 방과 대화 기록을 삭제할까요?\n(작업 폴더의 파일은 지워지지 않아요)`)) return
+-    await window.hub.invoke('cc:deleteRoom', { id: room.id })
+-    onDeleted?.(room.id)
++    if (!room || busy) return
++    setBusy(true)
++    setError('')
++    try {
++      const list = trash.list ?? (await trash.reload())
++      const ask = trashText(list, list?.keepDays === 0 ? 'moveConfirmForever' : 'moveConfirm')
++      if (!window.confirm(fillText(ask, { room: room.name, days: list?.keepDays ?? '' }))) return
++      await window.hub.invoke('cc:deleteRoom', { id: room.id })
++      onDeleted?.(room.id)
++    } catch (e) {
++      setError(String((e as Error).message).replace(/^.*Error: /, ''))
++    } finally {
++      setBusy(false)
++    }
+   }
+ 
+   const exportMd = async (): Promise<void> => {
+@@ -435,8 +450,8 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
+         {error && <p role="alert" className="cx-warn cc-room-error">{error}</p>}
+         <div className="cc-dialog-foot">
+           {room && (
+-            <button className="cx-btn danger" onClick={() => void remove()}>
+-              방 삭제
++            <button className="cx-btn danger" disabled={busy} onClick={() => void remove()}>
++              {trashText(trash.list, 'moveButton')}
+             </button>
+           )}
+           {room && (
+diff --git a/src/renderer/ClaudeCode/RoomList.tsx b/src/renderer/ClaudeCode/RoomList.tsx
+index 15a38cb..bef45e1 100644
+--- a/src/renderer/ClaudeCode/RoomList.tsx
++++ b/src/renderer/ClaudeCode/RoomList.tsx
+@@ -203,6 +203,10 @@ interface Props {
+   onEdit: (room: CcRoom) => void
+   /** schedule manager: a room's schedules, or null = every room (not used by the team tab) */
+   onSchedules: (room: CcRoom | null) => void
++  /** 휴지통 of the "⋯" menu (absent in the team tab) */
++  onTrash?: () => void
++  trashCount?: number
++  trashLabel?: string
+   /** tooltip of a row (absent = folder + permission) */
+   tipOf?: (room: CcRoom) => string
+   /** element in the list head where the "⋯" menu button is drawn (null until the head is mounted) */
+@@ -235,6 +239,9 @@ export function RoomList({
+   onOpen,
+   onEdit,
+   onSchedules,
++  onTrash,
++  trashCount,
++  trashLabel,
+   tipOf,
+   menuSlot
+ }: Props): React.JSX.Element {
+@@ -815,6 +822,9 @@ export function RoomList({
+             newSectionOff={hidden}
+             onSchedules={team ? undefined : () => onSchedules(null)}
+             scheduleCount={team ? 0 : cc.schedules.length}
++            onTrash={onTrash}
++            trashCount={trashCount}
++            trashLabel={trashLabel}
+           />,
+           menuSlot
+         )}
+diff --git a/src/renderer/ClaudeCode/claude-code.css b/src/renderer/ClaudeCode/claude-code.css
+index fae060b..b5b7db7 100644
+--- a/src/renderer/ClaudeCode/claude-code.css
++++ b/src/renderer/ClaudeCode/claude-code.css
+@@ -2541,6 +2541,41 @@
+   flex-shrink: 0;
+ }
+ 
++/* ---------- 휴지통 (Trash.tsx): 창과 줄 모양은 예약 창(.cc-sch)을 함께 써요. 좁으면 이름과 폴더가 줄고 남은 날과 버튼은 남아요 ---------- */
++.cc-trash:focus {
++  outline: none;
++}
++.cc-trash-item {
++  align-items: center;
++}
++.cc-trash-name,
++.cc-trash-folder {
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++.cc-trash-name {
++  font-size: var(--font-md, 13px);
++}
++.cc-trash-sub {
++  display: flex;
++  gap: 8px;
++  font-size: var(--font-sm, 12px);
++  color: var(--text-dim);
++}
++.cc-trash-left {
++  flex-shrink: 0;
++  white-space: nowrap;
++}
++.cc-trash .cc-trash-note {
++  flex-shrink: 0;
++  max-height: 15vh;
++  padding: 8px 16px;
++  overflow: auto;
++  overflow-wrap: anywhere;
++}
++
+ /* ---------- scheduled runs (Schedules.tsx) ---------- */
+ .cc-room-sch {
+   flex-shrink: 0;
+@@ -2774,6 +2809,26 @@
+   line-height: 1.4;
+   color: var(--text-dim);
+ }
++/* 다른 방이 작업 중: 한 줄. 좁으면 방 이름이 먼저 줄고(…), 더 좁으면 앞쪽이 잘려 끝말은 늘 남아요 */
++.cc-busy-hint {
++  display: flex;
++  justify-content: flex-end;
++  min-width: 0;
++  overflow: hidden;
++  white-space: nowrap;
++}
++.cc-busy-hint .name {
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++.cc-busy-hint .fixed {
++  flex-shrink: 0;
++  white-space: pre;
++}
++.cc-busy-hint .end {
++  margin-right: auto;
++}
+ .cc-perm-hint {
+   font-size: var(--font-xs, 11px);
+   color: var(--text-dim);
+diff --git a/src/renderer/ClaudeCode/drafts.ts b/src/renderer/ClaudeCode/drafts.ts
+index 02688d5..aed63e0 100644
+--- a/src/renderer/ClaudeCode/drafts.ts
++++ b/src/renderer/ClaudeCode/drafts.ts
+@@ -126,6 +126,11 @@ export function removeItem(roomId: string, id: string): void {
+   void window.hub.invoke('cc:discardAttachments', { ids: [id] })
+ }
+ 
++/** The room was moved to 휴지통 / deleted: main threw its staged files away, so a restored room starts with none. */
++export function dropDraft(roomId: string): void {
++  if (drafts.delete(roomId)) listeners.forEach((l) => l())
++}
++
+ /** After a successful send (main already consumed the staged files). */
+ export function clearSent(roomId: string, ids: string[]): void {
+   patch(roomId, { items: get(roomId).items.filter((a) => !ids.includes(a.id)), note: '' })
+diff --git a/src/renderer/ClaudeCode/index.tsx b/src/renderer/ClaudeCode/index.tsx
+index baaff80..89ab1eb 100644
+--- a/src/renderer/ClaudeCode/index.tsx
++++ b/src/renderer/ClaudeCode/index.tsx
+@@ -7,7 +7,7 @@ import { onApp, useAppEvent } from '../layout/appBus'
+ import type { CcEngine, CcRoom } from '../../shared/ipc'
+ import { ChatView } from './ChatView'
+ import { CompareHost } from './Compare'
+-import { enginePrefix as prefix, ENGINE_NAME } from './labels'
++import { enginePrefix as prefix, ENGINE_NAME, trashText } from './labels'
+ import { McpDialog } from './Mcp'
+ import { RoomDialog } from './RoomDialog'
+ import { RoomList } from './RoomList'
+@@ -16,6 +16,7 @@ import { NotFound } from './NotFound'
+ import { SERVICE_OF } from './nav'
+ import { SearchBox } from './Search'
+ import { ensureStatus, holdStatus, requestJump, retryStatus, useCc, type StatusCheck } from './store'
++import { TrashDialog, useTrash } from './Trash'
+ import { UsageCard } from './UsageCard'
+ import { WatchDialog } from './Watch'
+ import { WorkroomView } from './Workroom'
+@@ -102,6 +103,9 @@ export function ClaudeCodePane({
+   const [dialog, setDialog] = useState<Dialog>(null)
+   /** schedule manager: undefined = closed, null = every room */
+   const [schedFor, setSchedFor] = useState<CcRoom | null | undefined>(undefined)
++  /** 휴지통 of this engine: count in the list's [⋯] menu, the window, the wording of [휴지통으로] */
++  const trash = useTrash(engine)
++  const [trashOpen, setTrashOpen] = useState(false)
+   const [search, setSearch] = useState('')
+   /** 도구 창 (연결·양쪽 비교·점검·업데이트; Antigravity pane has no 연결 tab) */
+   const [mcpOpen, setMcpOpen] = useState(false)
+@@ -285,6 +289,9 @@ export function ClaudeCodePane({
+             onOpen={pickRoom}
+             onEdit={(r) => setDialog({ mode: 'edit', room: r })}
+             onSchedules={setSchedFor}
++            onTrash={() => setTrashOpen(true)}
++            trashCount={trash.list?.rooms.length ?? 0}
++            trashLabel={trashText(trash.list, 'menu')}
+             menuSlot={moreSlot}
+           />
+           <UsageCard engine={engine} data={usage} period={period} onPeriod={pickPeriod} room={room} />
+@@ -357,6 +364,7 @@ export function ClaudeCodePane({
+           onClose={() => setSchedFor(undefined)}
+         />
+       )}
++      {trashOpen && <TrashDialog engine={engine} trash={trash} onClose={() => setTrashOpen(false)} />}
+       <CompareHost />
+       {watchOpen && <WatchDialog onClose={() => setWatchOpen(false)} />}
+       {mcpOpen && <McpDialog key={engine} engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
+@@ -365,6 +373,7 @@ export function ClaudeCodePane({
+           key={dialog.mode === 'edit' ? dialog.room.id : 'new'}
+           engine={engine}
+           room={dialog.mode === 'edit' ? dialog.room : undefined}
++          trash={trash}
+           onClose={() => setDialog(null)}
+           onSaved={(r) => {
+             setDialog(null)
+diff --git a/src/renderer/ClaudeCode/labels.ts b/src/renderer/ClaudeCode/labels.ts
+index d28f309..c822d16 100644
+--- a/src/renderer/ClaudeCode/labels.ts
++++ b/src/renderer/ClaudeCode/labels.ts
+@@ -1,5 +1,5 @@
+ // [cc] Korean labels for engines, models, permission levels and progress-log steps.
+-import type { CcEffort, CcEngine, CcPermission, CcSectionScope } from '../../shared/ipc'
++import type { CcEffort, CcEngine, CcPermission, CcSectionScope, CcTrashList } from '../../shared/ipc'
+ import extText from '../../../config/external-tools-text.default.json'
+ 
+ export const ENGINE_NAME: Record<CcEngine, string> = {
+@@ -169,7 +169,7 @@ export const HANDOFF_CLOSE_TIP = '한도가 초기화될 때까지 이 방에서
+ export type RoomView = 'sections' | 'folder' | 'date'
+ export const ROOM_VIEW_LABEL: Record<RoomView, string> = { sections: '내 섹션', folder: '작업 폴더별', date: '날짜별' }
+ export const LIST_MORE_LABEL = '목록 메뉴'
+-export const LIST_MORE_TIP = '목록 메뉴: 보기 방식, 새 섹션, 예약 모두 보기'
++export const LIST_MORE_TIP = '목록 메뉴: 보기 방식, 새 섹션, 예약 모두 보기, 휴지통'
+ export const LIST_MORE_TIP_NO_SCHEDULES = '목록 메뉴: 보기 방식, 새 섹션'
+ export const LIST_MORE_VIEW = '보기 방식'
+ export const LIST_MORE_NEW_SECTION = '새 섹션'
+@@ -179,6 +179,43 @@ export const LIST_MORE_SCHEDULES = '예약 모두 보기…'
+ export const listMoreSchedulesTip = (n: number): string =>
+   `모든 방의 예약 실행을 한 창에서 보고 고쳐요${n ? ` · 지금 ${n}개` : ''}`
+ 
++// ---------- 휴지통 (Trash.tsx, ListMenu.tsx, RoomDialog.tsx) ----------
++// 문구는 config/room-trash.default.json 에 있고 cc:trashList 가 함께 보내요. 아래는 못 불러왔을 때만 쓰는 짧은 글이에요.
++
++const TRASH_FALLBACK: Record<string, string> = {
++  menu: '휴지통',
++  title: '휴지통',
++  restore: '되살리기',
++  purge: '완전히 지우기',
++  purgeConfirm: "'{room}' 방을 완전히 지울까요?",
++  moveButton: '휴지통으로',
++  moveConfirm: "'{room}' 방을 휴지통으로 옮길까요?",
++  moveConfirmForever: "'{room}' 방을 휴지통으로 옮길까요?",
++  failed: '하지 못했어요. 잠시 뒤 다시 눌러 주세요.'
++}
++export const TRASH_LOAD_FAILED = '휴지통을 불러오지 못했어요. 창을 닫았다가 다시 열어 주세요.'
++export const trashText = (list: CcTrashList | null, key: string): string => list?.text[key] || TRASH_FALLBACK[key] || ''
++
++/** {name} places of a wording; a value is put in as it is (never read for places again) */
++export const fillText = (template: string, vars: Record<string, string | number>): string =>
++  template.replace(/\{(\w+)\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? String(vars[k]) : m))
++
++const DAY_MS = 86_400_000
++/** "27일 뒤 삭제 예정"; less than a day left = soon; purgeAt null = never by itself, nothing is said */
++export const trashLeftText = (purgeAt: number | null, now: number, inDays: string, soon: string): string =>
++  purgeAt === null ? '' : purgeAt - now < DAY_MS ? soon : fillText(inDays, { days: Math.round((purgeAt - now) / DAY_MS) })
++
++// ---------- 입력창의 "다른 방이 작업 중" 안내 (Composer.tsx) ----------
++
++/** cc:folderBusy wording around the room name, so only the name is cut (…) when it is narrow; null = nothing to say */
++export function folderBusyParts(names: string[], text: string): { before: string; name: string; after: string } | null {
++  if (!names.length || !text) return null
++  const rest = names.length - 1
++  const at = text.indexOf('{room}')
++  if (at < 0) return { before: '', name: '', after: fillText(text, { n: rest }) }
++  return { before: fillText(text.slice(0, at), { n: rest }), name: names[0], after: fillText(text.slice(at + 6), { n: rest }) }
++}
++
+ // ---------- 방 머리의 "대화 N%" 칩 (ContextMeter.tsx) ----------
+ 
+ export const CTX_CHIP_COMPACT = '정리하기'
+diff --git a/src/renderer/ClaudeCode/store.ts b/src/renderer/ClaudeCode/store.ts
+index 4e2cd05..67c040a 100644
+--- a/src/renderer/ClaudeCode/store.ts
++++ b/src/renderer/ClaudeCode/store.ts
+@@ -21,6 +21,7 @@ import type {
+   CcSection,
+   CcStatus
+ } from '../../shared/ipc'
++import { dropDraft } from './drafts'
+ import { setCatalog } from './models'
+ 
+ /** last compare send (기능 A), kept so the result window can be reopened */
+@@ -79,6 +80,10 @@ interface State {
+   chats: Record<string, RoomChat>
+   /** bumped when a run log is saved or a room is deleted: token usage cards refetch */
+   usageTick: number
++  /** bumped when a run that may change files starts / ends anywhere: the Composer asks cc:folderBusy again */
++  folderBusyTick: number
++  /** bumped when 휴지통 changed: its count and list are read again (Trash.tsx) */
++  trashTick: number
+   /** search result clicked: the chat showing this room scrolls to the message and flashes it */
+   jump: { roomId: string; messageId: number; seq: number } | null
+   /** every schedule (기능 C) */
+@@ -99,6 +104,8 @@ const initialState = (): State => ({
+   sections: [],
+   chats: {},
+   usageTick: 0,
++  folderBusyTick: 0,
++  trashTick: 0,
+   jump: null,
+   schedules: [],
+   compare: null,
+@@ -174,8 +181,15 @@ function onEvent(ev: CcEvent): void {
+     case 'schedules':
+       set({ schedules: ev.schedules })
+       return
++    case 'folder-busy':
++      set({ folderBusyTick: state.folderBusyTick + 1 })
++      return
++    case 'trash':
++      set({ trashTick: state.trashTick + 1 })
++      return
+     case 'room': {
+       if (!ev.room) {
++        dropDraft(id)
+         const chats = { ...state.chats }
+         delete chats[id]
+         set({ rooms: state.rooms.filter((r) => r.id !== id), chats, usageTick: state.usageTick + 1 })
+diff --git a/src/shared/ipc/cc.ts b/src/shared/ipc/cc.ts
+index 423b26a..e41d5c9 100644
+--- a/src/shared/ipc/cc.ts
++++ b/src/shared/ipc/cc.ts
+@@ -1103,7 +1103,37 @@ export interface CcRoomSnapshot {
+   review?: CcReviewLive | null
+ }
+ 
++/** one room in 휴지통. folder = last part of its work folder only */
++export interface CcTrashRoom {
++  id: string
++  name: string
++  folder: string
++  deletedAt: number
++  /** epoch ms when it goes for good; null = never by itself */
++  purgeAt: number | null
++  /** its run is still ending: neither restore nor purge yet */
++  stopping: boolean
++}
++
++/** text = Korean strings of config/room-trash.default.json for the window and the confirm boxes */
++export interface CcTrashList {
++  rooms: CcTrashRoom[]
++  keepDays: number
++  text: Record<string, string>
++}
++
++export interface CcTrashResult {
++  ok: boolean
++  error?: string
++  /** restore: the room has schedules, all switched off */
++  schedulesOff?: boolean
++}
++
+ export type CcEvent =
++  /** a run that may change files started or ended in any room, meeting rooms too (roomId = ''): ask cc:folderBusy again */
++  | { roomId: string; type: 'folder-busy' }
++  /** 휴지통 changed (roomId = '') */
++  | { roomId: string; type: 'trash' }
+   | { roomId: string; type: 'run-start'; runId: string; startedAt: number }
+   | { roomId: string; type: 'run-end' }
+   | { roomId: string; type: 'delta'; text: string }
+@@ -1527,6 +1557,10 @@ export const CcChannels = {
+   createRoom: 'cc:createRoom',
+   updateRoom: 'cc:updateRoom',
+   deleteRoom: 'cc:deleteRoom',
++  trashList: 'cc:trashList',
++  trashRestore: 'cc:trashRestore',
++  trashPurge: 'cc:trashPurge',
++  folderBusy: 'cc:folderBusy',
+   pickFolder: 'cc:pickFolder',
+   messages: 'cc:messages',
+   send: 'cc:send',
+@@ -1658,7 +1692,14 @@ export interface CcInvoke {
+   'cc:listRooms': { req: { engine?: CcEngine } | void; res: CcRoom[] }
+   'cc:createRoom': { req: CcRoomInput; res: CcRoom }
+   'cc:updateRoom': { req: { id: string } & CcRoomInput; res: CcRoom }
++  /** moves the room to 휴지통 (main/claudeCode/trash.ts); its rows go only with cc:trashPurge or after keepDays */
+   'cc:deleteRoom': { req: { id: string }; res: void }
++  'cc:trashList': { req: { engine: CcEngine }; res: CcTrashList }
++  /** only a room that is in the trash and whose run has ended; error = Korean reason */
++  'cc:trashRestore': { req: { id: string }; res: CcTrashResult }
++  'cc:trashPurge': { req: { id: string }; res: CcTrashResult }
++  /** names of other rooms / meetings now changing files in the same project ([] = none). Never a path. */
++  'cc:folderBusy': { req: { roomId: string }; res: { names: string[]; text: string } }
+   /** null = cancelled */
+   'cc:pickFolder': { req: { defaultPath?: string } | void; res: string | null }
+   'cc:messages': { req: { roomId: string }; res: CcRoomSnapshot }
+######## 새 파일 config/room-trash.default.json
+{
+  "_help": [
+    "방 휴지통 설정이에요. 바꾸려면 이 파일이 아니라 %APPDATA%\\ai-hub\\room-trash.user.json 에 바꿀 것만 적으세요. 예: { \"keepDays\": 60 }",
+    "keepDays = 휴지통에 두는 날 수(0~3650). 지나면 앱을 켤 때와 하루에 한 번 완전히 지워요. 0 = 저절로 지우지 않아요.",
+    "내 파일이 깨졌거나 keepDays 값이 잘못됐으면 안전하게 저절로 지우지 않아요.",
+    "text = 화면 문구. {room} = 방 이름, {days} = 남은 날(확인 창에서는 보관 날 수). 빈 글은 기본 문구로 돌아가요."
+  ],
+  "keepDays": 30,
+  "text": {
+    "menu": "휴지통",
+    "title": "휴지통",
+    "empty": "휴지통이 비어 있어요.",
+    "purgeIn": "{days}일 뒤 삭제 예정",
+    "purgeSoon": "곧 삭제 예정",
+    "restore": "되살리기",
+    "purge": "완전히 지우기",
+    "moveButton": "휴지통으로",
+    "moveConfirm": "'{room}' 방을 휴지통으로 옮길까요? {days}일 동안 되살릴 수 있어요. 작업은 중지되고 예약은 꺼져요. 기다리던 메시지와 첨부한 동영상은 되살릴 수 없어요. 프로젝트 파일은 그대로예요.",
+    "moveConfirmForever": "'{room}' 방을 휴지통으로 옮길까요? 직접 지우기 전까지 되살릴 수 있어요. 작업은 중지되고 예약은 꺼져요. 기다리던 메시지와 첨부한 동영상은 되살릴 수 없어요. 프로젝트 파일은 그대로예요.",
+    "purgeConfirm": "'{room}' 방과 대화 기록을 완전히 지울까요? 되살릴 수 없어요.",
+    "restored": "방을 되살렸어요.",
+    "restoredSchedules": "예약은 꺼져 있으니 필요하면 다시 켜 주세요.",
+    "stopping": "멈추는 중이에요. 잠시 뒤 다시 눌러 주세요."
+  }
+}
+######## 새 파일 src/main/claudeCode/folderBusy.ts
+// [cc] cc:folderBusy: names of other rooms / meetings that may be changing files in this room's project right now, for the
+// grey line in the input box. Only tells: nothing is blocked. Rules: ./folderBusyCore.ts. The screen asks when a room is
+// opened, when its permission changes and on the 'folder-busy' event (sent here at every start and end of a run).
+import { noticeText } from './runAuth'
+import { handle } from '../ipc/handle'
+import { busyNames, type BusyRun, type Places } from './folderBusyCore'
+import { repoTop } from './git'
+import { realFolder } from './roomHelpers'
+import * as rooms from './rooms'
+import { onRunsChanged, runs, send } from './runCore'
+import { getTeam } from './teamStore'
+import { detectCwd } from './unity'
+
+/** what is known about a folder is asked again after this long */
+const KEEP_MS = 60_000
+
+function kept<T>(look: (folder: string) => T): (folder: string) => T {
+  const memo = new Map<string, { at: number; value: T }>()
+  return (folder) => {
+    const now = Date.now()
+    const hit = memo.get(folder)
+    if (hit && now - hit.at < KEEP_MS) return hit.value
+    for (const [k, v] of memo) if (now - v.at >= KEEP_MS) memo.delete(k)
+    const value = look(folder)
+    memo.set(folder, { at: now, value })
+    return value
+  }
+}
+
+const places: Places = {
+  unity: kept((folder) => {
+    try {
+      const d = detectCwd(folder)
+      return d.isUnity ? realFolder(d.projectPath) : null
+    } catch {
+      return null
+    }
+  }),
+  top: kept((folder) =>
+    repoTop(folder).then(
+      (p) => (p ? realFolder(p) : null),
+      () => null // no git on this PC
+    )
+  )
+}
+
+function running(): BusyRun[] {
+  return [...runs.values()].flatMap((r) => {
+    if (r.permission === 'read') return []
+    const o = rooms.getRoom(r.roomId)
+    if (!o) return [] // in the trash: it is being stopped
+    const name = (o.teamId && getTeam(o.teamId)?.name) || o.name
+    return [{ roomId: r.roomId, name, teamId: o.teamId ?? null, folder: realFolder(r.cwd ?? o.cwd), permission: r.permission }]
+  })
+}
+
+async function folderBusy(roomId: string): Promise<{ names: string[]; text: string }> {
+  const none = { names: [], text: '' }
+  const room = rooms.getRoom(roomId)
+  // just deleted, or a participant room (the meeting drives it): nobody writes there
+  if (!room || room.teamId) return none
+  const found = await busyNames({ id: room.id, folder: realFolder(room.cwd), permission: room.permission }, running(), places)
+  if (!found.length) return none
+  const text = noticeText(found.length === 1 ? 'folderBusy' : 'folderBusyMore').trim().slice(0, 300)
+  return text ? { names: found, text } : none
+}
+
+export function registerFolderBusyIpc(): void {
+  // a run that only reads never counts, so its start and end change nothing
+  onRunsChanged((run) => {
+    if (run.permission !== 'read') send({ roomId: '', type: 'folder-busy' })
+  })
+  handle('cc:folderBusy', (req) => folderBusy(rooms.checkId(req?.roomId)))
+}
+######## 새 파일 src/main/claudeCode/folderBusyCore.ts
+// [cc] 같은 프로젝트에서 다른 방이 작업 중: pure parts (docs/plans/2026-12-28-same-repo-warning.md). Tested without the app:
+// scripts/folder-busy.test.mjs.
+import { relative } from 'node:path'
+import type { CcPermission } from '../../shared/ipc'
+import { foldersOverlap } from '../codex/collabCore'
+
+/** What is known about a folder; looked up only when it is needed. Paths have their links resolved. */
+export interface Places {
+  /** Unity project folder it belongs to, null = none */
+  unity(folder: string): string | null
+  /** top folder of its git work tree, null = none / no git on this PC */
+  top(folder: string): Promise<string | null>
+}
+
+/** a run going on now */
+export interface BusyRun {
+  roomId: string
+  /** the room's name, for a meeting the meeting's */
+  name: string
+  /** AI 회의 the room belongs to: its participants count once */
+  teamId: string | null
+  folder: string
+  /** what this RUN may do (not the room's setting) */
+  permission: CcPermission
+}
+
+/** (Windows: upper / lower case does not matter) */
+const same = (a: string, b: string): boolean => relative(a, b) === ''
+
+/** Would changes made in the two folders meet? The first rule that can tell decides: one folder holds the other -> two
+ *  Unity projects: only the same one -> the same git work tree. */
+export async function sameProject(a: string, b: string, places: Places): Promise<boolean> {
+  if (foldersOverlap(a, b)) return true
+  const ua = places.unity(a)
+  const ub = ua === null ? null : places.unity(b)
+  if (ua !== null && ub !== null) return same(ua, ub)
+  const [ta, tb] = await Promise.all([places.top(a), places.top(b)])
+  return ta !== null && tb !== null && same(ta, tb)
+}
+
+/** Names of the others that may be changing files where this room works. */
+export async function busyNames(
+  room: { id: string; folder: string; permission: CcPermission },
+  running: readonly BusyRun[],
+  places: Places
+): Promise<string[]> {
+  if (room.permission === 'read') return []
+  const others = running.filter((r) => r.roomId !== room.id && r.permission !== 'read')
+  const hit = await Promise.all(others.map((r) => sameProject(room.folder, r.folder, places)))
+  const seen = new Set<string>()
+  return others.flatMap((r, i) => {
+    const key = r.teamId ?? r.roomId
+    if (!hit[i] || seen.has(key)) return []
+    seen.add(key)
+    return [r.name]
+  })
+}
+######## 새 파일 src/main/claudeCode/repeatFailCore.ts
+// [cc] "같은 작업이 같은 오류로 되풀이" counter of one run. No Electron imports: tested by scripts/repeat-fail.test.mjs.
+// Plan: docs/plans/2026-12-28-repeat-failure-alert.md. The runners (./runner.ts, ../codex/runner.ts) hand over every
+// tool call and its result; when one call (tool + input) failed `limit` times with the same error, `tell` is called,
+// once per run. Other work in between does not matter. Only hashes are kept, in memory, until dropRepeat().
+// Nothing here decides anything about the run, and nothing here throws.
+import { createHash } from 'node:crypto'
+
+export const REPEAT_DEFAULT = 3
+/** calls without a result yet / different failing calls / refused calls remembered per run (the oldest goes first) */
+const MAX_KEPT = 500
+/** an error longer than this is compared by its start and its end */
+const MAX_TEXT = 100_000
+
+const hash = (s: string): string => createHash('sha256').update(s).digest('base64')
+
+/** JSON with sorted keys: the same input always gives the same text */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
+  if (!v || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
+  const o = v as Record<string, unknown>
+  return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stable(o[k])}`).join(',')}}`
+}
+
+/** What a call does. The note Claude writes beside a shell command changes from try to try and is not part of it. */
+function callKey(tool: string, input: unknown): string {
+  if ((tool === 'Bash' || tool === 'PowerShell') && input && typeof input === 'object') {
+    const { description: _note, ...rest } = input as Record<string, unknown>
+    return `${tool}\n${stable(rest)}`
+  }
+  return `${tool}\n${stable(input)}`
+}
+
+/** tool_result content (string or content blocks) as text */
+function plain(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map((b) => (typeof (b as { text?: unknown } | null)?.text === 'string' ? (b as { text: string }).text : '')).join('\n')
+}
+
+const CLOCK = String.raw`\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?`
+const UNIT = String.raw`(?:ms|[µu]s|ns|milliseconds?|secs?|seconds?|s|mins?|minutes?|hrs?|hours?|h)\b|(?:밀리초|시간|초|분)(?!과)`
+
+/** The error without what differs between two equal failures: colours, clock times, durations, the log file line. */
+export function cleanError(content: unknown): string {
+  let s = plain(content)
+  if (s.length > MAX_TEXT) s = `${s.slice(0, MAX_TEXT / 2)}\n${s.slice(-MAX_TEXT / 2)}`
+  return s
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/<\/?tool_use_error>/g, '')
+    .replace(/^\[전체 로그: .*$/gm, '') // ./trimOutput.ts: another file name every time
+    .replace(/^Shell cwd was reset to .*$/gm, '') // added by Claude Code itself
+    .replace(new RegExp(String.raw`(?<![\w-])\d{4}(?:[-/]\d{1,2}[-/]|\. \d{1,2}\. )\d{1,2}\.?(?:[T ]+(?:(?:오전|오후) )?\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2}\b)?`, 'g'), '<t>')
+    .replace(/(?:오전|오후) ?\d{1,2}:\d{2}(?::\d{2})?|(?<![\w:.])\d{1,2}:\d{2}(?::\d{2})? ?[AP]M\b/gi, '<t>')
+    // not after a colon or a letter: "file.ts:12:34:56" is a place, not a time
+    .replace(new RegExp(String.raw`(?<![\w:.])${CLOCK}(?![\w:])`, 'g'), '<t>')
+    .replace(/(?<![\w.])\d+ ?m(?= ?\d+(?:\.\d+)? ?s\b)/g, '<t>')
+    .replace(new RegExp(String.raw`(?<![\w.])\d+(?:[.,]\d+)* ?(?:${UNIT})`, 'g'), '<t>')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** nothing but an exit code (a search that found nothing): not an error text */
+const isEmpty = (clean: string): boolean =>
+  !/[\p{L}\p{N}]/u.test(clean.replace(/^(?:Error: )?Exit code -?\d+/i, '').replace(/<t>|\(?no output\)?/gi, ''))
+
+export interface RepeatFail {
+  /** a call was made. scope = the sub-agent it belongs to, '' = the main AI. The same id again is ignored. */
+  used: (scope: string, id: string, tool: string, input: unknown) => void
+  /** the person refused this call on its card: neither counted nor a break (may come before used()) */
+  refused: (id: string | undefined) => void
+  /** its result came. code = exit code when it is told apart from the text */
+  result: (id: string, failed: boolean, content?: unknown, code?: number) => void
+  /** the person said something during the run: counting starts over (what was told stays told) */
+  reset: () => void
+}
+
+/** limit out of range = REPEAT_DEFAULT. tell(agent, n): agent = a sub-agent's call. */
+export function newRepeatFail(limit: unknown, tell: (agent: boolean, n: number) => void): RepeatFail {
+  const max = typeof limit === 'number' && Number.isInteger(limit) && limit >= 2 && limit <= 100 ? limit : REPEAT_DEFAULT
+  const calls = new Map<string, { key: string; agent: boolean; at: number }>()
+  const fails = new Map<string, { error: string; n: number; at: number }>()
+  const refusedIds = new Set<string>()
+  /** order of calls and results: a call made before the last failure came back was sent together with it */
+  let seq = 0
+  let told = false
+  const trim = (m: Map<string, unknown> | Set<string>): void => {
+    while (m.size > MAX_KEPT) m.delete(m.keys().next().value as string)
+  }
+  const safe = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A): void => {
+    if (told) return
+    try {
+      fn(...a)
+    } catch {
+      /* counting never touches the run */
+    }
+  }
+  return {
+    used: safe((scope, id, tool, input) => {
+      if (!id || calls.has(id)) return
+      calls.set(id, { key: hash(`${scope}\n${callKey(tool, input)}`), agent: !!scope, at: ++seq })
+      trim(calls)
+    }),
+    refused: safe((id) => {
+      if (!id) return
+      refusedIds.add(id)
+      trim(refusedIds)
+    }),
+    result: safe((id, failed, content, code) => {
+      const call = calls.get(id)
+      calls.delete(id)
+      if (refusedIds.delete(id) || !call) return
+      if (!failed) return void fails.delete(call.key)
+      const text = cleanError(content)
+      if (isEmpty(text)) return
+      const error = hash(`${code ?? ''}\n${text}`)
+      const last = fails.get(call.key)
+      const same = last?.error === error
+      if (same && call.at < last.at) return
+      const n = same ? last.n + 1 : 1
+      fails.delete(call.key) // to the end: the oldest goes first
+      fails.set(call.key, { error, n, at: ++seq })
+      trim(fails)
+      if (n < max) return
+      told = true
+      calls.clear()
+      fails.clear()
+      refusedIds.clear()
+      tell(call.agent, n)
+    }),
+    reset: safe(() => fails.clear())
+  }
+}
+
+// ---------- the counter of a run (shared by the runners) ----------
+
+const counters = new WeakMap<object, RepeatFail>()
+
+export function startRepeat(run: object, limit: unknown, tell: (agent: boolean, n: number) => void): void {
+  counters.set(run, newRepeatFail(limit, tell))
+}
+/** undefined = this run is not counted (AI 회의, Antigravity) or has ended */
+export const repeatOf = (run: object): RepeatFail | undefined => counters.get(run)
+export const dropRepeat = (run: object): void => void counters.delete(run)
+######## 새 파일 src/main/claudeCode/trash.ts
+// [cc] 방 휴지통 (docs/plans/2026-12-28-room-trash.md). cc:deleteRoom only moves a room here (cc_rooms.deleted_at, 0032):
+// rooms.getRoom / listRooms no longer know it, so nothing can be sent, scheduled or set. Its rows and 되돌리기 지점 go
+// with [완전히 지우기] or after keepDays (config/room-trash.default.json + room-trash.user.json).
+//  - moving: its run is killed, what would start by itself (waiting messages, schedules, 캐시 유지, 검토, 끊긴 작업) is dropped.
+//    What the dying run still says is written into the room's messages as usual.
+//  - until that run has really ended (runCore runs) the room can be neither restored nor deleted, by hand or by itself
+//  - work folders are never touched. AI 회의 participant rooms never come here (rooms.ts refuses them).
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { app } from 'electron'
+import defaults from '../../../config/room-trash.default.json'
+import type { CcEngine, CcTrashList, CcTrashResult } from '../../shared/ipc'
+import { forgetComposedSoon } from '../codex/genImages'
+import { extProjectChanged } from '../extTools'
+import { handle } from '../ipc/handle'
+import * as attachments from './attachments'
+import { forgetCacheWarn } from './cacheWarn'
+import * as changes from './changes'
+import { clearInterrupted } from './interrupted'
+import * as midrun from './midrun'
+import { stopReview } from './review'
+import { writeLive } from './roomHelpers'
+import * as rooms from './rooms'
+import { emitRoom, onRunsChanged, runs, send } from './runCore'
+import { killRun } from './runner'
+import * as schedules from './schedules'
+import { DAY_MS, expiredRooms, lastFolder, mergeTrashConfig, purgeAtOf, type TrashConfig } from './trashCore'
+
+const USER_FILE_MAX = 512 * 1024
+const NOT_HERE = '휴지통에 없는 방이에요.'
+
+/** undefined = no user file, null = it is there but cannot be used */
+function readUser(): unknown {
+  try {
+    const p = join(app.getPath('userData'), 'room-trash.user.json')
+    const st = statSync(p)
+    if (!st.isFile() || st.size > USER_FILE_MAX) return null
+    return JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, '')) as unknown
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null
+  }
+}
+/** read on every use: an edited user file applies at once */
+const config = (): TrashConfig => mergeTrashConfig(defaults, readUser())
+
+const emitTrash = (): void => send({ roomId: '', type: 'trash' })
+
+/** cc:deleteRoom (id checked by the caller). A room that is not there, or already in the trash: nothing to do. */
+export function moveToTrash(id: string): void {
+  const cwd = rooms.getRoom(id)?.cwd
+  // first: from here on nothing new can start in the room (its schedules and waiting messages go in the same step)
+  const moved = rooms.trashRoom(id, Date.now())
+  if (moved) {
+    midrun.forgetRoom(id)
+    schedules.forgetRoomRuns(id)
+    forgetCacheWarn(id) // no more keep-alive messages
+    clearInterrupted(id)
+    stopReview(id, 'deleted')
+    killRun(id)
+    attachments.forgetRoom(id) // also stops a video being copied
+    writeLive()
+  }
+  emitRoom(id) // room: null => gone from the lists
+  if (!moved) return
+  if (cwd) extProjectChanged(cwd)
+  schedules.emitSchedules()
+  emitTrash()
+}
+
+function list(engine: CcEngine): CcTrashList {
+  const { keepDays, text } = config()
+  return {
+    rooms: rooms.trashedRooms(engine).map((r) => ({
+      id: r.id,
+      name: r.name,
+      folder: lastFolder(r.cwd),
+      deletedAt: r.deletedAt,
+      purgeAt: purgeAtOf(r.deletedAt, keepDays),
+      stopping: runs.has(r.id)
+    })),
+    keepDays,
+    text
+  }
+}
+
+function restore(id: string): CcTrashResult {
+  const room = rooms.trashedRoom(id)
+  if (!room) return { ok: false, error: NOT_HERE }
+  if (runs.has(id)) return { ok: false, error: config().text.stopping }
+  const back = rooms.restoreRoom(id)
+  if (!back) return { ok: false, error: NOT_HERE }
+  emitRoom(id)
+  extProjectChanged(room.cwd)
+  schedules.emitSchedules()
+  emitTrash()
+  return { ok: true, ...(back.schedules ? { schedulesOff: true } : {}) }
+}
+
+/** For good: 되돌리기 지점 in the repo, then the row with all that hangs on it. */
+function purge(id: string): CcTrashResult {
+  const room = rooms.trashedRoom(id)
+  if (!room) return { ok: false, error: NOT_HERE }
+  if (runs.has(id)) return { ok: false, error: config().text.stopping }
+  changes.forgetRoom(id) // reads its rows: before they go
+  rooms.deleteRoom(id)
+  forgetComposedSoon()
+  emitTrash()
+  return { ok: true }
+}
+
+function purgeExpired(): void {
+  try {
+    const { keepDays } = config()
+    for (const r of expiredRooms(rooms.trashedRooms(), keepDays, Date.now(), (id) => runs.has(id))) {
+      try {
+        purge(r.id)
+      } catch (e) {
+        console.error('[cc] trash: a room could not be deleted', e)
+      }
+    }
+  } catch (e) {
+    console.error('[cc] trash: cleaning failed', e)
+  }
+}
+
+let timer: NodeJS.Timeout | null = null
+
+/** App start: rooms whose time is over go now and once a day. */
+export function initTrash(): void {
+  if (timer) return
+  purgeExpired()
+  timer = setInterval(purgeExpired, DAY_MS)
+  timer.unref?.()
+}
+
+export function disposeTrash(): void {
+  if (timer) clearInterval(timer)
+  timer = null
+}
+
+export function registerTrashIpc(): void {
+  // the run of a trashed room has really ended: the window may offer its buttons now
+  onRunsChanged((run) => {
+    if (!runs.has(run.roomId) && rooms.trashedRoom(run.roomId)) emitTrash()
+  })
+  handle('cc:trashList', (req) => {
+    if (req?.engine === undefined) throw new Error('엔진이 필요해요')
+    return list(rooms.checkEngine(req.engine))
+  })
+  handle('cc:trashRestore', (req) => restore(rooms.checkId(req?.id)))
+  handle('cc:trashPurge', (req) => purge(rooms.checkId(req?.id)))
+}
+######## 새 파일 src/main/claudeCode/trashCore.ts
+// [cc] 방 휴지통: pure parts (settings, dates). Tested without the app: scripts/room-trash.test.mjs.
+
+export const DAY_MS = 86_400_000
+const KEEP_DAYS_MAX = 3650
+const TEXT_MAX = 500
+
+export interface TrashConfig {
+  /** 0 = nothing is deleted by itself */
+  keepDays: number
+  text: Record<string, string>
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const validDays = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= KEEP_DAYS_MAX
+
+/**
+ * defaults + the person's file (undefined = there is none, null = it is there but cannot be read). What the person wants
+ * is not certain when the file is broken or its keepDays is odd: then nothing is deleted by itself (0), never the
+ * shorter default. Texts: only known keys, a blank one = the default.
+ */
+export function mergeTrashConfig(defaults: { keepDays: number; text: Record<string, string> }, user: unknown): TrashConfig {
+  const text = { ...defaults.text }
+  if (user === undefined) return { keepDays: defaults.keepDays, text }
+  if (!isObj(user)) return { keepDays: 0, text }
+  if (isObj(user.text))
+    for (const k of Object.keys(text)) {
+      const v = user.text[k]
+      if (typeof v === 'string' && v.trim()) text[k] = v.slice(0, TEXT_MAX)
+    }
+  const keepDays = user.keepDays === undefined ? defaults.keepDays : validDays(user.keepDays) ? user.keepDays : 0
+  return { keepDays, text }
+}
+
+/** when a room goes for good (null = never by itself) */
+export const purgeAtOf = (deletedAt: number, keepDays: number): number | null => (keepDays > 0 ? deletedAt + keepDays * DAY_MS : null)
+
+/** the rooms whose time is over and whose run has ended */
+export const expiredRooms = <T extends { id: string; deletedAt: number }>(
+  list: readonly T[],
+  keepDays: number,
+  now: number,
+  stopping: (id: string) => boolean
+): T[] =>
+  list.filter((r) => {
+    const at = purgeAtOf(r.deletedAt, keepDays)
+    return at !== null && at <= now && !stopping(r.id)
+  })
+
+/** last part of a folder path ("C:\" stays as it is) */
+export const lastFolder = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
+######## 새 파일 src/main/storage/migrations/0032_cc_trash.sql
+-- [cc] 방 휴지통 (docs/plans/2026-12-28-room-trash.md, src/main/claudeCode/trash.ts): epoch ms the room was moved to the trash,
+-- NULL = an ordinary room. The row and everything that hangs on it (messages, changed files, schedules, 외부 도구) stay
+-- until the room is deleted for good. Whoever reads cc_rooms directly decides whether trashed rooms count.
+ALTER TABLE cc_rooms ADD COLUMN deleted_at INTEGER;
+CREATE INDEX IF NOT EXISTS idx_cc_rooms_deleted ON cc_rooms (deleted_at) WHERE deleted_at IS NOT NULL;
+######## 새 파일 src/renderer/ClaudeCode/Trash.tsx
+// [cc] 휴지통: the rooms of one engine that were moved to the trash ([⋯] of the room list head → 휴지통), with
+// [되살리기] / [완전히 지우기]. Main owns everything (src/main/claudeCode/trash.ts): when a room goes for good, which
+// one is still stopping, and the wording (config/room-trash.default.json, sent along with the list).
+// Same look as the schedule window; covers the app: useOverlay(true). Esc closes and the focus goes back.
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Trash2, X } from 'lucide-react'
+import type { CcEngine, CcTrashList, CcTrashResult, CcTrashRoom } from '../../shared/ipc'
+import { useOverlay } from '../layout/overlay'
+import { Ic } from './icons'
+import { ENGINE_NAME, fillText, TRASH_LOAD_FAILED, trashLeftText, trashText } from './labels'
+import { useCc } from './store'
+import '../Settings/settings.css'
+
+const errText = (e: unknown): string => String((e as Error)?.message ?? e).replace(/^.*Error: /, '')
+
+export interface TrashData {
+  /** null = not read yet (or it could not be read) */
+  list: CcTrashList | null
+  failed: boolean
+  /** ask main again; null = it could not be read */
+  reload: () => Promise<CcTrashList | null>
+}
+
+/** The engine's trash, read again on every 'trash' event. Only the answer to the newest question is kept. */
+export function useTrash(engine: CcEngine): TrashData {
+  const { trashTick } = useCc()
+  const [state, setState] = useState<{ engine: CcEngine; list: CcTrashList | null; failed: boolean }>({ engine, list: null, failed: false })
+  const seq = useRef(0)
+  const reload = useCallback(async (): Promise<CcTrashList | null> => {
+    const mine = ++seq.current
+    try {
+      const list = await window.hub.invoke('cc:trashList', { engine })
+      if (mine === seq.current) setState({ engine, list, failed: false })
+      return list
+    } catch {
+      if (mine === seq.current) setState((s) => ({ engine, list: s.engine === engine ? s.list : null, failed: true }))
+      return null
+    }
+  }, [engine])
+  useEffect(() => {
+    void reload()
+    return () => {
+      seq.current++ // a late answer (another engine, closed pane) is dropped
+    }
+  }, [reload, trashTick])
+  const mine = state.engine === engine
+  return { list: mine ? state.list : null, failed: mine && state.failed, reload }
+}
+
+interface Props {
+  engine: CcEngine
+  trash: TrashData
+  onClose: () => void
+}
+
+export function TrashDialog({ engine, trash, onClose }: Props): React.JSX.Element {
+  useOverlay(true)
+  const { list, failed, reload } = trash
+  const t = (key: string): string => trashText(list, key)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
+
+  // the focus comes in on open and goes back to where it was (the [⋯] button) on close
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    boxRef.current?.focus()
+    return () => {
+      if (before?.isConnected) before.focus()
+    }
+  }, [])
+  // days left and "still stopping" are from when the list was last read
+  useEffect(() => void reload(), [reload])
+
+  useEffect(() => {
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && !e.isComposing) onClose()
+    }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [onClose])
+
+  const act = async (run: () => Promise<CcTrashResult | null>, done: (r: CcTrashResult) => string): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setNote(null)
+    try {
+      const r = await run()
+      if (!r) return // not confirmed
+      const text = r.ok ? done(r) : r.error || t('failed')
+      setNote(text ? { text, error: !r.ok } : null)
+      await reload()
+    } catch (e) {
+      setNote({ text: errText(e), error: true })
+    } finally {
+      setBusy(false)
+      boxRef.current?.focus() // the pressed button may be gone with its row
+    }
+  }
+
+  const restore = (r: CcTrashRoom): Promise<void> =>
+    act(
+      () => window.hub.invoke('cc:trashRestore', { id: r.id }),
+      (res) => [t('restored'), res.schedulesOff ? t('restoredSchedules') : ''].filter(Boolean).join(' ')
+    )
+
+  const purge = (r: CcTrashRoom): Promise<void> =>
+    act(
+      async () => {
+        // still stopping: say so instead of asking first (read again, it may have ended since the list was read)
+        const now = r.stopping ? await reload() : null
+        if (now?.rooms.find((x) => x.id === r.id)?.stopping) return { ok: false, error: trashText(now, 'stopping') }
+        if (!window.confirm(fillText(t('purgeConfirm'), { room: r.name }))) return null
+        return window.hub.invoke('cc:trashPurge', { id: r.id })
+      },
+      () => ''
+    )
+
+  return (
+    <div className="cx-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={boxRef} tabIndex={-1} className="cx-modal cc-dialog cc-sch cc-trash" role="dialog" aria-modal="true" aria-label={t('title')}>
+        <div className="cx-head">
+          <h2>
+            <Ic icon={Trash2} size="md" className="lead" />
+            {t('title')} · {ENGINE_NAME[engine]}
+          </h2>
+          <button className="cx-x" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}>
+            <Ic icon={X} size="md" />
+          </button>
+        </div>
+        <div className="cc-dialog-body">
+          {failed && !list && (
+            <p role="alert" className="cx-warn">
+              {TRASH_LOAD_FAILED}
+            </p>
+          )}
+          {list && !list.rooms.length && <div className="cc-sch-empty">{t('empty')}</div>}
+          <div className="cc-sch-list">
+            {list?.rooms.map((r) => {
+              const left = trashLeftText(r.purgeAt, Date.now(), t('purgeIn'), t('purgeSoon'))
+              return (
+                <div key={r.id} className="cc-sch-item cc-trash-item">
+                  <div className="cc-sch-main">
+                    <b className="cc-trash-name" title={r.name}>
+                      {r.name}
+                    </b>
+                    <div className="cc-trash-sub">
+                      <span className="cc-trash-folder" title={r.folder}>
+                        {r.folder}
+                      </span>
+                      {left && <span className="cc-trash-left">{left}</span>}
+                    </div>
+                  </div>
+                  <div className="cc-sch-btns">
+                    <button className="cx-btn" disabled={busy} onClick={() => void restore(r)}>
+                      {t('restore')}
+                    </button>
+                    <button className="cx-btn danger" disabled={busy} onClick={() => void purge(r)}>
+                      {t('purge')}
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        {note && (
+          <p role={note.error ? 'alert' : 'status'} className={`cc-trash-note ${note.error ? 'cx-warn' : 'cx-hint'}`}>
+            {note.text}
+          </p>
+        )}
+        <div className="cc-dialog-foot">
+          <span style={{ flex: 1 }} />
+          <button className="cx-btn" onClick={onClose}>
+            닫기
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -143,17 +143,20 @@ const toSchedule = (r: Row): CcSchedule | null => {
   }
 }
 
+/** schedules (and their history) of rooms in the trash are never listed, changed or run */
+const LIVE_ROOM = 'room_id IN (SELECT id FROM cc_rooms WHERE deleted_at IS NULL)'
+
 export function listSchedules(roomId?: string): CcSchedule[] {
   const rows = (
     roomId
-      ? getDb().prepare('SELECT * FROM cc_schedules WHERE room_id = ? ORDER BY created_at').all(roomId)
-      : getDb().prepare('SELECT * FROM cc_schedules ORDER BY created_at').all()
+      ? getDb().prepare(`SELECT * FROM cc_schedules WHERE room_id = ? AND ${LIVE_ROOM} ORDER BY created_at`).all(roomId)
+      : getDb().prepare(`SELECT * FROM cc_schedules WHERE ${LIVE_ROOM} ORDER BY created_at`).all()
   ) as Row[]
   return rows.map(toSchedule).filter((s): s is CcSchedule => !!s)
 }
 
 export function getSchedule(id: string): CcSchedule | null {
-  const r = getDb().prepare('SELECT * FROM cc_schedules WHERE id = ?').get(id) as Row | undefined
+  const r = getDb().prepare(`SELECT * FROM cc_schedules WHERE id = ? AND ${LIVE_ROOM}`).get(id) as Row | undefined
   return r ? toSchedule(r) : null
 }
 
@@ -205,16 +208,25 @@ export function deleteSchedule(id: string): void {
   emitSchedules()
 }
 
-export function deleteRoomSchedules(roomId: string): void {
-  getDb().prepare('DELETE FROM cc_schedules WHERE room_id = ?').run(roomId)
-  for (const [k, v] of pendingRun) if (v.roomId === roomId) pendingRun.delete(k)
+/** Room moved to the trash (rooms.trashRoom switched its schedules off in the same step, whatever happens here): a scheduled run going on is stopped with it, so
+ *  its history line is closed here and its end changes nothing any more. */
+export function forgetRoomRuns(roomId: string): void {
+  const p = pendingRun.get(roomId)
+  if (!p) return
+  const note = '방을 휴지통으로 옮겨 중지했어요.'
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare("UPDATE cc_schedule_runs SET status = 'stopped', note = ? WHERE id = ?").run(note, p.historyId)
+    db.prepare("UPDATE cc_schedules SET last_status = 'stopped', last_note = ? WHERE id = ?").run(note, p.scheduleId)
+  })()
+  pendingRun.delete(roomId) // only now: when it could not be written, the end of the run tries again
 }
 
 export function scheduleRuns(scheduleId?: string): CcScheduleRun[] {
   const rows = (
     scheduleId
-      ? getDb().prepare('SELECT * FROM cc_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 100').all(scheduleId)
-      : getDb().prepare('SELECT * FROM cc_schedule_runs ORDER BY id DESC LIMIT 100').all()
+      ? getDb().prepare(`SELECT * FROM cc_schedule_runs WHERE schedule_id = ? AND ${LIVE_ROOM} ORDER BY id DESC LIMIT 100`).all(scheduleId)
+      : getDb().prepare(`SELECT * FROM cc_schedule_runs WHERE ${LIVE_ROOM} ORDER BY id DESC LIMIT 100`).all()
   ) as { id: number; schedule_id: string; room_id: string; at: number; status: string; note: string; caught_up: number }[]
   return rows.map((r) => ({
     id: r.id,
@@ -313,6 +325,10 @@ const deferredTo = new Map<string, number>()
 async function fire(s: CcSchedule, caughtUp: boolean): Promise<void> {
   const db = getDb()
   const now = Date.now()
+  // it waited for the ones before it: switched off, changed or its room put in the trash meanwhile = not run (and above all
+  // not switched on again below)
+  const cur = getSchedule(s.id)
+  if (!cur?.enabled || cur.nextRunAt !== s.nextRunAt) return
   // plan the next time first: whatever happens below, this due time is consumed exactly once
   const next = s.rule.type === 'once' ? null : nextRun(s.rule, now)
   db.prepare('UPDATE cc_schedules SET next_run_at = ?, enabled = ? WHERE id = ?').run(
@@ -372,7 +388,7 @@ async function tick(startup: boolean): Promise<void> {
     const now = Date.now()
     const due = (
       getDb()
-        .prepare('SELECT * FROM cc_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at')
+        .prepare(`SELECT * FROM cc_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? AND ${LIVE_ROOM} ORDER BY next_run_at`)
         .all(now) as Row[]
     )
       .map(toSchedule)

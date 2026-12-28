@@ -7,7 +7,7 @@ import { onApp, useAppEvent } from '../layout/appBus'
 import type { CcEngine, CcRoom } from '../../shared/ipc'
 import { ChatView } from './ChatView'
 import { CompareHost } from './Compare'
-import { enginePrefix as prefix, ENGINE_NAME } from './labels'
+import { enginePrefix as prefix, ENGINE_NAME, trashText } from './labels'
 import { McpDialog } from './Mcp'
 import { RoomDialog } from './RoomDialog'
 import { RoomList } from './RoomList'
@@ -15,7 +15,8 @@ import { ScheduleDialog } from './Schedules'
 import { NotFound } from './NotFound'
 import { SERVICE_OF } from './nav'
 import { SearchBox } from './Search'
-import { ensureStatus, holdStatus, requestJump, retryStatus, useCc, type StatusCheck } from './store'
+import { ensureStatus, holdStatus, requestJump, retryStatus, roomMissing, useCc, type StatusCheck } from './store'
+import { TrashDialog, useTrash } from './Trash'
 import { UsageCard } from './UsageCard'
 import { WatchDialog } from './Watch'
 import { WorkroomView } from './Workroom'
@@ -63,11 +64,11 @@ const ANY = '*'
 onApp('cc:openRoom', ({ roomId, serviceId }) => {
   pendingRoom.set(serviceId ?? ANY, roomId)
 })
-const takePending = (serviceId: string): string | null => {
+const takePending = (serviceId: string, engine: CcEngine): string | null => {
   const r = pendingRoom.get(serviceId) ?? pendingRoom.get(ANY) ?? null
   pendingRoom.delete(serviceId)
   pendingRoom.delete(ANY)
-  return r
+  return r && roomMissing(engine, r) ? null : r // gone (휴지통): the room this pane remembers stays
 }
 
 type Dialog = { mode: 'create' } | { mode: 'edit'; room: CcRoom } | null
@@ -88,10 +89,11 @@ export function ClaudeCodePane({
   const cc = useCc()
   const status = cc.status[engine]
   const engineName = ENGINE_NAME[engine]
-  const [roomId, setRoomId] = useState<string | null>(() => takePending(serviceId) ?? load(roomKey(engine, paneIndex)))
+  const [roomId, setRoomId] = useState<string | null>(() => takePending(serviceId, engine) ?? load(roomKey(engine, paneIndex)))
   useAppEvent('cc:openRoom', ({ roomId: id, serviceId: sid }) => {
     if (sid && sid !== serviceId) return // a jump to the other CLI tab
     pendingRoom.delete(sid ?? ANY)
+    if (roomMissing(engine, id)) return // an old notice of a room now in 휴지통: keep what is shown
     setRoomId(id)
     setWrOpen(false) // a jump to a room shows that room's chat
   })
@@ -102,6 +104,9 @@ export function ClaudeCodePane({
   const [dialog, setDialog] = useState<Dialog>(null)
   /** schedule manager: undefined = closed, null = every room */
   const [schedFor, setSchedFor] = useState<CcRoom | null | undefined>(undefined)
+  /** 휴지통 of this engine: count in the list's [⋯] menu, the window, the wording of [휴지통으로] */
+  const trash = useTrash(engine)
+  const [trashOpen, setTrashOpen] = useState(false)
   const [search, setSearch] = useState('')
   /** 도구 창 (연결·양쪽 비교·점검·업데이트; Antigravity pane has no 연결 tab) */
   const [mcpOpen, setMcpOpen] = useState(false)
@@ -285,6 +290,9 @@ export function ClaudeCodePane({
             onOpen={pickRoom}
             onEdit={(r) => setDialog({ mode: 'edit', room: r })}
             onSchedules={setSchedFor}
+            onTrash={() => setTrashOpen(true)}
+            trashCount={trash.list?.rooms.length ?? 0}
+            trashLabel={trashText(trash.list, 'menu')}
             menuSlot={moreSlot}
           />
           <UsageCard engine={engine} data={usage} period={period} onPeriod={pickPeriod} room={room} />
@@ -357,6 +365,7 @@ export function ClaudeCodePane({
           onClose={() => setSchedFor(undefined)}
         />
       )}
+      {trashOpen && <TrashDialog engine={engine} trash={trash} onClose={() => setTrashOpen(false)} />}
       <CompareHost />
       {watchOpen && <WatchDialog onClose={() => setWatchOpen(false)} />}
       {mcpOpen && <McpDialog key={engine} engine={engine} room={room} onClose={() => setMcpOpen(false)} />}
@@ -365,6 +374,7 @@ export function ClaudeCodePane({
           key={dialog.mode === 'edit' ? dialog.room.id : 'new'}
           engine={engine}
           room={dialog.mode === 'edit' ? dialog.room : undefined}
+          trash={trash}
           onClose={() => setDialog(null)}
           onSaved={(r) => {
             setDialog(null)

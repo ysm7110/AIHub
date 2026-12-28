@@ -17,9 +17,12 @@ import {
   COMMON_LINK_TIP,
   ENGINE_NAME,
   ENGINE_SPEAKER,
+  fillText,
   permHelp,
   permOption,
   RULES_FOLD_TIP,
+  TRASH_MOVE_UNREAD,
+  trashText,
   rulesFoldLabel,
   WEIGHT_FOLD_TIP,
   weightFoldLabel,
@@ -38,6 +41,7 @@ import { commonSettingsIdle, Fold } from './CommonSettings'
 import { X } from 'lucide-react'
 import { Ic } from './icons'
 import { useCc } from './store'
+import type { TrashData } from './Trash'
 import '../Settings/settings.css'
 import './room-dialog.css'
 
@@ -45,6 +49,8 @@ interface Props {
   /** engine for a new room (an existing room keeps its own) */
   engine?: CcEngine
   room?: CcRoom
+  /** 휴지통 of this engine: the wording of [휴지통으로] and how long a room is kept */
+  trash: TrashData
   onClose: () => void
   onSaved: (room: CcRoom) => void
   onDeleted?: (id: string) => void
@@ -52,7 +58,7 @@ interface Props {
 
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? ''
 
-export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSaved, onDeleted }: Props): React.JSX.Element {
+export function RoomDialog({ engine: newEngine = 'claude', room, trash, onClose, onSaved, onDeleted }: Props): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
   const engine: CcEngine = room?.engine ?? newEngine
   const codex = engine === 'codex'
@@ -247,10 +253,23 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
   }
 
   const remove = async (): Promise<void> => {
-    if (!room) return
-    if (!window.confirm(`'${room.name}' 방과 대화 기록을 삭제할까요?\n(작업 폴더의 파일은 지워지지 않아요)`)) return
-    await window.hub.invoke('cc:deleteRoom', { id: room.id })
-    onDeleted?.(room.id)
+    if (!room || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      // read again now: the days it promises must be the ones the settings file says at this moment
+      const list = await trash.reload()
+      if (!list) return setError(TRASH_MOVE_UNREAD)
+      if (list.configError) return setError(list.configError) // how long it would be kept is not known
+      const ask = trashText(list, list.keepDays === 0 ? 'moveConfirmForever' : 'moveConfirm')
+      if (!window.confirm(fillText(ask, { room: room.name, days: list.keepDays }))) return
+      await window.hub.invoke('cc:deleteRoom', { id: room.id })
+      onDeleted?.(room.id)
+    } catch (e) {
+      setError(String((e as Error).message).replace(/^.*Error: /, ''))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const exportMd = async (): Promise<void> => {
@@ -435,8 +454,8 @@ export function RoomDialog({ engine: newEngine = 'claude', room, onClose, onSave
         {error && <p role="alert" className="cx-warn cc-room-error">{error}</p>}
         <div className="cc-dialog-foot">
           {room && (
-            <button className="cx-btn danger" onClick={() => void remove()}>
-              방 삭제
+            <button className="cx-btn danger" disabled={busy} onClick={() => void remove()}>
+              {trashText(trash.list, 'moveButton')}
             </button>
           )}
           {room && (

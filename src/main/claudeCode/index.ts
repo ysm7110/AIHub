@@ -48,7 +48,7 @@ import { registerMcpSyncIpc } from './mcpSync'
 import { registerSubagentIpc } from './subagents'
 import { registerRoomHelpers, writeLive } from './roomHelpers'
 import { fromLegacyCollab } from '../codex/collabCore'
-import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
+import { disposeReviews, registerReviewIpc, reviewLive } from './review'
 import { registerUnityIpc } from './unity'
 import { disposeExtTools, extFolderOff, extInherit, extProjectChanged, extRoomChanged, startExtTools } from '../extTools'
 import { forgetComposedSoon, postCodexImages, postComposedImages, registerGenImageIpc } from '../codex/genImages'
@@ -68,6 +68,8 @@ import { registerTemplateIpc } from './templates'
 import { registerGalleryIpc } from './gallery'
 import { disposeWatch, registerWatchIpc } from './watch'
 import { registerWorkroomIpc } from './workroom'
+import { registerFolderBusyIpc } from './folderBusy'
+import { disposeTrash, initTrash, moveToTrash, registerTrashIpc } from './trash'
 import { outsideUsage } from '../usage/ledger'
 import { registerUnityCheckIpc } from './unityCheck'
 import { registerUnityUpdateIpc } from './unityUpdate'
@@ -126,6 +128,8 @@ export function registerClaudeCodeIpc(): void {
   registerToolUpdateIpc() // cc:toolUpd* / cc:toolNews* (AI 도구 자동 업데이트 + 업데이트 소식, ./toolUpdate.ts)
   registerCacheWarnIpc() // cc:cacheWarn* / cc:setCacheWarn (캐시 만료 전 안내, ./cacheWarn.ts)
   registerWorkroomIpc() // cc:workroom* (작업실 옆 칸: 모든 방의 AI 가 지금 하는 일, ./workroom.ts)
+  registerFolderBusyIpc() // cc:folderBusy (같은 프로젝트에서 다른 방이 작업 중, ./folderBusy.ts)
+  registerTrashIpc() // cc:trash* (방 휴지통, ./trash.ts)
   handle(CcChannels.status, (req) => {
     const engine = rooms.checkEngine((req as { engine?: unknown } | undefined)?.engine)
     // never rejects / never hangs: a failed check comes back as { found: false, checkFailed: true, error }
@@ -224,21 +228,7 @@ export function registerClaudeCodeIpc(): void {
     return rooms.getRoom(id)!
   })
   handle(CcChannels.deleteRoom, (req) => {
-    const id = notTeamRoom(rooms.checkId(req?.id))
-    midrun.forgetRoom(id) // waiting messages are dropped with the room
-    forgetCacheWarn(id) // no more keep-alive messages
-    const cwd = rooms.getRoom(id)?.cwd
-    stopReview(id, 'deleted')
-    killRun(id)
-    attachments.forgetRoom(id) // also stops a video being copied
-    changes.forgetRoom(id) // snapshot refs in the repo (rows go with the room)
-    schedules.deleteRoomSchedules(id) // also ON DELETE CASCADE; explicit so the scheduler forgets it at once
-    rooms.deleteRoom(id)
-    writeLive()
-    forgetComposedSoon()
-    sendRoom(id) // room: null => deleted
-    if (cwd) extProjectChanged(cwd)
-    schedules.emitSchedules()
+    moveToTrash(notTeamRoom(rooms.checkId(req?.id))) // its rows go later (./trash.ts)
   })
   handle(CcChannels.pickFolder, async (req) => {
     const win = getMainWindow()
@@ -260,6 +250,8 @@ export function registerClaudeCodeIpc(): void {
       await postCodexImages(id)
       void postComposedImages(id) // arrives as a message event
     }
+    // no such room, or in the trash: nothing of it, also not what its run still says while it is being stopped
+    if (!rooms.getRoom(id)) return { messages: [], pending: [], running: false, live: '', log: [], board: null, queue: [], queueHold: null, interrupted: null, review: null }
     return { ...snapshot(id), ...midrun.queueSnapshot(id), interrupted: interruptedOf(id), review: reviewLive(id) }
   })
   handle(CcChannels.send, async (req) => {
@@ -320,6 +312,7 @@ export function registerClaudeCodeIpc(): void {
   }
   handle(CcChannels.pickFiles, async (req) => {
     const id = notTeamRoom(roomOf(req?.roomId))
+    const born = attachments.deletionsOf(id)
     const win = getMainWindow()
     const room = rooms.getRoom(id)
     const opts: Electron.OpenDialogOptions = {
@@ -335,7 +328,7 @@ export function registerClaudeCodeIpc(): void {
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     // the room may have been deleted while the dialog was open
     if (r.canceled || !r.filePaths.length || !rooms.getRoom(id)) return { added: [], errors: [] }
-    return attachments.attachPaths(id, req?.keep, r.filePaths)
+    return attachments.attachPaths(id, req?.keep, r.filePaths, born)
   })
   handle(CcChannels.attachPaths, (req) => attachments.attachPaths(notTeamRoom(roomOf(req?.roomId)), req?.keep, req?.paths))
   handle(CcChannels.attachData, (req) =>
@@ -656,6 +649,7 @@ export function initClaudeCode(): void {
   // before anything can start a run (the scheduler below); nothing is started from them.
   initInterrupted()
   midrun.restoreQueues()
+  initTrash() // 휴지통: rooms whose time is over
   schedules.initScheduler()
   // a model list re-read in the background reaches every open picker / chip
   onCatalogChange((catalog) => send({ roomId: '', type: 'models', catalog }))
@@ -668,6 +662,7 @@ export function disposeClaudeCode(): void {
   // first, while the runs are untouched and the database is open: what is still working is marked as cut off
   quitInterrupted()
   schedules.disposeScheduler()
+  disposeTrash()
   disposeWatch()
   disposeTeams()
   disposeMcp()

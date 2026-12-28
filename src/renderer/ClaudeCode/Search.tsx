@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Search as SearchIcon, X } from 'lucide-react'
 import { Ic } from './icons'
 import type { CcSearchHit, CcSectionScope } from '../../shared/ipc'
+import { useCc } from './store'
 
 const DEBOUNCE_MS = 250
 
@@ -31,6 +32,7 @@ export function SearchBox({ engine, query, onQuery, onPick }: Props): React.JSX.
   const [state, setState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [error, setError] = useState('')
   const q = query.trim()
+  const { trashTick } = useCc() // a room went to 휴지통 or came back: its messages leave / join the results
 
   useEffect(() => {
     if (!q) {
@@ -58,7 +60,7 @@ export function SearchBox({ engine, query, onQuery, onPick }: Props): React.JSX.
       live = false
       clearTimeout(t)
     }
-  }, [q, engine])
+  }, [q, engine, trashTick])
 
   const close = (): void => {
     onQuery('')

@@ -260,7 +260,34 @@ export function runAsk(text: string, infos: readonly { kind: string }[] = []): R
   return { text: said.trimStart().slice(0, RUN_ASK_MAX), images, files: infos.length - images }
 }
 
-export const runs = new Map<string, Run>()
+/** Called when a run was put into `runs` or taken out (also one that never got to start its CLI). */
+const runsChanged: ((run: Run) => void)[] = []
+export function onRunsChanged(fn: (run: Run) => void): void {
+  if (!runsChanged.includes(fn)) runsChanged.push(fn)
+}
+const tellRuns = (run: Run): void => {
+  for (const fn of runsChanged) {
+    try {
+      fn(run)
+    } catch {
+      /* only the screen: never touches the run */
+    }
+  }
+}
+class RunMap extends Map<string, Run> {
+  override set(roomId: string, run: Run): this {
+    super.set(roomId, run)
+    tellRuns(run)
+    return this
+  }
+  override delete(roomId: string): boolean {
+    const run = this.get(roomId)
+    const gone = super.delete(roomId)
+    if (run) tellRuns(run)
+    return gone
+  }
+}
+export const runs: Map<string, Run> = new RunMap()
 
 /** Called once a run has fully ended (log saved, room idle), in the order added. Added by ./review.ts (자동 교차
  *  검토) and ./unityCheck.ts (Unity 작업 후 자동 확인). */
@@ -513,7 +540,7 @@ export function finishLog(run: Run): void {
   // conversation the run belonged to (set from the result message): a different one = costUsd restarted from 0
   let sessionId: string | undefined
   try {
-    sessionId = rooms.getRoom(run.roomId)?.sessionId ?? undefined
+    sessionId = rooms.sessionIdOf(run.roomId) ?? undefined // also of a room that is in the trash by now
   } catch {
     /* room deleted */
   }

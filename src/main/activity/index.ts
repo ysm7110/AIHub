@@ -19,7 +19,7 @@ import { getMainWindow, showMainWindow } from '../windows/mainWindow'
 import { setTrayTooltip } from '../windows/tray'
 import { patchAlerts, readAlerts } from './alerts'
 import { destroyMini, resizeMini, sendToMini, setMiniVisible } from './miniWindow'
-import { closeAllToasts, closeApproval, initToastActivation, notifyApproval, notifyAttention, notifyDone, notifyStall } from './notify'
+import { closeAllToasts, closeApproval, initToastActivation, notifyApproval, notifyAttention, notifyDone, notifyRepeatFail, notifyStall } from './notify'
 import { flushQuietDigest, newTopic, phoneNotify, sendTest } from './phone'
 import { isQuietAt } from './quiet'
 import { pickSound, resetSound, soundDataUrl } from './sounds'
@@ -248,6 +248,16 @@ function wireSources(): void {
       const engine = roomEngine.get(roomId)
       if (engine) moved(stallKeyOf(roomId), true, engine)
     }),
+    // Shares the on/off switch with the stall notice. Toast only: no sound, no phone push. Unlike the stall toast it
+    // also shows while the app is in front, as long as the user is not looking at that room.
+    hubEvents.on('cc:run-repeat-fail', ({ roomId }) => {
+      const engine = roomEngine.get(roomId) // gone once the run has ended
+      if (!engine || teamIdOf(roomId) || !readAlerts().stall.enabled) return
+      const key = st.ccKey(roomId, engine)
+      const t = st.getTarget(key)
+      if (!t || t.state === 'done' || isViewed(t)) return
+      notifyRepeatFail(roomId, t.label, () => openRoom(roomId))
+    }),
     hubEvents.on('cc:permission', ({ roomId, requestId, toolName, summary, kind }) => {
       // question / plan / 외부 도구 card: only "something waits" is known here (summary is ''); no buttons anywhere
       const ask = kind === 'question' || kind === 'plan' || kind === 'external' ? kind : null
@@ -372,6 +382,14 @@ export function focusTarget(key: string): void {
   setMiniVisible(false)
 }
 
+/** Show that room, whether or not it still has a target. No such room (deleted, in the trash): only the app window. */
+function openRoom(roomId: string): void {
+  showMainWindow()
+  const room = getRoom(roomId)
+  if (room) sendMain('activity:focus', { serviceId: ccServiceId(room.engine), roomId })
+  setMiniVisible(false)
+}
+
 /** "나를 기다리는 곳으로": approvals (oldest first), then done (newest first); cycles on each press. */
 export function jumpNext(): void {
   const list = st.waitingOrder()
@@ -447,7 +465,7 @@ export function registerActivityIpc(): void {
 export function initActivity(win: BrowserWindow): void {
   wireSources()
   // click/button on a toast whose request cannot be identified: bring the user to whatever waits for them
-  initToastActivation(() => jumpNext())
+  initToastActivation(() => jumpNext(), openRoom)
   win.on('focus', () => {
     flash(win, false)
     clearViewed()

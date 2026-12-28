@@ -27,6 +27,7 @@ import { addFiles, attachIcon, clearNote, clearSent, fmtSize, pickFiles, removeI
 import { ccModelFields } from '../../shared/ccModels'
 import { videoSoundUnsure, videoViewOf } from '../../shared/videoView'
 import { startHandoff } from './Handoff'
+import { folderBusyParts } from './labels'
 import { canRequestClaudeReview, confirmClaudeReview } from './Review'
 import { useModelCatalogs } from './models'
 import { goToRoom } from './nav'
@@ -183,7 +184,7 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
   const caretRef = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const draft = useDraft(room.id)
-  const agyOn = useCc().agyEnabled
+  const { agyEnabled: agyOn, folderBusyTick } = useCc()
   const hasVideo = draft.items.some((a) => a.kind === 'video')
   /** who watches an attached video; an Antigravity helper counts only while Antigravity is on in the settings */
   const videoView = videoViewOf(room.engine, room.helpers?.filter((h) => h !== 'antigravity' || agyOn))
@@ -203,6 +204,22 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
     setSuggestErr('')
     inputRef.current?.focus()
   }, [room.id])
+
+  // 다른 방이 같은 프로젝트에서 작업 중: asked when the room is opened (before anything is typed), when a run starts or
+  // ends anywhere, and when this room's folder / permission changes. The answer keeps the key it was asked for, so a
+  // late one never shows in another room. It only informs: sending is never held back.
+  const busyKey = `${room.id}\n${room.cwd}\n${room.permission}`
+  const [folderBusy, setFolderBusy] = useState<{ key: string; names: string[]; text: string }>({ key: '', names: [], text: '' })
+  useEffect(() => {
+    let alive = true
+    window.hub
+      .invoke('cc:folderBusy', { roomId: room.id })
+      .then((r) => alive && setFolderBusy({ key: busyKey, names: r.names, text: r.text }))
+      .catch(() => alive && setFolderBusy({ key: busyKey, names: [], text: '' }))
+    return () => {
+      alive = false
+    }
+  }, [busyKey, folderBusyTick])
 
   // the video was taken out: what was said about it no longer holds
   useEffect(() => {
@@ -465,6 +482,10 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
   }, [running])
 
   const denyHint = running && pendingCount > 0 && defMode === 'steer'
+  const busyLine =
+    !denyHint && folderBusy.key === busyKey && (text.trim() || draft.items.length > 0)
+      ? folderBusyParts(folderBusy.names, folderBusy.text)
+      : null
   const modeLabel = (m: CcSendMode): string =>
     m === 'steer' && pendingCount > 0
       ? pendingKind === 'question'
@@ -609,6 +630,13 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
               : pendingKind === 'plan'
                 ? '계획 카드가 열려 있어요. 지금 보내면 이 메시지를 "고칠 점"으로 전하고, Claude 가 계획을 다시 세워요.'
                 : '승인 요청이 열려 있어요. 지금 보내면 그 요청을 거절하고, 이 메시지를 이유로 Claude 에게 전해요.'}
+          </div>
+        )}
+        {busyLine && (
+          <div className="cc-input-hint cc-busy-hint" title={folderBusy.names.join(', ')}>
+            <span className="fixed">{busyLine.before}</span>
+            <span className="name">{busyLine.name}</span>
+            <span className="fixed end">{busyLine.after}</span>
           </div>
         )}
         {openVars.length > 0 && (
