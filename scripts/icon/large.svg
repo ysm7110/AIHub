@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2b2458"/>
+      <stop offset="52%" stop-color="#4e3ec8"/>
+      <stop offset="100%" stop-color="#7c6cf2"/>
+    </linearGradient>
+    <linearGradient id="rimA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#7c6cf2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="coreA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0dcff"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle base -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#bgA)"/>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#glowA)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="none" stroke="url(#rimA)" stroke-width="3"/>
+
+  <!-- Connection lines from hub to 3 AI nodes -->
+  <g stroke="#ffffff" stroke-opacity="0.42" stroke-width="8" stroke-linecap="round">
+    <line x1="128" y1="128" x2="128" y2="66"/>
+    <line x1="128" y1="128" x2="74" y2="164"/>
+    <line x1="128" y1="128" x2="182" y2="164"/>
+  </g>
+
+  <!-- Subtle outer orbit ring -->
+  <circle cx="128" cy="128" r="68" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="3"/>
+
+  <!-- 3 orbital AI nodes (subtle multi-AI accents) -->
+  <circle cx="128" cy="64" r="18" fill="#ffffff"/>
+  <circle cx="128" cy="64" r="9" fill="#fb923c"/>
+
+  <circle cx="72" cy="166" r="18" fill="#ffffff"/>
+  <circle cx="72" cy="166" r="9" fill="#34d399"/>
+
+  <circle cx="184" cy="166" r="18" fill="#ffffff"/>
+  <circle cx="184" cy="166" r="9" fill="#60a5fa"/>
+
+  <!-- Central AI Hub star core -->
+  <circle cx="128" cy="128" r="30" fill="url(#coreA)"/>
+  <path d="M128 106 L133.5 122.5 L150 128 L133.5 133.5 L128 150 L122.5 133.5 L106 128 L122.5 122.5 Z" fill="#4e3ec8"/>
+</svg>

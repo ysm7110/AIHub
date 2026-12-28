@@ -2,7 +2,7 @@
 import { join } from 'node:path'
 import { BrowserWindow, app, screen, shell } from 'electron'
 import { settings, type WindowBoundsSetting } from '../storage/settings'
-import iconPath from '../../../resources/icon.png?asset'
+import iconPath from '../../../resources/icon.ico?asset'
 import type { Rect } from './fitCore'
 import { initMonitorWatch, restoreFit } from './monitor'
 

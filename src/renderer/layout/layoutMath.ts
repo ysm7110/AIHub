@@ -3,6 +3,10 @@ import type { LayoutState, SplitDirection } from '../../shared/ipc'
 
 export const GUTTER = 6
 export const PANE_HEADER = 28
+/** Height of a pane's service picker row. One pane needs none (the tab bar right above does the same), unless it is
+ *  empty. The row itself and the web view's rectangle both use this, so they can't disagree. */
+export const paneHeaderHeight = (count: number, serviceId: string | undefined): number =>
+  count === 1 && serviceId ? 0 : PANE_HEADER
 export const MIN_RATIO = 0.1
 
 export interface Rect {

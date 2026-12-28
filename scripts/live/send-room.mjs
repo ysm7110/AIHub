@@ -4,7 +4,7 @@ const [room, text] = process.argv.slice(2)
 const run = (...a) => execFileSync('node', ['cdp.mjs', ...a], { encoding: 'utf8' }).trim()
 const state = run(
   'eval',
-  `(()=>{if(document.querySelector('[role=dialog]'))return 'dialog open';const t=document.querySelector('textarea[placeholder^="메시지"]');if(!t)return 'no textarea';if(!document.body.innerText.includes(${JSON.stringify(room)}))return 'no room';const title=[...document.querySelectorAll('b,h2,h3,span,div')].find(e=>{const r=e.getBoundingClientRect();return e.childElementCount===0&&r.x>230&&r.y>60&&r.y<95&&e.textContent.trim()===${JSON.stringify(room)}});if(!title)return 'another room is open';t.focus();return document.activeElement===t&&!t.value?'ok':'not focused or not empty'})()`
+  `(()=>{if(document.querySelector('[role=dialog]'))return 'dialog open';const t=document.querySelector('textarea[placeholder^="메시지"]');if(!t)return 'no textarea';if(!document.body.innerText.includes(${JSON.stringify(room)}))return 'no room';const title=[...document.querySelectorAll('b,h2,h3,span,div')].find(e=>{const r=e.getBoundingClientRect();return e.childElementCount===0&&r.x>230&&r.y>38&&r.y<95&&e.textContent.trim()===${JSON.stringify(room)}});if(!title)return 'another room is open';t.focus();return document.activeElement===t&&!t.value?'ok':'not focused or not empty'})()`
 )
 if (state !== 'ok') {
   console.log('NOT SENT:', state)

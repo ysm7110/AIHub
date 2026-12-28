@@ -8,7 +8,7 @@ import { ClaudeCodePane } from '../ClaudeCode'
 import { TerminalPane } from '../Terminal'
 import { TeamPane } from '../ClaudeCode/Team'
 import { useZoomFactor } from '../layout/zoom'
-import { computeLayout, dragRatios, PANE_HEADER, type Divider } from '../layout/layoutMath'
+import { computeLayout, dragRatios, paneHeaderHeight, type Divider } from '../layout/layoutMath'
 
 interface Props {
   shell: ShellModel
@@ -58,15 +58,16 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
     panes.forEach((p, i) => {
       const serviceId = layout.panes[i]
       if (!serviceId || isInApp(serviceId) || isExternal(serviceId)) return
+      const header = paneHeaderHeight(layout.count, serviceId)
       // +1 / -2: stay inside the 1px pane border
       // CSS px -> window px: the app UI may be zoomed (앱 배율), native views are placed in window px
       items.push({
         serviceId,
         bounds: {
           x: Math.round((origin.left + p.x + 1) * zoom),
-          y: Math.round((origin.top + p.y + PANE_HEADER + 1) * zoom),
+          y: Math.round((origin.top + p.y + header + 1) * zoom),
           width: Math.max(0, Math.round((p.width - 2) * zoom)),
-          height: Math.max(0, Math.round((p.height - PANE_HEADER - 2) * zoom))
+          height: Math.max(0, Math.round((p.height - header - 2) * zoom))
         }
       })
     })
@@ -109,21 +110,23 @@ export function SplitView({ shell, overlayOpen }: Props): React.JSX.Element {
             // the purple border follows it, so "선택된 칸" is always the one being typed in
             onFocusCapture={() => layout.count > 1 && layout.focused !== i && shell.focusPane(i)}
           >
-            <div className="pane-header">
-              {layout.count > 1 && <span className="num">{i + 1}</span>}
-              <select
-                value={id}
-                onChange={(e) => shell.setPaneService(i, e.target.value)}
-                aria-label={`${i + 1}번 칸 서비스`}
-              >
-                {!id && <option value="">서비스 선택</option>}
-                {services.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {paneHeaderHeight(layout.count, id) > 0 && (
+              <div className="pane-header">
+                {layout.count > 1 && <span className="num">{i + 1}</span>}
+                <select
+                  value={id}
+                  onChange={(e) => shell.setPaneService(i, e.target.value)}
+                  aria-label={`${i + 1}번 칸 서비스`}
+                >
+                  {!id && <option value="">서비스 선택</option>}
+                  {services.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className={`pane-body${isTerminal(id) ? ' term-host-pane' : isInApp(id) ? ' cc-host' : ''}`}>
               {isTerminal(id) ? (
                 <TerminalPane key={id} />

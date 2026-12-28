@@ -29,7 +29,6 @@ import {
   Languages,
   Timer,
   LockKeyhole,
-  MessageSquare,
   ScanSearch,
   Settings,
   TriangleAlert,
@@ -37,6 +36,7 @@ import {
   X
 } from 'lucide-react'
 import { Ic } from './icons'
+import approvalCfg from './approval.config.json'
 import { toolVerb } from './labels'
 import { goToRoom } from './nav'
 import { ReviewCard } from './Review'
@@ -357,8 +357,6 @@ export const MessageItem = memo(function MessageItem({ m }: { m: CcMessage }): R
 interface CardProps {
   req: CcPermissionRequest
   onAnswer: (decision: CcDecision) => void
-  /** show "sending a message refuses this card with it" (Claude, 바로 끼워 넣기) */
-  replyHint?: boolean
   /** "규칙으로 저장…": save a rule for this room (the caller then answers the card when the rule allows / denies).
    *  Absent = the option is not offered (AI 회의 participant rooms). Rejects with the reason when it cannot be saved. */
   onSaveRule?: (rule: Omit<CcRule, 'id'>) => Promise<void>
@@ -432,12 +430,10 @@ function ExtValue({ text }: { text: string }): React.JSX.Element {
  *  A card without its contents can only be refused. */
 export function ExternalCard({
   req,
-  onAnswer,
-  replyHint
+  onAnswer
 }: {
   req: CcPermissionRequest
   onAnswer: (decision: 'allow' | 'deny') => Promise<void>
-  replyHint?: boolean
 }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -509,15 +505,13 @@ export function ExternalCard({
         </button>
       </div>
       {failed && <div className="cc-revert-err">{EXT_CARD.failed}</div>}
-      {replyHint && (
-        <div className="cc-perm-hint">
-          <Ic icon={MessageSquare} className="lead" />
-          아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.
-        </div>
-      )}
     </div>
   )
 }
+
+/** plain wording of the common tools (approval.config.json); any other tool keeps its own name in the title */
+const toolWords = (tool: string): { title: string; action: string } | undefined =>
+  Object.hasOwn(approvalCfg.tools, tool) ? approvalCfg.tools[tool as keyof typeof approvalCfg.tools] : undefined
 
 const RULE_ACTIONS: { value: CcRuleAction; label: string }[] = [
   { value: 'allow', label: '앞으로 허용' },
@@ -525,7 +519,7 @@ const RULE_ACTIONS: { value: CcRuleAction; label: string }[] = [
   { value: 'deny', label: '앞으로 거절' }
 ]
 
-export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain }: CardProps): React.JSX.Element {
+export function PermissionCard({ req, onAnswer, onSaveRule, onExplain }: CardProps): React.JSX.Element {
   // AI 풀이: a reading aid under the title. It changes nothing else on the card (no mark, no button emphasis) and
   // answers nothing; the user still decides with the same buttons.
   const [reading, setReading] = useState<CcAiExplain | undefined>(() => aiReadings.get(req.requestId))
@@ -569,11 +563,20 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain
   const caution = notes.some((n) => n.caution)
   // 방 도우미 (another AI called by this room's AI): asked every time, so no "계속 허용" and no rule (main ignores both)
   const helperCall = req.toolName.startsWith('mcp__aihub-room__')
+  const words = toolWords(req.toolName)
   return (
     <div className={`cc-perm-card${caution ? ' caution' : ''}`} role="group" aria-label="도구 사용 허락 요청">
       <div className="cc-perm-title">
         <Ic icon={LockKeyhole} className="lead" />
-        Claude 가 <b>{req.toolName}</b> 도구를 쓰려고 해요
+        {words ? (
+          <>
+            {words.title} <small className="cc-perm-tool">{req.toolName}</small>
+          </>
+        ) : (
+          <>
+            Claude 가 <b>{req.toolName}</b> 도구를 쓰려고 해요
+          </>
+        )}
       </div>
       {notes.length > 0 && (
         <div className="cc-perm-notes">
@@ -629,7 +632,7 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain
         </button>
         {!req.rule && !helperCall && (
           <button className="cx-btn" onClick={() => onAnswer('allowAlways')} title="이 방에서는 이 도구를 다시 묻지 않아요">
-            이 방에서 '{req.toolName}' 계속 허용
+            이 방에서 {words ? `${words.action}(${req.toolName})` : `'${req.toolName}'`} 계속 허용
           </button>
         )}
         {onSaveRule && !helperCall && (
@@ -681,11 +684,6 @@ export function PermissionCard({ req, onAnswer, replyHint, onSaveRule, onExplain
             )}
           </small>
         </div>
-      )}
-      {replyHint && (
-        <div className="cc-perm-hint">
-          <Ic icon={MessageSquare} className="lead" />
-          아래 입력창에 메시지를 보내면 이 요청을 거절하고, 그 메시지를 이유로 Claude 에게 전해요.</div>
       )}
     </div>
   )

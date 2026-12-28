@@ -45,7 +45,7 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  icon: resources/icon.png         # 256x256 PNG: electron-builder converts it to .ico
+  icon: resources/icon.ico         # 16-256 px, small sizes drawn separately (scripts/make-icon.cjs)
   # no certificate: nothing is signed (Windows SmartScreen shows a warning on first run)
   forceCodeSigning: false
 

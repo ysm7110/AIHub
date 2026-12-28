@@ -1,13 +1,13 @@
 // [shell] System tray icon (작업 표시줄 오른쪽 알림 영역).
-import { Menu, Tray, app, nativeImage } from 'electron'
-import iconPath from '../../../resources/icon.png?asset'
+import { Menu, Tray, app } from 'electron'
+import iconPath from '../../../resources/icon.ico?asset'
 import { showMainWindow, toggleMainWindow } from './mainWindow'
 
 let tray: Tray | null = null
 
 export function createTray(): Tray {
-  const image = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
-  tray = new Tray(image)
+  // the .ico itself (never a resized picture): Windows picks the size drawn for this screen's scale
+  tray = new Tray(iconPath)
   tray.setToolTip('AI Hub')
   tray.setContextMenu(
     Menu.buildFromTemplate([

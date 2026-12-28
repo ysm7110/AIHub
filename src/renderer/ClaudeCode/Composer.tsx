@@ -36,6 +36,7 @@ import { suggestModel, type ModelSuggestion } from './suggestModel'
 import { setModelHint, useSaverHints } from './TokenSaver'
 import commandsCfg from '../../../config/commands.default.json'
 import attachCfg from './attach.config.json'
+import approvalCfg from './approval.config.json'
 
 /** wording of the / popup (config/commands.default.json "text") */
 const SLASH_TEXT = commandsCfg.text
@@ -732,9 +733,11 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
             value={text}
             rows={3}
             placeholder={
-              running
-                ? `작업 중에도 보낼 수 있어요 (Enter ${MODE_INFO[defMode].label})`
-                : '메시지를 입력하세요 (Enter 보내기 · Shift+Enter 줄바꿈 · / 명령어)'
+              denyHint
+                ? approvalCfg.input[pendingKind === 'question' || pendingKind === 'plan' ? pendingKind : 'approval']
+                : running
+                  ? `작업 중에도 보낼 수 있어요 (Enter ${MODE_INFO[defMode].label})`
+                  : '메시지를 입력하세요 (Enter 보내기 · Shift+Enter 줄바꿈 · / 명령어)'
             }
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}

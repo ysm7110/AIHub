@@ -6,7 +6,7 @@
 //    and Claude makes a new plan.
 // Both are answered here only: notifications and the mini window just lead to the room.
 import { useState } from 'react'
-import { CircleHelp, ListChecks, MessageSquare, Play } from 'lucide-react'
+import { CircleHelp, ListChecks, Play } from 'lucide-react'
 import { CC_QUESTION_ANSWER_MAX, type CcPermissionRequest, type CcQuestion } from '../../shared/ipc'
 import { Ic } from './icons'
 import { MarkdownText } from './Messages'
@@ -145,10 +145,6 @@ export function QuestionCard({ req, onAnswer, onSkip }: QuestionProps): React.JS
         >
           답하지 않고 넘기기
         </button>
-      </div>
-      <div className="cc-perm-hint">
-        <Ic icon={MessageSquare} className="lead" />
-        아래 입력창에 메시지를 보내도 돼요. 그 메시지가 답으로 전해져요.
       </div>
     </div>
   )

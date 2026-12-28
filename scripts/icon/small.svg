@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgASmall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2a225e"/>
+      <stop offset="55%" stop-color="#4c3cc9"/>
+      <stop offset="100%" stop-color="#7665f2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-weight squircle for crisp 16~32px visibility -->
+  <rect x="4" y="4" width="248" height="248" rx="58" fill="url(#bgASmall)"/>
+
+  <!-- Bold connection spokes -->
+  <g stroke="#ffffff" stroke-opacity="0.78" stroke-width="18" stroke-linecap="round">
+    <line x1="128" y1="132" x2="128" y2="58"/>
+    <line x1="128" y1="132" x2="64" y2="176"/>
+    <line x1="128" y1="132" x2="192" y2="176"/>
+  </g>
+
+  <!-- 3 bold colored AI nodes with crisp white rings -->
+  <circle cx="128" cy="58" r="27" fill="#fb923c" stroke="#ffffff" stroke-width="7"/>
+  <circle cx="64" cy="176" r="27" fill="#34d399" stroke="#ffffff" stroke-width="7"/>
+  <circle cx="192" cy="176" r="27" fill="#60a5fa" stroke="#ffffff" stroke-width="7"/>
+
+  <!-- Solid white central hub (no tiny cutout that blurs at 16px) -->
+  <circle cx="128" cy="132" r="34" fill="#ffffff"/>
+</svg>

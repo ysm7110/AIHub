@@ -2829,6 +2829,7 @@
 .cc-busy-hint .end {
   margin-right: auto;
 }
+.cc-perm-tool { color: var(--text-dim); font-size: var(--font-sm); }
 .cc-perm-hint {
   font-size: var(--font-xs, 11px);
   color: var(--text-dim);
