@@ -1080,8 +1080,8 @@ export const NO_OBJECT = '그 물체를 장면에서 찾지 못했어요. 먼저
 /** `unity` subcommands that drive the open editor (or start something that does). `status`, `--version`, `open` … stay. */
 const DRIVES = new Set(['command', 'cmd', 'mcp', 'shell', 'job'])
 
-/** Splits a command line into words the way a shell does (quotes keep spaces together); ';' = the end of one command. */
-function shellWords(command: string): string[] {
+/** Splits a command line into words the way a shell does (quotes keep spaces together); ';' = the end of one command, ',' = between the values of a list. */
+export function shellWords(command: string): string[] {
   const s = command.replace(/[\\`^]\r?\n/g, ' ')
   const out: string[] = []
   let word = ''
@@ -1106,15 +1106,150 @@ function shellWords(command: string): string[] {
       if (c === '\n' || c === '\r') out.push(';')
     } else if (/[;&|(){}<>,]/.test(c)) {
       push()
-      out.push(';')
+      out.push(c === ',' ? c : ';')
     } else word += c
   }
   push()
   return out
 }
 
-const RUNS_TEXT = /^(?:-[a-z]*c|\/[ck]|-command|iex|invoke-expression|eval|(?:.*[\\/])?(?:cmd|powershell|pwsh|bash|sh)(?:\.exe)?)$/i
-const PROGRAM_RE = /(?:^|[\\/=])unity(?:\.exe|\.cmd|\.bat)?$/i
+export const RUNS_TEXT = /^(?:-[a-z]*c|\/[ck]|-command|iex|invoke-expression|eval|(?:.*[\\/])?(?:cmd|powershell|pwsh|bash|sh)(?:\.exe)?)$/i
+
+/** starts what is named after it, with options of its own in between */
+const PASS_ON = /^(?:.*[\\/])?(?:start-process|saps|start|start-job|sajb|invoke-item|ii|invoke-command|icm|call|wmic|runas|psexec(?:64)?|powershell|pwsh|exec|env|sudo|doas|time|timeout|nice|nohup|setsid|stdbuf|winpty|xvfb-run|xargs|uvx?|pipx)(?:\.exe)?$/i
+const SHELL = /^(?:.*[\\/])?(?:cmd|bash|sh|zsh)(?:\.exe)?$/i
+/** … and with a whole command line as one of its values */
+const TAKES_TEXT = /^(?:.*[\\/])?(?:start-process|saps|wmic|powershell|pwsh|cmd)(?:\.exe)?$/i
+/** what follows is a command of its own: anywhere · only at the start of a command */
+const NEW_COMMAND = /^(?:\/[ck]|-c|-command|iex|invoke-expression|eval)$/i
+const KEYWORD = /^(?:do|then|else|elif|if|while|until|!|\.)$/i
+const SETS = /^(?:|[A-Za-z_]\w*=.*)$/
+const OPTION = /^(?:[-/].*|\d+\w?)$/
+
+export interface CommandWord {
+  /** as shellWords gives it; ';' and ',' are kept */
+  word: string
+  /** is it started as a program? yes · maybe = something started may be this word, or one before it · null = it is only a word
+   *  (`cd unity`, `ls ./unity`) */
+  start: 'yes' | 'maybe' | null
+  /** the command line this word itself is (cmd /c "unity mcp", bash -c '…', Start-Process cmd '/c …'), '' = it is none (a commit
+   *  message, an echo) */
+  inside: string
+}
+/** The words of a command line, looked at once from left to right: however long or deep it is, each word is looked at once. */
+export function commandWords(command: string): CommandWord[] {
+  /** what stands before this word, but for values that are set: the start of a command, ',', '=', a launcher, or something else */
+  let before: 'start' | ',' | '=' | 'launcher' | '' = 'start'
+  /** a launcher of this command: only its options since then, or other words as well */
+  let pass: 'plain' | 'others' | null = null
+  /** … that launcher is PowerShell, which may be given a command of its own */
+  let passShell = false
+  let shell = false
+  let text = false
+  let last = ''
+  return shellWords(command).map((word): CommandWord => {
+    if (word === ';') {
+      before = 'start'
+      pass = null
+      shell = text = false
+      last = word
+      return { word, start: null, inside: '' }
+    }
+    if (word === ',') {
+      before = ','
+      if (pass) pass = 'others'
+      shell = false
+      last = word
+      return { word, start: null, inside: '' }
+    }
+    const start = before === '=' ? 'maybe' : before || pass === 'plain' || shell ? 'yes' : pass ? 'maybe' : null
+    const inside = /^\/[ck]\S/i.test(word) ? word.slice(2) : /[\s(]/.test(word) && (text || RUNS_TEXT.test(last)) ? word : ''
+    last = word
+    if (TAKES_TEXT.test(word)) text = true
+    if (NEW_COMMAND.test(word)) {
+      before = 'start'
+      shell = false
+      if (passShell) pass = null
+    } else if (before === 'start' && KEYWORD.test(word)) {
+      // still at the start
+    } else if (PASS_ON.test(word)) {
+      before = 'launcher'
+      if (start) {
+        pass = 'plain'
+        passShell = /(?:powershell|pwsh)(?:\.exe)?$/i.test(word)
+      } else if (pass) pass = 'others'
+    } else if (SHELL.test(word)) {
+      before = ''
+      shell = true
+      if (pass) pass = 'others'
+    } else if (word === '=') before = '='
+    else if (!SETS.test(word)) {
+      before = ''
+      if (!OPTION.test(word)) {
+        shell = false
+        if (pass) pass = 'others'
+      }
+    }
+    return { word, start, inside }
+  })
+}
+export type CommandUse = 'drives' | 'unsure' | 'safe' | null
+const USES: CommandUse[] = [null, 'safe', 'unsure', 'drives']
+export const stricter = (a: CommandUse, b: CommandUse): CommandUse => (USES.indexOf(a) >= USES.indexOf(b) ? a : b)
+/** a command in a command in a command …: deeper than this it is not looked into */
+const DEPTH_MAX = 3
+/** a longer command is not taken apart: a program's name in it is enough */
+const COMMAND_MAX = 100_000
+
+/** Is the program (or an MCP server of it) named as a word anywhere in this text, before any reading of it: comments, quotes and
+ *  all? Not: a folder on the way (Unity/Assets), a part of another name (robot.blend, AIHub-UnityTest, Main.unity, unity를). */
+export function names(text: string, name: string): boolean {
+  const word = new RegExp(`(?:(?<![\\p{L}\\p{N}_.-])|(?<=/[ck]|(?:^|\\s)-[a-z]))${name}(?:-launcher)?(?:\\.(?:exe|cmd|bat))?(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_]|/|\\\\[^\\s"'\\\\])|${name}[\\w-]{0,30}mcp|mcp[\\w-]{0,30}${name}`, 'iu')
+  // something is put in, unfolded or handed on to another program here ("${BIN:-unity}", $'unity\t…', "\$(unity)", … | bash): what
+  // looks like a folder or a part of a name may be the program
+  if (/[$`%|<]/.test(text) && new RegExp(`(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])`, 'iu').test(text)) return true
+  // … also when it was cut up: 'bl'+'ender', un''ity, un`ity, un^ity, un\ity
+  const joined = text.replace(/["']\s{0,9}\+\s{0,9}["']/g, '').replace(/["'`^]/g, '')
+  return [text, joined, joined.replace(/\\/g, '')].some((t) => word.test(t))
+}
+/** One command and nothing else, whichever shell reads it: no line end, chain, pipe, redirect, comment, substitution or block, and
+ *  every quote closed by itself. A $ only between '…' */
+const SINGLE = /^(?:[^\r\n\v\f\u0085\u2028\u2029\u2018-\u201f;&|`<>(){}#"'\\$]|\\(?!["'\r\n]|$)|'[^'\r\n\u2018-\u201f]*'|"(?:[^"\\$`\r\n\u2018-\u201f]|\\[^"$`\r\n])*")*$/
+/** commands that only read, or only write their own text (git: no other subcommand) … */
+const READS = /^(?:git(?:\.exe)? (?:status|log|diff|show|blame|ls-files|grep|branch|add|commit|checkout|switch|restore)|command -v|(?:rg|grep|egrep|fgrep|ls|dir|cat|type|head|tail|wc|echo|pwd|stat|file|du|tree|which|where|findstr)(?:\.exe)?|cd|pushd|get-content|gc|get-childitem|gci|select-string|sls|test-path|set-location|get-command|gcm|get-item|gi|write-output|write-host)(?= |$)/i
+/** … but for the options with which they start a program */
+const READS_NOT = /(?:^|\s)(?:-O|--op|--pre(?:[\s=]|$)|--ext|--hostname-bin|--exec)/
+const onlyReads = (line: string): boolean => SINGLE.test(line) && READS.test(line) && !READS_NOT.test(line.replace(/["'\\^`]/g, ''))
+
+/**
+ * The strictest of what every part of a command line does with a program (name = as it is called, in small letters).
+ * one = what the words of one line say; a word that is a command line itself is looked into here.
+ * Whatever shape it has: where the program is named at all, it is 'unsure' at least. Only what is proven is less: the whole line is
+ * one harmless call of it ('safe'), or one command that only reads (null).
+ */
+export function useOf(command: string, name: string, one: (words: readonly CommandWord[]) => CommandUse): CommandUse {
+  // (`unity status 2>&1` and `& "…/unity.exe" status` are still one command)
+  const line = command.trim().replace(/ 2>&1$/, '').replace(/^& /, '')
+  const named = names(line, name)
+  if (line.length > COMMAND_MAX) return named ? 'unsure' : null
+  if (onlyReads(line)) return null
+  const look = (text: string, depth: number): CommandUse => {
+    const words = commandWords(text)
+    let use = one(words)
+    for (const { inside } of words) if (inside && depth < DEPTH_MAX) use = stricter(use, look(inside, depth + 1))
+    return use
+  }
+  let use = look(line, 0)
+  // `C:/Program\ Files/x`: a space that belongs to the word in bash, and a folder's last \ elsewhere. Both ways are looked at
+  if (/\\ /.test(line)) use = stricter(use, look(line.replace(/\\ /g, '_'), 0))
+  // run in the middle of a text: "$(…)"
+  for (const m of line.matchAll(/\$\(([^)\r\n]*)/g)) use = stricter(use, look(m[1], 1))
+  const first = commandWords(line)[0]?.word.toLowerCase() ?? ''
+  if (use === 'safe' && !(SINGLE.test(line) && new RegExp(`${name}(?:-launcher)?(?:\\.(?:exe|cmd|bat))?$`).test(first))) use = 'unsure'
+  return named ? stricter(use, use === 'safe' ? 'safe' : 'unsure') : use
+}
+
+const PROGRAM_RE = /(?:^|[\\/=:])unity(?:\.exe|\.cmd|\.bat)?$/i
 /** looking only, or not about the editor at all */
 const HARMLESS = new Set(['status', '--version', '-v', 'version', '--help', '-h', 'help'])
 
@@ -1126,25 +1261,21 @@ const HARMLESS = new Set(['status', '--version', '-v', 'version', '--help', '-h'
  * A check of the letters only: a command that builds the name in pieces gets through (the usual approval card is the last
  * guard there).
  */
-export function unityUse(command: string, depth = 0): 'drives' | 'unsure' | 'safe' | null {
-  const words = shellWords(command)
-  let use: 'drives' | 'unsure' | 'safe' | null = null
-  const worse = (u: typeof use): void => {
-    const rank = [null, 'safe', 'unsure', 'drives']
-    if (rank.indexOf(u) > rank.indexOf(use)) use = u
-  }
-  for (let i = 0; i < words.length; i++) {
-    // a quoted text that a shell runs: cmd /c "unity mcp", bash -c '…', iex "…" (not a commit message or an echo)
-    if (/\s/.test(words[i]) && depth < 3 && i > 0 && RUNS_TEXT.test(words[i - 1])) worse(unityUse(words[i], depth + 1))
-    if (!PROGRAM_RE.test(words[i])) continue
-    // `cd unity`, `ls ./unity`: a word that is not the start of a command and has nothing of the CLI after it
-    const start = i === 0 || words[i - 1] === ';' || /^(?:start-process|start|exec|env|sudo|time|nohup|call|\/c|\/k|-c|-command|-filepath)$/i.test(words[i - 1]) || /^[A-Za-z_]\w*=/.test(words[i - 1])
-    let end = i + 1
-    while (end < words.length && words[end] !== ';') end++
-    const rest = words.slice(i + 1, end).flatMap((w) => w.split(/\s+/)).map((w) => w.toLowerCase())
-    // an option's value may stand before the subcommand, and which options take one is not known: every word counts
-    if (rest.some((w) => DRIVES.has(w))) worse('drives')
-    else if (start) worse(rest.length && HARMLESS.has(rest[0]) ? 'safe' : 'unsure')
+export const unityUse = (command: string): CommandUse => useOf(command, 'unity', unityWords)
+function unityWords(words: readonly CommandWord[]): CommandUse {
+  let use: CommandUse = null
+  /** a subcommand that drives the editor stands somewhere after this word, in the same command */
+  let drives = false
+  for (let i = words.length - 1; i >= 0; i--) {
+    const { word, start } = words[i]
+    // `cd unity`, `ls ./unity`: a word that is not started and has nothing of the CLI after it
+    if (word === ';') drives = false
+    else if (PROGRAM_RE.test(word)) {
+      // an option's value may stand before the subcommand, and which options take one is not known: every word counts
+      if (drives) return 'drives'
+      if (start) use = stricter(use, start === 'yes' && HARMLESS.has((/^\S*/.exec(words[i + 1]?.word ?? '')?.[0] ?? '').toLowerCase()) ? 'safe' : 'unsure')
+    }
+    drives ||= word.toLowerCase().split(/\s+/).some((w) => DRIVES.has(w))
   }
   return use
 }

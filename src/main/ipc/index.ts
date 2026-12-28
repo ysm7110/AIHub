@@ -6,6 +6,7 @@ import { registerWebviewIpc } from '../views/ipc'
 import { registerUsageIpc } from '../usage'
 import { registerClaudeCodeIpc } from '../claudeCode'
 import { registerExtToolsIpc } from '../extTools'
+import { registerBlenderIpc } from '../extTools/blenderIpc'
 import { registerActivityIpc } from '../activity'
 import { registerTerminalIpc } from '../terminal'
 import { registerQuickIpc } from '../quickAsk'
@@ -22,6 +23,7 @@ export function registerIpc(): void {
   registerCustomIpc()
   registerClaudeCodeIpc()
   registerExtToolsIpc()
+  registerBlenderIpc()
   registerActivityIpc()
   registerTerminalIpc()
   registerQuickIpc()

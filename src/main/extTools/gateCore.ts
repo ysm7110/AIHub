@@ -56,6 +56,8 @@ export interface ExtNow {
   /** what the project gives this AI, as stored (ExtAccess) */
   ai: string
   engine: CcEngine
+  /** the most this program can do so far, in any room (./host.ts ExtHost.max); absent = no limit */
+  max?: ExtAccess
 }
 
 /** what an AI can do at most. Antigravity: not yet (it has no approval card, and its ticket could be seen by others) */
@@ -72,6 +74,7 @@ export function judge(n: ExtNow): { access: ExtAccess; why: ExtWhy } {
     [n.on ? TOP : 'none', 'off'],
     [n.paused ? 'none' : TOP, 'paused'],
     [ENGINE_MAX[n.engine] ?? 'none', 'engine'],
+    [n.max ?? TOP, 'program'],
     [n.permission === 'edit' ? TOP : atMost(n.permission), 'permission'],
     [n.planMode ? 'read' : TOP, 'plan'],
     [n.level === 'project' ? TOP : atMost(n.level), 'level'],
@@ -84,11 +87,12 @@ export function judge(n: ExtNow): { access: ExtAccess; why: ExtWhy } {
 export const accessOf = (n: ExtNow): ExtAccess => judge(n).access
 
 /** why a room only looks, in the words the AI, the card's refusal and the screen all use */
-export const READ_WHY: Record<'permission' | 'plan' | 'level' | 'ai' | 'lowered', string> = {
+export const READ_WHY: Record<'permission' | 'plan' | 'level' | 'ai' | 'program' | 'lowered', string> = {
   permission: "이 방의 권한이 '읽기만'이에요. 바꾸려면 방 설정에서 권한을 올려야 해요.",
   plan: '계획을 승인하기 전이에요. 바꾸려면 먼저 계획 카드에 답해야 해요.',
   level: "이 방의 Unity 를 '보기만'으로 두었어요.",
   ai: "이 프로젝트에서 이 AI 의 Unity 권한이 '읽기 전용'이에요.",
+  program: 'AI Hub 에서 아직 보기만 되는 프로그램이에요.',
   lowered: '이 작업을 하는 동안 사용자가 권한을 낮췄어요. 다시 올렸어도 지금 하는 작업이 끝난 뒤 보내는 메시지부터 적용돼요.'
 }
 const HERE = new Set<string>(['level', 'ai'])
@@ -103,6 +107,7 @@ export function readWhys(n: ExtNow, inWindow = false): string {
   let now = n
   for (let j = judge(now); j.access === 'read' && out.length < 4; j = judge(now)) {
     out.push(readWhy(j.why, inWindow))
+    if (j.why === 'program') break // nothing the person could raise changes it
     now = { ...now, ...RAISED[j.why] }
   }
   return out.join(' 그리고 ') || readWhy('lowered', inWindow)
@@ -186,8 +191,10 @@ export interface CallState {
   now: ExtNow
   /** what this run got when it started, or the lowest it had since (whatever is raised counts from the next message) */
   ceiling: ExtAccess
-  /** the room still works in the project this run was started for */
+  /** the room still works in the project (Blender: on the very open file) this run was started for */
   sameProject: boolean
+  /** … it does not: the exact reason, when there is a better one than the usual */
+  moved?: string
 }
 
 export const currentAccess = (s: CallState): ExtAccess => (s.live && s.sameProject ? lower(s.ceiling, accessOf(s.now)) : 'none')
@@ -402,7 +409,7 @@ const wantsTicket = (s: Record<string, unknown>): boolean =>
 /** servers whose command is of no interest */
 const none: IsDirect = () => false
 const directIn = (servers: unknown, isDirect: IsDirect): string[] =>
-  isObj(servers) ? Object.entries(servers).flatMap(([n, s]) => (isObj(s) && s.enabled !== false && (isDirect(s.command, s.args) || wantsTicket(s)) ? [n] : [])) : []
+  isObj(servers) ? Object.entries(servers).flatMap(([n, s]) => (isObj(s) && s.enabled !== false && (isDirect(s.command ?? s.url, s.args) || wantsTicket(s)) ? [n] : [])) : []
 const hasName = (servers: unknown, name: string): boolean => isObj(servers) && Object.prototype.hasOwnProperty.call(servers, name)
 const slash = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 const isUnder = (folder: string, parent: string): boolean => slash(folder) === slash(parent) || slash(folder).startsWith(`${slash(parent)}/`)
@@ -454,18 +461,19 @@ export function codexDirect(user: string, project: readonly string[], unreadable
     }
   }
   const mine = read(user)
-  out.off = directIn(mine.mcp_servers, isDirect)
-  if (out.off.some((n) => !BARE_RE.test(n))) out.sure = false
-  out.off = out.off.filter((n) => BARE_RE.test(n))
-  const leaks = directIn(mine.mcp_servers, none)
-  out.leaks = leaks.filter((n) => BARE_RE.test(n))
-  if (leaks.length !== out.leaks.length) out.leaky = true
-  out.taken = out.oursOff = hasName(mine.mcp_servers, ours)
   const others = project.map(read)
   if (isObj(mine.profiles)) others.push(...Object.values(mine.profiles).filter(isObj))
+  // what one file asks for counts for the entry of the same name in the person's own file: there it can be switched off
+  const ownName = (n: string): boolean => BARE_RE.test(n) && hasName(mine.mcp_servers, n)
+  const leaks = [...new Set([mine, ...others].flatMap((o) => directIn(o.mcp_servers, none)))]
+  out.leaks = leaks.filter(ownName)
+  if (leaks.length !== out.leaks.length) out.leaky = true
+  out.off = directIn(mine.mcp_servers, isDirect)
+  if (out.off.some((n) => !BARE_RE.test(n))) out.sure = false
+  out.off = [...new Set([...out.off.filter((n) => BARE_RE.test(n)), ...out.leaks])]
+  out.taken = out.oursOff = hasName(mine.mcp_servers, ours)
   for (const o of others) {
     if (directIn(o.mcp_servers, isDirect).some((n) => !out.off.includes(n))) out.sure = false
-    if (directIn(o.mcp_servers, none).some((n) => !out.leaks.includes(n))) out.leaky = true
     if (hasName(o.mcp_servers, ours)) out.taken = true
   }
   return out

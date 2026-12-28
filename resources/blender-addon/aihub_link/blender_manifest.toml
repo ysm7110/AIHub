@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+id = "aihub_link"
+version = "1.0.0"
+name = "AI Hub Link"
+tagline = "Lets AI Hub on this PC look at the open file"
+maintainer = "AI Hub"
+type = "add-on"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+clipboard = "Copy the one-time connect code and clear it afterwards"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", "*.zip"]

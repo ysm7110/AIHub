@@ -1,5 +1,5 @@
 {
-  "_help": "외부 도구(Unity) 창과 승인 카드의 글이에요. {ai}·{program}·{room}·{n} 자리는 앱이 채워요. 보기·바꾸기 판정은 이 파일로 바뀌지 않아요.",
+  "_help": "외부 도구(Unity·Blender) 창과 승인 카드의 글이에요. {ai}·{program}·{room}·{n} 자리는 앱이 채워요. 보기·바꾸기 판정은 이 파일로 바뀌지 않아요.",
   "window": {
     "title": "Unity",
     "ready": "연결 준비",
@@ -16,6 +16,7 @@
     "lockedBy": "지금 '{room}' 방이 이 프로젝트를 고치는 중이에요. 끝날 때까지 이 방에서는 바꿀 수 없어요.",
     "oldHint": "예전 'AI 안내'가 켜져 있는 방이에요. 위에서 '보기만'이나 '프로젝트 설정대로'를 고를 때까지 옛 안내가 계속 함께 가요.",
     "oldHintOff": "옛 안내 끄기",
+    "leaveBusy": "도구 창에서 직접 등록한 연결을 바꾸거나 로그인하는 중이라 지금은 대화로 갈 수 없어요. 끝난 뒤 다시 눌러 주세요.",
     "failed": "처리하지 못했어요. 창을 닫았다가 다시 열어 주세요."
   },
   "room": {
@@ -106,8 +107,94 @@
     "twiceOne": "{name} ({files})",
     "twiceMore": "외 {n}개"
   },
-  "_chip": "방 머리의 Unity 칩 뒷말. 좁으면 ask 만 숨고 설명글에 보여요. 나머지는 늘 보여요.",
+  "_blender": "Blender 창에서 위 window·room·project·stop·calls 와 다른 글만. 상태 문구는 blender.default.json 에 있어요.",
+  "blender": {
+    "window": {
+      "title": "Blender"
+    },
+    "room": {
+      "project": "작업 폴더 설정대로",
+      "projectNow": "작업 폴더 설정대로 ({level})",
+      "alsoPaused": "모든 방의 Blender 도 멈춰 두었어요.",
+      "runNone": "지금 하는 작업은 끝날 때까지 Blender 를 쓸 수 없어요. 위 권한은 이 작업이 끝난 뒤 보내는 메시지부터예요."
+    },
+    "project": {
+      "title": "이 작업 폴더의 AI별 권한",
+      "newRooms": "이 작업 폴더의 새 방에도 켜기"
+    },
+    "stop": {
+      "pauseNote": "모든 방의 Blender 를 바로 멈춰요. 방마다 고른 설정은 그대로 남아요."
+    },
+    "calls": {
+      "scope": "이 작업 폴더의 모든 방",
+      "empty": "아직 AI 가 Blender 를 쓴 기록이 없어요."
+    }
+  },
+  "_setup": "Blender 창의 연결 준비. step = 접은 한 줄에 보이는 지금 할 일.",
+  "setup": {
+    "step": {
+      "get": "Blender 가 필요해요",
+      "install": "추가 기능을 설치해 주세요",
+      "update": "추가 기능을 새로 맞춰 주세요",
+      "connect": "Blender 와 연결해 주세요",
+      "room": "연결됐어요. 아래 '이 방에서'에서 켜 주세요",
+      "file": "연결됐어요. 아래에서 쓸 파일을 골라 주세요",
+      "done": "준비됐어요"
+    },
+    "page": "공식 내려받기 페이지 열기",
+    "again": "다시 확인",
+    "install": "설치하기",
+    "update": "새로 맞추기",
+    "installing": "설치하는 중…",
+    "installWait": "1분쯤 걸릴 수 있어요. 끝날 때까지 Blender 를 열지 말아 주세요.",
+    "steps": [
+      "이 방의 작업 폴더에 있는 파일을 Blender 로 열어요.",
+      "Blender 의 3D 화면에서 N 키를 누르고 'AI Hub' 탭의 [연결 번호 복사]를 눌러요.",
+      "2분 안에 아래 칸에 붙여넣고 [연결]을 눌러요."
+    ],
+    "code": "연결 번호",
+    "codeHint": "여기에 붙여넣기 (Ctrl+V)",
+    "codeNote": "번호는 한 번만 쓰이고 저장하지 않아요. 대화에는 붙여넣지 마세요.",
+    "connect": "연결",
+    "connecting": "연결하는 중…",
+    "connected": "연결된 Blender",
+    "disconnect": "연결 끊기",
+    "more": "다른 Blender 도 연결하려면",
+    "confirm": {
+      "installTitle": "Blender 에 추가 기능을 설치할까요?",
+      "updateTitle": "추가 기능을 새로 맞출까요?",
+      "rows": [
+        ["무엇을", "AI Hub 와 이어 주는 작은 추가 기능 'AI Hub Link' 하나예요. 정해진 일만 할 수 있고, AI 가 쓴 코드는 실행하지 않아요."],
+        ["어디에", "내 {program} 의 확장 기능 폴더에 넣고 켜 둬요. Blender 프로그램과 작업 파일은 바꾸지 않아요."],
+        ["지우려면", "Blender 의 환경 설정에서 언제든 지울 수 있어요."]
+      ],
+      "first": "먼저 켜 둔 Blender 를 저장하고 닫아 주세요. 켜져 있으면 설치를 시작하지 않아요.",
+      "cancel": "취소"
+    }
+  },
+  "files": {
+    "title": "쓸 파일",
+    "note": "AI 는 고른 파일 하나만 봐요.",
+    "unsaved": "저장 안 한 파일"
+  },
+  "_limit": "Blender 창의 AI별 권한 아래에 늘 보이는 한계.",
+  "limit": "명령을 묻지 않고 쓰는 AI 가 Blender 를 따로 켜거나 파일을 직접 고치는 것까지는 막지 못해요. 확실히 보기만 하려면 방 권한도 '읽기만'으로 두세요.",
+  "_list": "[도구] 창 첫 탭의 외부 도구 목록.",
+  "list": {
+    "tab": "외부 도구",
+    "tabTip": "AI 가 함께 쓸 Unity·Blender 를 이 방에 켜고 꺼요",
+    "noRoom": "외부 도구는 방마다 켜고 꺼요. 방을 먼저 열어 주세요.",
+    "loading": "확인 중…",
+    "again": "다시 확인",
+    "manage": "관리",
+    "advanced": "고급: Claude Code·Codex 에 직접 등록한 연결",
+    "advancedTip": "Claude Code·Codex 설정에 저장된 연결(MCP)을 보고, 추가하고, 지워요"
+  },
+  "_chip": "방 머리의 외부 도구 칩 뒷말. 좁으면 ask 만 숨고 설명글에 보여요. 나머지는 늘 보여요. 둘 다 쓰는 방에서는 ask 를 늘 숨겨요.",
   "chip": {
+    "waiting": "확인 필요",
+    "file": "쓰는 파일",
+    "both": "눌러서 외부 도구 목록 열기",
     "unknown": "이 방의 Unity 권한을 확인하지 못했어요",
     "off": "이 방에서는 쓰지 않아요 (눌러서 켤 수 있어요)",
     "oldHint": "예전 AI 안내: 켜짐",

@@ -1,5 +1,6 @@
-// [cc/mcp] 도구 창 (one window, three tabs): [연결] see / add / remove / log in to the MCP servers of Claude Code and
-// Codex, [양쪽 비교] (McpSync.tsx), [점검·업데이트] (Health.tsx). Antigravity panes get the last two (no 연결 tab).
+// [cc/mcp] 도구 창 (one window, three tabs): [외부 도구] Unity and Blender of the open room (ExtTools.tsx) and, folded under 고급,
+// see / add / remove / log in to the MCP servers of Claude Code and Codex; [양쪽 비교] (McpSync.tsx), [점검·업데이트]
+// (Health.tsx). Antigravity panes get the last two (it cannot use external tools).
 // A tab that was shown once stays mounted (hidden) so running updates / adds never restart on a tab change.
 // Everything is done by the CLI itself in main (cc:mcp*, src/main/claudeCode/mcp.ts): this screen stores nothing,
 // and an add always passes a confirmation step that shows the exact command first.
@@ -24,9 +25,12 @@ import { useOverlay } from '../layout/overlay'
 import { Plus, X } from 'lucide-react'
 import { Ic } from './icons'
 import { Fold } from './CommonSettings'
+import { latest } from './extShown'
+import { ExtToolList } from './ExtTools'
 import { helperWords } from './helperWords'
 import { HealthPanel } from './Health'
 import { McpSyncPanel } from './McpSync'
+import extText from '../../../config/external-tools-text.default.json'
 import '../Settings/settings.css'
 import './health.css'
 
@@ -37,7 +41,7 @@ const KEPT_IN: Record<CcMcpEngine, string> = {
 }
 export type ToolsTab = 'connect' | 'sync' | 'health'
 const TABS: { id: ToolsTab; label: string; title: string }[] = [
-  { id: 'connect', label: '연결', title: 'AI가 쓸 바깥 도구(MCP) 연결을 보고, 추가하고, 지워요' },
+  { id: 'connect', label: extText.list.tab, title: extText.list.tabTip },
   { id: 'sync', label: '양쪽 비교', title: 'Claude Code·Codex(설정에서 켰다면 Antigravity 도)의 연결을 나란히 비교하고, 빠진 쪽에도 추가해요' },
   { id: 'health', label: '점검·업데이트', title: '프로그램 설치·버전, AI 도구·Unity 업데이트, Serena 설정을 점검해요' }
 ]
@@ -79,12 +83,12 @@ export function McpDialog({
   onClose,
   initialTab
 }: {
-  /** the pane the button was pressed in (Antigravity: no 연결 tab, it has no MCP list of its own to manage here) */
+  /** the pane the button was pressed in (Antigravity: no 외부 도구 tab, it cannot use them) */
   engine: CcEngine
   /** the pane's open room: its work folder is "이 프로젝트" */
   room: CcRoom | null
   onClose: () => void
-  /** which tab opens first (default: 연결, or 점검·업데이트 in an Antigravity pane) */
+  /** which tab opens first (default: 외부 도구, or 점검·업데이트 in an Antigravity pane) */
   initialTab?: ToolsTab
 }): React.JSX.Element {
   useOverlay(true) // web views draw on top of app UI otherwise
@@ -111,10 +115,13 @@ export function McpDialog({
     else if (e.key === 'End') n = tabs.length - 1
     if (n < 0) return
     e.preventDefault()
+    if (busy || syncBusy) return // like the buttons: no leaving a tab while it changes the settings
     pickTab(tabs[n].id)
     tabRefs.current[tabs[n].id]?.focus()
   }
   const [eng, setEng] = useState<CcMcpEngine>(engine === 'codex' ? 'codex' : 'claude')
+  /** 고급 was unfolded: only then the CLIs are asked for their lists */
+  const [advanced, setAdvanced] = useState(false)
   const [data, setData] = useState<CcMcpList | null>(null)
   const [loading, setLoading] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -130,31 +137,39 @@ export function McpDialog({
   const busyRef = useRef(busy)
   busyRef.current = busy
 
+  const [listAsked] = useState(latest)
+  const [detailAsked] = useState(latest)
+  const closeDetail = useCallback((): void => {
+    detailAsked.drop() // its answer must not open it again, or land in another one
+    setDetail(null)
+  }, [detailAsked])
+
   const load = useCallback(
     async (refresh: boolean): Promise<void> => {
-      if (!connectOn) return
+      if (!connectOn || !advanced) return
       const want = eng
+      const mine = listAsked.next()
       setLoading(true)
       try {
         const r = await window.hub.invoke('cc:mcpList', { engine: want, roomId, refresh })
-        if (engRef.current === want) setData(r)
+        if (mine()) setData(r)
       } catch (e) {
-        if (engRef.current === want) setData({ engine: want, servers: [], fetchedAt: Date.now(), cwd: '', projectCwd: null, error: errMsg(e) })
+        if (mine()) setData({ engine: want, servers: [], fetchedAt: Date.now(), cwd: '', projectCwd: null, error: errMsg(e) })
       } finally {
-        if (engRef.current === want) setLoading(false)
+        if (mine()) setLoading(false)
       }
     },
-    [eng, roomId, connectOn]
+    [eng, roomId, connectOn, advanced, listAsked]
   )
 
   useEffect(() => {
     setData(null)
-    setDetail(null)
+    closeDetail()
     setRemoving(null)
     setAdding(false)
     setError('')
     void load(false)
-  }, [load])
+  }, [load, closeDetail])
 
   // output lines of the running add / remove / login / logout
   useEffect(
@@ -208,12 +223,13 @@ export function McpDialog({
   }
 
   const showDetail = async (s: CcMcpServer): Promise<void> => {
+    const mine = detailAsked.next()
     setDetail({ name: s.name, text: '', loading: true })
     try {
       const r = await window.hub.invoke('cc:mcpGet', { engine: eng, name: s.name, roomId })
-      setDetail({ name: s.name, text: r.output || r.error || '(내용 없음)', loading: false })
+      if (mine()) setDetail({ name: s.name, text: r.output || r.error || '(내용 없음)', loading: false })
     } catch (e) {
-      setDetail({ name: s.name, text: errMsg(e), loading: false })
+      if (mine()) setDetail({ name: s.name, text: errMsg(e), loading: false })
     }
   }
 
@@ -254,11 +270,9 @@ export function McpDialog({
         </div>
         {connectOn && (
         <div className="cc-dialog-body" id="cc-tools-panel-connect" role="tabpanel" aria-labelledby="cc-tools-tab-connect" hidden={tab !== 'connect'}>
-          <p className="cc-mcp-intro">
-            MCP는 AI가 쓸 수 있는 바깥 도구(예: GitHub, 브라우저, 데이터베이스)를 연결하는 방법이에요. 여기서 추가한 연결은
-            터미널의 Claude Code/Codex와도 함께 쓰여요.
-          </p>
+          <ExtToolList key={roomId} room={room} busy={isBusy} onLeave={onClose} />
 
+          <Fold id="cc-fold-direct" label={extText.list.advanced} tip={extText.list.advancedTip} lazy onOpen={() => setAdvanced(true)}>
           <SubagentCard disabled={isBusy} onChanged={() => void load(true)} />
 
           <div className="cc-mcp-bar">
@@ -392,6 +406,7 @@ export function McpDialog({
               </>
             )}
           </p>
+          </Fold>
         </div>
         )}
         {visited.includes('sync') && (
@@ -413,11 +428,11 @@ export function McpDialog({
       </div>
 
       {detail && (
-        <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && setDetail(null)}>
+        <div className="cx-backdrop cc-mcp-over" onMouseDown={(e) => e.target === e.currentTarget && closeDetail()}>
           <div className="cx-modal cc-dialog cc-mcp-sub" role="dialog" aria-label="연결 정보">
             <div className="cx-head">
               <h2>{detail.name}</h2>
-              <button className="cx-x" aria-label="닫기" title="닫기" onClick={() => setDetail(null)}>
+              <button className="cx-x" aria-label="닫기" title="닫기" onClick={closeDetail}>
                 <Ic icon={X} size="md" />
               </button>
             </div>

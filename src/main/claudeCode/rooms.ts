@@ -45,6 +45,7 @@ import {
   type CcUnityCheckInfo
 } from '../../shared/ipc'
 import { getDb } from '../storage/db'
+import type { ExtServerId } from '../../shared/ipc'
 import { sameFolder } from '../extTools/folder'
 import { folderChanged as extFolderChanged, roomIsOn as extIsOn } from '../extTools/store'
 import { ENGINE_HELPERS, cleanHelpers, fromLegacyCollab, helpersText, legacyCollab, roomDelegate, type Helper } from '../codex/collabCore'
@@ -455,7 +456,7 @@ export function isTeamRoom(id: string): boolean {
  *  old folder only: another folder switches them off (collabReset = there were some). 잔여량 안내 allows nothing and
  *  stays. 수정 맡기기 is lowered to 의견만 whenever the room is not 'edit' (never revived later by itself). extReset = 외부 도구
  *  were on for the old folder and are off now. */
-export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean; extReset: boolean } {
+export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdChanged: boolean; collabReset: boolean; extReset: ExtServerId[] } {
   const prev = getRoom(id)
   if (!prev) throw new Error('방을 찾을 수 없어요.')
   const cwdChanged = !sameFolder(prev.cwd, input.cwd)
@@ -504,7 +505,7 @@ export function updateRoom(id: string, input: CcRoomInput): { room: CcRoom; cwdC
       input.sectionId ?? null,
       id
     )
-  const extReset = cwdChanged && extIsOn(id)
+  const extReset = cwdChanged ? extIsOn(id) : []
   if (cwdChanged) extFolderChanged(id) // 외부 도구 were switched on for the old folder only
   return { room: getRoom(id)!, cwdChanged, collabReset, extReset }
 }

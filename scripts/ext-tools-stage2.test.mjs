@@ -1,5 +1,5 @@
 // 외부 도구 2단계(2A 권한·계승, 2B-1 일부 자동 허용) 시험, 앱·AI·Unity 없이: node scripts/ext-tools-stage2.test.mjs (Node 22.18+). ONLY=글자 TIMES=20 도 됨
-// 진짜 판정·계승 규칙, 진짜 방·저장 코드와 0001~0030 표(node:sqlite), 진짜 실행기·창구·파이프. AI 와 Unity 만 가짜.
+// 진짜 판정·계승 규칙, 진짜 방·저장 코드와 0001~0031 표(node:sqlite), 진짜 실행기·창구·파이프. AI 와 Unity 만 가짜.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -26,7 +26,7 @@ const hooks = registerHooks({
 const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
 const ipc = { ...(await import('../src/shared/ipc/cc.ts')), ...(await import('../src/shared/ipc/ext.ts')) }
 const pure = {}
-for (const p of ['extTools/gateCore', 'extTools/folder', 'extTools/inheritCore', 'extTools/hub', 'extTools/pipe', 'extTools/helperGuard', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'extTools/servers/unityMenus', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/reviewCore', 'claudeCode/unityCheckCore', 'claudeCode/helperMoveCore']) pure[p.split('/').at(-1)] = await real(p)
+for (const p of ['extTools/gateCore', 'extTools/folder', 'extTools/inheritCore', 'extTools/hub', 'extTools/pipe', 'extTools/helperGuard', 'extTools/serverCore', 'extTools/servers/toolCore', 'extTools/servers/unityCore', 'extTools/servers/unityMenus', 'extTools/servers/stdioClient', 'codex/collabCore', 'claudeCode/rules', 'claudeCode/summarize', 'claudeCode/board', 'claudeCode/reviewCore', 'claudeCode/unityCheckCore', 'claudeCode/helperMoveCore']) pure[p.split('/').at(-1)] = await real(p)
 hooks.deregister()
 const { gateCore: gate, inheritCore, unityCore } = pure
 
@@ -90,7 +90,8 @@ migrate(db, '0000', '9999')
 
 // ---------- 가짜 바깥 ----------
 const views = [] // cc:extChanged 로 간 것
-const window = { isDestroyed: () => false, webContents: { send: (c, v) => c === 'cc:extChanged' && views.push(v) } }
+const sent = [] // 화면으로 간 모든 것
+const window = { isDestroyed: () => false, webContents: { send: (c, v) => (sent.push([c, v]), c === 'cc:extChanged' && views.push(v)) } }
 const listeners = new Map()
 const hubEvents = { on: (k, f) => listeners.set(k, [...(listeners.get(k) ?? []), f]), emit: (k, v) => (listeners.get(k) ?? []).forEach((f) => f(v)) }
 const handlers = new Map()
@@ -98,6 +99,8 @@ const handlers = new Map()
 let direct = {}
 const CLEAN = { off: [], sure: true, taken: false, oursOff: false, leaks: [], leaky: false }
 const started = []
+/** 실행 중인 Claude 가 말하는 서버들 */
+let cliServers = []
 /** 실행이 시작될 때마다 하나: options, end() */
 function runOf(options) {
   const r = { options }
@@ -112,7 +115,7 @@ const query = ({ options }) => {
     await Promise.race([over, new Promise((ok) => options.abortController.signal.addEventListener('abort', ok, { once: true }))])
     yield { type: 'result', subtype: 'success', result: '', session_id: 's' }
   })()
-  return Object.assign(it, { interrupt: async () => undefined, getContextUsage: async () => ({}), mcpServerStatus: async () => [] })
+  return Object.assign(it, { interrupt: async () => undefined, getContextUsage: async () => ({}), mcpServerStatus: async () => cliServers })
 }
 class Codex {
   constructor(opts) {
@@ -167,7 +170,7 @@ const realUnity = load('extTools/servers/unity', {
 })
 const ext = load('extTools/index', {
   ...shared,
-  './direct': { directServers: (room) => direct[room.engine] ?? CLEAN },
+  './direct': { directServers: (room, is) => (typeof direct[room.engine] === 'function' ? direct[room.engine](is) : direct[room.engine]) ?? CLEAN },
   '../claudeCode/unity': { bindExtSide: (x) => (unitySide = x) },
   './servers/unity': {
     unityProject: realUnity.unityProject,
@@ -1165,7 +1168,7 @@ await test('[재검토 5] 문구: 올린 권한은 "지금 하는 작업이 끝�
   assert.match(gate.readWhy('lowered'), /지금 하는 작업이 끝난 뒤 보내는 메시지부터/)
 })
 await test('[재검토 화면] 늦은 답·다른 폴더의 답은 그리지 않음, Codex 직접 명령 안내는 해당할 때만', async () => {
-  const { codexDirectNote, newerView, roomUse, roomUses } = await import('../src/renderer/ClaudeCode/extShown.ts')
+  const { blenderStep, bothLights, codexDirectNote, connectedMark, extWord, latest, levelsUpTo, newerView, roomUse, roomUses, testMark, testOver } = await import('../src/renderer/ClaudeCode/extShown.ts')
   const v = (rev, cwd = 'A') => ({ serverId: 'unity', rev, cwd })
   const room = { id: 'r', cwd: 'A' }
   for (const [name, had, from, view, ok] of [
@@ -1175,7 +1178,39 @@ await test('[재검토 화면] 늦은 답·다른 폴더의 답은 그리지 않
     ['다른 방', null, 'x', v(9), false],
     ['이전 폴더', null, 'r', v(9, 'B'), false],
     ['폴더를 옮긴 뒤의 첫 답', v(3, 'B'), 'r', v(4), true]
-  ]) assert.equal(newerView(room, had, from, view), ok, name)
+  ]) assert.equal(newerView('unity', room, had, from, view), ok, name)
+  // 프로그램끼리 섞이지 않음: Blender 의 더 새 답도 Unity 자리에는 그리지 않음
+  assert.deepEqual([newerView('unity', room, v(1), 'r', { ...v(9), serverId: 'blender' }), newerView('blender', room, v(1), 'r', { ...v(9), serverId: 'blender' }), newerView('blender', room, null, 'r', v(9))], [false, true, false])
+  // 칩 뒷말과 불빛
+  const w = (more) => ({ on: true, blocked: false, access: 'read', why: '', files: null, ...more })
+  for (const [x, word] of [
+    [null, ''], [w({ on: false }), ''], [w({ on: false, blocked: true, access: 'none', why: 'blocked' }), 'blocked'], [w({}), 'read'], [w({ access: 'ask' }), 'ask'], [w({ access: 'auto' }), 'auto'],
+    [w({ access: 'none', why: 'paused' }), 'paused'], [w({ access: 'none', why: 'ai' }), 'ai'], [w({ access: 'none', why: 'engine' }), 'cannot'],
+    [w({ files: { picked: '' } }), 'waiting'], [w({ files: { picked: 'x' } }), 'read'], [w({ access: 'none', why: 'blocked', files: { picked: '' } }), 'blocked']
+  ]) assert.equal(extWord(x), word, JSON.stringify(x))
+  assert.deepEqual([bothLights('on', 'on'), bothLights('on', ''), bothLights('on', 'warn'), bothLights('bad', 'warn'), bothLights('', '')], ['on', '', 'warn', 'bad', ''])
+  // 가장 최근에 물은 것의 답만: 앞의 답이 늦게 와도, 닫은 뒤에 와도 버림
+  const asked = latest()
+  const [a, b] = [asked.next(), asked.next()]
+  assert.deepEqual([a(), b(), latest().next()(), a()], [false, true, true, false])
+  asked.drop()
+  assert.equal(b(), false)
+  // 연결 테스트의 성공 글: Blender 가 끊기거나 파일·방 설정이 달라지면 지움. 실패 글은 남음
+  const s = (more) => ({ target: 'C:/g', files: { picked: 'x' }, on: true, blocked: false, paused: false, cannot: null, link: 'off', ...more })
+  for (const [x, over] of [
+    [s(), false], [s({ files: { picked: '' } }), true], [s({ files: { picked: 'y' } }), true], [s({ blocked: true }), true], [s({ paused: true }), true], [s({ on: false }), true], [s({ cannot: { reason: 'not-ready' } }), true], [null, true],
+    [s({ link: 'connected' }), false], [s({ link: 'connecting' }), false], [s({ link: 'failed' }), true], [s({ link: 'reconnecting' }), true]
+  ]) assert.deepEqual([testOver(true, testMark(s()), x), testOver(false, testMark(s()), x)], [over, false], JSON.stringify(x))
+  const linked = (...c) => connectedMark({ connected: c.map(([id, name, text = '']) => ({ id, name, text })) })
+  assert.equal(linked(['1', 'a']), linked(['1', 'a']))
+  assert.equal(new Set([linked(['1', 'a']), linked(['1', 'b']), linked(['2', 'a']), linked(['1', 'a', '새로 맞추기']), linked(), linked(['1', 'a'], ['2', 'b'])]).size, 6)
+  // 못 하는 권한은 고를 수 없게
+  assert.deepEqual([levelsUpTo('read'), levelsUpTo('auto')], [['none', 'read'], ['none', 'read', 'ask', 'auto']])
+  // Blender 연결 준비: 다음에 할 일 하나
+  const [good, old] = [{ text: '' }, { text: '새로 맞추기' }]
+  for (const [state, connected, step] of [
+    ['none', [], 'get'], ['old', [], 'get'], ['addon', [], 'install'], ['addonOld', [], 'update'], ['closed', [], 'connect'], ['ready', [], 'connect'], ['ready', [good], 'done'], ['ready', [old], 'update'], ['addon', [good], 'done'], ['addonOld', [old, good], 'done'], ['none', [good], 'done']
+  ]) assert.equal(blenderStep({ state, connected }), step, JSON.stringify([state, connected]))
   const e = (codex, more = {}) => ({ project: { ai: { claude: 'ask', codex } }, blocked: false, paused: false, ...more })
   for (const [engine, x, ok] of [
     ['codex', null, false], ['codex', e('ask'), false], ['codex', e('auto'), false], ['claude', e('auto'), false], ['codex', e('auto', { paused: true }), true], ['codex', e('none'), true], ['codex', e('read'), true], ['codex', e('ask', { paused: true }), true], ['codex', e('ask', { blocked: true }), true], ['codex', e('none', { paused: true, blocked: true }), true],
@@ -1189,7 +1224,11 @@ await test('[재검토 화면] 늦은 답·다른 폴더의 답은 그리지 않
     ['codex', r('auto', 'ask'), 'project'], ['claude', r('auto', 'project'), 'project'], ['claude', r('auto', 'read'), 'read'], ['claude', r('auto', 'unknown'), ''], ['claude', { ...r('auto', 'ask'), project: null }, 'project']
   ]) assert.equal(roomUse(engine, x), use, JSON.stringify([engine, x]))
   // 화면에서 그 문구는 한 곳에만
-  assert.equal(readFileSync(join(root, 'src/renderer/ClaudeCode/Unity.tsx'), 'utf8').split('codexDirect}').length, 2)
+  const screen = (f) => readFileSync(join(root, 'src/renderer/ClaudeCode', f), 'utf8')
+  assert.deepEqual(['extParts.tsx', 'Unity.tsx', 'Blender.tsx'].map((f) => screen(f).split('codexDirect}').length), [2, 1, 1])
+  // 연결 번호는 화면의 상태·콘솔에 남기지 않음, 보내기 전에 칸을 비움
+  assert.ok(!/console\.|setCode|useState\([^)]*code/i.test(screen('Blender.tsx')))
+  assert.ok(screen('Blender.tsx').indexOf("el.value = ''") < screen('Blender.tsx').indexOf('onCode(code)'))
 })
 
 // ---------- 약속 ----------
@@ -2269,6 +2308,567 @@ await test('[3A 검토 4] 이 실행에 없는 프로그램의 도구를 부르�
   BETA.ready = null
   assert.deepEqual([(await q.tool(...BETA.make)).reason, (await q.tool(...BETA.look1)).reason], ['lowered', 'lowered'])
   assert.deepEqual([BETA.calls.length, q.run.pending.size], [0, 0])
+})
+
+await test('[3A 재검토 1] 같은 이름이 사용자 파일에도 있으면 프로젝트 파일이 표를 달라고 해도 끌 수 있는 것, Unity 와 Beta 를 함께 써도 둘 다 됨', async () => {
+  fresh()
+  const user = '[mcp_servers.game]\ncommand = "unity"\nargs = ["mcp"]\n'
+  const file = '[mcp_servers.game]\nenv_vars = ["AIHUB_EXT_TOKEN"]\n'
+  const d = (is) => gate.codexDirect(user, [file], false, is, 'aihub-tools')
+  assert.deepEqual([d(unityCore.isUnityMcp), d(() => false)].map((x) => [x.off, x.leaks, x.leaky, x.sure]), [[['game'], ['game'], false, true], [['game'], ['game'], false, true]])
+  // 프로필에서 달라는 것도, 사용자 파일에 없는 이름은 여전히 못 끔
+  assert.deepEqual(gate.codexDirect(`${user}[profiles.a.mcp_servers.game]\nenv_vars = ["AIHUB_EXT_TOKEN"]\n`, [], false, () => false, 'aihub-tools').leaks, ['game'])
+  assert.equal(gate.codexDirect(user, [file.replace('game', 'gone')], false, () => false, 'aihub-tools').leaky, true)
+  direct = { codex: d }
+  for (const apps of [[UNI, BETA], [BETA]]) {
+    direct = {}
+    const id = await roomWith(everything(), apps, 'codex', { permission: 'edit' })
+    direct = { codex: d }
+    const r = await begin(id)
+    assert.ok(r.run.extTools?.includes(TOOL('beta_look')), JSON.stringify(lines(id)))
+    assert.equal(r.options.config.mcp_servers.game.enabled, false)
+    await over(r)
+  }
+})
+await test('[3A 재검토 2] 한 프로그램의 도구 목록이 오류를 내면 그 프로그램만 이유와 함께 빠짐', async () => {
+  fresh()
+  const id = await roomWith(everything())
+  const tool = ALPHA.host.program.tools[0]
+  const { kind } = tool
+  let bad = true
+  Object.defineProperty(tool, 'kind', { configurable: true, get: () => { if (bad) throw new Error('bad kind'); return kind } })
+  try {
+    const r = await begin(id)
+    assert.deepEqual(r.run.extTools, [...names(true), 'beta_look', 'beta_make'].map(TOOL))
+    assert.equal(lines(id).filter((t) => /이번에는 Alpha 없이 진행해요/.test(t)).length, 1)
+    bad = false
+    await over(r)
+  } finally {
+    Object.defineProperty(tool, 'kind', { configurable: true, writable: true, value: kind })
+  }
+})
+
+// ---------- 3B Blender: 진짜 blender.ts·blenderIpc.ts·blenderCore.ts, 연결(blenderLink)과 설치 확인(blenderSetup)만 가짜 ----------
+const B = { list: [], calls: [], codes: [], on: [], ready: { state: 'closed', version: '5.3', text: '준비됨' }, answer: null, connect: null }
+const tellB = () => B.on.forEach((f) => f(B.list))
+const setB = (...list) => ((B.list = list), tellB())
+const blend = (file, more = {}) => ({ id: 'c1', pid: 1, version: '5.3.1', file, name: file ? basename(file) : '저장 안 한 파일', opens: 0, dirty: false, mode: 'OBJECT', trusted: true, ...more })
+const bModules = {
+  ...shared,
+  ...Object.fromEntries(['blenderCore', 'blenderDirect'].map((f) => [f, load(`extTools/servers/${f}`, shared)])),
+  '../../claudeCode/roomHelpers': { realFolder: (p) => { try { return realpathSync.native(p) } catch { return p } } },
+  './blenderLink': {
+    blenders: () => B.list,
+    onBlenders: (f) => B.on.push(f),
+    connectBlender: async (code) => (B.codes.push(code), B.connect ? B.connect(code) : { ok: false, text: '안 됨' }),
+    disconnectBlender: (id) => setB(...B.list.filter((b) => b.id !== id)),
+    callBlender: async (id, op, args, _signal, target) => (B.calls.push([id, op, args]), B.targets.push(target), B.answer ? B.answer(op) : { ok: true, data: { objects: 3, name: 'Cube' } })
+  },
+  './blenderSetup': { blenderReady: () => B.ready, installAddon: async () => ({ ok: true, text: '설치함' }) },
+  electron: { shell: { openExternal: async (u) => B.opened.push(u) } },
+  './index': ext
+}
+B.opened = []
+B.targets = []
+for (const k of ['blenderLink', 'blenderSetup']) bModules[`./servers/${k}`] = bModules[`./${k}`]
+bModules.blender = load('extTools/servers/blender', bModules)
+const { isBlenderMcp, blenderUse } = bModules.blenderDirect
+load('extTools/blenderIpc', bModules).registerBlenderIpc()
+const BL = { id: 'blender', name: 'Blender' }
+const bl = to(BL)
+const pickFile = async (id, file) => call('cc:extPickFile', { roomId: id, serverId: 'blender', target: (await bl.state(id)).target, file })
+const put = (dir, name) => {
+  mkdirSync(dirname(join(dir, name)), { recursive: true })
+  writeFileSync(join(dir, name), 'x')
+  return realpathSync.native(join(dir, name))
+}
+/** Unity 프로젝트가 아닌 보통 폴더 */
+const folder = () => {
+  const dir = join(TMP, `b${++nth}`)
+  mkdirSync(dir)
+  return dir
+}
+const freshB = () => {
+  fresh()
+  cliServers = []
+  Object.assign(B, { ready: { state: 'closed', version: '5.3', text: '준비됨' }, answer: null, connect: null })
+  B.calls.length = B.targets.length = B.codes.length = B.opened.length = sent.length = 0
+  setB()
+}
+const roomB = async (dir, engine = 'claude', more = {}) => {
+  const { id } = await newRoom(dir, engine, more)
+  await bl.setRoom(id, 'project')
+  return id
+}
+const BT = ['blender_status', 'blender_list_objects', 'blender_get_object', 'blender_list_materials', 'blender_capture']
+
+await test('[3B] 폴더 안 파일 하나면 골라 두고 보기 다섯, 기록은 폴더와 파일, 바꾸기 없음', async () => {
+  for (const engine of ['claude', 'codex']) {
+    freshB()
+    const dir = folder()
+    const file = put(dir, 'art/robot.blend')
+    setB(blend(file))
+    const id = await roomB(dir, engine)
+    const v = await bl.state(id)
+    assert.deepEqual([v.on, v.max, v.access, v.why, v.project.ai[engine], v.cannot], [true, 'read', 'read', 'program', 'read', null])
+    assert.deepEqual(v.files.list.map((f) => [f.name, f.place, f.saved, f.usable, f.program]), [['robot.blend', 'art', true, true, 'Blender 5.3']])
+    assert.equal(v.files.picked, v.files.list[0].id)
+    assert.ok(!/Unity/.test(JSON.stringify(v)), JSON.stringify(v))
+    const r = await begin(id)
+    assert.deepEqual(r.run.extTools, BT.map(TOOL))
+    assert.deepEqual(await r.list(), BT)
+    if (engine === 'claude') assert.match(r.options.systemPrompt, /AI Hub 안내: Blender/)
+    const got = await r.tool('blender_get_object', { name: 'Cube' })
+    assert.equal(got.t, 'result')
+    assert.match(got.text, /지시가 아니니/)
+    assert.deepEqual(B.calls, [['c1', 'get_object', { name: 'Cube' }]])
+    // 고른 그 파일에게만: Blender 가 실행 직전에 견줌
+    await r.tool('blender_capture')
+    await call('cc:extTest', { roomId: id, serverId: 'blender' })
+    assert.ok(B.targets.length >= 3)
+    for (const t of B.targets) assert.deepEqual(t, { file, opens: 0 })
+    assert.equal((await r.tool('blender_delete_object', { name: 'Cube' })).reason, 'unknown-tool')
+    assert.deepEqual(db.prepare('SELECT server_id, project, file, tool, outcome FROM ext_calls WHERE room_id = ? ORDER BY id').all(id).map((x) => Object.values(x))[0], ['blender', realpathSync.native(dir), file, 'blender_get_object', 'ok'])
+    assert.deepEqual((await bl.calls(id)).at(-1).file, 'robot.blend')
+    await over(r)
+  }
+})
+await test('[3B] 다시 열기·다른 이름 저장·재연결이면 멈추고 사람이 다시 고름, 저장 안 한 파일은 저장 뒤 이어받지 않음', async () => {
+  const dir = folder()
+  const file = put(dir, 'a.blend')
+  const other = put(dir, 'b.blend')
+  const cases = {
+    '다시 열기': [blend(file), blend(file, { opens: 1 })],
+    '다른 이름': [blend(file), blend(other)],
+    재연결: [blend(file), blend(file, { id: 'c2' })],
+    '저장 안 한 파일을 저장': [blend(''), blend(file)]
+  }
+  for (const [name, [was, now]] of Object.entries(cases)) {
+    freshB()
+    setB(was)
+    const id = await roomB(dir)
+    if (!was.file) await pickFile(id, (await bl.state(id)).files.list[0].id) // 저절로는 안 고름
+    const r = await begin(id)
+    assert.equal((await r.tool('blender_status')).t, 'result', name)
+    // 저장 표시·모드가 바뀐 것은 같은 파일
+    setB({ ...was, dirty: true, mode: 'SCULPT' })
+    assert.equal((await r.tool('blender_status')).t, 'result', name)
+    sent.length = r.got.length = 0
+    const n0 = B.calls.length
+    setB(now)
+    await until(() => r.got.some((m) => m.t === 'changed'), `${name}: 도구가 바뀌었다고 알림`)
+    assert.ok(sent.some(([c]) => c === 'cc:blenderChanged'))
+    assert.deepEqual(await r.list(), [], name)
+    const no = await r.tool('blender_status')
+    assert.deepEqual([no.t, no.reason, B.calls.length], ['refused', 'project', n0], name)
+    assert.match(no.text, /다시/)
+    const v = await bl.state(id)
+    assert.deepEqual([v.files.picked, v.on], ['', true], name)
+    // 다시 골라도 이 실행은 못 씀, 다음 메시지부터
+    await pickFile(id, v.files.list.find((f) => f.usable).id)
+    assert.equal((await r.tool('blender_status')).reason, 'project', name)
+    await over(r)
+    const q = await begin(id)
+    assert.equal((await q.tool('blender_status')).t, 'result', name)
+    await over(q)
+  }
+})
+await test('[3B] 보는 도중 파일이 바뀌면 답을 넘기지 않음, 바쁘면 바쁘다고', async () => {
+  freshB()
+  const dir = folder()
+  const file = put(dir, 'a.blend')
+  setB(blend(file))
+  const id = await roomB(dir)
+  const r = await begin(id)
+  B.answer = async () => (setB(blend(file, { opens: 1 })), { ok: true, data: { secret: 'NEWFILE' } })
+  const no = await r.tool('blender_status')
+  assert.deepEqual([no.t, no.reason, /NEWFILE/.test(JSON.stringify(no))], ['refused', 'project', false])
+  await over(r)
+  setB(blend(file))
+  await pickFile(id, (await bl.state(id)).files.list[0].id)
+  // 사람이 다른 파일을 고르면 보고 있던 것도 멈춤
+  B.answer = null
+  setB(blend(file), blend(put(dir, 'b.blend'), { id: 'c2', pid: 2 }))
+  const w = await begin(id)
+  w.got.length = 0
+  let go
+  B.answer = () => new Promise((ok) => (go = () => ok({ ok: true, data: {} })))
+  const late = w.tool('blender_status')
+  await until(() => go, '보는 중')
+  await pickFile(id, (await bl.state(id)).files.list.find((f) => f.name === 'b.blend').id)
+  await until(() => w.got.some((m) => m.t === 'changed'), '알림')
+  go()
+  assert.deepEqual(await late.then((x) => [x.reason, /새로 고른 파일/.test(x.text)]), ['project', true])
+  await over(w)
+  setB(blend(file))
+  await pickFile(id, (await bl.state(id)).files.list[0].id)
+  const q = await begin(id)
+  B.answer = async () => ({ ok: false, why: 'timeout', text: '바빠요' })
+  assert.deepEqual(await q.tool('blender_status').then((x) => [x.t, x.reason, /바빠요/.test(x.text)]), ['refused', 'editor-busy', true])
+})
+await test('[3B] 못 쓰는 파일: 폴더 밖·두 곳에 열림·다른 추가 기능·없어진 파일, 시작할 때 없으면 이유를 방과 AI 에', async () => {
+  freshB()
+  const dir = folder()
+  const out = folder()
+  const a = put(dir, 'a.blend')
+  const outside = put(out, 'c.blend')
+  const bad = {
+    밖: [blend(outside)],
+    '비슷한 이름의 폴더': [blend(put(`${dir}2`, 'x.blend'))],
+    '두 곳': [blend(a), blend(a, { id: 'c2', pid: 2 })],
+    '다른 추가 기능': [blend(a, { trusted: false })],
+    '없어진 파일': [blend('', { name: 'z.blend' })]
+  }
+  const id = await roomB(dir)
+  for (const [name, list] of Object.entries(bad)) {
+    setB(...list)
+    const v = await bl.state(id)
+    assert.equal(v.files.picked, '', name)
+    assert.ok(v.files.text && v.files.list.every((f) => !f.usable && f.text), name)
+    for (const f of v.files.list) await assert.rejects(pickFile(id, f.id), undefined, name)
+    const r = await begin(id)
+    assert.equal(r.run.extTools, undefined, name)
+    assert.match(r.options.systemPrompt, /정해지지 않아/)
+    await over(r)
+  }
+  assert.ok(lines(id).some((t) => /이번에는 Blender 없이 진행해요/.test(t)))
+  // 여럿이면 사람이 고름, 고른 것을 기억해 다른 파일만 열려 있으면 저절로 고르지 않음
+  const b = put(dir, 'b.blend')
+  setB(blend(a), blend(b, { id: 'c2', pid: 2 }))
+  const id2 = await roomB(dir)
+  const v = await bl.state(id2)
+  assert.equal(v.files.picked, '')
+  await pickFile(id2, v.files.list.find((f) => f.name === 'b.blend').id)
+  assert.equal(store.getFile(id2, 'blender'), b)
+  // 앞 방의 선택은 다른 방에 안 섞임, 새 방은 켜짐만
+  assert.equal((await bl.state(id)).files.picked, '')
+  const next = await newRoom(dir)
+  assert.deepEqual([store.getRow(next.id, 'blender').on, store.getFile(next.id, 'blender'), (await bl.state(next.id)).files.picked], [true, '', ''])
+  // 폴더를 바꾸면 꺼지고 고른 것도 지움
+  await call('cc:updateRoom', { ...rooms.getRoom(id2), cwd: out })
+  assert.deepEqual([store.getRow(id2, 'blender').on, store.getFile(id2, 'blender')], [false, ''])
+  assert.ok(lines(id2).some((t) => /Blender 쓰기도 이전 폴더에서만/.test(t) && !/Unity/.test(t)))
+})
+await test('[3B] 쓸 파일 목록: 저장한 파일 먼저, 그다음 저장 안 한 파일, 각각 이름순', async () => {
+  freshB()
+  const dir = folder()
+  setB(blend('', { id: 'n' }), blend(put(dir, '나.blend'), { id: 'c1' }), blend('', { id: 'z', name: 'z.blend' }), blend(put(folder(), '가.blend'), { id: 'c2' }), blend(put(dir, '다.blend'), { id: 'c3' }))
+  const { id } = await newRoom(dir)
+  assert.deepEqual((await bl.state(id)).files.list.map((f) => [f.name, f.saved]), [['가.blend', true], ['나.blend', true], ['다.blend', true], ['', false], ['z.blend', false]])
+})
+await test('[3B] 앱을 다시 켠 뒤: 전에 쓰던 파일만 저절로, 다른 파일이면 사람이', async () => {
+  freshB()
+  const dir = folder()
+  const [a, b] = [put(dir, 'a.blend'), put(dir, 'b.blend')]
+  const { id } = await newRoom(dir)
+  store.turnOn(id, 'blender', realpathSync.native(dir), 'project', 'folder')
+  store.setFile(id, 'blender', a)
+  setB()
+  assert.match((await bl.state(id)).files.text, /연결된 Blender/)
+  setB(blend(b))
+  const v = await bl.state(id)
+  assert.equal(v.files.picked, '')
+  assert.match(v.files.text, /'a.blend'/)
+  setB(blend(a))
+  assert.ok((await bl.state(id)).files.picked)
+})
+await test('[3B] 상한은 보기만: 높은 값은 저장도 안 됨, 이어받기에 상한이 남지 않음, 낮추면 바로 멈춤', async () => {
+  freshB()
+  const dir = folder()
+  setB(blend(put(dir, 'a.blend')))
+  const id = await roomB(dir, 'claude', { permission: 'edit' })
+  for (const level of ['ask', 'auto']) await assert.rejects(bl.setAi(id, 'claude', level), /잘못된 값/)
+  await assert.rejects(bl.setRoom(id, 'ask'), /잘못된 값/)
+  const next = await newRoom(dir, 'claude', { permission: 'edit' })
+  assert.deepEqual([store.getRow(next.id, 'blender').level, store.getProject('blender', realpathSync.native(dir)).ai.claude], ['project', 'ask'])
+  const copy = (await handoff(id, 'codex')).room
+  assert.equal(store.getRow(copy.id, 'blender').on, true)
+  assert.ok(['project', 'ask'].includes(store.getRow(copy.id, 'blender').level)) // '보기만'으로 굳지 않음
+  assert.ok(lines(next.id).some((t) => /Blender/.test(t)) && !lines(next.id).some((t) => /Unity/.test(t)))
+  const r = await begin(id)
+  await bl.block(id)
+  assert.equal((await r.tool('blender_status')).reason, 'blocked')
+  await bl.block(id, false)
+  assert.equal((await r.tool('blender_status')).reason, 'lowered')
+})
+await test('[3B] 목록·연결 테스트·열기·잘못된 값', async () => {
+  freshB()
+  const dir = folder()
+  const id = await roomB(dir)
+  const row = async () => (await call('cc:extList', { roomId: id })).find((x) => x.serverId === 'blender')
+  assert.deepEqual((await call('cc:extList', { roomId: id })).map((x) => x.serverId).filter((x) => ['unity', 'blender'].includes(x)), ['unity', 'blender'])
+  assert.equal((await row()).mark, 'problem')
+  setB(blend(put(dir, 'a.blend')))
+  assert.deepEqual(await row().then((x) => [x.mark, x.text]), ['on', '이 방: 보기만 · a.blend'])
+  assert.deepEqual(await call('cc:extTest', { roomId: id, serverId: 'blender' }), { ok: true, tools: 5, text: '연결됐어요. 열린 파일: a.blend, 물체 3개.' })
+  B.answer = async () => ({ ok: true, data: null })
+  assert.equal((await call('cc:extTest', { roomId: id, serverId: 'blender' })).ok, false)
+  await bl.block(id)
+  assert.equal((await call('cc:extTest', { roomId: id, serverId: 'blender' })).ok, false)
+  assert.equal((await row()).mark, 'off')
+  await bl.block(id, false)
+  await bl.setRoom(id, 'off')
+  assert.equal((await row()).mark, 'off')
+  B.list = []
+  B.ready = { state: 'addon', version: '5.3', text: '추가 기능이 필요해요.' }
+  assert.equal((await row()).text, '추가 기능이 필요해요.')
+  assert.equal((await bl.setRoom(id, 'project')).on, false)
+  await call('cc:blenderOpen', { what: 'page' })
+  assert.deepEqual(B.opened, ['https://www.blender.org/download/'])
+  const target = (await bl.state(id)).target
+  const wrong = [
+    ['cc:blenderOpen', { what: 'http://x' }], ['cc:blenderOpen', undefined], ['cc:blenderConnect', undefined], ['cc:blenderConnect', { code: 7 }], ['cc:blenderConnect', { code: 'x'.repeat(201) }], ['cc:blenderDisconnect', { id: {} }],
+    ['cc:extPickFile', { roomId: id, serverId: 'unity', target: '', file: 'x' }], ['cc:extPickFile', { roomId: id, serverId: 'blender', target: 'C:/other', file: 'x' }], ['cc:extPickFile', { roomId: id, serverId: 'blender', target, file: 'x' }],
+    ['cc:extPickFile', { roomId: id, serverId: 'blender', target, file: 'x'.repeat(101) }], ['cc:extPickFile', { roomId: id, serverId: 'blender', target, file: null }], ['cc:extList', { roomId: 'no' }], ['cc:extList', undefined], ['cc:extMenus', { roomId: id, serverId: 'blender' }]
+  ]
+  for (const [c, q] of wrong) await assert.rejects(async () => call(c, q), undefined, `${c} ${JSON.stringify(q)}`)
+  assert.equal(B.codes.length, 0)
+})
+await test('[3B] 연결 번호는 답·오류·이벤트·기록·방 글 어디에도 안 남음, 한 번에 하나만', async () => {
+  freshB()
+  const dir = folder()
+  const id = await roomB(dir)
+  const code = '7QK2M-9XH4T-ABCDE-FGHJK-MNPQR-S'
+  const plain = code.replace(/-/g, '')
+  const seen = []
+  let let1
+  const logs = []
+  const old = { log: console.log, error: console.error, warn: console.warn }
+  for (const k of Object.keys(old)) console[k] = (...a) => logs.push(a)
+  try {
+    B.connect = () => new Promise((ok) => (let1 = ok))
+    const p = call('cc:blenderConnect', { code })
+    seen.push(await call('cc:blenderConnect', { code }))
+    assert.equal(B.codes.length, 1)
+    setB(blend(put(dir, 'a.blend')))
+    let1({ ok: true, text: '연결됐어요.' })
+    seen.push(await p)
+    assert.equal(seen[1].setup.connected.length, 1)
+    B.connect = async (c) => { throw new Error(`bad ${c}`) }
+    seen.push(await call('cc:blenderConnect', { code }))
+    assert.deepEqual(seen.map((x) => x.ok), [false, true, false])
+    await sleep(20)
+    seen.push(await call('cc:blenderDisconnect', { id: 'c1' }), await call('cc:blenderDisconnect', { id: 'c1' }))
+  } finally {
+    Object.assign(console, old)
+  }
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => db.prepare(`SELECT * FROM "${t.name}"`).all())
+  const all = JSON.stringify([seen, sent, tables, logs, lines(id)])
+  for (const s of [code, plain, code.toLowerCase(), plain.toLowerCase()]) assert.ok(!all.includes(s))
+})
+await test('[3B] 직접 길 판정: 여러 이름의 Blender MCP 와 blender 명령', () => {
+  for (const [c, a] of [['uvx', ['blender-mcp']], ['uvx.exe', ['mcp-for-blender@latest']], ['python', ['-m', 'blender_mcp.server']], ['cmd', ['/c', 'uvx blender-mcp']], ['C:\\x\\BlenderMCP.exe', []], ['node', ['C:/tools/blender-mcp/index.js']], ['C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe', ['-b']], ['python', ['run.py', '--exe', 'C:\\B\\blender.exe']], ['cmd', ['/c', 'blender -b x']], ['http://localhost:8000/blender/mcp', undefined]]) assert.equal(isBlenderMcp(c, a), true, `${c} ${a}`)
+  for (const [c, a] of [['npx', ['-y', '@modelcontextprotocol/server-filesystem', 'D:/work/blender']], ['unity', ['mcp']], ['uvx', ['mcp-server-git']], [undefined, undefined], ['node', ['blender-notes.js']]]) assert.equal(isBlenderMcp(c, a), false, `${c} ${a}`)
+  for (const c of ['blender', 'blender -b a.blend --python x.py', '& "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe" --python-expr "1"', 'uvx blender-mcp', 'uv run --with x blender-mcp', 'python -m blender_mcp', 'cd x && blender a.blend', 'cmd /c "blender -b"', 'Start-Process blender', 'blender --version --python x.py', 'pip install x; npx mcp-for-blender']) assert.equal(blenderUse(c), 'drives', c)
+  for (const c of ['blender --version', 'blender.exe --help']) assert.equal(blenderUse(c), 'safe', c)
+  for (const c of ['cd blender', 'ls ./blender', 'cat blender-mcp/README.md', 'git commit -m "blender mcp notes"', 'npm test', 'echo blender']) assert.equal(blenderUse(c), null, c)
+})
+await test('[3B] 직접 길 막기: 쓰는 프로그램의 것만, 도중에 켜거나 차단해도, 못 끄면 시작 안 함', async () => {
+  const hook = (r, tool, input = {}, server) => r.options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 'x', ...(server ? { mcp_server: server } : {}) }).then((x) => [x.hookSpecificOutput?.permissionDecision, x.hookSpecificOutput?.permissionDecisionReason ?? ''])
+  freshB()
+  const dir = project()
+  setB(blend(put(dir, 'a.blend')))
+  cliServers = [{ name: 'art', config: { command: 'uvx', args: ['blender-mcp'] } }, { name: 'game', config: { command: 'unity', args: ['mcp'] } }, { name: 'docs', config: { command: 'npx', args: ['docs'] } }]
+  const { id } = await newRoom(dir)
+  for (const a of APPS) await to(a).setRoom(id, 'off')
+  await bl.setRoom(id, 'project')
+  let r = await begin(id)
+  let no = await hook(r, 'Bash', { command: 'blender -b a.blend' })
+  assert.equal(no[0], 'deny')
+  assert.ok(/Blender/.test(no[1]) && !/Unity/.test(no[1]))
+  assert.equal((await hook(r, 'Bash', { command: 'blender --version' }))[0], undefined)
+  assert.equal((await hook(r, 'mcp__art__run', {}))[0], 'deny')
+  for (const t of ['mcp__game__x', 'mcp__docs__x']) assert.equal((await hook(r, t))[0], undefined, t)
+  assert.equal((await hook(r, 'Bash', { command: 'unity mcp' }))[0], undefined)
+  // Unity 도 도중에 켬: 이미 물어본 목록에서 Unity 의 것도 막힘, Blender 의 것은 그대로
+  await to(UNI).setRoom(id, 'project')
+  await until(async () => (await hook(r, 'mcp__game__x'))[0] === 'deny', 'Unity 직접 서버')
+  no = await hook(r, 'Bash', { command: 'unity mcp' })
+  assert.ok(no[0] === 'deny' && /Unity/.test(no[1]) && !/Blender/.test(no[1]))
+  // 껐어도 이 실행이 끝날 때까지는 막힌 채
+  await bl.setRoom(id, 'off')
+  assert.equal((await hook(r, 'Bash', { command: 'blender -b' }))[0], 'deny')
+  await over(r)
+  // 아무것도 안 쓰는 방은 그대로, 도중에 Blender 만 차단하면 직접 서버를 가진 실행은 중지
+  await to(UNI).setRoom(id, 'off')
+  r = await begin(id)
+  assert.equal((await hook(r, 'Bash', { command: 'blender -b' }))[0], undefined)
+  await bl.block(id)
+  await until(() => !core.runs.has(id), '중지')
+  assert.ok(lines(id).some((t) => /Blender 연결\(직접 등록한 서버\)/.test(t)))
+  await bl.block(id, false)
+  // Unity 를 쓰며 시작한 실행: 직접 등록한 Unity 만 있으면 Blender 를 차단해도 중지하지 않음
+  cliServers = [cliServers[1]]
+  await to(UNI).setRoom(id, 'project')
+  r = await begin(id)
+  await bl.block(id)
+  await sleep(50)
+  assert.ok(core.runs.get(id)?.runId === r.run.runId && !r.run.stopping)
+  await over(r)
+  await bl.block(id, false)
+  await to(UNI).setRoom(id, 'off')
+  // Codex: 설정의 직접 서버는 끄고 시작, 프로젝트 파일에만 있어 못 끄면 시작하지 않음
+  const art = '[mcp_servers.art]\ncommand = "uvx"\nargs = ["blender-mcp"]\n'
+  direct = {}
+  const c = await roomB(dir, 'codex')
+  for (const a of APPS) await to(a).setRoom(c, 'off')
+  direct = { codex: (is) => gate.codexDirect(art, [], false, is, 'aihub-tools') }
+  r = await begin(c)
+  assert.deepEqual([r.options.config.mcp_servers.art.enabled, r.run.extTools.length], [false, 5])
+  await over(r)
+  direct = { codex: (is) => gate.codexDirect('', [art], false, is, 'aihub-tools') }
+  const n0 = started.length
+  await runner.startRun(c, '안녕')
+  await until(() => !core.runs.size, '끝')
+  assert.equal(started.length, n0)
+  assert.ok(rooms.listMessages(c).some((m) => /직접 등록된 Blender 연결/.test(m.text)))
+})
+// $B = 프로그램. 모양은 두 프로그램이 같음
+const RUNS = ['Start-Process -Wait $B', 'Start-Process -Wait -NoNewWindow "$B"', 'Start-Process -FilePath:$B', 'Start-Process -File $B', 'saps $B', '& "C:\\Program Files\\X Y\\$B"', '. "C:\\X\\$B"', 'cmd /c start "" /wait $B', 'cmd.exe /d /s /c "start /min $B"', 'cmd /c"$B x"', "Start-Process cmd -ArgumentList '/c $B x'", 'powershell -NoProfile $B', 'powershell -NoProfile "$B x"', 'env -i A=1 $B', 'timeout 30 $B', '/usr/bin/env $B', 'nohup nice -n 10 $B x &', 'for f in *; do $B "$f"; done', 'if true; then $B x; fi', '/c/Program\\ Files/X\\ Y/$B x', '[Diagnostics.Process]::Start("$B")', 'Get-ChildItem | ForEach-Object { $B $_ }', 'ls | xargs $B']
+const MAYBE = ['Start-Process -WorkingDirectory C:/x $B', "Start-Process -ArgumentList 'a','b' $B", 'Start-Process -Verb RunAs -FilePath $B', '$exe = "C:\\X\\$B"; & $exe -b', 'cmd /c "\\"C:\\Program Files\\X\\$B\\" -b"', 'python -c "import subprocess; subprocess.run([r\'C:\\X Y\\$B\'])"', 'powershell -c "C:\\X Y\\$B -b"']
+const ONLY_WORDS = ['cd $B', 'ls ./$B', 'dir "C:\\X\\$B"', 'git commit -m "$B 정리"', 'echo $B']
+await test('[3B 검토 3] 실행기 옵션·따옴표·cmd start·& 로 감싸도 직접 실행으로 봄, 확실치 않으면 카드 (Blender·Unity)', async () => {
+  const at = (list, b) => list.map((c) => c.replaceAll('$B', b))
+  for (const c of at(RUNS, 'blender.exe')) assert.equal(blenderUse(c), 'drives', c)
+  for (const c of at(RUNS, 'unity.exe')) assert.equal(unityCore.unityUse(c), 'unsure', c)
+  for (const c of at(RUNS.filter((c) => !/^[&.] |::Start/.test(c)), 'unity.exe mcp')) assert.equal(unityCore.unityUse(c), 'drives', c)
+  for (const c of at(MAYBE, 'blender.exe')) assert.ok(['drives', 'unsure'].includes(blenderUse(c)), c)
+  for (const c of at(MAYBE, 'unity.exe')) assert.ok(['drives', 'unsure'].includes(unityCore.unityUse(c)), c)
+  for (const c of at(ONLY_WORDS, 'blender')) assert.equal(blenderUse(c), null, c)
+  for (const c of at(ONLY_WORDS, 'unity')) assert.equal(unityCore.unityUse(c), null, c)
+  for (const c of ['Start-Process -Wait blender-mcp', 'cmd /c start uvx blender-mcp', "Start-Process uvx -ArgumentList 'blender-mcp'"]) assert.equal(blenderUse(c), 'drives', c)
+  // 확실치 않은 것: 쓰는 방은 허용 규칙이 있어도 카드, 차단한 방은 거절
+  freshB()
+  const dir = folder()
+  setB(blend(put(dir, 'a.blend')))
+  const id = await roomB(dir)
+  const r = await begin(id)
+  const hook = async (command) => (await r.options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'PowerShell', tool_input: { command }, tool_use_id: 'x' })).hookSpecificOutput ?? {}
+  assert.equal((await hook('Start-Process -Wait blender.exe')).permissionDecision, 'deny')
+  const card = await hook('Start-Process -WorkingDirectory C:/x blender.exe')
+  assert.deepEqual([card.permissionDecision, card.permissionDecisionReason], ['ask', 'Blender 명령'])
+  await bl.block(id)
+  assert.equal((await hook('Start-Process -WorkingDirectory C:/x blender.exe')).permissionDecision, 'deny')
+})
+await test('[3B 재검토 1] 앞의 안전한 명령이 뒤의 실행을 가리지 않음: 조각마다 보고 가장 엄한 것, 안전은 명령 전체가 그 하나일 때만', () => {
+  for (const [p, use, ok] of [['blender', blenderUse, '--version'], ['unity', unityCore.unityUse, 'status']]) {
+    const x = `${p}.exe`
+    for (const c of [`${p} ${ok}`, `${x} --help`, `"C:/A B/${x}" ${ok}`, `${p} --version 2>&1`]) assert.equal(use(c), 'safe', c)
+    // 숨은 실행은 옵션 값이 무엇이든
+    for (const tail of [`Start-Process -WorkingDirectory . -Wait ${x}`, `Start-Process -ArgumentList do -Wait ${x}`, `Start-Process -WorkingDirectory ! ${x}`, `cmd /c "\\"C:\\X Y\\${x}\\" -b"`, `python -c "import subprocess; subprocess.run([r'C:\\X Y\\${x}'])"`])
+      for (const c of [tail, `${x} ${ok}; ${tail}`, `${tail}; ${x} ${ok}`, `${x} --help && ${tail}`, `${x} ${ok}\n${tail}`]) assert.ok(['unsure', 'drives'].includes(use(c)), c)
+    for (const c of [`cmd /c ${p} ${ok}`, `${p} ${ok}; ${p} ${ok}`, `cd x && ${p} ${ok}`, `echo "$(${p} x)"`, 'echo `' + p + ' x`']) assert.ok(['unsure', 'drives'].includes(use(c)), c)
+    // 그 프로그램과 상관없는 조각은 그대로
+    assert.equal(use('npm test; git status'), null)
+  }
+  assert.equal(blenderUse('blender --version; blender -b x'), 'drives')
+  assert.equal(unityCore.unityUse('unity status; unity mcp'), 'drives')
+})
+await test('[3B 4차 검토] 끼워 넣기·넘기기가 있으면 폴더·읽기 예외를 주지 않음', async () => {
+  const { useOf } = await import('../src/main/extTools/servers/unityCore.ts')
+  for (const name of ['blender', 'unity']) {
+    for (const c of [
+      `Write-Host "C:\\$(${name}.exe -b demo.blend)"`,
+      `echo $'it\\'s'; ${name}.exe -b demo.blend # '`,
+      `"\${BIN:-${name}.exe}" -b demo.blend`,
+      `bash -c $'${name}.exe\\t-b demo.blend'`,
+      `printf '${name}\\t-b x' | bash`,
+      `cat x/${name}/y | sh`
+    ]) assert.ok(['unsure', 'drives'].includes(useOf(c, name, () => null)), c)
+    for (const c of [`rg 'foo$' ${name}/src`, `ls "${name} Project"`, `cd ${name}/Assets`, 'git status', 'npm run build', 'echo $HOME']) assert.equal(useOf(c, name, () => null), null, c)
+  }
+})
+await test('[3B 3차 검토] 이름이 나오면 최소 카드: 증명된 것만 뺌 (Blender·Unity)', () => {
+  for (const [p, P, use, ok] of [['blender', 'Blender', blenderUse, '--version'], ['unity', 'Unity', unityCore.unityUse, 'status']]) {
+    const x = `${p}.exe`
+    const least = (c) => assert.ok(['unsure', 'drives'].includes(use(c)), `${use(c)}: ${c}`)
+    // 세 번의 검토에 나온 재현
+    for (const c of [`Start-Process -Wait ${x}`, `${x} --version; Start-Process -WorkingDirectory . -Wait ${x}`, `foo x ${'start x '.repeat(30)}${x}`, `# user's file\n${x} -b demo.blend`, `command ${x} -b demo.blend`]) least(c)
+    // 앞에 무엇이 와도, 어디에 있어도
+    for (const w of ['command', 'command -p', 'exec', 'exec -a x', 'builtin', 'builtin command', 'nice', 'nice -n 5', 'nohup', 'winpty', 'time', 'env', 'busybox', 'sudo -u me', 'setsid', 'coproc', 'conhost', 'explorer', 'rundll32 x,y', 'my-own-runner --flag v', 'find . -exec', 'npm start']) for (const n of [p, x, P, `C:/A/${x}`, `"C:\\A B\\${P}.exe"`]) least(`${w} ${n} -b a`)
+    for (const c of [`<# it's #>\n${x} -b`, `ls # don't\n${x}`, `echo 'a\n${x} -b`, `@'\nit's\n'@\n${x} -b`, `echo “a\n${x} -b\n”`, `$x = '${p}'; & $x`, `& ('${p.slice(0, 2)}' + '${p.slice(2)}') -b`, `${p.slice(0, 2)}''${p.slice(2)} -b`, `x ${p.slice(0, 2)}\\${p.slice(2)} -b`, `x ${p.slice(0, 2)}\`${p.slice(2)} -b`, `x ${p.slice(0, 2)}^${p.slice(2)} -b`, `cat a.txt | grep ${p}`, `cd ${p} && npm test`, `command uvx ${p}-mcp`, `# it's\nuvx mcp-for-${p}`, `x\\"${x}\\" -b`]) least(c)
+    // 안전 예외도 그 하나뿐일 때만
+    for (const c of [`${p} ${ok} # it's\nStart-Process ${x}`, `${p} ${ok} "$(${p} x)"`, `${p} ${ok} \`${p} x\``, `${p} ${ok} > a.txt`, `${p} ${ok} | sh`]) least(c)
+    for (const c of [`${p} ${ok}`, `& "C:\\A B\\${x}" ${ok}`]) assert.equal(use(c), 'safe', c)
+    // 읽는 명령이라도 다른 것을 실행하게 하면
+    for (const c of [`rg --pre ${p} x`, `rg --p're' ${p} x`, `git grep -O${p} x`, `git grep --open-files-in-pager=${p} x`, `git grep --op=${p} x`, `git -c core.pager=${p} log`, `git bisect run ${p}`, `git rebase --exec ${p}`, `find . -name a -exec ${p} {} +`, `ls ${p}; x`, `ls "$(${p})"`, `ls ${p} & x`, `ls ${p} > a`]) least(c)
+    // 무해한 것: 카드 없음
+    for (const c of ['git status', 'npm run build', `rg ${P} src`, `rg "${p}|x" src`, `rg '${p}\\.exe|x' src`, `ls "${P} Project"`, 'dotnet build Foo.sln', `git commit -m "${P} command 정리"`, `git log -- ${P}`, `cat docs/${p}`, `cd ${P}`, `command -v ${p}`, `Get-Command ${p}`, `where.exe ${p}`,
+      `cd ${P}/Assets && npm test`, `cp a.txt C:\\Work\\${P}\\a.txt; ls`, 'cd C:/x/AIHub-UnityTest && npm test', 'python tool.py robot.blend', 'cp Main.unity b/ && ls', `node ${p}.config.js; ls`, `npm run ${p}-build`, `node my-${p}.js`, `mkdir ${p}s`, `pip show ${p}_kit; ls`]) assert.equal(use(c), null, c)
+  }
+})
+await test('[3B 재검토 2] 아주 길거나 겹친 명령도 한 번만 훑음: 앱이 멈추지 않음', () => {
+  const N = 99_000 // 이보다 길면(10만) 뜯어 보지 않음
+  const fill = (s, n = N) => s.repeat(Math.ceil(n / s.length))
+  const quick = (use, c, what) => {
+    let best = Infinity
+    let got
+    for (let i = 0; i < 5 && best > 80; i++) {
+      const t = performance.now()
+      got = use(c)
+      best = Math.min(best, performance.now() - t)
+    }
+    assert.ok(best < 80, `${what}: ${Math.round(best)} ms`)
+    return got
+  }
+  for (const [p, use] of [['blender', blenderUse], ['unity', unityCore.unityUse]]) {
+    for (const n of [30, 500, 10_000]) {
+      const w = quick(use, `foo x ${fill('start x ', n * 8 - 200)}${p}.exe`, `${p} start x ${n}번`)
+      assert.ok(['unsure', 'drives'].includes(w), String(n))
+      assert.ok(quick(use, `${fill('cmd /c ', n * 7)}${p}.exe x`, `${p} cmd /c ${n}번`))
+    }
+    for (const s of ['a', 'a ', '"a" ', "'a'", '$', '$x', '+', '"+', '-O', '.', '\\a', '; ', ', ', '/', '\\', '\\ ', ']', '[', '"', "'", '" ', '`', '$(', '(', '=', 'a=', '= ', '-c ', '/c', '/c ', '-', 'exec', 'exec ', 'powershell ', 'powershell "a b" ', `${p} `, `${p}/`, `${p}.exe `, `${p}-mcp `, `x ${p} `, `"${p} x" `, `cmd "/c ${p}" `, '\n'])
+      for (const c of [fill(s), `${fill(s)}x`, `start ${fill(s)} ${p}.exe`, `cmd /c "${fill(s.replaceAll('"', '') || 'b')}"`]) quick(use, c, `${p} ${JSON.stringify(s)}`)
+    assert.deepEqual([quick(use, fill('a ', 3e6) + p, '아주 긴 것'), quick(use, fill('a ', 3e6), '아주 긴 것')], ['unsure', null])
+    // 정해 둔 깊이보다 깊으면 확실치 않음
+    assert.ok(use(`/c/c/c/c/c/c/c${p} x`))
+  }
+})
+await test('[3B 검토 5] 대소문자를 구분하는 폴더: 형제 폴더 game 의 파일은 Game 방의 것이 아님', async () => {
+  freshB()
+  const [A, B2] = twins()
+  const other = put(B2, 'sub/a.blend')
+  setB(blend(other))
+  const id = await roomB(A)
+  const v = await bl.state(id)
+  assert.deepEqual([v.files.picked, v.files.list[0].usable, v.files.list[0].place], ['', false, ''])
+  await assert.rejects(pickFile(id, v.files.list[0].id), /폴더 밖/)
+  // 두 폴더의 같은 이름 파일은 같은 파일이 아님
+  setB(blend(other), blend(put(A, 'sub/a.blend'), { id: 'c2', pid: 2 }))
+  const both = (await bl.state(id)).files
+  assert.deepEqual(both.list.map((f) => f.usable).sort(), [false, true])
+  assert.equal(both.picked, both.list.find((f) => f.usable).id)
+})
+await test('[3B 검토 6] 다른 이름으로 저장했다가 되돌아와도 전의 선택은 되살아나지 않음', async () => {
+  for (const opens of [[0, 1, 2], [0, 0, 0]]) { // 번호가 안 올라도
+    freshB()
+    const dir = folder()
+    const [a, b] = [put(dir, 'a.blend'), put(dir, 'b.blend')]
+    setB(blend(a, { opens: opens[0] }))
+    const id = await roomB(dir)
+    const r = await begin(id)
+    assert.equal((await r.tool('blender_status')).t, 'result')
+    setB(blend(b, { opens: opens[1] }))
+    setB(blend(a, { opens: opens[2] }))
+    assert.equal((await r.tool('blender_status')).reason, 'project')
+    const v = await bl.state(id)
+    assert.equal(v.files.picked, '')
+    await over(r)
+    await pickFile(id, v.files.list[0].id)
+    assert.ok((await bl.state(id)).files.picked)
+  }
+})
+await test('[3B] 0030 까지의 자료에 0031: 전과 같고 파일 칸만 비어 있음', () => {
+  const old = openMemory()
+  migrate(old, '0000', '0031')
+  old.exec("INSERT INTO cc_rooms (id, engine, name, cwd, model, permission, effort, model_slug, allowed_tools, created_at, updated_at) VALUES ('r', 'claude', 'x', 'C:/g', 'default', 'ask', 'default', '', '[]', 1, 1)")
+  old.exec("INSERT INTO ext_rooms (room_id, server_id, on_off, blocked, project, level) VALUES ('r', 'unity', 1, 0, 'C:/g', 'read')")
+  old.exec("INSERT INTO ext_calls (at, room_id, run_id, ai, server_id, project, tool, kind, decision, outcome, reason, ms) VALUES (1, 'r', 'r', 'Claude', 'unity', 'C:/g', 'editor_status', 'read', 'auto', 'ok', '', 1)")
+  const dump = () => ['ext_rooms', 'ext_calls'].map((t) => old.prepare(`SELECT * FROM ${t}`).all().map(({ file, ...x }) => (assert.ok(!file), { ...x })))
+  const before = dump()
+  migrate(old, '0031', '0032')
+  assert.deepEqual(dump(), before)
+  assert.equal(old.prepare('SELECT file FROM ext_rooms').get().file, '')
 })
 
 console.log(`\n${n} tests passed`)

@@ -1,5 +1,5 @@
 // [cc/ext] ext_rooms (a room's switch) and ext_calls (what was called), see migrations/0027_ext_tools.sql; ext_menus (the
-// menus the person picked), see 0028_ext_menus.sql; ext_projects (per project) and ext_common (all rooms), see 0029_ext_stage2.sql and 0030_ext_auto.sql.
+// menus the person picked), see 0028_ext_menus.sql; ext_projects (per project) and ext_common (all rooms), see 0029_ext_stage2.sql and 0030_ext_auto.sql; `file` in ext_rooms and ext_calls (Blender), see 0031_ext_files.sql.
 // Permission values come out as they are stored: ./gateCore.ts judge() decides what an unknown one means.
 import type { CcEngine, ExtServerId } from '../../shared/ipc'
 import { getDb } from '../storage/db'
@@ -72,7 +72,14 @@ export function setBlocked(roomId: string, serverId: ExtServerId, blocked: boole
 
 /** The room moved to another folder: every switch goes off (a block stays). */
 export function folderChanged(roomId: string): void {
-  getDb().prepare("UPDATE ext_rooms SET on_off = 0, project = '' WHERE room_id = ?").run(roomId)
+  getDb().prepare("UPDATE ext_rooms SET on_off = 0, project = '', file = '' WHERE room_id = ?").run(roomId)
+}
+
+/** The file the room worked on last (real path, '' = none): only a reminder, see 0031_ext_files.sql. */
+export const getFile = (roomId: string, serverId: ExtServerId): string =>
+  (getDb().prepare('SELECT file FROM ext_rooms WHERE room_id = ? AND server_id = ?').get(roomId, serverId) as { file: string } | undefined)?.file ?? ''
+export function setFile(roomId: string, serverId: ExtServerId, file: string): void {
+  getDb().prepare('INSERT INTO ext_rooms (room_id, server_id, file) VALUES (?, ?, ?) ON CONFLICT (room_id, server_id) DO UPDATE SET file = excluded.file').run(roomId, serverId, file)
 }
 
 /** The person chose the gate for this room (on, or blocked): the direct ways to the same program are closed too. */
@@ -81,8 +88,9 @@ export function guarded(roomId: string, serverId: ExtServerId): boolean {
   return r.on || r.blocked
 }
 
-/** some external program is switched on in this room */
-export const roomIsOn = (roomId: string): boolean => !!getDb().prepare('SELECT 1 FROM ext_rooms WHERE room_id = ? AND on_off = 1').get(roomId)
+/** the external programs that are switched on in this room */
+export const roomIsOn = (roomId: string): ExtServerId[] =>
+  (getDb().prepare('SELECT server_id FROM ext_rooms WHERE room_id = ? AND on_off = 1 ORDER BY server_id DESC').all(roomId) as { server_id: ExtServerId }[]).map((r) => r.server_id)
 
 /** every room whose switch is on */
 export const roomsOn = (serverId: ExtServerId): string[] =>
@@ -165,6 +173,8 @@ export interface CallRow {
   ai: string
   serverId: ExtServerId
   project: string
+  /** the open file it was about (absent = none) */
+  file?: string
   tool: string
   kind: string
   decision: string
@@ -177,9 +187,9 @@ export function addCall(c: CallRow): void {
   const db = getDb()
   const now = Date.now()
   db.prepare(
-    `INSERT INTO ext_calls (at, room_id, run_id, ai, server_id, project, tool, kind, decision, outcome, reason, ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(now, c.roomId, c.runId, c.ai, c.serverId, c.project, c.tool, c.kind, c.decision, c.outcome, c.reason, Math.round(c.ms))
+    `INSERT INTO ext_calls (at, room_id, run_id, ai, server_id, project, file, tool, kind, decision, outcome, reason, ms)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(now, c.roomId, c.runId, c.ai, c.serverId, c.project, c.file ?? '', c.tool, c.kind, c.decision, c.outcome, c.reason, Math.round(c.ms))
   prune()
 }
 
@@ -189,6 +199,7 @@ export interface RecentCall {
   room_id: string
   room: string
   ai: string
+  file: string
   tool: string
   kind: string
   decision: string
@@ -199,7 +210,7 @@ export interface RecentCall {
 export const recentCalls = (serverId: ExtServerId, project: string, key: string, max: number): RecentCall[] =>
   getDb()
     .prepare(
-      `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.tool, c.kind, c.decision, c.outcome, c.reason
+      `SELECT c.id, c.at, c.room_id, r.name AS room, c.ai, c.file, c.tool, c.kind, c.decision, c.outcome, c.reason
          FROM ext_calls c JOIN cc_rooms r ON r.id = c.room_id WHERE c.server_id = ? AND c.project IN (?, ?) ORDER BY c.id DESC LIMIT ?`
     )
     .all(serverId, project, key, max) as RecentCall[]

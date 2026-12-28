@@ -2,17 +2,17 @@
 // areas). The renderer sends ids and switches only; folder, project, permission and commands are decided in main
 // (src/main/extTools/).
 
-/** built-in external programs. Stage 1: unity only. Main takes only what is added there (src/main/extTools/index.ts addExtProgram) */
-export type ExtServerId = 'unity'
+/** built-in external programs. Main takes only what is added there (src/main/extTools/index.ts addExtProgram) */
+export type ExtServerId = 'unity' | 'blender'
 
 /** off = nobody uses it now (it starts when an AI needs it); that is not an error */
 export type ExtLinkState = 'off' | 'connecting' | 'connected' | 'reconnecting' | 'failed'
 
 /** why the switch cannot be turned on / tools are refused now */
 export type ExtBlockReason =
-  /** not a Unity project folder */
+  /** not a Unity project folder (Blender: the work folder is not there) */
   | 'no-project'
-  /** the program or its package is not ready (steps ① ② of the Unity window) */
+  /** the program or its package is not ready (steps ① ② of the Unity window; Blender: BlenderSetupView.state before 'closed') */
   | 'not-ready'
   /** this engine cannot use external tools yet (Antigravity) */
   | 'engine'
@@ -30,9 +30,9 @@ export type ExtLevel = 'none' | 'read' | 'ask' | 'auto'
  * What keeps the room this low ('' = nothing to tell: it is 'auto', or 'ask' because its AI has no more). For 'ask' it is only
  * 'permission' or 'level', when its AI has 'auto' and this room does not get it. The first one in this order:
  * blocked 이 방 차단 · off 이 방에서 안 쓰기 · paused 모든 방 멈춤 · engine this AI cannot (Antigravity) · permission 방 권한이 읽기만 ·
- * plan 계획 승인 전 · level 이 방에서 "보기만" / "매번 승인" · ai 이 프로젝트의 AI별 권한
+ * plan 계획 승인 전 · level 이 방에서 "보기만" / "매번 승인" · ai 이 프로젝트의 AI별 권한 · program this program can only be looked at so far (`max`)
  */
-export type ExtWhy = '' | 'blocked' | 'off' | 'paused' | 'engine' | 'permission' | 'plan' | 'level' | 'ai'
+export type ExtWhy = '' | 'blocked' | 'off' | 'paused' | 'engine' | 'permission' | 'plan' | 'level' | 'ai' | 'program'
 
 /** the AIs with a permission of their own per project (Antigravity: not yet. The screen shows one line for it without a
  *  choice: 아직 쓸 수 없음 + why) */
@@ -45,7 +45,7 @@ export const EXT_LEVELS: ExtLevel[] = ['none', 'read', 'ask', 'auto']
 export type ExtRoomUse = 'off' | 'read' | 'ask' | 'project'
 export const EXT_ROOM_USES: ExtRoomUse[] = ['off', 'read', 'ask', 'project']
 
-/** What is set for the project of this room: the same in every room of it. */
+/** What is set for the project of this room: the same in every room of it. Blender: its "project" is the room's work folder. */
 export interface ExtProjectView {
   /** folder name */
   name: string
@@ -61,8 +61,38 @@ export interface ExtProjectView {
   autoNewRooms: boolean | null
 }
 
+// ---------- the open file a room works on (Blender) ----------
+
+export interface ExtFileRow {
+  /** names this very open file (opaque). Another one once it is opened again, or saved as another file */
+  id: string
+  /** 'robot.blend'; '' = not saved yet */
+  name: string
+  /** its folder inside the work folder ('' = right in it, or not saved) */
+  place: string
+  /** false = a new file that was never saved: only looking, also later on */
+  saved: boolean
+  /** 'Blender 5.3' */
+  program: string
+  /** may be picked. Else `text` says why in one line (outside the work folder, open in two Blenders, add-on changed) */
+  usable: boolean
+  text: string
+}
+/** "쓸 파일": only the person picks, never an AI. The only usable one is picked by itself when nothing was picked before. */
+export interface ExtFilesView {
+  /** id of the row the room works on; '' = none: nothing can be done, `text` says why and what to do */
+  picked: string
+  text: string
+  /** every open file: saved ones first, then those never saved, each by name */
+  list: ExtFileRow[]
+}
+
 export interface ExtRoomView {
   serverId: ExtServerId
+  /** the most this program can do so far (Blender: 'read'). Levels and "이 방에서" choices above it are not offered: main refuses them */
+  max: ExtLevel
+  /** null = the program has no such choice (Unity) */
+  files: ExtFilesView | null
   /** goes up with every view main makes (this app start): an answer or event with a lower one than what is shown is an older one */
   rev: number
   /** the room's work folder this was made for: not for a room that has another one by now */
@@ -92,7 +122,7 @@ export interface ExtRoomView {
   link: ExtLinkState
   /** plain-Korean cause and what to do ('' = none) */
   problem: string
-  /** real project folder ('' = none). Sent back as `target` by what is set for this room or project, so that a click never lands in
+  /** real project folder (Blender: the room's work folder; '' = none). Sent back as `target` by what is set for this room or project, so that a click never lands in
    *  another project when the room's folder was changed meanwhile */
   target: string
   /** name of the room whose run is changing this project now ('' = nobody, or this room) */
@@ -114,6 +144,8 @@ export interface ExtCallView {
   ai: string
   /** plain-Korean name of the tool */
   what: string
+  /** name of the file it was about ('' = none, Unity) */
+  file: string
   change: boolean
   /** "묻지 않음": this change was sent without a card (일부 자동 허용). Never for looking */
   auto: boolean
@@ -220,7 +252,62 @@ export interface ExtMenuPickResult {
   view: ExtMenusView
 }
 
+// ---------- [도구] → 외부 도구 ----------
+
+/** One line per program: mark, name, one line, [관리]. */
+export interface ExtListRow {
+  serverId: ExtServerId
+  /** 'Unity' | 'Blender' */
+  name: string
+  /** on = this room uses it and nothing is in the way · off = not used here · problem = switched on, but it cannot be used now */
+  mark: 'on' | 'off' | 'problem'
+  /** ready Korean line ("이 방: 매번 승인 · SkyVillage", "추가 기능을 설치해야 해요") */
+  text: string
+  /** the same as cc:extState: also for the chip and the window */
+  view: ExtRoomView
+}
+
+// ---------- Blender: 연결 준비 ----------
+
+/**
+ * none Blender 없음 · old 버전 낮음 · addon 추가 기능 없음 · addonOld 추가 기능이 옛것 · closed 준비됨, Blender 꺼짐 · ready 준비됨.
+ * Whether a Blender is connected is told by `connected`: after 'ready' the person copies the number in Blender's side panel
+ * "AI Hub" and pastes it here (cc:blenderConnect).
+ */
+export type BlenderSetupState = 'none' | 'old' | 'addon' | 'addonOld' | 'closed' | 'ready'
+export interface BlenderSetupView {
+  state: BlenderSetupState
+  /** '5.3' ('' = not known) */
+  version: string
+  /** ready Korean line: what it is and what to do */
+  text: string
+  /** the connected Blenders, for [연결 끊기]. id is opaque. text = '' or what is wrong with it */
+  connected: { id: string; name: string; program: string; text: string }[]
+}
+/** What was done, in one ready Korean line, and how things are now. */
+export interface BlenderDone {
+  ok: boolean
+  text: string
+  setup: BlenderSetupView
+}
+/** page = the official download page (a fixed address) */
+export type BlenderOpen = 'page'
+export const BLENDER_OPENS: BlenderOpen[] = ['page']
+
 export interface ExtInvoke {
+  /** every program for this room, always in the same order */
+  'cc:extList': { req: { roomId: string }; res: ExtListRow[] }
+  /** "쓸 파일": file = ExtFileRow.id, target = view.target. What waits for the file before is taken back. Blender only */
+  'cc:extPickFile': { req: { roomId: string; serverId: ExtServerId; target: string; file: string }; res: ExtRoomView }
+  /** the state of this PC, not of a room. Asked when the window opens, by [다시 확인], and on cc:blenderChanged. Never polled */
+  'cc:blenderSetup': { req: void; res: BlenderSetupView }
+  /** [설치하기] / [새로 맞추기]. The window has asked first. Refused while a Blender is open */
+  'cc:blenderInstall': { req: void; res: BlenderDone }
+  /** The number copied in Blender, as it was pasted (spaces and case do not count). Good once, for 2 minutes. Empty the field as soon as
+   *  it is sent, whatever the answer is, and never keep or show it elsewhere */
+  'cc:blenderConnect': { req: { code: string }; res: BlenderDone }
+  'cc:blenderDisconnect': { req: { id: string }; res: BlenderDone }
+  'cc:blenderOpen': { req: { what: BlenderOpen }; res: { ok: boolean; text: string } }
   /** reads the list (runs nothing in the program) */
   'cc:extMenus': { req: { roomId: string; serverId: ExtServerId }; res: ExtMenusView }
   /** on: true = pick, only from a view with status 'ready'. on: false = take off the list: whatever the status is, and takes back
@@ -245,7 +332,7 @@ export interface ExtInvoke {
   /** the last 20 calls in this room's project, newest first (show 5, [더 보기] all). Read when unfolded; it is not pushed */
   'cc:extCalls': { req: { roomId: string; serverId: ExtServerId }; res: ExtCallView[] }
   'cc:extSetBlocked': { req: { roomId: string; serverId: ExtServerId; blocked: boolean }; res: ExtRoomView }
-  /** connects and reads the state once (changes nothing in the program) */
+  /** connects and reads the state once (changes nothing in the program). Blender: the picked file and how many objects it has */
   'cc:extTest': { req: { roomId: string; serverId: ExtServerId }; res: ExtTestResult }
 }
 
@@ -253,4 +340,7 @@ export interface ExtEvents {
   /** something in the view of this room changed (its own settings, those of its project, the pause, link or lock). Sent for every
    *  room it concerns, one event each */
   'cc:extChanged': { roomId: string; view: ExtRoomView }
+  /** a Blender connected, went away or has another file open: an open window asks cc:blenderSetup (and, for a room that is not switched
+   *  on, cc:extState) again */
+  'cc:blenderChanged': null
 }

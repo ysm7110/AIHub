@@ -1,0 +1,150 @@
+/* 외부 도구 목록(ExtTools.tsx)과 Blender 창(Blender.tsx). 창의 나머지 모양은 Unity 창과 같아요 (claude-code.css .cc-unity) */
+.cc-ext-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cc-ext-list > .cc-mcp-row > .cx-btn {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.cc-ext-list > .cc-mcp-row {
+  min-height: 46px;
+  box-sizing: border-box;
+}
+/* 좁으면 상태 글부터 줄이고 이름과 [관리]는 남겨요 */
+.cc-ext-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-sm);
+  color: var(--text-dim);
+}
+.cc-ext-text.on {
+  color: var(--text);
+}
+.cc-ext-text.problem {
+  color: var(--st-wait);
+}
+/* 설치 전 확인이 창 안에 다 들어가게 */
+.cx-modal.cc-dialog.cc-blender {
+  min-height: min(330px, calc(100vh - 48px));
+}
+.cc-blender .cc-unity-mark.wait {
+  background: var(--st-wait-bg);
+  color: var(--st-wait-on);
+}
+.cc-blender .cx-warn {
+  margin: 0;
+}
+.cc-blender-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+.cc-blender-code {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cc-blender-code .cx-input {
+  flex: 1;
+  min-width: 0;
+}
+.cc-blender-code label,
+.cc-blender-code .cx-btn {
+  flex-shrink: 0;
+}
+/* 연결된 Blender, 쓸 파일: 많으면 이 안에서만 움직여요 */
+.cc-blender-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 168px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.cc-blender-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cc-blender-list li > span {
+  flex: 1;
+  min-width: 0;
+}
+.cc-blender-list label {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  cursor: pointer;
+}
+.cc-blender-list label > span {
+  min-width: 0;
+}
+.cc-blender-list label.off {
+  color: var(--text-dim);
+  cursor: default;
+}
+.cc-blender-list input {
+  flex-shrink: 0;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+.cc-blender-list small {
+  font-size: var(--font-sm);
+  color: var(--text-dim);
+}
+.cc-blender-list small.why,
+.cc-blender-list small.cx-warn {
+  display: block;
+}
+.cc-blender-what {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  word-break: keep-all;
+}
+.cc-blender-what > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: var(--space-2);
+}
+.cc-blender-what dt {
+  color: var(--text-dim);
+}
+.cc-blender-what dd {
+  margin: 0;
+}
+.cc-blender-first {
+  padding: var(--space-2);
+  border-left: 3px solid var(--st-wait);
+  background: var(--bg-elev);
+  word-break: keep-all;
+}
+/* 창이 내용보다 길 때 아래 버튼 줄은 바닥에 */
+.cx-modal.cc-dialog.cc-blender > .cc-dialog-body {
+  flex: 1 1 auto;
+}
+.cc-blender .cc-unity-result p {
+  margin: 0;
+}
+/* 고급: 직접 등록한 연결 (Mcp.tsx) */
+#cc-fold-direct:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#cc-fold-direct > .cc-mcp-sub:not(.cx-modal) {
+  margin-bottom: 0;
+}

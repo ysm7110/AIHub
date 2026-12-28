@@ -50,7 +50,7 @@ import { registerRoomHelpers, writeLive } from './roomHelpers'
 import { fromLegacyCollab } from '../codex/collabCore'
 import { disposeReviews, registerReviewIpc, reviewLive, stopReview } from './review'
 import { registerUnityIpc } from './unity'
-import { EXT_FOLDER_OFF, disposeExtTools, extInherit, extProjectChanged, extRoomChanged, startExtTools } from '../extTools'
+import { disposeExtTools, extFolderOff, extInherit, extProjectChanged, extRoomChanged, startExtTools } from '../extTools'
 import { forgetComposedSoon, postCodexImages, postComposedImages, registerGenImageIpc } from '../codex/genImages'
 import { registerLocalFileIpc } from './localFile'
 import * as midrun from './midrun'
@@ -192,12 +192,12 @@ export function registerClaudeCodeIpc(): void {
     writeLive() // a helper server of a running run checks the room as it is now
     if (cwdChanged) {
       const off = collabReset ? '\n도우미(다른 AI 부르기)는 이전 폴더에서만 허용한 것이라 껐어요. 새 폴더에서도 쓰려면 방 설정 → AI 협업에서 다시 골라 주세요.' : ''
-      const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}${off}${extReset ? `\n${EXT_FOLDER_OFF}` : ''}`)
+      const m = rooms.addMessage(id, 'system', `작업 폴더가 바뀌어 새 대화로 시작해요: ${room.cwd}${off}${extReset.map((p) => `\n${extFolderOff(p)}`).join('')}`)
       getMainWindow()?.webContents.send('cc:event', { roomId: id, type: 'message', message: m })
     }
     sendRoom(id)
     extRoomChanged(prev, room)
-    if (extReset) extProjectChanged(prev.cwd)
+    if (extReset.length) extProjectChanged(prev.cwd)
     return room
   })
   // OLD switch (screens not moved yet): Codex = Claude 도우미 off / 의견만 / 수정 맡기기, Claude = 잔여량 안내 on / off.

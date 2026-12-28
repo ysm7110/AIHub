@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import releaseRepoFile from './scripts/release-repo.json'
 import { parseRepo } from './src/main/update/teamUpdateCore'
+import { marks } from './src/main/extTools/servers/blenderMarks'
 
 // [update] Which commit this build is made from + how the app updates itself (src/main/update).
 //  - `npm run dev` / `npm run dist`  = mode "source": the in-app updater compares the source folder with GitHub (git pull + rebuild)
@@ -45,9 +46,12 @@ export default defineConfig(({ mode }) => {
     releaseRepo: wanted,
     releaseTest: team && wanted !== defaultRepo
   }
+  // [cc/ext] the Blender add-on as it is now: only these exact files are installed into Blender and trusted
+  const addon = marks(resolve('resources/blender-addon/aihub_link'))
+  if (!addon?.size) throw new Error('resources/blender-addon/aihub_link 를 읽지 못해 빌드를 멈춰요.')
   return {
     main: {
-      define: { __BUILD_INFO__: JSON.stringify(buildInfo) },
+      define: { __BUILD_INFO__: JSON.stringify(buildInfo), __BLENDER_ADDON_MARKS__: JSON.stringify(Object.fromEntries(addon)) },
       // team build: also write the facts next to the bundle so release:check can read them from app.asar
       plugins: team
         ? [

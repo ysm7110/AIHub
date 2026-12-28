@@ -18,6 +18,7 @@ import type {
 } from '../../shared/ipc'
 import { hubEvents } from '../events'
 import type { DirectServers } from '../extTools/gateCore'
+import type { ExtServerId } from '../../shared/ipc'
 import type { ExtOfRun } from '../extTools/host'
 import { boardEmpty, boardSummary, finishBoard, newBoard, publicBoard, type BoardState } from './board'
 import type { BgTask } from './bgWaitCore'
@@ -74,10 +75,10 @@ export interface Run {
   helperTools?: string[] | null
   /** 외부 도구 (../extTools): full tool names of this run (mcp__aihub-tools__editor_status …); absent = none */
   extTools?: string[]
-  /** the room used the gate when this run started (../extTools/index.ts planExt) */
+  /** the room used the gate for a program with direct ways when this run started (../extTools/index.ts planExt) */
   extGuard?: boolean
-  /** … it did not: the direct servers this run started with, needed when the room is blocked later */
-  extStart?: DirectServers
+  /** … for these it did not: their direct servers this run started with, needed when the room is blocked later */
+  extStart?: Partial<Record<ExtServerId, DirectServers>>
   /** the lowest permission the room had since this run was made: external tools never get more than that */
   extPermission: CcPermission
   /** … and the lowest its other 외부 도구 settings allowed since then, starting with what the room may do then (../extTools/index.ts extBegin, ../extTools/index.ts takeBack): raising, unblocking or
@@ -85,13 +86,13 @@ export interface Run {
   extOf: ExtOfRun
   /** … it is decided which tools this run got, if any */
   extPlanned?: boolean
-  /** direct ways to the program that were closed for this run: they stay closed until it ends (../extTools/index.ts holdDirect).
+  /** direct ways to a program that were closed for this run: they stay closed until it ends (../extTools/index.ts holdDirect).
    *  shut = also an unclear `unity` command is refused, not only asked */
-  extHeld?: 'guarded' | 'shut'
+  extHeld?: Partial<Record<ExtServerId, 'guarded' | 'shut'>>
   /** Claude: servers of the person's settings that would go around the gate, off for this run (tool-name parts) */
   extOff?: Set<string>
-  /** Claude: the same, asked from the CLI once it runs (servers a plugin brings are not in the settings files) */
-  extScan?: Promise<void>
+  /** Claude: every server the CLI says it has, asked once (those a plugin brings are not in the settings files); null = it did not say */
+  extScan?: Promise<{ name: string; config?: unknown }[] | null>
   /** … that question is answered (or given up) */
   extScanned?: boolean
   /** … and the CLI did not say: no tool of any registered server runs in this run */

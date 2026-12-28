@@ -303,3 +303,6 @@ Codex "고치면 통과" + 총괄 결정, 2026-12-28. 원문: `2026-12-28-extern
 | run-dev | `extTools/{host,hub,index,gateCore,store,direct}.ts`, `servers/blender.ts`(ExtHost), `0031`, `shared/ipc/ext.ts`, `claudeCode/runner.ts`, 3A 남은 2건, 관련 시험 |
 | chat-ui-dev | `ExtTools.tsx`·`Blender.tsx`·`Mcp.tsx`·`Unity.tsx`·`ChatView.tsx`·문구 JSON (IPC 가 정해진 뒤) |
 `blenderLink.ts` 가 내보내는 것(약속): `connectBlender(code): Promise<{ok, text}>`, `disconnectBlender(id)`, `blenders(): {id, pid, version, file(실제 경로, 저장 안 했으면 ''), name, opens, dirty, mode, trusted}[]`, `onBlenders(cb)`, `callBlender(id, op, args, signal)`. `blenderSetup.ts`: `blenderReady(): {state: 'none'|'old'|'addon'|'addonOld'|'closed'|'ready', version, text}`, `installAddon()`.
+
+### 3B 에서 뺀 것 (총괄)
+[Blender 열기], [설치 파일 위치 열기], 앱 안의 추가 기능 지우기는 넣지 않는다. 여는 일과 지우기는 Blender 에서 하면 되고, 설치가 안 되면 이유를 글로 알려 준다. "새 방에도 켜기"가 처음 켤 때 함께 켜지는 것은 Unity 와 같은 규칙이고 지금은 보기뿐이다.

@@ -67,6 +67,8 @@ export interface ExtSession {
   project: string
   /** that folder as shown */
   target: string
+  /** the open file it works on (Blender): real path, '' = never saved. Only for the record: `project` holds which one it is */
+  file?: string
   /** the room's work folder as it is written, and with its links resolved when the run started */
   cwd: string
   folder: string
@@ -462,7 +464,7 @@ export class ExtHub {
   private check(r: Req, kind: ExtKind): void {
     const { state } = this.d.now(r.s)
     const why = refusal(state, kind) ?? (r.epoch !== this.epoch(r.s) || r.taken ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
-    if (why) throw new Refused(why, why === 'read-only' ? readOnlyDetail(state) : why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s) ? r.taken : '')
+    if (why) throw new Refused(why, why === 'read-only' ? readOnlyDetail(state) : why === 'project' ? (state.moved ?? '') : why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s) ? r.taken : '')
     const helper = kind === 'change' && !r.stop ? this.d.helper?.(r.s.target, r.s.serverId) : ''
     if (helper) throw new Refused('helper', helper)
   }

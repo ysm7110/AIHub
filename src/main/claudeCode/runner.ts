@@ -92,9 +92,8 @@ import { tokenSaverConfig } from './tokenSaver'
 import { unityHintFor, unityStartBlock } from './unity'
 import { toolStartBlock } from './toolGate'
 import { postHelperImages } from '../codex/genImages'
-import { bindExtRunner, claudeServerPart, extBegin, extPlanDone, extSetup, planExt, runBlocked, runGuarded } from '../extTools'
+import { bindExtRunner, claudeServerPart, extBegin, extCommand, extDirectDeny, extDirectServer, extPlanDone, extSetup, extUnsureDeny, planExt } from '../extTools'
 import { EXT_SERVER, EXT_TOOL_PREFIX, claudeExtServer, extOutcome, extToolDecision, type ExtWant } from '../extTools/serverCore'
-import { isUnityMcp, unityUse } from '../extTools/servers/unityCore'
 import { compilePatterns, logPathFor, matchesTrim, wrapCommand, type TrimOptions } from './trimOutput'
 
 /** stderr kept per Claude run (the error card shows its last lines; the sign-in check reads all of it) */
@@ -118,10 +117,6 @@ const KEEP_ALIVE_DENY = '캐시 유지용 확인 메시지예요. 도구는 쓰�
 const USER_HELPER_DENY =
   '앱 안의 방에서는 사용자 설정의 aihub-agents 도우미를 쓰지 않아요. 다른 AI 가 필요하면 사용자에게 방 설정 → AI 협업에서 도우미를 켜 달라고 알려 주세요.'
 const ROOM_HELPER_DENY = '이 실행에서는 이 도우미를 부를 수 없어요. 다시 부르지 말고 필요하면 사용자에게 알려 주세요.'
-const EXT_DIRECT_DENY =
-  '이 방에서는 Unity 를 명령으로 직접 조종할 수 없어요. AI Hub 의 외부 도구(aihub-tools)를 쓰세요. 그 도구가 없거나 막혔으면 다른 방법으로 돌아가지 말고 사용자에게 알려 주세요. (unity status 와 unity --version 은 써도 돼요)'
-const EXT_UNSURE_DENY =
-  '이 방에서는 승인 카드를 거치지 않는 Unity 연결이 없는지 먼저 확인해야 하는데, Claude Code 에서 등록된 서버 목록을 받지 못했어요. 그래서 이번 작업에서는 등록된 MCP 서버의 도구를 쓸 수 없어요. 사용자에게 알려 주세요.'
 const EXT_TOOL_DENY = '이 실행에서는 이 외부 도구를 쓸 수 없어요. 다시 부르지 말고 사용자에게 알려 주세요.'
 const STOP_GRACE_MS = 3000
 /** after a result without an 'idle' state message, the input is closed this long after (no more mid-run input) */
@@ -393,19 +388,18 @@ const extCallsSeen = new WeakMap<Run, Set<string>>()
 
 /**
  * 외부 도구, before every rule: why this call may not run, or null.
- *  - a room that uses the gate: `unity command` / `unity mcp` typed by the AI, and the same program registered
+ *  - a room that uses the gate: `unity command` / `unity mcp` / `blender …` typed by the AI, and the same program registered
  *    directly in the person's settings, are refused also where an old allow rule fits
  *  - our own tool names from anywhere but the app's server, or in a run that did not get them
  */
 async function extDeny(run: Run, toolName: string, input: Record<string, unknown>, server: unknown): Promise<string | null> {
   if (extToolDecision(toolName, run.extTools ?? null, server) === 'deny') return EXT_TOOL_DENY
-  const use = typeof input.command === 'string' ? unityUse(input.command) : null
-  // blocked: an unclear `unity` command is refused as well, not only asked
-  if ((use === 'drives' && runGuarded(run)) || (use === 'unsure' && runBlocked(run))) return EXT_DIRECT_DENY
+  const typed = extCommand(run, input.command)?.deny
+  if (typed) return typed
   if (!isOtherServer(toolName) || !run.extOff) return null
-  await (run.extScan ?? scanServers(run))
-  if (run.extUnverified) return EXT_UNSURE_DENY
-  return isOffServer(run, toolName, server) ? EXT_DIRECT_DENY : null
+  await scanServers(run)
+  if (run.extUnverified) return extUnsureDeny(run)
+  return isOffServer(run, toolName, server) ? extDirectDeny(run) : null
 }
 
 function isOffServer(run: Run, toolName: string, server: unknown): boolean {
@@ -421,39 +415,43 @@ const isOtherServer = (toolName: string): boolean => toolName.startsWith('mcp__'
  * uses the gate (an unclear `unity` command may be allowed there, once; never while the room is blocked).
  */
 function goesAround(run: Run, toolName: string, input: Record<string, unknown>, server: unknown, asked: boolean): boolean {
-  const use = typeof input.command === 'string' ? unityUse(input.command) : null
-  if (use === 'unsure' && runBlocked(run)) return true
-  if (use === 'drives' || (use === 'unsure' && !asked)) return runGuarded(run)
+  const typed = extCommand(run, input.command)
+  if (typed) return !!typed.deny || !asked
   return isOtherServer(toolName) && !!run.extOff && (!!run.extUnverified || isOffServer(run, toolName, server))
 }
 
-/** Asks the running CLI for every server it has (also those a plugin brings): the direct Unity ones join run.extOff. */
-async function scanServers(run: Run): Promise<void> {
-  if (!run.extOff || run.extScan) return run.extScan
+/** Asks the running CLI once for every server it has (also those a plugin brings). The direct ones of every program the room uses by
+ *  now join run.extOff. true = one of them is what `is` says */
+async function scanServers(run: Run, is: (command: unknown, args: unknown) => boolean = () => false): Promise<boolean> {
+  if (!run.extOff) return false
   const q = run.q
-  return (run.extScan = (async () => {
+  run.extScan ??= (async () => {
     let timer: NodeJS.Timeout | undefined
     try {
-      const list = q && await Promise.race([q.mcpServerStatus(), new Promise<null>((r) => (timer = setTimeout(() => r(null), 4000)))])
-      if (!list) run.extUnverified = true
-      for (const s of list || []) {
-        const c = s.config as { command?: unknown; args?: unknown } | undefined
-        // a server whose program is not told counts as one
-        if (s.name !== EXT_SERVER && s.name !== ROOM_SERVER && (!c || isUnityMcp(c.command, c.args))) run.extOff?.add(claudeServerPart(s.name))
-      }
+      return (q && (await Promise.race([q.mcpServerStatus(), new Promise<null>((r) => (timer = setTimeout(() => r(null), 4000)))]))) || null
     } catch {
-      run.extUnverified = true
+      return null
     } finally {
       clearTimeout(timer)
-      run.extScanned = true
     }
-  })())
+  })()
+  const list = await run.extScan
+  if (!list) run.extUnverified = true
+  let hit = false
+  for (const s of list ?? []) {
+    if (s.name === EXT_SERVER || s.name === ROOM_SERVER) continue
+    const c = s.config as { command?: unknown; url?: unknown; args?: unknown } | undefined
+    // a server whose program is not told counts as one
+    if (!c || extDirectServer(run, c.command ?? c.url, c.args)) run.extOff.add(claudeServerPart(s.name))
+    if (!c || is(c.command ?? c.url, c.args)) hit = true
+  }
+  run.extScanned = true
+  return hit
 }
 
 /** `unity` with something that is neither plainly harmless nor plainly forbidden, in a room that uses the gate: always a
- *  card, whatever an old allow rule says. */
-const unsureUnity = (run: Run, input: Record<string, unknown>): boolean =>
-  typeof input.command === 'string' && unityUse(input.command) === 'unsure' && runGuarded(run)
+ *  card, whatever an old allow rule says. '' = no, else the program's name */
+const unsureCommand = (run: Run, input: Record<string, unknown>): string => extCommand(run, input.command)?.ask ?? ''
 
 /** per run: tool_use ids of helper calls whose server the PreToolUse hook saw to be exactly the app's (name + source) */
 const helperCallsSeen = new WeakMap<Run, Set<string>>()
@@ -464,7 +462,7 @@ function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
       if (h.hook_event_name !== 'PreToolUse') return {}
       const input = (h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}) as Record<string, unknown>
       const mcpServer = (h as { mcp_server?: unknown }).mcp_server
-      const direct = await extDeny(run, h.tool_name, input, mcpServer).catch(() => EXT_DIRECT_DENY) // not certain = no
+      const direct = await extDeny(run, h.tool_name, input, mcpServer).catch(() => extDirectDeny(run)) // not certain = no
       if (direct) {
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: direct } }
       }
@@ -506,8 +504,9 @@ function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
       if (helper === 'ask') {
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '도우미 호출' } }
       }
-      if (unsureUnity(run, input)) {
-        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Unity 명령' } }
+      const unsure = unsureCommand(run, input)
+      if (unsure) {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `${unsure} 명령` } }
       }
       let updatedInput: Record<string, unknown> | null = null
       try {
@@ -655,8 +654,8 @@ function makeCanUseTool(run: Run): CanUseTool {
       if (opts.toolUseID) (run.helperStarts ??= new Map()).set(opts.toolUseID, Date.now())
       return allow()
     }
-    const unityCard = unsureUnity(run, input)
-    const mustAsk = hit?.action === 'ask' || helperCall || unityCard
+    const extCard = unsureCommand(run, input)
+    const mustAsk = hit?.action === 'ask' || helperCall || !!extCard
     if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()
     if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
 
@@ -686,18 +685,18 @@ function makeCanUseTool(run: Run): CanUseTool {
       // the reason of an ask rule is shown as the rule line instead; a helper call has its own fixed line
       reason: helperCall
         ? helperText().cardReason || undefined
-        : unityCard ? 'Unity 를 승인 카드로만 쓰는 방이라, Unity 명령은 미리 허용해 두었어도 매번 물어봐요.'
+        : extCard ? `${extCard} 를 승인 카드로만 쓰는 방이라, ${extCard} 명령은 미리 허용해 두었어도 매번 물어봐요.`
         : !mustAsk && typeof opts.decisionReason === 'string' ? reasonFor(opts.decisionReason.slice(0, 300)) || undefined : undefined,
       ...(hit?.action === 'ask' ? { rule: ruleLabel(hit.rule) } : {}),
       // no "계속 허용" for a helper call: it is asked every time
-      suggest: helperCall || unityCard ? undefined : suggestRule(toolName, input),
+      suggest: helperCall || extCard ? undefined : suggestRule(toolName, input),
       ...(explain.length ? { explain } : {}),
       ...(diff ? { diff } : {})
     }
     return new Promise<PermissionResult>((resolve) => {
       run.pending.set(request.requestId, {
         request,
-        direct: () => goesAround(run, toolName, input, opts.mcpServer, unityCard),
+        direct: () => goesAround(run, toolName, input, opts.mcpServer, !!extCard),
         // allow keeps the original input (we never let the UI edit it)
         resolve: (r) => resolve(r.behavior === 'allow' ? allow() : r)
       })
@@ -1531,20 +1530,20 @@ export async function stopRun(roomId: string): Promise<void> {
 bindExtRunner({
   stop: stopRun,
   // a run that started before the room used the gate: from here on its servers are looked at like a guarded run's
-  scan: async (run, off, sure) => {
+  scan: async (run, off, sure, is) => {
     run.extOff = new Set([...(run.extOff ?? []), ...off.map(claudeServerPart)])
     if (!sure) run.extUnverified = true
     refuseDirectCards(run)
-    await scanServers(run)
+    const hit = await scanServers(run, is)
     refuseDirectCards(run)
-    return run.extOff.size > 0
+    return hit || off.length > 0
   },
   refuse: refuseDirectCards
 })
 
 /** The room was blocked or switched on: ordinary cards that would go around the gate are refused at once. */
 function refuseDirectCards(run: Run): void {
-  for (const [id, p] of [...run.pending]) if (p.direct?.()) resolvePending(run, id, 'deny', EXT_DIRECT_DENY)
+  for (const [id, p] of [...run.pending]) if (p.direct?.()) resolvePending(run, id, 'deny', extDirectDeny(run))
 }
 
 /** Immediate stop (room delete / app quit). */
@@ -1636,7 +1635,7 @@ export function answerPermission(roomId: string, requestId: string, decision: Cc
   }
   // the room may use the gate since this card came up
   if (decision !== 'deny' && p.direct) {
-    if (p.direct()) return resolvePending(run, requestId, 'deny', EXT_DIRECT_DENY)
+    if (p.direct()) return resolvePending(run, requestId, 'deny', extDirectDeny(run))
     if (run.extOff && !run.extScanned && isOtherServer(p.request.toolName)) {
       // which servers go around it is being asked right now (4 seconds at most): then this answer counts
       void scanServers(run).then(() => answerPermission(roomId, requestId, decision, viaCard))

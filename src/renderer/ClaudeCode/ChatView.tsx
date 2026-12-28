@@ -33,7 +33,10 @@ import { ExternalCard, MarkdownText, MessageItem, PermissionCard } from './Messa
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
 import { SaverChips } from './TokenSaver'
-import { UnityChip, UnityDialog } from './Unity'
+import { BlenderDialog } from './Blender'
+import { ExtChip } from './ExtTools'
+import { McpDialog } from './Mcp'
+import { UnityDialog } from './Unity'
 import { GalleryPanel } from './Gallery'
 import { Images, Workflow } from 'lucide-react'
 import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Search, Settings } from 'lucide-react'
@@ -254,7 +257,8 @@ export function ChatView({
   // the chip appears / changes its width with these: draw again so the header chips are fitted again (HeadOverflow)
   useWrAlerts()
   const [rulesOpen, setRulesOpen] = useState(false)
-  const [unityOpen, setUnityOpen] = useState(false)
+  /** 외부 도구 칩: Unity 창, Blender 창, 둘 다 쓰는 방은 [도구]의 외부 도구 목록 */
+  const [extOpen, setExtOpen] = useState<'' | 'unity' | 'blender' | 'list'>('')
   const [galleryOpen, setGalleryOpen] = useState(false)
   const claude = room.engine === 'claude'
   // narrow pane: the header chips fold behind "⋯"; keep a 대화 용량 warning visible there as a dot
@@ -481,7 +485,7 @@ export function ChatView({
                 ]
               : []),
             { key: 'saver', node: <SaverChips room={room} onOpenSettings={onEdit} /> },
-            ...(!room.teamId ? [{ key: 'unity', node: <UnityChip room={room} onOpen={() => setUnityOpen(true)} /> }] : []),
+            ...(!room.teamId ? [{ key: 'unity', node: <ExtChip room={room} onOpen={setExtOpen} /> }] : []),
             {
               key: 'workroom',
               node: (
@@ -708,9 +712,9 @@ export function ChatView({
       {galleryOpen && (
         <GalleryPanel room={room} messages={chat.messages} onClose={() => setGalleryOpen(false)} onShowChanges={showRunChanges} />
       )}
-      {unityOpen && (
-        <UnityDialog key={room.id} room={room} onClose={() => setUnityOpen(false)} />
-      )}
+      {extOpen === 'unity' && <UnityDialog room={room} onClose={() => setExtOpen('')} />}
+      {extOpen === 'blender' && <BlenderDialog room={room} onClose={() => setExtOpen('')} />}
+      {extOpen === 'list' && <McpDialog engine={room.engine} room={room} onClose={() => setExtOpen('')} />}
       {dragging && (
         <div className="cc-drop" aria-hidden>
           <Ic icon={Paperclip} size="md" />

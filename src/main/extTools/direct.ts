@@ -1,5 +1,5 @@
-// [cc/ext] Finds the same program registered directly in the person's Claude / Codex settings (`unity mcp` under any
-// name): it would go around the gate, so it is switched off for the runs of a room that uses the gate. The settings
+// [cc/ext] Finds the same program registered directly in the person's Claude / Codex settings (`unity mcp` or a
+// Blender server, under any name): it would go around the gate, so it is switched off for the runs of a room that uses the gate. The settings
 // files are only read. Rules: ./gateCore.ts claudeDirect / codexDirect.
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -8,7 +8,6 @@ import type { CcRoom } from '../../shared/ipc'
 import { claudeJsonPath, readJsonSure } from '../claudeCode/roomHelpers'
 import { claudeDirect, codexDirect, type DirectServers } from './gateCore'
 import { EXT_SERVER } from './serverCore'
-import { isUnityMcp } from './servers/unityCore'
 
 const MAX_BYTES = 8 * 1024 * 1024
 const UNSURE: DirectServers = { off: [], sure: false, taken: false, oursOff: false, leaks: [], leaky: true }
@@ -22,12 +21,13 @@ function upward(cwd: string, file: string): string[] {
   }
 }
 
-export function directServers(room: Pick<CcRoom, 'engine' | 'cwd'>): DirectServers {
+/** is = does this registered server drive the program? (./host.ts ExtDirect.server) */
+export function directServers(room: Pick<CcRoom, 'engine' | 'cwd'>, is: (command: unknown, args: unknown) => boolean): DirectServers {
   if (!isAbsolute(room.cwd)) return UNSURE
   if (room.engine === 'claude') {
     const main = readJsonSure(claudeJsonPath())
     const more = upward(room.cwd, '.mcp.json').map(readJsonSure)
-    return claudeDirect(main.json, more.map((m) => m.json), room.cwd, [main, ...more].some((m) => !m.sure), isUnityMcp, EXT_SERVER)
+    return claudeDirect(main.json, more.map((m) => m.json), room.cwd, [main, ...more].some((m) => !m.sure), is, EXT_SERVER)
   }
   let unreadable = false
   const read = (p: string): string => {
@@ -47,5 +47,5 @@ export function directServers(room: Pick<CcRoom, 'engine' | 'cwd'>): DirectServe
   const project = upward(room.cwd, join('.codex', 'config.toml'))
     .filter((p) => p.toLowerCase() !== userFile.toLowerCase())
     .map(read)
-  return codexDirect(user, project, unreadable, isUnityMcp, EXT_SERVER)
+  return codexDirect(user, project, unreadable, is, EXT_SERVER)
 }
