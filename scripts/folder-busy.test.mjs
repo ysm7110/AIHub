@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
@@ -21,31 +21,33 @@ const test = async (name, fn) => {
   console.log(`ok ${++n} - ${name}`)
 }
 
+// GitHub 검사는 Linux 에서 돔: 같은 폴더를 그 PC 의 방식으로 적음 (C:\repo\a → /repo/a)
+const w = (p) => (process.platform === 'win32' ? p : `/${p.slice(3).replaceAll('\\', '/')}`)
 // 가짜 폴더: 접두사로 git 맨 위 / Unity 프로젝트를 정함
-const inside = (list) => (f) => list.find((t) => f === t || f.startsWith(`${t}\\`)) ?? null
-const GIT = ['C:\\repo', 'C:\\repo-worktree', 'C:\\other']
-const UNITY = ['C:\\repo\\GameA', 'C:\\repo\\GameB', 'C:\\plain\\Game']
+const inside = (list) => (f) => list.find((t) => f === t || f.startsWith(t + sep)) ?? null
+const GIT = [w('C:\\repo'), w('C:\\repo-worktree'), w('C:\\other')]
+const UNITY = [w('C:\\repo\\GameA'), w('C:\\repo\\GameB'), w('C:\\plain\\Game')]
 const asked = []
 const places = { unity: inside(UNITY), top: async (f) => (asked.push(f), inside(GIT)(f)) }
 const no = { unity: () => null, top: async () => null }
 
 await test('겹침 순서: 폴더 포함 → 둘 다 Unity 면 Unity 폴더 → git 맨 위', async () => {
-  assert.equal(await sameProject('C:\\repo\\a', 'C:\\repo\\a', places), true)
-  assert.equal(await sameProject('C:\\repo', 'C:\\repo\\GameA', places), true) // 한쪽이 안에 있으면 끝
-  assert.equal(await sameProject('C:\\repo\\GameA\\Assets', 'C:\\repo\\GameA\\Packages', places), true)
-  assert.equal(await sameProject('C:\\repo\\GameA', 'C:\\repo\\GameB', places), false) // 같은 저장소, 다른 게임
+  assert.equal(await sameProject(w('C:\\repo\\a'), w('C:\\repo\\a'), places), true)
+  assert.equal(await sameProject(w('C:\\repo'), w('C:\\repo\\GameA'), places), true) // 한쪽이 안에 있으면 끝
+  assert.equal(await sameProject(w('C:\\repo\\GameA\\Assets'), w('C:\\repo\\GameA\\Packages'), places), true)
+  assert.equal(await sameProject(w('C:\\repo\\GameA'), w('C:\\repo\\GameB'), places), false) // 같은 저장소, 다른 게임
   assert.deepEqual(asked, []) // 여기까지는 git 을 켜지 않음
-  assert.equal(await sameProject('C:\\repo\\a', 'C:\\repo\\b', places), true)
-  assert.equal(await sameProject('C:\\repo\\GameA', 'C:\\repo\\docs', places), true) // 한쪽만 Unity 면 git
+  assert.equal(await sameProject(w('C:\\repo\\a'), w('C:\\repo\\b'), places), true)
+  assert.equal(await sameProject(w('C:\\repo\\GameA'), w('C:\\repo\\docs'), places), true) // 한쪽만 Unity 면 git
 })
 await test('worktree·다른 저장소·이름만 비슷한 폴더는 안 셈, git 이 없어도 폴더와 Unity 로 판단', async () => {
-  assert.equal(await sameProject('C:\\repo\\a', 'C:\\repo-worktree\\a', places), false)
-  assert.equal(await sameProject('C:\\repo\\a', 'C:\\other', places), false)
-  assert.equal(await sameProject('C:\\x', 'C:\\y', no), false)
-  assert.equal(await sameProject('C:\\x', 'C:\\x\\sub', no), true)
-  assert.equal(await sameProject('C:\\x', 'C:\\xy', no), false)
-  assert.equal(await sameProject('C:\\plain\\Game\\a', 'C:\\plain\\Game\\b', { ...no, unity: places.unity }), true)
-  if (process.platform === 'win32') assert.equal(await sameProject('C:\\Repo\\A', 'c:\\repo\\a', no), true)
+  assert.equal(await sameProject(w('C:\\repo\\a'), w('C:\\repo-worktree\\a'), places), false)
+  assert.equal(await sameProject(w('C:\\repo\\a'), w('C:\\other'), places), false)
+  assert.equal(await sameProject(w('C:\\x'), w('C:\\y'), no), false)
+  assert.equal(await sameProject(w('C:\\x'), w('C:\\x\\sub'), no), true)
+  assert.equal(await sameProject(w('C:\\x'), w('C:\\xy'), no), false)
+  assert.equal(await sameProject(w('C:\\plain\\Game\\a'), w('C:\\plain\\Game\\b'), { ...no, unity: places.unity }), true)
+  if (process.platform === 'win32') assert.equal(await sameProject(w('C:\\Repo\\A'), 'c:\\repo\\a', no), true)
 })
 
 await test('Unity 프로젝트는 아무리 깊은 하위 폴더에서도 찾음(가장 가까운 것), 없으면 null', async () => {
@@ -60,10 +62,10 @@ await test('Unity 프로젝트는 아무리 깊은 하위 폴더에서도 찾음
   assert.equal(await sameProject(at('GameA', 'Combat'), at('GameA', 'Ui'), { ...deep, top: async () => null }), true)
 })
 
-const R = (roomId, f = {}) => ({ roomId, name: roomId, teamId: null, folder: 'C:\\repo\\b', permission: 'edit', ...f })
-const me = (permission = 'ask') => ({ id: 'me', folder: 'C:\\repo\\a', permission })
+const R = (roomId, f = {}) => ({ roomId, name: roomId, teamId: null, folder: w('C:\\repo\\b'), permission: 'edit', ...f })
+const me = (permission = 'ask') => ({ id: 'me', folder: w('C:\\repo\\a'), permission })
 await test('누구를 세나: 읽기만 실행·내 방은 빼고, 회의는 한 번만', async () => {
-  assert.deepEqual(await busyNames(me(), [R('me'), R('A'), R('B', { permission: 'ask' }), R('C', { permission: 'read' }), R('D', { folder: 'C:\\other' })], places), ['A', 'B'])
+  assert.deepEqual(await busyNames(me(), [R('me'), R('A'), R('B', { permission: 'ask' }), R('C', { permission: 'read' }), R('D', { folder: w('C:\\other') })], places), ['A', 'B'])
   assert.deepEqual(await busyNames(me('read'), [R('A')], places), [])
   assert.deepEqual(await busyNames(me(), [R('t1', { teamId: 'T', name: '회의' }), R('t2', { teamId: 'T', name: '회의' })], places), ['회의'])
   assert.deepEqual(await busyNames(me(), [R('t1', { teamId: 'T', name: '회의', permission: 'read' })], places), [])
@@ -86,10 +88,10 @@ const defaults = JSON.parse(readFileSync(join(root, 'config/error-explain.defaul
 let notices = defaults
 const db = new Map(
   [
-    { id: 'me', name: '내 방', cwd: 'C:\\repo\\a', permission: 'ask' },
-    { id: 'A', name: 'A', cwd: 'C:\\repo\\b', permission: 'read' }, // 방은 읽기만, 실행은 따로
-    { id: 'B', name: 'B', cwd: 'C:\\repo\\c', permission: 'edit' },
-    { id: 'T1', name: '회의 · Claude', cwd: 'C:\\repo\\d', permission: 'read', teamId: 'T' }
+    { id: 'me', name: '내 방', cwd: w('C:\\repo\\a'), permission: 'ask' },
+    { id: 'A', name: 'A', cwd: w('C:\\repo\\b'), permission: 'read' }, // 방은 읽기만, 실행은 따로
+    { id: 'B', name: 'B', cwd: w('C:\\repo\\c'), permission: 'edit' },
+    { id: 'T1', name: '회의 · Claude', cwd: w('C:\\repo\\d'), permission: 'read', teamId: 'T' }
   ].map((r) => [r.id, r])
 )
 const sent = []
@@ -99,7 +101,7 @@ const m = {
   folderBusyCore: core,
   runAuth: { noticeText: (k) => notices[k] ?? '' },
   handle: { handle: (c, f) => handlers.set(c, f) },
-  git: { repoTop: async (f) => (tops++, f.startsWith('C:\\repo') ? 'C:\\repo' : Promise.reject(new Error('git 없음'))) },
+  git: { repoTop: async (f) => (tops++, f.startsWith(w('C:\\repo')) ? w('C:\\repo') : Promise.reject(new Error('git 없음'))) },
   roomHelpers: { realFolder: (p) => p },
   rooms: { getRoom: (id) => db.get(id) ?? null, checkId: (v) => { if (typeof v !== 'string' || !/^[\w-]{1,64}$/.test(v)) throw new Error('잘못된 방 ID'); return v } },
   teamStore: { getTeam: () => ({ name: '주간 회의' }) },

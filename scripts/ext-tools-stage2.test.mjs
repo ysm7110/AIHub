@@ -1003,7 +1003,7 @@ await test('[검토 7] productGUID: PlayerSettings 안에 정확히 한 번일 �
 // ---------- 두 번째 검토에서 나온 것 ----------
 /** 이름의 대소문자만 다른 두 프로젝트 */
 const twins = () => {
-  const top = join(TMP, `cs${++nth}`)
+  const top = join(TMP, `CS${++nth}`) // 대문자가 꼭 있어야 함: 무작위 임시 이름에 하나도 없으면(Linux) 소문자로 적힌 옛 기록이 'game' 의 것과 같아짐
   mkdirSync(top)
   if (process.platform === 'win32') execFileSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', top, 'enable'], { stdio: 'ignore' })
   return ['Game', 'game'].map((x) => {
