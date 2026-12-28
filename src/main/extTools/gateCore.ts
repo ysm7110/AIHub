@@ -58,6 +58,8 @@ export interface ExtNow {
   engine: CcEngine
   /** the most this program can do so far, in any room (./host.ts ExtHost.max); absent = no limit */
   max?: ExtAccess
+  /** … and why it is that low for this very room now, in words (./host.ts ExtHost.limit); absent = the program's own limit */
+  held?: string
 }
 
 /** what an AI can do at most. Antigravity: not yet (it has no approval card, and its ticket could be seen by others) */
@@ -105,10 +107,11 @@ const RAISED: Partial<Record<ExtWhy, Partial<ExtNow>>> = { permission: { permiss
 export function readWhys(n: ExtNow, inWindow = false): string {
   const out: string[] = []
   let now = n
-  for (let j = judge(now); j.access === 'read' && out.length < 4; j = judge(now)) {
-    out.push(readWhy(j.why, inWindow))
-    if (j.why === 'program') break // nothing the person could raise changes it
-    now = { ...now, ...RAISED[j.why] }
+  for (let j = judge(now); j.access === 'read' && out.length < 5; j = judge(now)) {
+    const held = j.why === 'program' ? now.held : ''
+    out.push(held || readWhy(j.why, inWindow))
+    if (j.why === 'program' && !held) break // nothing the person could raise changes it
+    now = { ...now, ...(held ? { max: undefined, held: undefined } : RAISED[j.why]) }
   }
   return out.join(' 그리고 ') || readWhy('lowered', inWindow)
 }

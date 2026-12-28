@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "codexWait": "바꾸는 도구는 사용자가 승인 카드에 답할 때까지 몇 분이 걸릴 수 있어요. exec 가 'Script running with cell ID ...' 로 돌아오면 실패가 아니라 아직 기다리는 중이에요. 같은 요청을 다시 보내거나 답을 끝내지 말고, 그 cell_id 로 wait 를 (yield_time_ms 는 30000) 결과가 나올 때까지 되풀이하세요.",
   "_help": [
     "외부 도구(Unity 등)의 한국어 이름표와 AI 안내 글이에요. 어떤 도구를 줄지, 보기인지 바꾸기인지, 승인이 필요한지는 여기서 바꿀 수 없어요.",
     "이름표를 바꾸려면 %APPDATA%\\ai-hub\\external-tools.user.json 에 { \"labels\": { \"gameobject_create\": \"새 이름\" } } 처럼 적으세요 (40자까지).",

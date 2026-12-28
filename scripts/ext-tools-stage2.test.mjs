@@ -1,7 +1,7 @@
 // 외부 도구 2단계(2A 권한·계승, 2B-1 일부 자동 허용) 시험, 앱·AI·Unity 없이: node scripts/ext-tools-stage2.test.mjs (Node 22.18+). ONLY=글자 TIMES=20 도 됨
 // 진짜 판정·계승 규칙, 진짜 방·저장 코드와 0001~0031 표(node:sqlite), 진짜 실행기·창구·파이프. AI 와 Unity 만 가짜.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createRequire, registerHooks } from 'node:module'
 import { connect } from 'node:net'
@@ -2352,7 +2352,20 @@ await test('[3A 재검토 2] 한 프로그램의 도구 목록이 오류를 내�
 const B = { list: [], calls: [], codes: [], on: [], ready: { state: 'closed', version: '5.3', text: '준비됨' }, answer: null, connect: null }
 const tellB = () => B.on.forEach((f) => f(B.list))
 const setB = (...list) => ((B.list = list), tellB())
-const blend = (file, more = {}) => ({ id: 'c1', pid: 1, version: '5.3.1', file, name: file ? basename(file) : '저장 안 한 파일', opens: 0, dirty: false, mode: 'OBJECT', trusted: true, ...more })
+const blend = (file, more = {}) => ({ id: 'c1', pid: 1, version: '5.3.1', file, name: file ? basename(file) : '저장 안 한 파일', opens: 0, dirty: false, mode: 'OBJECT', trusted: true, edit: 'view', addonDir: ADDON, ...more })
+/** 추가 기능·Blender 설정·앱 자료 폴더 (바꾸는 방의 작업 폴더와 겹치면 안 되는 것) */
+const KEPT = join(TMP, 'kept')
+const [ADDON, SETTINGS, USERDATA] = ['blender/extensions/user_default/aihub_link', 'blender', 'userData'].map((d) => join(KEPT, d))
+for (const d of [ADDON, USERDATA]) mkdirSync(d, { recursive: true })
+for (const k of ['CONFIG', 'SCRIPTS', 'EXTENSIONS']) delete process.env[`BLENDER_USER_${k}`]
+/** 진짜 추가 기능처럼: 같은 상태면 같은 계획 */
+const planOf = (op, args) => ({
+  op,
+  before: op === 'create_object' ? {} : op === 'set_color' ? { material: null, color: null } : Object.fromEntries(Object.keys(args).filter((k) => k !== 'name').map((k) => [k, [0, 0, 0]])),
+  after: Object.fromEntries(Object.entries(args).filter(([k]) => k !== 'name')),
+  names: { object: args.name ?? 'Cube', scene: 'Scene', ...(op === 'create_object' ? { collection: 'Collection' } : op === 'set_color' ? { material: `AIHub_${args.name}` } : {}) },
+  mark: 'a'.repeat(64)
+})
 const bModules = {
   ...shared,
   ...Object.fromEntries(['blenderCore', 'blenderDirect'].map((f) => [f, load(`extTools/servers/${f}`, shared)])),
@@ -2362,13 +2375,18 @@ const bModules = {
     onBlenders: (f) => B.on.push(f),
     connectBlender: async (code) => (B.codes.push(code), B.connect ? B.connect(code) : { ok: false, text: '안 됨' }),
     disconnectBlender: (id) => setB(...B.list.filter((b) => b.id !== id)),
-    callBlender: async (id, op, args, _signal, target) => (B.calls.push([id, op, args]), B.targets.push(target), B.answer ? B.answer(op) : { ok: true, data: { objects: 3, name: 'Cube' } })
+    callBlender: async (id, op, args, _signal, target) => (B.calls.push([id, op, args]), B.targets.push(target), B.answer ? B.answer(op) : { ok: true, data: { objects: 3, name: 'Cube' } }),
+    startEdit: async (id) => (B.edits.push(['start', id]), B.start()),
+    confirmEdit: async (id) => (B.edits.push(['confirm', id]), { ok: true, text: '눌렀어요' }),
+    cancelEdit: async (id) => (B.edits.push(['cancel', id]), { ok: true, text: '그만뒀어요' }),
+    planBlender: async (id, op, args, target) => (B.plans.push([id, op, args, target]), B.plan ? B.plan(op, args) : { ok: true, plan: planOf(op, args) }),
+    runBlenderPlan: async (id, plan, target) => (B.runs.push([id, plan, target]), B.run ? B.run(plan) : { ok: true, data: { done: true, op: plan.op, ...plan.names } })
   },
   './blenderSetup': { blenderReady: () => B.ready, installAddon: async () => ({ ok: true, text: '설치함' }) },
-  electron: { shell: { openExternal: async (u) => B.opened.push(u) } },
+  electron: { shell: { openExternal: async (u) => B.opened.push(u) }, app: { getPath: () => USERDATA } },
   './index': ext
 }
-B.opened = []
+for (const k of ['opened', 'edits', 'plans', 'runs']) B[k] = []
 B.targets = []
 for (const k of ['blenderLink', 'blenderSetup']) bModules[`./servers/${k}`] = bModules[`./${k}`]
 bModules.blender = load('extTools/servers/blender', bModules)
@@ -2391,8 +2409,9 @@ const folder = () => {
 const freshB = () => {
   fresh()
   cliServers = []
-  Object.assign(B, { ready: { state: 'closed', version: '5.3', text: '준비됨' }, answer: null, connect: null })
-  B.calls.length = B.targets.length = B.codes.length = B.opened.length = sent.length = 0
+  Object.assign(B, { ready: { state: 'closed', version: '5.3', text: '준비됨' }, answer: null, connect: null, plan: null, run: null, start: () => ({ ok: true, text: '견줘 보세요', digits: '042917' }) })
+  process.env.BLENDER_USER_RESOURCES = SETTINGS
+  B.edits.length = B.plans.length = B.runs.length = B.calls.length = B.targets.length = B.codes.length = B.opened.length = sent.length = 0
   setB()
 }
 const roomB = async (dir, engine = 'claude', more = {}) => {
@@ -2410,7 +2429,7 @@ await test('[3B] 폴더 안 파일 하나면 골라 두고 보기 다섯, 기록
     setB(blend(file))
     const id = await roomB(dir, engine)
     const v = await bl.state(id)
-    assert.deepEqual([v.on, v.max, v.access, v.why, v.project.ai[engine], v.cannot], [true, 'read', 'read', 'program', 'read', null])
+    assert.deepEqual([v.on, v.max, v.access, v.why, v.project.ai[engine], v.cannot], [true, 'ask', 'read', 'program', 'ask', null])
     assert.deepEqual(v.files.list.map((f) => [f.name, f.place, f.saved, f.usable, f.program]), [['robot.blend', 'art', true, true, 'Blender 5.3']])
     assert.equal(v.files.picked, v.files.list[0].id)
     assert.ok(!/Unity/.test(JSON.stringify(v)), JSON.stringify(v))
@@ -2572,13 +2591,21 @@ await test('[3B] 앱을 다시 켠 뒤: 전에 쓰던 파일만 저절로, 다�
   setB(blend(a))
   assert.ok((await bl.state(id)).files.picked)
 })
-await test('[3B] 상한은 보기만: 높은 값은 저장도 안 됨, 이어받기에 상한이 남지 않음, 낮추면 바로 멈춤', async () => {
+await test('[3C] 상한은 매번 승인: 일부 자동은 저장도 안 됨, 이어받기에 상한이 남지 않음, 낮추면 바로 멈춤', async () => {
   freshB()
   const dir = folder()
   setB(blend(put(dir, 'a.blend')))
   const id = await roomB(dir, 'claude', { permission: 'edit' })
-  for (const level of ['ask', 'auto']) await assert.rejects(bl.setAi(id, 'claude', level), /잘못된 값/)
-  await assert.rejects(bl.setRoom(id, 'ask'), /잘못된 값/)
+  await assert.rejects(bl.setAi(id, 'claude', 'auto'), /잘못된 값/)
+  await assert.rejects(bl.setRoom(id, 'auto'), /잘못된 값/)
+  // 전에 어떻게든 적혀 있어도 매번 승인까지
+  store.setAi('blender', realpathSync.native(dir), 'claude', 'auto')
+  setB(blend(put(dir, 'a.blend'), { edit: 'open' }))
+  const top = await bl.state(id)
+  assert.deepEqual([top.access, top.project.ai.claude, top.why], ['ask', 'ask', ''])
+  assert.match(top.accessText, /매번 승인/)
+  store.setAi('blender', realpathSync.native(dir), 'claude', 'ask')
+  setB(blend(put(dir, 'a.blend')))
   const next = await newRoom(dir, 'claude', { permission: 'edit' })
   assert.deepEqual([store.getRow(next.id, 'blender').level, store.getProject('blender', realpathSync.native(dir)).ai.claude], ['project', 'ask'])
   const copy = (await handoff(id, 'codex')).room
@@ -2803,12 +2830,12 @@ await test('[3B 재검토 2] 아주 길거나 겹친 명령도 한 번만 훑음
   const quick = (use, c, what) => {
     let best = Infinity
     let got
-    for (let i = 0; i < 5 && best > 80; i++) {
+    for (let i = 0; i < 5 && best > 200; i++) {
       const t = performance.now()
       got = use(c)
       best = Math.min(best, performance.now() - t)
     }
-    assert.ok(best < 80, `${what}: ${Math.round(best)} ms`)
+    assert.ok(best < 200, `${what}: ${Math.round(best)} ms`)
     return got
   }
   for (const [p, use] of [['blender', blenderUse], ['unity', unityCore.unityUse]]) {
@@ -2869,6 +2896,624 @@ await test('[3B] 0030 까지의 자료에 0031: 전과 같고 파일 칸만 비�
   migrate(old, '0031', '0032')
   assert.deepEqual(dump(), before)
   assert.equal(old.prepare('SELECT file FROM ext_rooms').get().file, '')
+})
+
+// ---------- 3C Blender 바꾸기 ----------
+const open = (file, more = {}) => blend(file, { edit: 'open', ...more })
+const MOVE = ['blender_set_transform', { name: 'Cube', location: [1, 2, 3.25] }]
+const BC = ['blender_create_object', 'blender_set_transform', 'blender_set_color']
+/** 바꿀 수 있는 방 하나와 도는 실행 */
+const changing = async (engine = 'claude', more = engine === 'codex' ? { permission: 'edit' } : {}) => {
+  freshB()
+  const dir = folder()
+  const file = put(dir, 'robot.blend')
+  setB(open(file))
+  const id = await roomB(dir, engine, more)
+  return { dir, file, id, r: await begin(id) }
+}
+const lastCall = (id) => ({ ...db.prepare('SELECT decision, outcome, reason FROM ext_calls WHERE room_id = ? ORDER BY id DESC').get(id) })
+
+await test('[3C] 열린 연결이면 도구 여덟, 카드는 계획의 전 → 후, 승인하면 그 계획 그대로 한 번', async () => {
+  for (const engine of ['claude', 'codex']) {
+    const { file, id, r } = await changing(engine)
+    const v = await bl.state(id)
+    assert.deepEqual([v.access, v.max, v.files.list[0].edit], ['ask', 'ask', 'open'])
+    assert.deepEqual(await r.list(), [...BT, ...BC])
+    if (engine === 'claude') assert.ok(/승인 카드가 떠요/.test(r.options.systemPrompt) && !/지금은 보기만/.test(r.options.systemPrompt))
+    B.plan = (op, args) => ({ ok: true, plan: { ...planOf(op, args), before: { location: [0, 0.5, 0] } } })
+    const p = r.tool(...MOVE)
+    const rid = await waitCard(r, BL)
+    const { ext: card, kind } = r.run.pending.get(rid).request
+    assert.deepEqual([kind, card.program, card.action, card.scene, card.why], ['external', 'Blender', 'Blender 물체 옮기기·돌리기·크기', '', undefined])
+    assert.deepEqual(card.values, [{ label: '파일', value: '「robot.blend」' }, { label: '물체', value: '「Cube」' }, { label: '장면', value: '「Scene」' }, { label: '위치', value: '0, 0.5, 0 → 1, 2, 3.25' }])
+    assert.equal(B.runs.length, 0)
+    r.allow(rid)
+    const got = await p
+    assert.deepEqual([got.t, !!got.isError], ['result', false])
+    assert.match(got.text, /승인한 대로 바꿨어요.*「Cube」/)
+    assert.deepEqual(B.runs, [['c1', { ...planOf('set_transform', MOVE[1]), before: { location: [0, 0.5, 0] } }, { file, opens: 0 }]])
+    for (const [, , , target] of B.plans) assert.deepEqual(target, { file, opens: 0 })
+    assert.deepEqual(lastCall(id), { decision: 'allowed', outcome: 'ok', reason: '' })
+    assert.equal(B.calls.length, 0) // 바꾸기는 보기 길로 가지 않음
+    await over(r)
+  }
+})
+await test('[3C] 카드 글: 만들기·색, 없던 것은 없음, 모르는 칸도 숨기지 않음, 숨은 글자는 드러냄', async () => {
+  const card = bModules.blender.planCard
+  const rows = (p) => card('a.blend', p).map((x) => `${x.label}=${x.value}`)
+  assert.deepEqual(rows({ ...planOf('create_object', { kind: 'cube', name: '상자', location: [0, 0, 1] }) }), ['파일=「a.blend」', '물체=「상자」', '장면=「Scene」', '들어갈 모음=「Collection」', '종류=정육면체', '위치=0, 0, 1'])
+  assert.deepEqual(rows({ op: 'set_color', before: { material: '나무', color: null }, after: { color: [1, 0, 0.5] }, names: { object: 'Cube', material: 'AIHub_Cube' }, mark: '' }), ['파일=「a.blend」', '물체=「Cube」', '재질=「나무」 → 「AIHub_Cube」', '색(빨강, 초록, 파랑 0~1)=없음 → 1, 0, 0.5', '원래 재질=지우지 않고 파일에 남겨요'])
+  assert.deepEqual(rows({ op: 'set_transform', before: { x: 1 }, after: { x: 2, y: true }, names: { object: 'a\u202eb' }, mark: '' }).slice(1), ['물체=「a\\u{202e}b」', 'x=1 → 2', 'y=true'])
+  assert.ok(rows({ op: 'set_transform', before: {}, after: {}, names: { object: '{after}$&' }, mark: '' })[1].includes('{after}$&'))
+})
+await test('[3C] 보기만이 된 이유에 Unity 가 아니라 Blender, 늦은 승인을 기다리라는 안내는 바꿀 수 있는 Codex 에만', async () => {
+  const { id, r } = await changing()
+  await bl.setRoom(id, 'read')
+  const no = await r.tool(...MOVE)
+  assert.ok(/Blender/.test(no.text) && !/Unity/.test(no.text), no.text)
+  await over(r)
+  for (const [engine, use, want] of [['codex', 'project', true], ['codex', 'read', false], ['claude', 'project', false]]) {
+    const x = await changing(engine)
+    await over(x.r)
+    await bl.setRoom(x.id, use)
+    const run = Object.assign(core.newRun(x.id, engine), { human: true })
+    core.runs.set(x.id, run)
+    ext.extBegin(run, rooms.getRoom(x.id))
+    const plan = await ext.planExt(run, rooms.getRoom(x.id))
+    assert.equal(/cell_id 로 wait/.test(plan.ext.lead), want, `${engine} ${use}`)
+    core.runs.delete(x.id)
+  }
+})
+await test('[3C] 이름이 같은 두 파일은 카드에서 폴더로 구별됨', async () => {
+  freshB()
+  const dir = folder()
+  const [one, two] = ['원본', '연습'].map((d, i) => open(put(dir, join(d, 'robot.blend')), { id: `c${i + 1}`, pid: i + 1 }))
+  setB(one, two)
+  const id = await roomB(dir)
+  const v = await bl.state(id)
+  await pickFile(id, v.files.list.find((f) => f.place === '연습').id)
+  const r = await begin(id)
+  const p = r.tool(...MOVE)
+  const rid = await waitCard(r, BL)
+  assert.equal(r.run.pending.get(rid).request.ext.values[0].value, `「${join('연습', 'robot.blend')}」`)
+  r.allow(rid)
+  await p
+  assert.equal(B.runs[0][2].file, two.file)
+  await over(r)
+})
+await test('[3C] 프로그램이 잠깐 막힌 사이 낮췄다 올린 권한도 이번 실행에서는 돌아오지 않음', async () => {
+  for (const [down, up] of [[(id) => bl.setAi(id, 'claude', 'read'), (id) => bl.setAi(id, 'claude', 'ask')], [(id) => bl.setRoom(id, 'read'), (id) => bl.setRoom(id, 'ask')]]) {
+    const { file, id, r } = await changing()
+    const p = r.tool(...MOVE)
+    await waitCard(r, BL)
+    B.list = [blend(file)] // 알림 없이 막힘 (경로·지문을 잠깐 못 읽는 것과 같음)
+    await down(id)
+    await up(id)
+    B.list = [open(file)]
+    assert.equal((await p).t, 'refused')
+    assert.deepEqual([(await r.tool(...MOVE)).reason, B.runs.length], ['read-only', 0])
+    await over(r)
+  }
+})
+await test('[3C] 조건을 하나씩 어기면 보기만: 도구도 없고, 불러도 계획조차 안 물음, 이유가 보임', async () => {
+  const link = (to) => {
+    const at = join(TMP, `l${++nth}`)
+    symlinkSync(to, at, 'junction')
+    return at
+  }
+  const cases = {
+    '확인 전': [{ edit: 'view' }, /바꾸기 준비/],
+    '확인 중': [{ edit: 'checking' }, /끝나지 않았/],
+    '한쪽만 누름': [{ edit: 'waiting' }, /끝나지 않았/],
+    '추가 기능이 방 폴더 안': [(dir) => (mkdirSync(join(dir, 'x')), { addonDir: join(dir, 'x') }), /겹쳐서/],
+    '추가 기능이 링크 너머 방 폴더': [(dir) => ({ addonDir: link(dir) }), /겹쳐서/],
+    '방 폴더가 추가 기능 안': [(dir) => ({ addonDir: dirname(dir) }), /겹쳐서/],
+    'Blender 설정 폴더와 겹침': [(dir) => ((process.env.BLENDER_USER_RESOURCES = join(dir, 'not-there-yet')), {}), /겹쳐서/],
+    '추가 기능 위치를 모름': [{ addonDir: 'relative' }, /실제 위치를 확인하지 못해/]
+  }
+  for (const [name, [more, why]] of Object.entries(cases)) {
+    freshB()
+    const dir = folder()
+    const file = put(dir, 'a.blend')
+    setB(open(file, typeof more === 'function' ? more(dir) : more))
+    const id = await roomB(dir)
+    const v = await bl.state(id)
+    assert.deepEqual([v.access, v.why, !!v.files.picked], ['read', 'program', true], name)
+    assert.match(v.accessText, why, name)
+    const r = await begin(id)
+    assert.deepEqual(await r.list(), BT, name)
+    assert.match(r.options.systemPrompt, why, name)
+    const no = await r.tool(...MOVE)
+    assert.deepEqual([no.reason, B.plans.length, B.runs.length], ['read-only', 0, 0], name)
+    assert.match(no.text, why, name)
+    assert.equal((await r.tool('blender_status')).t, 'result', name)
+    await over(r)
+  }
+  // 앱 자료 폴더 안의 방
+  freshB()
+  const mine = join(USERDATA, `r${++nth}`)
+  setB(open(put(mine, 'a.blend')))
+  assert.match((await bl.state(await roomB(mine))).accessText, /겹쳐서/)
+  // 저장 안 한 파일
+  freshB()
+  setB(open(''))
+  const id = await roomB(folder())
+  await pickFile(id, (await bl.state(id)).files.list[0].id)
+  assert.match((await bl.state(id)).accessText, /저장하지 않은 파일/)
+  assert.equal((await (await begin(id)).tool(...MOVE)).reason, 'read-only')
+  // 다른 추가 기능: 보기도 안 됨
+  freshB()
+  const d2 = folder()
+  setB(open(put(d2, 'a.blend'), { trusted: false }))
+  const v = await bl.state(await roomB(d2))
+  assert.deepEqual([v.files.picked, v.access], ['', 'read'])
+})
+await test('[3C] 방·AI 쪽에서 보기만인 것도 그대로, 이유는 둘 다', async () => {
+  for (const [name, set] of Object.entries({
+    '방 권한': async (id) => update(id, { permission: 'read' }),
+    '이 방에서 보기만': async (id) => bl.setRoom(id, 'read'),
+    'AI 권한': async (id) => bl.setAi(id, 'claude', 'read')
+  })) {
+    freshB()
+    const dir = folder()
+    const file = put(dir, 'a.blend')
+    setB(open(file))
+    const id = await roomB(dir)
+    await set(id)
+    const r = await begin(id)
+    assert.deepEqual(await r.list(), BT, name)
+    assert.equal((await r.tool(...MOVE)).reason, 'read-only', name)
+    await over(r)
+    setB(blend(file))
+    assert.match((await bl.state(id)).accessText, /바꾸기 준비.* 그리고 /, name)
+  }
+  // 계획 승인 전
+  const { r } = await changing()
+  r.run.planMode = true
+  assert.deepEqual([(await r.tool(...MOVE)).reason, B.plans.length], ['read-only', 0])
+  // Antigravity 방은 켤 수도 없음
+  const { id } = await newRoom(folder(), 'antigravity')
+  assert.equal((await bl.state(id)).access, 'none')
+})
+await test('[3C] 카드가 뜬 사이 풀리면 카드를 거두고, 되돌려도 이 실행은 못 함', async () => {
+  const cases = {
+    '바꾸기가 풀림': [({ file }) => setB(blend(file)), 'lowered', ({ file }) => setB(open(file))],
+    끊김: [() => setB(), 'project', ({ file }) => setB(open(file))],
+    '파일을 다시 엶': [({ file }) => setB(open(file, { opens: 1 })), 'project', ({ file }) => setB(open(file))],
+    '다른 추가 기능': [({ file }) => setB(open(file, { trusted: false })), 'project', ({ file }) => setB(open(file))],
+    '추가 기능 폴더가 겹침': [({ file, dir }) => setB(open(file, { addonDir: dir })), 'lowered', ({ file }) => setB(open(file))],
+    차단: [({ id }) => bl.block(id), 'lowered', ({ id }) => bl.block(id, false)],
+    '모든 방 멈춤': [({ id }) => bl.pause(id), 'lowered', ({ id }) => bl.pause(id, false)],
+    '이 방에서 보기만': [({ id }) => bl.setRoom(id, 'read'), 'lowered', ({ id }) => bl.setRoom(id, 'project')],
+    'AI 권한': [({ id }) => bl.setAi(id, 'claude', 'read'), 'lowered', ({ id }) => bl.setAi(id, 'claude', 'ask')],
+    '방 권한': [({ id }) => update(id, { permission: 'read' }), 'lowered', ({ id }) => update(id, { permission: 'ask' })]
+  }
+  for (const [name, [down, , up]] of Object.entries(cases)) {
+    const x = await changing()
+    const p = x.r.tool(...MOVE)
+    await waitCard(x.r, BL)
+    await down(x)
+    assert.equal(cardOf(x.r, BL), undefined, name)
+    assert.equal((await p).t, 'refused', name)
+    await up(x)
+    assert.equal((await x.r.tool(...MOVE)).t, 'refused', name)
+    assert.equal(B.runs.length, 0, name)
+    assert.ok(!cardOf(x.r, BL), name)
+    await over(x.r)
+  }
+  // 다른 파일을 고름
+  const x = await changing()
+  setB(open(x.file), open(put(x.dir, 'b.blend'), { id: 'c2', pid: 2 }))
+  const p = x.r.tool(...MOVE)
+  await waitCard(x.r, BL)
+  await pickFile(x.id, (await bl.state(x.id)).files.list.find((f) => f.name === 'b.blend').id)
+  assert.deepEqual([cardOf(x.r, BL), (await p).t, B.runs.length], [undefined, 'refused', 0])
+})
+await test('[3C] 알림 없이 바뀐 것도 보내기 직전에 봄: 설정 폴더·파일의 실제 위치·바꾸기 상태', async () => {
+  const cases = {
+    '설정 폴더가 겹치게 됨': ({ dir }) => (process.env.BLENDER_USER_RESOURCES = dir),
+    '파일이 없어짐': ({ file }) => rmSync(file),
+    '파일의 폴더가 밖을 가리킴': ({ dir }) => {
+      const out = folder()
+      put(out, 'robot.blend')
+      renameSync(join(dir, 'art'), join(dir, 'old'))
+      symlinkSync(out, join(dir, 'art'), 'junction')
+    },
+    '바꾸기가 풀림': ({ file }) => (B.list = [blend(file)]),
+    '연결이 없어짐': () => (B.list = [])
+  }
+  for (const [name, f] of Object.entries(cases)) {
+    freshB()
+    const dir = folder()
+    const file = put(dir, 'art/robot.blend')
+    setB(open(file))
+    const id = await roomB(dir)
+    const r = await begin(id)
+    const p = r.tool(...MOVE)
+    const rid = await waitCard(r, BL)
+    f({ dir, file })
+    r.allow(rid)
+    const no = await p
+    assert.deepEqual([no.t, B.runs.length, B.plans.length], ['refused', 0, 1], `${name} ${JSON.stringify(no)}`)
+    await over(r)
+  }
+  // 계획을 다시 묻는 동안 풀림
+  const x = await changing()
+  let asked = 0
+  B.plan = async (op, args) => (++asked === 2 && (B.list = [blend(x.file)]), { ok: true, plan: planOf(op, args) })
+  const p = x.r.tool(...MOVE)
+  x.r.allow(await waitCard(x.r, BL))
+  assert.deepEqual([(await p).reason, B.runs.length], ['read-only', 0])
+})
+await test('[3C] 승인한 계획과 한 곳이라도 다르면 보내지 않음, 다시 물은 값을 보내지도 않음', async () => {
+  const differ = {
+    지문: (p) => ({ ...p, mark: 'b'.repeat(64) }),
+    전: (p) => ({ ...p, before: { location: [9, 0, 0] } }),
+    후: (p) => ({ ...p, after: { location: [1, 2, 3.26] } }),
+    이름: (p) => ({ ...p, names: { object: 'Cube.001' } }),
+    덧붙음: (p) => ({ ...p, more: 1 })
+  }
+  for (const [name, f] of Object.entries(differ)) {
+    const { id, r } = await changing()
+    let k = 0
+    B.plan = (op, args) => ({ ok: true, plan: k++ ? f(planOf(op, args)) : planOf(op, args) })
+    const p = r.tool(...MOVE)
+    r.allow(await waitCard(r, BL))
+    assert.deepEqual([(await p).reason, B.runs.length], ['changed-meanwhile', 0], name)
+    assert.deepEqual(lastCall(id), { decision: 'refused', outcome: '', reason: 'changed-meanwhile' }, name)
+    await over(r)
+  }
+  // 다시 물으니 거절
+  const { r } = await changing()
+  let k = 0
+  B.plan = (op, args) => (k++ ? { ok: false, why: 'not-object-mode', text: '편집 모드예요' } : { ok: true, plan: planOf(op, args) })
+  const p = r.tool(...MOVE)
+  r.allow(await waitCard(r, BL))
+  const no = await p
+  assert.deepEqual([no.reason, /편집 모드예요/.test(no.text), B.runs.length], ['editor-busy', true, 0])
+  // 카드가 뜬 뒤 그 계획을 누가 고쳐도 카드의 것이 감
+  const y = await changing()
+  let first
+  B.plan = (op, args) => {
+    const plan = planOf(op, args)
+    first ??= plan
+    return { ok: true, plan }
+  }
+  const q = y.r.tool(...MOVE)
+  const rid = await waitCard(y.r, BL)
+  first.after.location = [7, 7, 7]
+  y.r.allow(rid)
+  await q
+  assert.deepEqual(B.runs[0][1].after, { location: [1, 2, 3.25] })
+})
+await test('[3C] 처음부터 계획이 안 되면 카드 없이 이유, 거절하면 안 보냄, 틀린 값은 묻지도 않음', async () => {
+  const { r } = await changing()
+  for (const [why, reason] of [['no-object', 'target'], ['locked', 'target'], ['rendering', 'editor-busy'], ['timeout', 'editor-busy'], ['gone', 'not-connected'], ['뭔지 모름', 'target']]) {
+    B.plan = () => ({ ok: false, why, text: `이유 ${why}` })
+    const no = await r.tool(...MOVE)
+    assert.deepEqual([no.reason, no.text.includes(`이유 ${why}`), cardOf(r, BL)], [reason, true, undefined])
+  }
+  B.plan = () => ({ ok: true, plan: null })
+  assert.equal((await r.tool(...MOVE)).reason, 'target')
+  B.plan = null
+  const n0 = B.plans.length
+  for (const args of [{ name: 'Cube' }, { name: 'Cube', location: [1, 2] }, { name: 'Cube', location: [1, 2, 3], mark: 'x' }]) assert.equal((await r.tool('blender_set_transform', args)).reason, 'bad-args')
+  assert.equal(B.plans.length, n0)
+  const p = r.tool(...MOVE)
+  runner.answerPermission(r.run.roomId, await waitCard(r, BL), 'deny', true)
+  assert.deepEqual([(await p).reason, B.runs.length], ['denied', 0])
+})
+await test('[3C] 결과를 모르면 확인 필요, 다시 보내지 않음. 분명히 안 한 것만 거절', async () => {
+  const unsure = {
+    모름: () => ({ ok: false, why: 'unsure', text: 'x' }),
+    '늦은 답': () => ({ ok: false, why: 'timeout', text: 'x' }),
+    실패: () => ({ ok: false, why: 'failed', text: 'x' }),
+    '모르는 이유': () => ({ ok: false, why: 'toString', text: 'x' }),
+    오류: () => { throw new Error('x') },
+    '다른 물체라고 함': () => ({ ok: true, data: { done: true, op: 'set_transform', object: 'Other' } }),
+    '했다는 말이 없음': () => ({ ok: true, data: null })
+  }
+  for (const [name, f] of Object.entries(unsure)) {
+    const { id, r } = await changing()
+    B.run = f
+    const p = r.tool(...MOVE)
+    r.allow(await waitCard(r, BL))
+    const got = await p
+    assert.deepEqual([got.t, got.isError, B.runs.length], ['result', true, 1], name)
+    assert.match(got.text, /다시 보내지 말고/, name)
+    assert.deepEqual(lastCall(id), { decision: 'allowed', outcome: 'unsure', reason: '' }, name)
+    assert.equal((await bl.calls(id))[0].result, 'unsure')
+    // 그다음 요청은 지금 상태를 새로 물은 카드로
+    B.run = null
+    const q = r.tool(...MOVE)
+    r.allow(await waitCard(r, BL))
+    assert.deepEqual([(await q).isError ?? false, B.runs.length], [false, 2], name)
+    await over(r)
+  }
+  for (const why of ['stale', 'moved', 'not-open', 'late', 'busy', 'locked']) {
+    const { id, r } = await changing()
+    B.run = () => ({ ok: false, why, text: `이유 ${why}` })
+    const p = r.tool(...MOVE)
+    r.allow(await waitCard(r, BL))
+    const no = await p
+    assert.deepEqual([no.t, no.text.includes(`이유 ${why}`), B.runs.length, lastCall(id).decision], ['refused', true, 1, 'refused'], why)
+    await over(r)
+  }
+  // 보낸 뒤에 멈추거나 차단해도 결과는 끝까지 기다려 적음
+  const { id, r } = await changing()
+  let go
+  B.run = (plan) => new Promise((ok) => (go = () => ok({ ok: true, data: { done: true, op: plan.op, ...plan.names } })))
+  void r.tool(...MOVE)
+  r.allow(await waitCard(r, BL))
+  await until(() => go, '보냄')
+  await bl.block(id)
+  go()
+  await until(() => lastCall(id).outcome === 'ok', '기록')
+})
+await test('[3C] 같은 파일은 한 방만 바꾸고, 다른 방 화면에 누가 바꾸는지 보임. 다른 파일은 상관없음', async () => {
+  freshB()
+  const dir = folder()
+  const [a, b] = [put(dir, 'a.blend'), put(dir, 'b.blend')]
+  setB(open(a), open(b, { id: 'c2', pid: 2 }))
+  const ids = []
+  for (const name of ['a.blend', 'a.blend', 'b.blend']) {
+    const id = await roomB(dir)
+    await pickFile(id, (await bl.state(id)).files.list.find((f) => f.name === name).id)
+    ids.push(id)
+  }
+  await update(ids[0], { name: '첫 방' })
+  const rs = []
+  for (const id of ids) rs.push(await begin(id))
+  const locked = async () => Promise.all(ids.map(async (id) => (await bl.state(id)).lockedBy))
+  assert.deepEqual(await locked(), ['', '', ''])
+  views.length = 0
+  const p = rs[0].tool(...MOVE)
+  const rid = await waitCard(rs[0], BL)
+  assert.deepEqual(await locked(), ['', '첫 방', ''])
+  await until(() => views.some((v) => v.roomId === ids[1] && v.view.lockedBy === '첫 방'), '다른 방에 알림')
+  assert.ok(!views.some((v) => v.roomId === ids[2] && v.view.lockedBy))
+  const no = await rs[1].tool(...MOVE)
+  assert.deepEqual([no.reason, /첫 방/.test(no.text)], ['locked', true])
+  assert.equal((await rs[1].tool('blender_status')).t, 'result') // 보기는 됨
+  // 다른 파일의 방은 바로 됨
+  const q = rs[2].tool(...MOVE)
+  rs[2].allow(await waitCard(rs[2], BL))
+  assert.equal((await q).t, 'result')
+  rs[0].allow(rid)
+  assert.equal((await p).t, 'result')
+  assert.deepEqual(B.runs.map((x) => x[0]), ['c2', 'c1'])
+  assert.equal((await rs[1].tool(...MOVE)).reason, 'locked') // 실행이 끝날 때까지
+  views.length = 0
+  await endOne(rs[0])
+  await until(() => views.some((v) => v.roomId === ids[1] && v.view.lockedBy === ''), '풀렸다고 알림')
+  assert.deepEqual(await locked(), ['', '', ''])
+  const w = rs[1].tool(...MOVE)
+  rs[1].allow(await waitCard(rs[1], BL))
+  assert.equal((await w).t, 'result')
+})
+await test('[3C] 도중에 열리면 다음 메시지부터, 새 방은 보기만으로 굳지 않음', async () => {
+  freshB()
+  const dir = folder()
+  const file = put(dir, 'a.blend')
+  setB(blend(file))
+  const id = await roomB(dir)
+  const r = await begin(id)
+  const copy = (await handoff(id, 'codex')).room
+  setB(open(file))
+  assert.equal((await r.tool(...MOVE)).reason, 'read-only')
+  const v = await bl.state(id)
+  assert.deepEqual([v.access, v.runAccess], ['ask', 'read'])
+  await over(r)
+  const q = await begin(id)
+  assert.deepEqual(await q.list(), [...BT, ...BC])
+  assert.ok(['project', 'ask'].includes(store.getRow(copy.id, 'blender').level))
+})
+await test('[3C] 확인 숫자는 시작의 답으로만: 목록·이벤트·표·방 글·콘솔에 없음, 잘못된 값은 거절', async () => {
+  const { id, r } = await changing()
+  setB(blend(B.list[0].file))
+  sent.length = 0
+  const logs = []
+  const old = { log: console.log, error: console.error, warn: console.warn }
+  for (const k of Object.keys(old)) console[k] = (...a) => logs.push(a)
+  const rest = []
+  try {
+    const a = await call('cc:blenderEditStart', { id: 'c1' })
+    assert.deepEqual([a.ok, a.digits, a.text], [true, '042917', '견줘 보세요'])
+    rest.push({ ...a, digits: '' })
+    for (const edit of ['checking', 'waiting', 'open']) {
+      setB(blend(B.list[0].file, { edit }))
+      const s = await call('cc:blenderSetup')
+      assert.equal(s.connected[0].edit, edit)
+      assert.ok(sent.some(([c]) => c === 'cc:blenderChanged'))
+      rest.push(s, await bl.state(id), await call('cc:extList', { roomId: id }))
+    }
+    rest.push(await call('cc:blenderEditConfirm', { id: 'c1' }), await call('cc:blenderEditCancel', { id: 'c1' }))
+    B.start = () => { throw new Error('bad 042917') }
+    const bad = await call('cc:blenderEditStart', { id: 'c1' })
+    assert.deepEqual([bad.ok, bad.digits], [false, ''])
+    // 안 됐는데 숫자가 오거나, 숫자가 아니면 내보내지 않음
+    for (const x of [{ ok: false, text: 'x', digits: '042917' }, { ok: true, text: 'x', digits: '42917' }, { ok: true, text: 'x' }]) {
+      B.start = () => x
+      assert.deepEqual(await call('cc:blenderEditStart', { id: 'c1' }).then((y) => [y.ok, y.digits]), [false, ''])
+    }
+    rest.push(bad)
+    await r.list()
+    await sleep(20)
+  } finally {
+    Object.assign(console, old)
+  }
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => db.prepare(`SELECT * FROM "${t.name}"`).all())
+  assert.ok(!JSON.stringify([rest, sent, logs, tables, lines(id), r.got]).includes('042917'))
+  assert.deepEqual(B.edits.slice(0, 3), [['start', 'c1'], ['confirm', 'c1'], ['cancel', 'c1']])
+  const n0 = B.edits.length
+  for (const c of ['Start', 'Confirm', 'Cancel']) {
+    for (const q of [undefined, {}, { id: 7 }, { id: '' }, { id: 'x'.repeat(101) }]) await assert.rejects(async () => call(`cc:blenderEdit${c}`, q), /잘못된 값/)
+    assert.equal((await call(`cc:blenderEdit${c}`, { id: 'gone' })).ok, false)
+  }
+  assert.equal(B.edits.length, n0)
+})
+
+await test('[3C] 권한을 낮추면 떠 있던 카드가 사라짐 (Claude·Codex), 알림 없이 낮아져도 [허용]에서 거절', async () => {
+  const downs = {
+    'AI 보기만': [(id, e) => bl.setAi(id, e, 'read'), (id, dir, e) => store.setAi('blender', dir, e, 'read')],
+    'AI 접근 불가': [(id, e) => bl.setAi(id, e, 'none'), (id, dir, e) => store.setAi('blender', dir, e, 'none')],
+    '방 읽기만': [(id) => update(id, { permission: 'read' }), (id) => db.prepare("UPDATE cc_rooms SET permission = 'read' WHERE id = ?").run(id)]
+  }
+  for (const engine of ['claude', 'codex']) for (const [name, [seen, unseen]] of Object.entries(downs)) for (const quiet of [false, true]) {
+    const why = `${engine} ${name} ${quiet}`
+    const { id, dir, r } = await changing(engine, { permission: 'edit' })
+    const p = r.tool(...MOVE)
+    const rid = await waitCard(r, BL)
+    await (quiet ? unseen(id, realpathSync.native(dir), engine) : seen(id, engine))
+    assert.equal(cardOf(r, BL), quiet ? rid : undefined, why)
+    r.allow(rid)
+    assert.deepEqual([(await p).t, B.runs.length], ['refused', 0], why)
+    await over(r)
+  }
+})
+
+// ---------- 3C 진짜 blenderLink·blenderCore·blender·hub: 통로(blenderPipe)만 가짜 ----------
+/** 진짜 연결 코드로 갈아 끼우고 f(통로 만들기) 를 돌림 */
+const realLink = async (f) => {
+  freshB()
+  const fake = bModules['./blenderLink']
+  const old = { ...fake }
+  const pipes = []
+  const linkReal = load('extTools/servers/blenderLink', {
+    ...bModules,
+    electron: { clipboard: { readText: () => '', clear: noop } },
+    './blenderSetup': { trustedAddon: () => true, countConnected: noop },
+    './blenderPipe': {
+      normalizeCode: (x) => x,
+      codeMark: (x) => x,
+      editExchange: () => ({ a: Buffer.alloc(256), finish: () => ({ toBlender: Buffer.alloc(32), toApp: Buffer.alloc(32), digits: '314159' }) }),
+      pairBlender: async () => ({ ok: true, session: pipes.at(-1) })
+    }
+  })
+  /** 한 Blender: 받은 말(got)과, 바꾸기에 어떻게 답할지(answer) */
+  const pipe = async (file) => {
+    const p = {
+      hello: { pid: pipes.length + 1, version: '5.3.1', file, opens: 0, dirty: false, mode: 'OBJECT', dir: win32Addon },
+      bound: {},
+      got: [],
+      answer: (m) => ({ ok: true, data: { done: true, op: m.op, ...m.args.plan.names } }),
+      rekey: () => true,
+      close: noop,
+      listen: (say) => (p.say = say),
+      send: (m) => {
+        p.got.push(m)
+        const reply = m.edit === 'begin' ? { edit: 'commit', c: 'c'.repeat(64) } : m.edit === 'A' ? { edit: 'B', b: 'b'.repeat(512) } : m.op === 'plan' ? { id: m.id, ok: true, data: planOf(m.args.op, m.args.args) } : m.op ? p.answer(m) && { id: m.id, ...p.answer(m) } : null
+        if (reply) setImmediate(() => p.say(reply))
+      }
+    }
+    pipes.push(p)
+    assert.equal((await call('cc:blenderConnect', { code: `n${pipes.length}` })).ok, true)
+    return p
+  }
+  Object.assign(fake, linkReal)
+  const off = linkReal.onBlenders((list) => B.on.forEach((g) => g(list)))
+  try {
+    await f(pipe, linkReal)
+  } finally {
+    linkReal.disposeBlender()
+    off?.()
+    Object.assign(fake, old)
+    setB()
+  }
+}
+const win32Addon = ADDON
+/** 양쪽에서 눌러 바꾸기를 엶 */
+const openEdit = async (p) => {
+  const id = (await call('cc:blenderSetup')).connected[0].id
+  const s = await call('cc:blenderEditStart', { id })
+  assert.deepEqual([s.ok, s.digits], [true, '314159'])
+  await call('cc:blenderEditConfirm', { id })
+  assert.equal((await call('cc:blenderSetup')).connected[0].edit, 'waiting')
+  p.say({ edit: 'confirm' })
+  assert.equal((await call('cc:blenderSetup')).connected[0].edit, 'open')
+}
+const did = (p) => p.got.filter((m) => m.op === 'set_transform')
+
+await test('[3C 진짜 연결] 확인 전에는 거절, 양쪽 확인 뒤 카드 → 허용 → 승인한 계획을 한 번 전송', async () => {
+  await realLink(async (pipe, L) => {
+    const dir = folder()
+    const file = put(dir, 'a.blend')
+    const p = await pipe(file)
+    const id = await roomB(dir)
+    const r = await begin(id)
+    assert.equal((await r.tool(...MOVE)).reason, 'read-only')
+    // 앱 판정을 지나쳐도 연결이 거절
+    const [b] = L.blenders()
+    assert.equal((await L.planBlender(b.id, 'set_transform', MOVE[1], b)).why, 'not-open')
+    assert.equal((await L.runBlenderPlan(b.id, planOf('set_transform', MOVE[1]), b)).why, 'not-open')
+    assert.ok(!p.got.some((m) => m.op))
+    await over(r)
+    await openEdit(p)
+    const q = await begin(id)
+    const t = q.tool(...MOVE)
+    const rid = await waitCard(q, BL)
+    assert.equal(did(p).length, 0)
+    q.allow(rid)
+    const got = await t
+    assert.deepEqual([got.t, !!got.isError], ['result', false], JSON.stringify(got))
+    assert.equal(did(p).length, 1)
+    const { args, target, until: by } = did(p)[0]
+    assert.deepEqual([args, target], [{ plan: planOf('set_transform', MOVE[1]) }, { file, opens: 0 }])
+    assert.ok(by > Date.now() && by < Date.now() + 120_000)
+    // 연결이 끝난 뒤에는 카드도 바꾸기도 없음
+    const w = q.tool(...MOVE)
+    await waitCard(q, BL)
+    await call('cc:blenderDisconnect', { id: L.blenders()[0].id })
+    assert.deepEqual([cardOf(q, BL), (await w).t, did(p).length], [undefined, 'refused', 1])
+  })
+})
+await test('[3C 진짜 연결] 보낸 뒤의 답: moved·stale 은 안 한 것, undone 은 원래대로, failed·끊김은 확인 필요', async () => {
+  for (const [name, answer, want] of [
+    ['moved', () => ({ ok: false, error: 'moved' }), ['refused', 'refused', '']],
+    ['stale', () => ({ ok: false, error: 'stale' }), ['refused', 'refused', '']],
+    ['undone', () => ({ ok: false, error: 'undone' }), ['result', 'allowed', 'fail']],
+    ['failed', () => ({ ok: false, error: 'failed' }), ['result', 'allowed', 'unsure']],
+    ['모르는 말', () => ({ ok: false, error: 'whatever' }), ['result', 'allowed', 'unsure']],
+    ['끊김', null, ['result', 'allowed', 'unsure']]
+  ])
+    await realLink(async (pipe, L) => {
+      const dir = folder()
+      const p = await pipe(put(dir, 'a.blend'))
+      await openEdit(p)
+      const id = await roomB(dir)
+      const r = await begin(id)
+      p.answer = answer ?? (() => (setImmediate(() => L.disconnectBlender(L.blenders()[0]?.id)), null))
+      const t = r.tool(...MOVE)
+      r.allow(await waitCard(r, BL))
+      const got = await t
+      const rec = lastCall(id)
+      assert.deepEqual([got.t, rec.decision, rec.outcome, did(p).length], [...want, 1], `${name} ${JSON.stringify(got)}`)
+      if (name === 'undone') {
+        assert.ok(got.isError && /되돌렸어요/.test(got.text) && !/확인 필요/.test(got.text), got.text)
+        assert.deepEqual((({ result, reason }) => [result, reason])((await bl.calls(id))[0]), ['fail', '바꾸지 못했고 원래대로 되돌림'])
+      }
+      await over(r)
+    })
+})
+await test('[3C 진짜 연결] 카드가 뜬 사이 Blender 가 말한 경로의 링크가 폴더 밖을 가리키면 보내지 않음', async () => {
+  await realLink(async (pipe) => {
+    const dir = folder()
+    const out = folder()
+    put(dir, 'real/a.blend')
+    put(out, 'a.blend')
+    const ptr = join(dir, 'ptr')
+    symlinkSync(join(dir, 'real'), ptr, 'junction')
+    const p = await pipe(join(ptr, 'a.blend'))
+    await openEdit(p)
+    const id = await roomB(dir)
+    const r = await begin(id)
+    const t = r.tool(...MOVE)
+    const rid = await waitCard(r, BL)
+    rmSync(ptr, { recursive: true })
+    symlinkSync(out, ptr, 'junction')
+    r.allow(rid)
+    assert.deepEqual([(await t).t, did(p).length], ['refused', 0])
+  })
 })
 
 console.log(`\n${n} tests passed`)

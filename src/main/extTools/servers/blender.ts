@@ -1,26 +1,33 @@
 // [cc/ext] Blender, the app's side: what a room's work folder means, which open file the room works on, and asking that one Blender.
 // The switch and permissions belong to the folder, the work to one open .blend: its real path + this connection + how often a file
 // was opened there. Only the person picks it; when any of the three is another one, the room stops and it is picked again.
+// A change also needs what `limit` asks for (saved, the app's own add-on, no folder of Blender or of this app in reach, and the
+// person opened changing on both sides). Blender plans it, the card shows the plan, and that very plan is sent.
 // Connection: ./blenderLink.ts · what an answer becomes: ./blenderCore.ts · joins the gate in ../blenderIpc.ts.
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
-import { basename, dirname, isAbsolute, relative } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { app } from 'electron'
+import more from '../../../../config/external-tools-blender-change.default.json'
 import words from '../../../../config/external-tools-blender.default.json'
-import type { ExtFileRow, ExtFilesView } from '../../../shared/ipc'
+import type { ExtCardInfo, ExtFileRow, ExtFilesView } from '../../../shared/ipc'
 import { realFolder } from '../../claudeCode/roomHelpers'
+import { foldersOverlap } from '../../codex/collabCore'
 import { sameFolder } from '../folder'
-import { projectKey } from '../gateCore'
+import { canChange, projectKey, type ExtRefuse } from '../gateCore'
 import type { ExtHost, ExtPick, ExtPicks } from '../host'
-import type { ExtLink, ExtProgram } from '../hub'
+import type { ExtLink, ExtPlans, ExtProgram } from '../hub'
 import { getFile, setFile } from '../store'
 import { BLENDER_LABELS, BLENDER_OPS, BLENDER_TOOLS, answerText, errorText, fitCapture } from './blenderCore'
 import { isBlenderMcp, blenderUse } from './blenderDirect'
-import { blenders, callBlender, disposeBlender, type Blender } from './blenderLink'
+import { blenders, callBlender, disposeBlender, planBlender, runBlenderPlan, type Blender, type BlenderPlan, type PlanValue } from './blenderLink'
 import { blenderReady } from './blenderSetup'
 import { LinkSlow, NotSent, type McpAnswer } from './stdioClient'
+import { quoted } from './toolCore'
 
 const ID = 'blender'
 const W = words.files
+const C = more.card
 
 /** 'Blender 5.3' */
 export const blenderName = (version: string): string => `Blender ${version.split('.').slice(0, 2).join('.')}`
@@ -102,7 +109,7 @@ export const blenderPicks: ExtPicks = {
     const list = all.map((b): ExtFileRow => {
       const text = problemOf(b, all, folder)
       const place = b.file && inside(folder, b.file) ? dirname(relative(folder, b.file)) : ''
-      return { id: markOf(b), name: b.name === W.unsavedName ? '' : b.name, place: place === '.' ? '' : place, saved: !!b.file, program: blenderName(b.version), usable: !text, text: text || (b.file ? '' : W.unsaved) }
+      return { id: markOf(b), name: b.name === W.unsavedName ? '' : b.name, place: place === '.' ? '' : place, saved: !!b.file, edit: b.edit, program: blenderName(b.version), usable: !text, text: text || (b.file ? '' : W.unsaved) }
     })
     list.sort((a, b) => Number(b.saved) - Number(a.saved) || a.name.localeCompare(b.name, 'ko'))
     if ('problem' in f) return { picked: '', text: f.problem, list }
@@ -117,10 +124,118 @@ export const blenderPicks: ExtPicks = {
   }
 }
 
+// ---------- why a room may only look ----------
+
+/** a folder's real place, also when the last parts of it are not there (yet). Throws when it cannot be told */
+function realPlace(path: string): string {
+  if (!isAbsolute(path)) throw new Error('not a place')
+  try {
+    return realpathSync.native(path)
+  } catch (e) {
+    const up = dirname(path)
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT' || up === path) throw e
+    return join(realPlace(up), basename(path))
+  }
+}
+/** What a room that may write in its folder must not reach: the add-on, Blender's settings (it starts code from there) and the app's
+ *  own data. The variables are the ones Blender itself goes by. */
+function kept(b: Blender): string[] {
+  const { env } = process
+  const own = env.BLENDER_USER_RESOURCES || join(env.APPDATA || env.HOME || '', 'Blender Foundation', 'Blender', b.version.split('.').slice(0, 2).join('.'))
+  return [b.addonDir, own, env.BLENDER_USER_CONFIG, env.BLENDER_USER_SCRIPTS, env.BLENDER_USER_EXTENSIONS, app.getPath('userData')].filter((p): p is string => !!p)
+}
+
+/** ../host.ts ExtHost.limit. Looked up on the disk and in the list each time: nothing of it is remembered */
+function limit(roomId: string, folder: string): string {
+  const f = find(roomId, folder, false)
+  if ('problem' in f) return f.problem
+  const { b } = f
+  if (!b.file) return W.unsaved
+  try {
+    const room = realpathSync.native(folder)
+    if (kept(b).some((p) => foldersOverlap(room, realPlace(p)))) return more.limits.overlap
+    // still the very file, and still in the folder: a part of its path may be a link by now
+    const file = realpathSync.native(b.file)
+    if (!sameFolder(file, b.file) || !inside(room, file)) return W.outside
+  } catch {
+    return more.limits.unknown
+  }
+  return b.edit === 'open' ? '' : b.edit === 'view' ? more.limits.view : more.limits.checking
+}
+
+// ---------- changing it ----------
+
+/** why nothing was done, for the gate. Only what is said before anything is changed: whatever is not here may have been done */
+const NOT_DONE: Readonly<Record<string, ExtRefuse>> = {
+  ...Object.fromEntries(['moved', 'stale', 'not-open', 'late'].map((w) => [w, 'changed-meanwhile'])),
+  ...Object.fromEntries(['busy', 'checking', 'rendering', 'windows', 'not-object-mode', 'no-undo'].map((w) => [w, 'editor-busy'])),
+  ...Object.fromEntries(['gone', 'aborted', 'untrusted'].map((w) => [w, 'not-connected'])),
+  ...Object.fromEntries(['no-object', 'unsaved', 'linked', 'locked', 'animated', 'constrained', 'delta', 'rotation-mode', 'not-mesh', 'shared-mesh', 'slots', 'other-scene'].map((w) => [w, 'target'])),
+  'bad-args': 'bad-args',
+  'bad-op': 'unknown-tool'
+}
+/** … of a plan, which changes nothing whatever comes of it */
+const NO_PLAN: Readonly<Record<string, ExtRefuse>> = { ...NOT_DONE, timeout: 'editor-busy' }
+
+const shownValue = (key: string, v: PlanValue): string =>
+  v === null ? C.none : Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? (key === 'kind' && (C.kinds as Record<string, string>)[v]) || quoted(v, 255) : String(v)
+
+/** The whole plan as the card shows it: what it is about first, then each value, before and after. */
+export function planCard(file: string, p: BlenderPlan): ExtCardInfo['values'] {
+  const line = (key: string, value: string): ExtCardInfo['values'][number] => ({ label: (C.labels as Record<string, string>)[key] ?? key, value })
+  const has = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key)
+  const next: Record<string, PlanValue> = { ...p.names, ...p.after }
+  const about = Object.keys(p.names).filter((k) => !has(p.before, k))
+  const rest = [...new Set([...Object.keys(p.before), ...Object.keys(p.after)])].filter((k) => !about.includes(k))
+  // the material that is taken off is not lost (the add-on sees to it)
+  const kept = p.op === 'set_color' && typeof p.before.material === 'string' ? [{ label: C.oldMaterial, value: C.oldKept }] : []
+  return [
+    { label: C.file, value: quoted(file, 1000) },
+    ...about.map((k) => line(k, quoted(p.names[k], 255))),
+    ...rest.map((k) => {
+      const to = has(next, k) ? shownValue(k, next[k]) : C.none
+      return line(k, has(p.before, k) ? C.change.replace(/\{(before|after)\}/g, (_, w) => (w === 'before' ? shownValue(k, p.before[k]) : to)) : to)
+    }),
+    ...kept
+  ]
+}
+
+/** where the file lies in the room's folder: two files of one name are told apart */
+const placeIn = (folder: string, file: string): string => {
+  const at = relative(folder, file)
+  return !at || at.startsWith('..') || isAbsolute(at) ? file : at
+}
+
+const plans: ExtPlans = {
+  make: async (project, def, args, signal, folder) => {
+    const b = byKey(project)
+    if (!b) return { ok: false, why: 'not-connected', text: errorText('gone') }
+    const got = await planBlender(b.id, BLENDER_OPS[def.name], args, { file: b.file, opens: b.opens }, signal)
+    if (!got.ok) return { ok: false, why: NO_PLAN[got.why] ?? 'target', text: got.text }
+    try {
+      return { ok: true, plan: got.plan, values: planCard(b.file ? placeIn(folder, b.file) : b.name, got.plan) }
+    } catch {
+      return { ok: false, why: 'target', text: more.badPlan }
+    }
+  },
+  run: async (project, plan, signal) => {
+    const b = byKey(project)
+    if (!b) return { did: 'no', why: 'not-connected', text: errorText('gone') }
+    const p = plan as BlenderPlan
+    const got = await runBlenderPlan(b.id, p, { file: b.file, opens: b.opens }, signal)
+    if (!got.ok && got.why === 'undone') return { did: 'undone', text: got.text }
+    if (!got.ok) return Object.prototype.hasOwnProperty.call(NOT_DONE, got.why) ? { did: 'no', why: NOT_DONE[got.why], text: got.text } : { did: 'unsure' }
+    // it must say that this very thing was done
+    const said = got.data as { done?: unknown; op?: unknown; object?: unknown } | null
+    if (said?.done !== true || said.op !== p.op || said.object !== p.names.object) return { did: 'unsure' }
+    return { did: 'yes', text: more.done.replace('{object}', () => quoted(p.names.object, 255)) }
+  }
+}
+
 // ---------- asking it ----------
 
 const none = { ok: false as const, why: 'not-connected' as const, text: errorText('gone') }
-/** Only looking so far: there is no state, scene or lock to keep. */
+/** For looking (what changes goes by `plans`): there is no state or scene to keep. */
 const linkTo = (key: string): ExtLink => ({
   ensure: async () => (byKey(key) ? { ok: true, gen: 1 } : none),
   verdict: (tool) => BLENDER_TOOLS.find((t) => t.name === tool)?.kind ?? null,
@@ -130,7 +245,7 @@ const linkTo = (key: string): ExtLink => ({
   gone: async () => false,
   call: async (_gen, tool, args, _timeout, go): Promise<McpAnswer> => {
     const b = byKey(key)
-    if (!b || (go && !go())) throw new NotSent('not this file any more')
+    if (!b || (go && !go()) || BLENDER_TOOLS.find((t) => t.name === tool)?.kind !== 'read') throw new NotSent('not this file any more')
     const a = await callBlender(b.id, BLENDER_OPS[tool], args, undefined, { file: b.file, opens: b.opens })
     if (!a.ok) {
       if (a.why === 'timeout') throw new LinkSlow(a.text)
@@ -144,14 +259,16 @@ const linkTo = (key: string): ExtLink => ({
 
 const program: ExtProgram = {
   name: 'Blender',
+  locks: '이 파일을',
   tools: BLENDER_TOOLS,
+  plans,
   picture: (_tool, call) =>
     fitCapture(async (args) => {
       const a = await call(args)
       return a.isError ? { ok: false, why: 'failed', text: a.text } : { ok: true, data: JSON.parse(a.text) as unknown }
     }),
   refuse: () => '',
-  // changes: there are none
+  // the other way to change something (Unity's): never asked
   busy: () => '',
   passing: () => false,
   word: (_field, value) => value,
@@ -210,15 +327,17 @@ export const blenderHost: ExtHost = {
   linkState: () => ({ state: 'off', problem: '' }),
   settle: () => undefined,
   dispose: disposeBlender,
-  lead: (folder, _access, why) => lines(words.hint, { project: folder, why }),
+  lead: (folder, access, why) => lines(canChange(access) ? words.hint.flatMap((l) => (l.includes('{why}') ? more.hint : [l])) : words.hint, { project: folder, why }),
   closed: (why) => lines(words.hintClosed, { why }),
   unpicked: (why) => lines(words.hintUnpicked, { why }),
-  max: 'read',
+  // every change has its card, also in a room with 수정 허용
+  max: 'ask',
+  limit,
   direct: { server: isBlenderMcp, use: blenderUse, deny: words.deny },
   picks: blenderPicks,
   test,
   words: (text) => text.replace(/Unity/g, 'Blender').replace(/(?:Blender|이) 프로젝트/g, (m) => (m.startsWith('이') ? '이 작업 폴더' : '작업 폴더')),
   labels: BLENDER_LABELS,
-  reasons: words.reasons,
+  reasons: { ...words.reasons, undone: more.undone },
   noProject: words.noProject
 }

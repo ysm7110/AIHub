@@ -5,7 +5,7 @@ bstart() {
   local n=$1; shift
   mkdir -p "$QA_ROOT/ctl-$n"; rm -f "$QA_ROOT/ctl-$n"/*
   BLENDER_USER_RESOURCES="$(cygpath -w "$QA_ROOT/bres")" QA_CTL="$(cygpath -w "$QA_ROOT/ctl-$n")" \
-    "$BL" -p 0 0 1100 700 "$@" --python "$(cygpath -w /c/Users/ysm71/Desktop/ClaudeApp/scripts/live/blender-ctl.py)" > "$QA_ROOT/$n.log" 2>&1 &
+    "$BL" -p 0 0 1100 700 "$@" --python "$(cygpath -w "$(dirname "${BASH_SOURCE[0]}")/blender-ctl.py")" > "$QA_ROOT/$n.log" 2>&1 &
   local sp=$!
   sleep 1; cat /proc/$sp/winpid > "$QA_ROOT/$n.pid"
 }
