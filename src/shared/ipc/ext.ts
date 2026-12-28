@@ -30,7 +30,8 @@ export type ExtLevel = 'none' | 'read' | 'ask' | 'auto'
  * What keeps the room this low ('' = nothing to tell: it is 'auto', or 'ask' because its AI has no more). For 'ask' it is only
  * 'permission' or 'level', when its AI has 'auto' and this room does not get it. The first one in this order:
  * blocked 이 방 차단 · off 이 방에서 안 쓰기 · paused 모든 방 멈춤 · engine this AI cannot (Antigravity) · permission 방 권한이 읽기만 ·
- * plan 계획 승인 전 · level 이 방에서 "보기만" / "매번 승인" · ai 이 프로젝트의 AI별 권한 · program this program can only be looked at so far (`max`)
+ * plan 계획 승인 전 · level 이 방에서 "보기만" / "매번 승인" · ai 이 프로젝트의 AI별 권한 · program the program itself allows only looking in this room now
+ * (Blender: 바꾸기 is not opened, the file was never saved, or the folder overlaps one that must be kept. `accessText` says which)
  */
 export type ExtWhy = '' | 'blocked' | 'off' | 'paused' | 'engine' | 'permission' | 'plan' | 'level' | 'ai' | 'program'
 
@@ -63,6 +64,10 @@ export interface ExtProjectView {
 
 // ---------- the open file a room works on (Blender) ----------
 
+/** May this connection change its file? view 보기만: [바꾸기 준비] · checking the digits are compared, not pressed here yet ·
+ *  waiting pressed here, Blender's button is still to be pressed · open 바꾸기 열림, until the connection ends */
+export type BlenderEdit = 'view' | 'checking' | 'waiting' | 'open'
+
 export interface ExtFileRow {
   /** names this very open file (opaque). Another one once it is opened again, or saved as another file */
   id: string
@@ -72,6 +77,7 @@ export interface ExtFileRow {
   place: string
   /** false = a new file that was never saved: only looking, also later on */
   saved: boolean
+  edit: BlenderEdit
   /** 'Blender 5.3' */
   program: string
   /** may be picked. Else `text` says why in one line (outside the work folder, open in two Blenders, add-on changed) */
@@ -89,7 +95,7 @@ export interface ExtFilesView {
 
 export interface ExtRoomView {
   serverId: ExtServerId
-  /** the most this program can do so far (Blender: 'read'). Levels and "이 방에서" choices above it are not offered: main refuses them */
+  /** the most this program can do (Blender: 'ask'; 'auto' is not offered). Levels and "이 방에서" choices above it are not offered: main refuses them */
   max: ExtLevel
   /** null = the program has no such choice (Unity) */
   files: ExtFilesView | null
@@ -282,13 +288,18 @@ export interface BlenderSetupView {
   /** ready Korean line: what it is and what to do */
   text: string
   /** the connected Blenders, for [연결 끊기]. id is opaque. text = '' or what is wrong with it */
-  connected: { id: string; name: string; program: string; text: string }[]
+  connected: { id: string; name: string; program: string; text: string; edit: BlenderEdit }[]
 }
 /** What was done, in one ready Korean line, and how things are now. */
 export interface BlenderDone {
   ok: boolean
   text: string
   setup: BlenderSetupView
+}
+/** Answer to [바꾸기 준비]. digits = the six digits to compare with those in Blender ('' = it did not work, `text` says why). They come
+ *  only here and are nowhere else: keep them only as long as they are shown. */
+export interface BlenderEditAnswer extends BlenderDone {
+  digits: string
 }
 /** page = the official download page (a fixed address) */
 export type BlenderOpen = 'page'
@@ -307,6 +318,12 @@ export interface ExtInvoke {
    *  it is sent, whatever the answer is, and never keep or show it elsewhere */
   'cc:blenderConnect': { req: { code: string }; res: BlenderDone }
   'cc:blenderDisconnect': { req: { id: string }; res: BlenderDone }
+  /** Changing is opened for one connection (id = BlenderSetupView.connected[].id), once per connection. The person compares the digits
+   *  and presses [숫자가 같아요] on both sides within 60 seconds. When it fails, is cancelled or takes longer, the whole connection
+   *  ends and a new number is needed. How it goes on is `edit`, told by cc:blenderChanged */
+  'cc:blenderEditStart': { req: { id: string }; res: BlenderEditAnswer }
+  'cc:blenderEditConfirm': { req: { id: string }; res: BlenderDone }
+  'cc:blenderEditCancel': { req: { id: string }; res: BlenderDone }
   'cc:blenderOpen': { req: { what: BlenderOpen }; res: { ok: boolean; text: string } }
   /** reads the list (runs nothing in the program) */
   'cc:extMenus': { req: { roomId: string; serverId: ExtServerId }; res: ExtMenusView }

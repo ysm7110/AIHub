@@ -1,8 +1,8 @@
 // [cc/blender] The Blender window: 연결 준비 (one next step at a time: get Blender, install the add-on, connect with the number that
 // Blender made), "쓸 파일", what this room and each AI may do, 최근 기록, and at the bottom the same buttons as the Unity window
-// (./extParts.tsx). Opened from [도구] → 외부 도구 and, in a room that uses Blender, from the header chip (./ExtTools.tsx).
+// (./extParts.tsx). Changing is opened in the line of a connected Blender: six digits, compared by the person on both screens. Opened from [도구] → 외부 도구 and, in a room that uses Blender, from the header chip (./ExtTools.tsx).
 // The connect number is good for whoever has it: it is never put into state, a log or a message, only handed to main, and the field
-// is emptied before that (cc:blenderConnect).
+// is emptied before that (cc:blenderConnect). The digits are kept only while they are shown: gone with the window or with the state.
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { BlenderDone, BlenderSetupView, CcRoom } from '../../shared/ipc'
 import { X } from 'lucide-react'
@@ -11,12 +11,14 @@ import { EXT_WORDS, ExtAiSet, ExtCalls, ExtFoot, ExtResult, ExtRoomSet, ExtTestB
 import { blenderStep, connectedMark, extWord } from './extShown'
 import { Ic } from './icons'
 import type { ExtChipPart } from './Unity'
+import blenderText from '../../../config/blender.default.json'
 import extText from '../../../config/external-tools-text.default.json'
 import './ext-tools.css'
 
 const T = EXT_WORDS.blender.window
 const W = extText.setup
 const F = extText.files
+const E = blenderText.edit
 
 /** null = this room does not use Blender: nothing is shown */
 export function useBlenderChip(room: CcRoom): ExtChipPart | null {
@@ -37,7 +39,10 @@ export function useBlenderChip(room: CcRoom): ExtChipPart | null {
   }
 }
 
-type Doing = 'install' | 'connect' | 'page' | 'disconnect'
+type Doing = 'install' | 'connect' | 'page' | 'disconnect' | 'edit' | 'same' | 'cancel'
+type Connected = BlenderSetupView['connected'][number]
+/** the numbers are being compared: nothing else of this connection works meanwhile */
+const comparing = (b: Connected): boolean => b.edit === 'checking' || b.edit === 'waiting'
 
 interface DialogProps {
   room: CcRoom
@@ -57,6 +62,10 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
   const [doing, setDoing] = useState<Doing | null>(null)
   const [said, setSaid] = useState<{ of: Doing; ok: boolean; text: string; mark: string } | null>(null)
   const [confirm, setConfirm] = useState(false)
+  /** [바꾸기 준비] pressed in this window: the digits of that connection ('' = being made) */
+  const [digits, setDigits] = useState<{ id: string; text: string } | null>(null)
+  /** the connections as last shown, to tell when one ended while it was compared */
+  const seen = useRef<Connected[]>([])
   /** the person opened / folded 연결 준비 (null = open while something is left to do) */
   const [picked, setPicked] = useState<boolean | null>(null)
   const set = useExtSettings(room, 'blender')
@@ -95,7 +104,7 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
   }, [check])
 
   const act = async (of: Doing, f: () => Promise<{ ok: boolean; text: string } | BlenderDone>): Promise<void> => {
-    if (lane.current) return
+    if (lane.current || !alive.current) return
     lane.current = true
     setDoing(of)
     setSaid(null)
@@ -110,13 +119,30 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
     if (!alive.current) return
     if ('setup' in r) {
       seq.current++
+      seen.current = r.setup.connected // what became of it is said by the answer
       setChecking(false)
       setSetup(r.setup)
       setError('')
       reload()
     }
-    setSaid({ of, ok: r.ok, text: r.text, mark: 'setup' in r ? connectedMark(r.setup) : '' })
+    // how the comparing goes on is said in the line of that Blender
+    if (!r.ok || (of !== 'edit' && of !== 'same')) setSaid({ of, ok: r.ok, text: r.text, mark: 'setup' in r ? connectedMark(r.setup) : '' })
     setDoing(null)
+  }
+  const startEdit = (id: string): void => {
+    if (lane.current) return
+    setDigits({ id, text: '' })
+    void act('edit', async () => {
+      try {
+        // the digits go to this window's state and nowhere else
+        const { digits: text, ...r } = await window.hub.invoke('cc:blenderEditStart', { id })
+        if (alive.current) setDigits(r.ok && text ? { id, text } : null)
+        return r
+      } catch (e) {
+        if (alive.current) setDigits(null)
+        throw e
+      }
+    })
   }
   // the button that was pressed may be gone: the keyboard goes on in the window
   useEffect(() => {
@@ -130,13 +156,24 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
   useEffect(() => {
     const now = connectedMark(setup)
     setSaid((o) => (o?.of === 'connect' && o.ok && o.mark !== now ? null : o))
+    // the digits are only for a connection that is compared now
+    setDigits((o) => (o?.text && !setup?.connected.some((b) => b.id === o.id && b.edit === 'checking') ? null : o))
+    if (!setup) return
+    // 60 seconds are over, cancelled in Blender, Blender closed …
+    const ended = seen.current.some((b) => comparing(b) && !setup.connected.some((n) => n.id === b.id))
+    seen.current = setup.connected
+    if (ended && !lane.current) setSaid({ of: 'cancel', ok: false, text: E.over, mark: '' })
   }, [setup])
 
+  const busyWith = setup?.connected.some(comparing) ?? false
   const next = step !== 'done' ? step : !ext ? 'done' : !ext.on && !ext.cannot ? 'room' : ext.files && !ext.files.picked ? 'file' : 'done'
-  const open = picked ?? (step !== null && step !== 'done')
+  // what may be changed waits only for [바꾸기 준비]
+  const canOpen = next === 'done' && ext?.why === 'program' && ext.files?.list.find((f) => f.id === ext.files?.picked)?.edit === 'view'
+  const readyText = step === 'done' && busyWith ? E.comparing : canOpen ? E.hint : next ? W.step[next] : error ? '' : T.readyChecking
+  const open = picked ?? (step !== null && (step !== 'done' || busyWith))
   /** before Blender and the add-on are there, nothing else can be set: only the next step is shown */
   const usable = step === 'connect' || step === 'done' || !!ext?.on || !!ext?.blocked
-  const mark = step === 'done' ? 'ok' : step ? 'wait' : 'off'
+  const mark = step === 'done' && !busyWith ? 'ok' : step ? 'wait' : 'off'
   const update = step === 'update'
   const again = (
     <button className="cx-btn" disabled={checking || !!doing} onClick={() => void check()}>
@@ -163,7 +200,7 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
                 {{ ok: '✓', wait: '!', off: '…' }[mark]}
               </span>
               <b>{T.ready}</b>
-              <span>{next ? W.step[next] : error ? '' : T.readyChecking}</span>
+              <span>{readyText}</span>
               <em>{open ? T.hide : T.show}</em>
             </button>
             {step === 'done' && <ExtTestButton s={set} disabled={!ext?.files?.picked} />}
@@ -207,21 +244,37 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
               )}
               {step === 'connect' && <Connect busy={doing === 'connect'} onCode={connect} />}
               {!!setup?.connected.length && (
-                <ul className="cc-blender-list" aria-label={W.connected}>
+                <ul className="cc-blender-list links" aria-label={W.connected}>
                   {setup.connected.map((b) => (
                     <li key={b.id}>
                       <span>
                         {b.name} <small>{b.program}</small>
+                        {b.edit === 'open' && <small className="open"> · {E.open}</small>}
                         {b.text && !update && <small className="cx-warn">{b.text}</small>}
                       </span>
-                      <button className="cx-btn cx-small" disabled={!!doing} onClick={() => void act('disconnect', () => window.hub.invoke('cc:blenderDisconnect', { id: b.id }))}>
-                        {W.disconnect}
-                      </button>
+                      {b.edit === 'view' && !b.text && (
+                        <button className="cx-btn cx-small" disabled={!!doing} onClick={() => startEdit(b.id)}>
+                          {digits?.id === b.id ? E.making : E.start}
+                        </button>
+                      )}
+                      {comparing(b) ? (
+                        <Compare
+                          edit={b.edit}
+                          digits={digits?.id === b.id ? digits.text : null}
+                          busy={!!doing}
+                          onSame={() => void act('same', () => window.hub.invoke('cc:blenderEditConfirm', { id: b.id }))}
+                          onCancel={() => void act('cancel', () => window.hub.invoke('cc:blenderEditCancel', { id: b.id }))}
+                        />
+                      ) : (
+                        <button className="cx-btn cx-small" disabled={!!doing} onClick={() => void act('disconnect', () => window.hub.invoke('cc:blenderDisconnect', { id: b.id }))}>
+                          {W.disconnect}
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
               )}
-              {step === 'done' && (
+              {step === 'done' && !busyWith && (
                 <>
                   <b>{W.more}</b>
                   <Connect busy={doing === 'connect'} onCode={connect} />
@@ -275,6 +328,38 @@ function Dialog({ room, onClose }: DialogProps): React.JSX.Element {
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/** One Blender's digits, under its name. digits: '' = being made, null = this window does not have them (it was closed meanwhile) */
+function Compare({ edit, digits, busy, onSame, onCancel }: { edit: Connected['edit']; digits: string | null; busy: boolean; onSame: () => void; onCancel: () => void }): React.JSX.Element {
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: 'nearest' }) // returns a promise in this Chromium: must not become the effect's cleanup
+  }, [edit, digits])
+  const checking = edit === 'checking'
+  return (
+    <div ref={box} className="cc-blender-compare">
+      {checking && !!digits && (
+        <output className="cc-blender-digits" aria-label={digits.split('').join(' ')}>
+          {digits.slice(0, 3)} {digits.slice(3)}
+        </output>
+      )}
+      <p role="status">{!checking ? E.waiting : digits ? E.compare : digits === '' ? E.making : E.lost}</p>
+      {(!checking || digits !== '') && (
+        <div className="cc-unity-row">
+          {checking && digits && (
+            <button className="cx-btn primary" disabled={busy} onClick={(e) => e.detail < 2 && onSame()}>
+              {E.same}
+            </button>
+          )}
+          <button className="cx-btn" disabled={busy} onClick={onCancel}>
+            {E.cancel}
+          </button>
+        </div>
+      )}
+      {(!checking || !!digits) && <p className="cx-hint">{E.cancelNote}</p>}
     </div>
   )
 }

@@ -148,3 +148,35 @@
 #cc-fold-direct > .cc-mcp-sub:not(.cx-modal) {
   margin-bottom: 0;
 }
+/* 연결된 Blender 줄에서 바꾸기 열기: 숫자는 이름 바로 아래 */
+.cc-blender-list.links {
+  max-height: 260px;
+}
+.cc-blender-list.links li {
+  flex-wrap: wrap;
+}
+.cc-blender-list small.open {
+  color: var(--st-done);
+}
+.cc-blender-compare {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--st-wait);
+  background: var(--bg);
+}
+.cc-blender-digits {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 2px;
+  user-select: none;
+}
+/* 승인 카드(Messages.tsx ExternalCard): 값이 많거나 길면 이 안에서만 움직이고 버튼은 늘 보여요 */
+.cc-perm-card > .cc-ext-dl {
+  max-height: max(90px, calc(100vh - 380px));
+  overflow-y: auto;
+}

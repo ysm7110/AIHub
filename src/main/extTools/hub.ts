@@ -3,6 +3,7 @@
 // permission of this very moment, asks the person for a change, checks everything again and only then calls the program.
 // (일부 자동 허용: some changes of a run need no card. What may, and up to when: ./autoCore.ts; everything else about them is the same.)
 // The app's side (rooms, cards, database) comes in as HubDeps, so the whole flow runs in tests without the app.
+import { isDeepStrictEqual } from 'node:util'
 import type { ExtCardInfo, ExtServerId } from '../../shared/ipc'
 import { AutoRun, movedOnly, unchanged, type AutoDone, type Plain } from './autoCore'
 import {
@@ -137,10 +138,25 @@ export interface SavedFile {
  *  in; source = sent as the value `source`, as the app's own copy; proof = looked at after it is done; after = asked of the program after it is done, and then saved = looked at */
 export type Checked = { key: string[]; notes: ExtCardInfo['values']; file?: FileFirst; send?: ExtArgs; source?: SourceFile; proof?: FileProof; after?: After; saved?: SavedFile } | { problem: string }
 
+/** What one change would do, worked out by the program itself. plan = all of it, for nobody but the program; values = the same for
+ *  the card, before and after */
+export type ExtPlanned = { ok: true; plan: unknown; values: ExtCardInfo['values'] } | { ok: false; why: ExtRefuse; text: string }
+/** done / not (never begun) / undone (begun, failed and put back: nothing is changed) / not known */
+export type ExtPlanDone = { did: 'yes'; text: string } | { did: 'no'; why: ExtRefuse; text: string } | { did: 'undone'; text: string } | { did: 'unsure' }
+/** A program that plans its changes (Blender): the card shows the plan, and that very plan is what is sent. project = ExtSession.project */
+export interface ExtPlans {
+  /** changes nothing */
+  make: (project: string, def: ExtToolDef, args: ExtArgs, signal: AbortSignal) => Promise<ExtPlanned>
+  /** once, with a plan of `make`. The program looks again itself, and does nothing when anything is another way by then */
+  run: (project: string, plan: unknown, signal: AbortSignal) => Promise<ExtPlanDone>
+}
+
 /** what the server module knows (./servers/unityCore.ts) */
 export interface ExtProgram {
   name: string
   tools: readonly ExtToolDef[]
+  /** every change goes this way then (ExtHub planned), and what is said below about changes is not asked */
+  plans?: ExtPlans
   busy: (s: StateNow['state']) => string
   /** busy, but over by itself in a moment */
   passing: (s: StateNow['state']) => boolean
@@ -195,7 +211,8 @@ export interface CallRecord {
   decision: 'auto' | 'allowed' | 'refused'
   /** '' = not run; called = it was started, what came of it is not known (ExtToolDef.calls) */
   outcome: '' | 'ok' | 'fail' | 'unsure' | 'called'
-  reason: ExtRefuse | ''
+  /** undone = with outcome 'fail': it was begun, failed and was put back */
+  reason: ExtRefuse | 'undone' | ''
   ms: number
 }
 
@@ -525,6 +542,8 @@ export class ExtHub {
       this.check(r, kind) // the connection took a moment
       if (kind === 'change') {
         this.claim(r)
+        const { plans } = this.d.program(r.s.serverId)
+        if (plans) return this.planned(r, def, args, plans, rec)
         if (!this.auto(r.s)) this.autos.set(`${r.s.runId}\n${r.s.serverId}`, new AutoRun(r.s)) // the run goes on: check() just said so
         let first: Base | undefined
         let play: StateNow | undefined
@@ -743,6 +762,56 @@ export class ExtHub {
     } finally {
       hold.release()
     }
+  }
+
+  /**
+   * A change of a program that plans it itself. The card stands for the whole plan: once allowed, the plan is made again only to
+   * see that it is still the same, and what is sent is the one from the card. Without a certain answer it is told as not known,
+   * and never sent again. Always with a card.
+   */
+  private async planned(r: Req, def: ExtToolDef, args: ExtArgs, plans: ExtPlans, rec: Rec): Promise<Reply> {
+    const { s } = r
+    const plan = async (): Promise<ExtPlanned & { ok: true }> => {
+      const mark = this.locks.mark()
+      const got = await bounded(READ_MS, r.ctl.signal, (signal) => plans.make(s.project, def, args, signal))
+      this.check(r, 'change')
+      if (!got) throw new Refused('not-connected')
+      if (!got.ok) throw new Refused(got.why, got.text)
+      this.locks.stateRead(s.project, s.runId, mark) // it says how things are after everything sent before
+      return got
+    }
+    const { plan: first, values } = await plan()
+    /** nobody else has this one */
+    const fixed: unknown = structuredClone(first)
+    await this.askCard(r, def, '', values)
+    return this.inTurn(s.project, async () => {
+      this.check(r, 'change')
+      const again = await plan()
+      if (!isDeepStrictEqual(again.plan, fixed)) throw new Refused('changed-meanwhile')
+      this.check(r, 'change') // the last thing before it is sent
+      if (!this.lock(s.project, () => this.locks.sending(s.project, s.runId))) throw new Refused('changed-meanwhile')
+      let known = false
+      try {
+        // nothing was waited for since the check. Once sent it cannot be taken back: its answer is
+        // waited for even when the run is stopped
+        rec.decision = 'allowed'
+        const got = await bounded(CHANGE_MS, new AbortController().signal, (signal) => plans.run(s.project, fixed, signal))
+        known = !!got && got.did !== 'unsure'
+        if (got?.did === 'no') {
+          rec.decision = 'refused'
+          throw new Refused(got.why, got.text)
+        }
+        if (got?.did === 'undone') {
+          rec.outcome = 'fail'
+          rec.reason = 'undone'
+          return { ok: true, text: cutResult(got.text), isError: true }
+        }
+        rec.outcome = known ? 'ok' : 'unsure'
+        return got?.did === 'yes' ? { ok: true, text: cutResult(got.text), isError: false } : { ok: true, text: UNSURE, isError: true }
+      } finally {
+        this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
+      }
+    })
   }
 
   /** Shows the card; comes back only when it was allowed. */

@@ -43,6 +43,7 @@ import { toolVerb } from './labels'
 import { goToRoom } from './nav'
 import { ReviewCard } from './Review'
 import { UnityCheckCard } from './UnityCheck'
+import blenderText from '../../../config/blender.default.json'
 import extText from '../../../config/external-tools-text.default.json'
 
 interface TextProps {
@@ -443,6 +444,7 @@ export function ExternalCard({
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const x = req.ext
+  const blender = x?.serverId === 'blender'
   const answer = async (decision: 'allow' | 'deny'): Promise<void> => {
     setBusy(true)
     setFailed(false)
@@ -481,13 +483,19 @@ export function ExternalCard({
             ))}
             <dt>{EXT_CARD.room}</dt>
             <ExtValue text={x.roomName || EXT_CARD.unknown} />
-            <dt>{EXT_CARD.scene}</dt>
-            <ExtValue text={x.scene || EXT_CARD.unknown} />
-            <dt>{EXT_CARD.project}</dt>
-            <ExtValue text={x.project || EXT_CARD.unknown} />
-            <dt>{EXT_CARD.target}</dt>
+            {/* Blender: file and scene are among the values, and its "project" is only the folder */}
+            {!blender && (
+              <>
+                <dt>{EXT_CARD.scene}</dt>
+                <ExtValue text={x.scene || EXT_CARD.unknown} />
+                <dt>{EXT_CARD.project}</dt>
+                <ExtValue text={x.project || EXT_CARD.unknown} />
+              </>
+            )}
+            <dt>{blender ? blenderText.card.folder : EXT_CARD.target}</dt>
             <ExtValue text={x.target || EXT_CARD.unknown} />
           </dl>
+          {blender && <div className="cc-perm-hint">{blenderText.card.save}</div>}
         </>
       ) : (
         <div className="cc-perm-reason">{EXT_CARD.broken}</div>

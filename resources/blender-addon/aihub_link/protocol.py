@@ -66,7 +66,8 @@ def answer_app(code, nc, line, hello):
     out = (json.dumps({'hello': text, 'mac': mac(code, 'blender', str(VERSION), nc, ns, text).hex()}, ensure_ascii=False) + '\n').encode('utf-8')
     if len(out) > MAX_HANDSHAKE:
         raise ProtocolError('hello too long')
-    return out, mac(code, 'key', 'a2b', nc, ns), mac(code, 'key', 'b2a', nc, ns)
+    # what the change keys are tied to later (edit.py): the bytes exactly as they went
+    return out, mac(code, 'key', 'a2b', nc, ns), mac(code, 'key', 'b2a', nc, ns), (nc, ns, text.encode('utf-8'))
 
 
 def encode_frame(key, seq, obj, limit):
@@ -86,20 +87,23 @@ class Decoder:
         self.seq = 0
         self.buf = bytearray()
 
-    def feed(self, data):
+    def push(self, data):
         self.buf += data
-        out = []
-        while len(self.buf) >= 12:
+
+    def next(self):
+        """One message, or None. One at a time: the key may change between two."""
+        if len(self.buf) >= 12:
             size, seq = struct.unpack_from('>IQ', self.buf)
             if size > self.limit:
                 raise ProtocolError('message too long')
             end = 12 + size + MAC_LENGTH
             if len(self.buf) < end:
-                break
+                return None
             signed = bytes(self.buf[4:12 + size])
             if seq != self.seq or not hmac.compare_digest(bytes(self.buf[12 + size:end]), hmac.new(self.key, signed, hashlib.sha256).digest()):
                 raise ProtocolError('bad message')
             self.seq += 1
-            out.append(json.loads(signed[8:].decode('utf-8')))
+            message = json.loads(signed[8:].decode('utf-8'))
             del self.buf[:end]
-        return out
+            return message
+        return None

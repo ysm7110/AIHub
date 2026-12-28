@@ -5,7 +5,7 @@
 import { app } from 'electron'
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import words from '../../../../config/blender.default.json'
 import { activeReviewCount } from '../../claudeCode/review'
 import { runs } from '../../claudeCode/runCore'
@@ -106,7 +106,7 @@ export function createBlenderSetup(d: SetupDeps) {
     const short = /^(\d{1,2}\.\d{1,2})(\.|$)/.exec(version)?.[1]
     if (!short) return false
     if (from === undefined) return addon(short) === 'same'
-    return isAbsolute(from) && !/^[\\/]{2}/.test(from) && basename(from) === ADDON_ID && genuine(from)
+    return win32.isAbsolute(from) && !/^[\\/]{2}/.test(from) && win32.basename(from) === ADDON_ID && genuine(from)
   }
 
   const ready = (): BlenderReady => {

@@ -163,7 +163,13 @@ const projectChanged = (key: string): void => {
   if (closed) return
   try {
     for (const h of hosts.values()) {
-      const ids = store.roomsOn(h.id).filter((id) => own(h, projectKey(store.getRow(id, h.id).project)) === key)
+      // the very key the lock has: with `picks` that of the picked file, so nobody is told who works on another file of the folder
+      const ids = store.roomsOn(h.id).filter((id) => {
+        const { project } = store.getRow(id, h.id)
+        if (!h.picks) return own(h, projectKey(project)) === key
+        const pick = pickOf(h, id, project, true)
+        return 'key' in pick && pick.key === key
+      })
       if (ids.length) void sendViews(h, ids)
     }
   } catch {
@@ -230,8 +236,11 @@ const roomsOnFor = (h: ExtHost, folder: string): CcRoom[] =>
  *  for the run that goes on: planning, and the lowest permission the room had since it began. */
 function nowFor(h: ExtHost, room: CcRoom, folder: string, run?: Run): ExtNow {
   const row = rowOf(h, room)
+  const on = row.on && row.project === folder
+  // what the program itself has against changes in this room now: judged with all the rest
+  const held = on && h.limit ? guard(() => h.limit?.(room.id, folder) ?? '', unknownState(h)) : ''
   return {
-    on: row.on && row.project === folder,
+    on,
     blocked: row.blocked,
     paused: store.isPaused(h.id),
     permission: run ? lowest(room.permission, run.extPermission) : room.permission,
@@ -239,9 +248,10 @@ function nowFor(h: ExtHost, room: CcRoom, folder: string, run?: Run): ExtNow {
     level: row.level,
     ai: store.getProject(h.id, folder).ai[room.engine],
     engine: room.engine,
-    ...(h.max ? { max: h.max } : {})
+    ...(held ? { max: lower(h.max ?? TOP, 'read'), held } : h.max ? { max: h.max } : {})
   }
 }
+const unknownState = (h: ExtHost): string => `${h.program.name} 상태를 확인하지 못했어요.`
 /** … by its settings alone, in the project it was switched on for */
 const settled = (h: ExtHost, room: CcRoom | null): ExtAccess => (room ? accessOf(nowFor(h, room, rowOf(h, room).project)) : 'none')
 
@@ -389,7 +399,7 @@ function stateFor(s: ExtSession): CallState {
 const FILE_MOVED = '사용자가 쓸 파일을 바꿔서 이 작업에서는 더 볼 수 없어요. 지금 하는 작업이 끝난 뒤 보내는 메시지부터 새로 고른 파일을 써요.'
 /** the open file the room works on. on = it uses the program */
 const pickOf = (h: ExtHost, roomId: string, folder: string, on: boolean): ExtPick =>
-  guard(() => h.picks?.now(roomId, folder, on), undefined) ?? { problem: `${h.program.name} 상태를 확인하지 못했어요.` }
+  guard(() => h.picks?.now(roomId, folder, on), undefined) ?? { problem: unknownState(h) }
 const NOTHING: ExtNow = { on: false, blocked: false, paused: false, permission: 'read', planMode: false, level: 'read', ai: 'none', engine: 'claude' }
 
 const hub = new ExtHub({
@@ -918,7 +928,10 @@ async function viewOf(h: ExtHost, roomId: string, seen?: Seen): Promise<ExtRoomV
   const files = project && !never ? guard(() => h.picks?.view(roomId, project.folder, on) ?? null, null) : null
   // of a program with several files: is there one for this room?
   const link = h.picks ? { state: files?.picked ? ('connected' as const) : ('off' as const), problem: '' } : project ? guard(() => h.linkState(project.key), { state: 'failed' as const, problem: '' }) : { state: 'off' as const, problem: '' }
-  const holder = project ? hub.locks.holder(project.key) : null
+  // the key of the lock itself (ExtSession.project)
+  const pick = h.picks && project && !never ? pickOf(h, roomId, project.folder, on) : null
+  const lockKey = pick ? ('key' in pick ? pick.key : '') : project?.key
+  const holder = lockKey ? hub.locks.holder(lockKey) : null
   const helper = project && h.id === UNITY ? helperGuard.here(project.folder) : ''
   return {
     serverId: h.id,
@@ -1038,7 +1051,7 @@ async function testPick(h: ExtHost, room: CcRoom, signal: AbortSignal): Promise<
   const got = await h.test(pick.key, signal)
   const now = pickOf(h, room.id, v.target, v.on)
   if (!still() || !('key' in now) || now.key !== pick.key) return no('테스트하는 동안 이 방의 설정이나 열린 파일이 바뀌어 멈췄어요. 다시 해 주세요.')
-  return got.ok ? { ...got, tools: h.program.tools.filter((t) => t.kind === 'read').length } : no(got.text)
+  return got.ok ? { ...got, tools: h.program.tools.filter((t) => t.kind === 'read' || canChange(v.access)).length } : no(got.text)
 }
 async function testNow(room: CcRoom, signal: AbortSignal): Promise<ExtTestResult> {
   const no = (text: string): ExtTestResult => ({ ok: false, tools: 0, text: text || 'Unity 에 연결하지 못했어요.' })
@@ -1088,13 +1101,24 @@ function takeFileBack(h: ExtHost, roomId: string): void {
   guard(() => hub.withdraw(roomId, h.id), undefined)
   pipe.toolsChanged(s.runId)
 }
-/** Files were opened, closed or connected: every room that uses the program looks again. */
+/** What the program has against changes in the room is another thing now (./host.ts ExtHost.limit): a run that could change something
+ *  loses that for good, with its open cards. What is allowed anew counts from the next message, like everything that is raised. */
+function holdRun(h: ExtHost, roomId: string): void {
+  const run = runs.get(roomId)
+  if (!run) return
+  const room = guard(() => rooms.getRoom(roomId), null)
+  const to = settledNow(h, room)
+  if (!isLower(to, ofRun(run, h.id).low)) return
+  takeBack(h, roomId, to, guard(() => (room ? nowFor(h, room, rowOf(h, room).project).held : ''), '') || unknownState(h))
+}
+/** Files were opened, closed or connected, or changing was opened or closed: every room that uses the program looks again. */
 export function extFilesChanged(id: ExtServerId): void {
   const h = hosts.get(id)
   if (closed || !h) return
   try {
     const ids = store.roomsOn(id)
     for (const roomId of ids) takeFileBack(h, roomId)
+    for (const roomId of ids) holdRun(h, roomId)
     void sendViews(h, ids)
   } catch {
     /* the database is closing */

@@ -65,6 +65,9 @@ export interface ExtHost {
   closed: (why: string) => string
   /** the most it can do so far, in every room (absent = no limit). Never stored: it does not follow into a new room */
   max?: ExtAccess
+  /** why this switched-on room may only look right now, in words ('' = nothing keeps it there). Part of the one judgement (./index.ts
+   *  nowFor), so it is asked for the tool list, before a card and right before a change is sent: it waits for nothing. Never stored */
+  limit?: (roomId: string, folder: string) => string
   /** absent = nothing is known that goes around the gate */
   direct?: ExtDirect
   picks?: ExtPicks

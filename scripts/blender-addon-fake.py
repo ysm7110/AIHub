@@ -1,5 +1,8 @@
 """Blender 없이 추가 기능의 판정만 시험(가짜 bpy). scripts/blender-addon.test.mjs 가 부른다.
 python -I blender-addon-fake.py <추가 기능이 든 폴더> <시험 이름>"""
+import contextlib
+import json
+import os
 import sys
 import time
 import types
@@ -48,6 +51,8 @@ class Counted:
         return len(self.items)
 
     def __getitem__(self, i):
+        if isinstance(i, str):
+            return self.get(i)
         got = self.items[i]
         self.read += len(got) if isinstance(i, slice) else 1
         return got
@@ -66,6 +71,7 @@ bpy.app = types.SimpleNamespace(
     handlers=types.SimpleNamespace(persistent=lambda f: f, load_post=[], save_post=[]),
     timers=types.SimpleNamespace(is_registered=lambda f: False, register=lambda *a, **k: None, unregister=lambda f: None))
 bpy.types = types.SimpleNamespace(Operator=object, Panel=object)
+bpy.props = types.SimpleNamespace(StringProperty=lambda **k: None)
 bpy.utils = types.SimpleNamespace(register_class=lambda c: None, unregister_class=lambda c: None)
 sys.modules['bpy'] = bpy
 
@@ -140,6 +146,410 @@ def test_materials():
     scene.objects = Counted([Obj('a', [Slot(mats[0])])])
     got = views.list_materials({})
     assert got['truncated'] is False and got['materials'][0]['used_count'] == 1
+
+
+def test_vectors():
+    from aihub_link import edit
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'blender-edit-vectors.json'), encoding='utf-8') as f:
+        v = json.load(f)
+    a, b = int(v['a'], 16), int(v['b'], 16)
+    A, B = edit.public(a), edit.public(b)
+    z = edit.shared(a, B)
+    assert z == edit.shared(b, A)
+    C = edit.commitment(B)
+    digits, a2b, b2a = edit.values(z, v['nc'], v['ns'], v['hello'].encode('utf-8'), C, A, B)
+    assert [C.hex(), digits, a2b.hex(), b2a.hex()] == [v['commitment'], v['digits'], v['a2b'], v['b2a']]
+    for bad in (edit.number(0), edit.number(1), edit.number(edit.PRIME - 1), edit.number(edit.PRIME), A[1:], A + b'\0'):
+        try:
+            edit.shared(a, bad)
+        except Exception:
+            continue
+        raise AssertionError('accepted a bad public value')
+    assert edit.private() != edit.private() and edit.private().bit_length() >= 256
+
+
+class App:
+    """the app's side of a connection that stands, without a pipe"""
+
+    def __init__(self):
+        from aihub_link import edit, protocol
+        self.edit, self.protocol = edit, protocol
+        self.k = (b'1' * 32, b'2' * 32)  # to blender, to app
+        self.old = self.k
+        self.bound = ('n' * 64, 's' * 64, b'{"hello":1}')
+        self.inbox, self.out, self.closed, self.seq = bytearray(), [], False, 0
+        save_as('C:\\room\\a.blend')
+        addon.S.reset()
+        S = addon.S
+        S.phase, S.pipe, S.keys, S.bound = 'connected', self, self.k, self.bound
+        S.decoder = protocol.Decoder(self.k[0], protocol.MAX_FROM_APP)
+        S.state = {key: addon.current()[key] for key in ('file', 'opens', 'dirty', 'mode')}
+        S.next_state = time.monotonic() + 1000
+        self.reader = protocol.Decoder(self.k[1], protocol.MAX_TO_APP)
+
+    # the pipe the add-on sees
+    def send(self, data):
+        self.reader.push(data)
+        while True:
+            msg = self.reader.next()
+            if msg is None:
+                return
+            self.out.append(msg)
+            if msg.get('edit') == 'B':
+                self.turn(msg)
+
+    def receive(self, limit=None):
+        data, self.inbox = bytes(self.inbox), bytearray()
+        return data
+
+    def close(self):
+        self.closed = True
+
+    # the app
+    def say(self, obj, tick=True):
+        self.inbox += self.protocol.encode_frame(self.k[0], self.seq, obj, self.protocol.MAX_FROM_APP)
+        self.seq += 1
+        if tick:
+            addon.tick()
+
+    def turn(self, msg):
+        B = bytes.fromhex(msg['b'])
+        assert self.edit.commitment(B) == self.c
+        z = self.edit.shared(self.a, B)
+        self.digits, to_blender, to_app = self.edit.values(z, *self.bound, self.c, self.A, B)
+        self.k = (to_blender, to_app)
+        self.seq = 0
+        self.reader = self.protocol.Decoder(to_app, self.protocol.MAX_TO_APP)
+
+    def begin(self):
+        self.say({'edit': 'begin'})
+        self.c = bytes.fromhex(self.out[-1]['c'])
+        self.a = self.edit.private()
+        self.A = self.edit.public(self.a)
+
+    def exchange(self):
+        self.begin()
+        self.say({'edit': 'A', 'a': self.A.hex()})
+        assert addon.S.stage == 'confirm' and addon.S.digits == self.digits and len(self.digits) == 6
+
+
+def change(rid, op='set_transform', until=None, args=None, target=None):
+    now = addon.current()
+    msg = {'id': rid, 'op': op, 'args': args or {}, 'target': target or {'file': now['file'], 'opens': now['opens']}}
+    if op != 'plan':
+        msg['until'] = time.time() * 1000 + 5000 if until is None else until
+    return msg
+
+
+def gone(app):
+    return app.closed and addon.S.phase == 'idle' and addon.S.edit == 'view'
+
+
+def test_edit():
+    # looking only: a change and a plan are refused when they arrive, and nothing is kept for later
+    app = App()
+    app.say(change(1))
+    app.say(change(2, 'plan', args={'op': 'set_color', 'args': {}}))
+    assert [m['error'] for m in app.out] == ['not-open', 'not-open'] and addon.S.queue == [], app.out
+    # the same request twice
+    app.say(change(1))
+    assert gone(app)
+    # one side only, in either order
+    app = App()
+    app.exchange()
+    token = addon.S.token
+    assert not addon.allow('x' * 32) and not addon.allow('') and not addon.allow(None)
+    assert addon.allow(token) and addon.S.edit == 'checking' and not addon.allow(token), 'once'
+    app.say({'edit': 'confirm'})
+    assert addon.S.edit == 'open' and addon.S.digits is None
+    app = App()
+    app.exchange()
+    app.say({'edit': 'confirm'})
+    assert addon.S.edit == 'checking', 'the app alone'
+    assert addon.allow(addon.S.token) and addon.S.edit == 'open'
+    assert app.out[-1] == {'edit': 'confirm'}
+    # anything else while the numbers are compared
+    for bad in (change(1), change(1, 'plan'), {'id': 1, 'op': 'status', 'args': {}}):
+        app = App()
+        app.exchange()
+        app.say(bad)
+        assert gone(app), bad
+    # out of order
+    for bad in ({'edit': 'confirm'}, {'edit': 'A', 'a': '00'}, {'edit': 'open'}):
+        app = App()
+        app.say(bad)
+        assert gone(app), bad
+    app = App()
+    app.begin()
+    app.say({'edit': 'begin'})
+    assert gone(app), 'once per connection'
+    # a public value outside the range
+    for value in (0, 1, app.edit.PRIME - 1):
+        app = App()
+        app.begin()
+        app.say({'edit': 'A', 'a': app.edit.number(value).hex()})
+        assert gone(app), value
+    # bytes under the old key lying across the change of keys
+    app = App()
+    app.begin()
+    app.say({'edit': 'A', 'a': app.A.hex()}, tick=False)
+    app.inbox += app.protocol.encode_frame(app.old[0], app.seq, {'edit': 'confirm'}, app.protocol.MAX_FROM_APP)
+    addon.tick()
+    assert gone(app)
+    # someone who knows the old keys puts a change in after the exchange
+    app = App()
+    app.exchange()
+    addon.allow(addon.S.token)
+    app.say({'edit': 'confirm'})
+    assert addon.S.edit == 'open'
+    app.inbox += app.protocol.encode_frame(app.old[0], app.seq, change(9), app.protocol.MAX_FROM_APP)
+    addon.tick()
+    assert gone(app)
+    # 60 seconds
+    app = App()
+    app.exchange()
+    token = addon.S.token
+    addon.S.edit_until = time.monotonic() - 1
+    addon.tick()
+    assert gone(app) and not addon.allow(token)
+    app = App()
+    app.exchange()
+    addon.S.edit_until = time.monotonic() - 1
+    assert not addon.allow(addon.S.token) and gone(app), 'the button itself looks at the clock'
+    # the button of an earlier connection
+    app = App()
+    app.exchange()
+    token = addon.S.token
+    addon.stop('')
+    assert not addon.allow(token)
+    app = App()
+    app.exchange()
+    assert not addon.allow(token) and addon.allow(addon.S.token)
+    app.say({'edit': 'cancel'})
+    assert gone(app)
+
+
+class Thing(Obj):
+    def __init__(self, name, **more):
+        super().__init__(name, [])
+        self.type, self.library, self.override_library, self.session_uid = 'MESH', None, None, id(self)
+        self.data = types.SimpleNamespace(library=None, override_library=None, users=1, session_uid=id(self) + 1)
+        self.animation_data, self.constraints = None, []
+        self.delta_location, self.delta_rotation_euler, self.delta_scale = (0.0,) * 3, (0.0,) * 3, (1.0,) * 3
+        self.location, self.rotation_euler, self.scale = [0.0] * 3, [0.0] * 3, [1.0] * 3
+        self.lock_location = self.lock_rotation = self.lock_scale = (False,) * 3
+        self.rotation_mode = 'XYZ'
+        for key, value in more.items():
+            setattr(self, key, value)
+
+
+def test_late_confirm():
+    # the confirmation arrives after the 60 seconds, before the periodic look at the clock
+    for pressed_here in (True, False):
+        app = App()
+        app.exchange()
+        if pressed_here:
+            assert addon.allow(addon.S.token)
+        addon.S.edit_until = time.monotonic() - 1
+        app.say({'edit': 'confirm'})
+        assert gone(app), ('opened late', pressed_here, addon.S.edit)
+    app = App()
+    app.begin()
+    addon.S.edit_until = time.monotonic() - 1
+    app.say({'edit': 'A', 'a': app.A.hex()})
+    assert gone(app) and app.out[-1].get('edit') == 'commit', 'no second value after the time'
+
+
+def test_late_change():
+    # in time when it arrives, too late when the plan has been made again
+    from aihub_link import changes
+    pushed, cube = prepare()
+    app = App()
+    app.exchange()
+    addon.allow(addon.S.token)
+    app.say({'edit': 'confirm'})
+    p = changes.plan('set_transform', {'name': 'Cube', 'location': [9, 9, 9]}, addon.S.opens)
+    slow = scene.objects.get
+
+    def late(name):
+        time.sleep(0.05)
+        return slow(name)
+
+    scene.objects.get = late
+    app.say(change(1, until=time.time() * 1000 + 20, args={'plan': p}))
+    assert app.out[-1].get('error') == 'late' and cube.location == [0.0] * 3 and not pushed, (app.out[-1], cube.location)
+
+
+def test_after_card():
+    # what is changed between the card and the approval of a new color
+    from aihub_link import changes
+    pushed, cube = prepare()
+    material = types.SimpleNamespace(name='Red', use_nodes=False, node_tree=None, session_uid=5, diffuse_color=[0.50001, 0, 0, 1])
+    slot = Slot(material)
+    slot.link = 'DATA'
+    cube._slots = [slot]
+    bpy.data.materials = Counted([material])
+
+    def plan():
+        return changes.plan('set_color', {'name': 'Cube', 'color': [0, 1, 0]}, addon.S.opens)
+
+    def stale(label, obj, name, value):
+        p, old = plan(), getattr(obj, name)
+        setattr(obj, name, value)
+        try:
+            assert plan() != p, label
+        finally:
+            setattr(obj, name, old)
+        assert plan() == p, label
+
+    stale('slot moved to the object', slot, 'link', 'OBJECT')
+    stale('another material with the same name and color', slot, 'material', types.SimpleNamespace(**dict(vars(material), session_uid=6)))
+    stale('color changed less than the card shows', material, 'diffuse_color', [0.50004, 0, 0, 1])
+    stale('a modifier added', cube, 'modifiers', [types.SimpleNamespace(type='NODES', name='GeometryNodes', show_viewport=True, show_render=True)])
+    socket = types.SimpleNamespace(is_linked=False, default_value=[0.5, 0, 0, 1])
+    material.use_nodes = True
+    material.node_tree = types.SimpleNamespace(nodes=[types.SimpleNamespace(type='BSDF_PRINCIPLED', inputs={'Base Color': socket})])
+    stale('shader color changed less than the card shows', socket, 'default_value', [0.50004, 0, 0, 1])
+    p = plan()
+    cube.data.users = 2
+    try:
+        changes.apply('set_color', p, addon.S.opens)
+        raise AssertionError('shared mesh taken')
+    except changes.Refused as e:
+        assert str(e) == 'shared-mesh'
+
+
+def test_put_back():
+    # a change that failed and was put back is told apart; also when the undo step was not made
+    from aihub_link import changes
+    pushed, cube = prepare()
+    for broken in (lambda message: 1 / 0, lambda message: {'CANCELLED'}):
+        bpy.ops.ed.undo_push = broken
+        p = changes.plan('set_transform', {'name': 'Cube', 'location': [9, 9, 9]}, addon.S.opens)
+        try:
+            got = changes.apply('set_transform', p, addon.S.opens)
+        except changes.Refused as e:
+            got = str(e)
+        assert got == 'undone' and cube.location == [0.0] * 3, (got, cube.location)
+
+
+def prepare():
+    """a saved file with one cube in object mode, ready to be changed"""
+    pushed = []
+    wm = bpy.context.window_manager
+    window.modal_operators = []
+    window.view_layer = types.SimpleNamespace(update=lambda: None)
+    scene.session_uid = 7
+    wm.is_interface_locked = False
+    bpy.context.preferences = types.SimpleNamespace(edit=types.SimpleNamespace(use_global_undo=True, undo_steps=32))
+    bpy.context.temp_override = lambda **k: contextlib.nullcontext()
+    bpy.ops = types.SimpleNamespace(ed=types.SimpleNamespace(undo_push=lambda message: pushed.append(message)))
+    save_as('C:\\room\\a.blend')
+    cube = Thing('Cube')
+    scene.objects = Counted([cube])
+    return pushed, cube
+
+
+def test_changes():
+    from aihub_link import changes
+    wm = bpy.context.window_manager
+    pushed, cube = prepare()
+    ask = {'op': 'set_transform', 'args': {'name': 'Cube', 'location': [1, 2, 3], 'rotation': [0, 0, 90]}}
+
+    def refused(word, f):
+        try:
+            f()
+        except changes.Refused as e:
+            assert str(e) == word, (word, str(e))
+            return
+        raise AssertionError('not refused: ' + word)
+
+    def plan(**more):
+        return changes.plan(ask['op'], dict(ask['args'], **more), addon.S.opens)
+
+    p = plan()
+    assert p['after']['location'] == [1.0, 2.0, 3.0] and p['before']['location'] == [0.0, 0.0, 0.0]
+    assert cube.location == [0.0] * 3 and not pushed, 'a plan changes nothing'
+    # changed after the person saw it
+    cube.location = [0.00001, 0, 0]  # smaller than what is shown
+    refused('stale', lambda: changes.apply(p['op'], p, addon.S.opens))
+    cube.location = [0.0] * 3
+    refused('stale', lambda: changes.apply(p['op'], dict(p, mark='0' * 64), addon.S.opens))
+    refused('stale', lambda: changes.apply(p['op'], p, addon.S.opens + 1))
+    refused('bad-args', lambda: changes.apply('set_color', p, addon.S.opens))
+    assert not pushed
+    # done once, one undo step
+    assert changes.apply(p['op'], p, addon.S.opens)['done']
+    assert cube.location == [1.0, 2.0, 3.0] and abs(cube.rotation_euler[2] - 1.5707963) < 1e-6 and pushed == ['AI Hub: set_transform']
+    # something goes wrong half way: put back
+    p = plan(location=[5, 5, 5])
+    window.view_layer = types.SimpleNamespace(update=lambda: 1 / 0)
+    refused('undone', lambda: changes.apply(p['op'], p, addon.S.opens))
+    assert cube.location == [1.0, 2.0, 3.0] and len(pushed) == 1
+    window.view_layer = types.SimpleNamespace(update=lambda: None)
+
+    def with_(obj, name, value, word):
+        old = getattr(obj, name)
+        setattr(obj, name, value)
+        refused(word, plan)
+        setattr(obj, name, old)
+
+    lib = object()
+    with_(cube, 'library', lib, 'linked')
+    with_(cube.data, 'library', lib, 'linked')
+    with_(cube, 'override_library', lib, 'linked')
+    moving = types.SimpleNamespace(action=None, nla_tracks=[], drivers=[1])
+    with_(cube, 'animation_data', moving, 'animated')
+    with_(cube, 'animation_data', types.SimpleNamespace(action=lib, nla_tracks=[], drivers=[]), 'animated')
+    with_(cube, 'animation_data', types.SimpleNamespace(action=None, nla_tracks=[1], drivers=[]), 'animated')
+    with_(cube, 'constraints', [1], 'constrained')
+    with_(cube, 'delta_location', (1.0, 0.0, 0.0), 'delta')
+    with_(cube, 'delta_scale', (2.0, 1.0, 1.0), 'delta')
+    with_(cube, 'lock_location', (False, True, False), 'locked')
+    with_(cube, 'rotation_mode', 'QUATERNION', 'rotation-mode')
+    with_(bpy.context, 'mode', 'EDIT_MESH', 'not-object-mode')
+    with_(bpy.app, 'is_job_running', lambda kind: kind == 'RENDER', 'rendering')
+    with_(wm, 'is_interface_locked', True, 'busy')
+    with_(window, 'modal_operators', [types.SimpleNamespace(bl_idname='TRANSFORM_OT_translate')], 'busy')
+    with_(wm, 'windows', [window, types.SimpleNamespace(scene=object(), modal_operators=[])], 'windows')
+    with_(bpy.context.preferences.edit, 'use_global_undo', False, 'no-undo')
+    with_(bpy.context.preferences.edit, 'undo_steps', 0, 'no-undo')
+    with_(bpy.data, 'filepath', '', 'unsaved')
+    # color: only a mesh of its own with at most one slot
+    bpy.data.materials = Counted([])
+
+    def color():
+        return changes.plan('set_color', {'name': 'Cube', 'color': [1, 0, 0]}, addon.S.opens)
+
+    assert color()['names']['material'] == 'AIHub_Cube'
+    for target, name, value, word in ((cube.data, 'users', 2, 'shared-mesh'), (cube, '_slots', [Slot(None), Slot(None)], 'slots'), (cube, 'type', 'LIGHT', 'not-mesh')):
+        old = getattr(target, name)
+        setattr(target, name, value)
+        refused(word, color)
+        setattr(target, name, old)
+    refused('no-object', lambda: changes.plan('set_color', {'name': 'none', 'color': [1, 0, 0]}, 0))
+    for op, args in (('exec', {}), ('set_transform', {'name': 'Cube'}), ('set_transform', {'name': 'Cube', 'scale': [0, 1, 1]}),
+                     ('set_transform', {'name': 'Cube', 'location': [float('nan'), 0, 0]}), ('set_color', {'name': 'Cube', 'color': [1, 0, True]}),
+                     ('set_color', {'name': 'Cube', 'color': [1, 0, 0], 'code': 'x'}), ('create_object', {'kind': 'monkey'})):
+        refused('bad-args', lambda: changes.plan(op, args, 0))
+    # through the connection: too late, moved, not a plan
+    app = App()
+    app.exchange()
+    addon.allow(addon.S.token)
+    app.say({'edit': 'confirm'})
+    p = plan(location=[9, 9, 9])
+    app.say(change(1, until=time.time() * 1000 - 1, args={'plan': p}))
+    assert app.out[-1] == {'id': 1, 'ok': False, 'error': 'late'} and cube.location == [1.0, 2.0, 3.0]
+    bad = change(2, args={'plan': p})
+    del bad['until']
+    app.say(bad)
+    assert app.out[-1]['error'] == 'bad-args'
+    app.say(change(3, args={'plan': p}, target={'file': 'C:\\room\\b.blend', 'opens': 0}))
+    assert app.out[-1]['error'] == 'moved'
+    app.say(change(4, 'plan', args={'op': 'set_transform', 'args': ask['args']}))
+    assert app.out[-1]['ok'], app.out[-1]
+    app.say(change(5, args={'plan': app.out[-1]['data']}))
+    assert app.out[-1]['ok'] and cube.location == [1.0, 2.0, 3.0] and len(pushed) == 2, app.out[-1]
 
 
 globals()['test_' + sys.argv[2]]()

@@ -227,6 +227,38 @@
   "valueMax": 120,
   "_tools": "진행 로그에 보이는 이름: [한 일, 하는 중]",
   "tools": {
+    "blender_status": [
+      "Blender 상태 보기",
+      "Blender 상태 보는 중"
+    ],
+    "blender_list_objects": [
+      "Blender 물체 목록 보기",
+      "Blender 물체 목록 보는 중"
+    ],
+    "blender_get_object": [
+      "Blender 물체 자세히 보기",
+      "Blender 물체 보는 중"
+    ],
+    "blender_list_materials": [
+      "Blender 재질 목록 보기",
+      "Blender 재질 보는 중"
+    ],
+    "blender_capture": [
+      "Blender 3D 화면 보기",
+      "Blender 3D 화면 찍는 중"
+    ],
+    "blender_create_object": [
+      "Blender 물체 만들기",
+      "Blender 물체 만드는 중"
+    ],
+    "blender_set_transform": [
+      "Blender 물체 옮기기·돌리기·크기",
+      "Blender 물체 옮기는 중"
+    ],
+    "blender_set_color": [
+      "Blender 물체 색 바꾸기",
+      "Blender 물체 색 바꾸는 중"
+    ],
     "editor_status": [
       "Unity 상태 보기",
       "Unity 상태 보는 중"

@@ -1,10 +1,26 @@
-// [cc/ext] The Blender tools of this stage (pure): five that only look. What the AI may ask, what goes to the add-on, and how
-// an answer becomes the text (or picture) the AI gets. Everything that comes from Blender is checked here; names in a file
+// [cc/ext] The Blender tools (pure): five that only look and three that change (make a basic object, move it, color it).
+// What the AI may ask, what goes to the add-on, what a plan of a change may look like, and how an answer becomes the text
+// (or picture) the AI gets. Everything that comes from Blender is checked here; names in a file
 // are data, never instructions. Numbers and words: config/blender.default.json.
 import words from '../../../../config/blender.default.json'
+import more from '../../../../config/external-tools-blender.default.json'
+import type { BlenderPlan, PlanValue } from './blenderLink'
 import { HIDDEN_RE, checkArgs, type ExtArgs, type ExtToolDef } from './toolCore'
 
 const look = (name: string, desc: string, fields: ExtToolDef['fields'] = {}, more: Partial<ExtToolDef> = {}): ExtToolDef => ({ name, kind: 'read', desc, fields, serverRequired: [], ...more })
+
+const KINDS = ['cube', 'sphere', 'cylinder', 'cone', 'plane'] as const
+const LOCATION_MAX = 100_000
+const ROTATION_MAX = 36_000
+const SCALE_MIN = 0.001
+const SCALE_MAX = 1000
+
+const change = (name: string, desc: string, fields: ExtToolDef['fields'], extra: Partial<ExtToolDef> = {}): ExtToolDef => ({ name, kind: 'change', desc, fields, serverRequired: [], ...extra })
+const where = (required: boolean): ExtToolDef['fields'] => ({
+  location: { type: 'vec3', limit: LOCATION_MAX, required, desc: 'Local location [x, y, z] in Blender units (Z is up)', label: '위치' },
+  rotation: { type: 'vec3', limit: ROTATION_MAX, required, desc: 'Local XYZ rotation in degrees', label: '회전(도)' },
+  scale: { type: 'vec3', limit: SCALE_MAX, required, desc: `Scale, each ${SCALE_MIN} to ${SCALE_MAX}`, label: '크기 배율' }
+})
 
 export const BLENDER_TOOLS: readonly ExtToolDef[] = [
   look('blender_status', 'The open Blender file: name, saved or not, version, mode, number of objects.'),
@@ -13,10 +29,23 @@ export const BLENDER_TOOLS: readonly ExtToolDef[] = [
     name: { type: 'string', max: 255, required: true, desc: 'The exact name of the object', label: '물체' }
   }),
   look('blender_list_materials', 'The materials of the file: name, base color (null = from a texture or nodes), objects that use it.'),
-  look('blender_capture', 'A picture of one 3D view as the person has it now (not the whole window).', {}, { picture: true })
+  look('blender_capture', 'A picture of one 3D view as the person has it now (not the whole window).', {}, { picture: true }),
+  change('blender_create_object', 'Make one basic object (size 2) in the active collection. A name that is taken gets a number. The person approves it first; the file is not saved.', {
+    kind: { type: 'string', max: 10, oneOf: KINDS, required: true, desc: 'What to make', label: '모양' },
+    name: { type: 'string', max: 63, desc: 'Name of the new object', label: '이름' },
+    ...where(false)
+  }),
+  change('blender_set_transform', 'Set the local location, XYZ rotation and / or scale of one object (absolute values, not added). The person approves it first; the file is not saved.', { name: { type: 'string', max: 255, required: true, desc: 'The exact name of the object', label: '물체' }, ...where(false) }, { anyOf: ['location', 'rotation', 'scale'] }),
+  change('blender_set_color', 'Give one mesh object a NEW material with this color (an existing material is not edited). Not for meshes shared by several objects or with several material slots.', {
+    name: { type: 'string', max: 255, required: true, desc: 'The exact name of the object', label: '물체' },
+    color: { type: 'vec3', limit: 1, required: true, desc: 'Base color [r, g, b], each 0 to 1', label: '색' }
+  })
 ]
 
-export type BlenderOp = 'status' | 'list_objects' | 'get_object' | 'list_materials' | 'capture'
+export type BlenderOp = 'status' | 'list_objects' | 'get_object' | 'list_materials' | 'capture' | BlenderChange
+export type BlenderChange = BlenderPlan['op']
+const CHANGES: readonly string[] = ['create_object', 'set_transform', 'set_color'] satisfies BlenderChange[]
+export const isChange = (op: unknown): op is BlenderChange => typeof op === 'string' && CHANGES.includes(op)
 
 /** tool name -> the add-on's op. There is no other. */
 export const BLENDER_OPS: Readonly<Record<string, BlenderOp>> = {
@@ -24,20 +53,35 @@ export const BLENDER_OPS: Readonly<Record<string, BlenderOp>> = {
   blender_list_objects: 'list_objects',
   blender_get_object: 'get_object',
   blender_list_materials: 'list_materials',
-  blender_capture: 'capture'
+  blender_capture: 'capture',
+  blender_create_object: 'create_object',
+  blender_set_transform: 'set_transform',
+  blender_set_color: 'set_color'
 }
 
-export const BLENDER_LABELS: Readonly<Record<string, string>> = words.labels
+export const BLENDER_LABELS: Readonly<Record<string, string>> = { ...words.labels, ...more.edit.labels }
 
-export type BlenderError = keyof typeof words.errors
-export const errorText = (why: string): string => (Object.prototype.hasOwnProperty.call(words.errors, why) ? words.errors[why as BlenderError] : words.errors.failed)
+const ERRORS: Readonly<Record<string, string>> = { ...words.errors, ...more.edit.errors }
+export const errorText = (why: string): string => (Object.prototype.hasOwnProperty.call(ERRORS, why) ? ERRORS[why] : ERRORS.failed)
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-/** what goes to the add-on for one op: a copy with nothing but the known values, or null */
+/** the values of a change, checked: a copy, or null */
+export function changeArgs(op: string, args: unknown): ExtArgs | null {
+  const def = isChange(op) ? BLENDER_TOOLS.find((d) => BLENDER_OPS[d.name] === op) : undefined
+  if (!def) return null
+  const got = checkArgs(def, args)
+  if (!got.ok) return null
+  const { scale, color } = got.args as { scale?: number[]; color?: number[] }
+  if (scale && !scale.every((v) => v >= SCALE_MIN)) return null
+  if (color && !color.every((v) => v >= 0)) return null
+  return got.args
+}
+
+/** what goes to the add-on for one op that only looks: a copy with nothing but the known values, or null */
 export function opArgs(op: string, args: unknown): ExtArgs | null {
   const def = BLENDER_TOOLS.find((d) => BLENDER_OPS[d.name] === op)
-  if (!def) return null
+  if (!def || isChange(op)) return null
   if (op === 'capture') {
     // the app's own value, never the AI's
     const edge = isObj(args) ? args.maxEdge : undefined
@@ -82,6 +126,29 @@ export function parseHello(raw: unknown): BlenderHello | null {
   if (typeof dir !== 'string' || !dir || dir.length > 1000 || dir.includes('\0') || /^[\\/]{2}/.test(dir)) return null
   if (!Number.isInteger(pid) || (pid as number) <= 0 || typeof version !== 'string' || !/^\d{1,2}\.\d{1,2}\.\d{1,3}$/.test(version)) return null
   return { ...state, pid: pid as number, version, dir }
+}
+
+const planValue = (v: unknown): v is PlanValue =>
+  v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 255) || (Array.isArray(v) && v.length <= 4 && v.every((x) => typeof x === 'number' && Number.isFinite(x)))
+
+const record = <T>(raw: unknown, keys: readonly string[], ok: (v: unknown) => v is T): Record<string, T> | null => {
+  if (!isObj(raw) || Object.keys(raw).some((k) => !keys.includes(k)) || !Object.values(raw).every(ok)) return null
+  return { ...raw } as Record<string, T>
+}
+const short = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 255
+
+/** the add-on's plan, checked against what was asked: what the card shows must be what was asked for. null = not so */
+export function parsePlan(raw: unknown, op: string, args: ExtArgs): BlenderPlan | null {
+  if (!isObj(raw) || !isChange(op) || raw.op !== op || typeof raw.mark !== 'string' || !/^[0-9a-f]{64}$/.test(raw.mark)) return null
+  const before = record(raw.before, ['location', 'rotation', 'scale', 'material', 'color'], planValue)
+  const after = record(raw.after, ['kind', 'location', 'rotation', 'scale', 'color'], planValue)
+  const names = record(raw.names, ['object', 'collection', 'scene', 'material'], short)
+  if (!before || !after || !names?.object) return null
+  for (const [k, v] of Object.entries(args)) if (k !== 'name' && JSON.stringify(after[k]) !== JSON.stringify(v)) return null
+  // nothing but what was asked for (a new object also says where it is put when that was left out)
+  if (op !== 'create_object' && (Object.keys(after).some((k) => !(k in args)) || names.object !== args.name)) return null
+  if (op === 'set_color' && !names.material) return null
+  return { op, before, after, names, mark: raw.mark }
 }
 
 /** is version a ("5.3", "5.3.1") at least b? */

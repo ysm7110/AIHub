@@ -1,14 +1,16 @@
 // [cc/ext] Blender joins the gate (./index.ts addExtProgram), and the cc:blender* IPC: is it ready, install the add-on, connect with the
-// number the person copied in Blender, disconnect. The number is only handed on: it is never stored, logged, sent back or put
+// number the person copied in Blender, open changing (both sides show six digits and the person presses on both), disconnect. The
+// digits leave main only in the answer to cc:blenderEditStart: never in a list, event, record or anything an AI reads.
+// The number is only handed on: it is never stored, logged, sent back or put
 // into an error or event. What it opens and when it is used up: ./servers/blenderPipe.ts, ./servers/blenderLink.ts.
 import { shell } from 'electron'
 import words from '../../../config/external-tools-blender.default.json'
-import { BLENDER_OPENS, type BlenderDone, type BlenderSetupView } from '../../shared/ipc'
+import { BLENDER_OPENS, type BlenderDone, type BlenderEditAnswer, type BlenderSetupView } from '../../shared/ipc'
 import { handle } from '../ipc/handle'
 import { getMainWindow } from '../windows/mainWindow'
 import { addExtProgram, extFilesChanged } from './index'
 import { blenderHost, blenderName } from './servers/blender'
-import { blenders, connectBlender, disconnectBlender, onBlenders, type Blender } from './servers/blenderLink'
+import { blenders, cancelEdit, confirmEdit, connectBlender, disconnectBlender, onBlenders, startEdit, type Blender } from './servers/blenderLink'
 import { blenderReady, installAddon } from './servers/blenderSetup'
 
 const W = words.ipc
@@ -18,12 +20,25 @@ const CODE_MAX = 200
 
 const setup = (): BlenderSetupView => ({
   ...blenderReady(),
-  connected: blenders().map((b) => ({ id: b.id, name: b.name, program: blenderName(b.version), text: b.trusted ? '' : words.files.untrusted }))
+  connected: blenders().map((b) => ({ id: b.id, name: b.name, program: blenderName(b.version), text: b.trusted ? '' : words.files.untrusted, edit: b.edit }))
 })
 const done = (r: { ok: boolean; text: string }): BlenderDone => ({ ok: r.ok, text: r.text, setup: setup() })
 
 /** what a room or the window shows of them (not: unsaved changes, mode) */
-const shown = (list: readonly Blender[]): string => JSON.stringify(list.map((b) => [b.id, b.file, b.name, b.opens, b.trusted]))
+const shown = (list: readonly Blender[]): string => JSON.stringify(list.map((b) => [b.id, b.file, b.name, b.opens, b.trusted, b.edit, b.addonDir]))
+
+/** the connection a request names ('' = it is over) */
+const idOf = (req: { id?: unknown } | undefined): string => {
+  const id = req?.id
+  if (typeof id !== 'string' || !id || id.length > 100) throw new Error('잘못된 값')
+  return blenders().some((b) => b.id === id) ? id : ''
+}
+/** one step of opening the changes. Whatever goes wrong is told without its own words */
+const step = async (req: { id?: unknown } | undefined, f: (id: string) => Promise<{ ok: boolean; text: string }>): Promise<BlenderDone> => {
+  const id = idOf(req)
+  if (!id) return done({ ok: false, text: W.gone })
+  return done(await f(id).catch(() => ({ ok: false, text: words.edit.failed })))
+}
 
 let connecting = false
 
@@ -54,12 +69,22 @@ export function registerBlenderIpc(): void {
     }
   })
   handle('cc:blenderDisconnect', (req) => {
-    const id: unknown = req?.id
-    if (typeof id !== 'string' || id.length > 100) throw new Error('잘못된 값')
-    if (!blenders().some((b) => b.id === id)) return done({ ok: false, text: W.gone })
+    const id = idOf(req)
+    if (!id) return done({ ok: false, text: W.gone })
     disconnectBlender(id)
     return done({ ok: true, text: W.disconnected })
   })
+  handle('cc:blenderEditStart', async (req): Promise<BlenderEditAnswer> => {
+    let digits = ''
+    const r = await step(req, async (id) => {
+      const got = await startEdit(id)
+      if (got.ok && /^\d{6}$/.test(got.digits ?? '')) digits = got.digits ?? ''
+      return { ok: !!digits, text: got.text }
+    })
+    return { ...r, digits }
+  })
+  handle('cc:blenderEditConfirm', (req) => step(req, confirmEdit))
+  handle('cc:blenderEditCancel', (req) => step(req, cancelEdit))
   handle('cc:blenderOpen', async (req) => {
     if (!BLENDER_OPENS.includes(req?.what)) throw new Error('잘못된 값')
     try {

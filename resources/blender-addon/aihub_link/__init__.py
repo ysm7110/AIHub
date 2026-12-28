@@ -4,14 +4,18 @@
 The person presses [연결 번호 복사]: a one-time code is made here and copied. For two minutes the pipe whose name
 follows from the code is looked for. AI Hub (given the code by the person) opens it, proves first that it knows the
 code, then Blender proves it. The code is never written to a file and is forgotten after the handshake.
+
+Such a connection only looks. To change things the person asks for it in AI Hub, a second key is made (edit.py) and
+both screens show six digits: the person presses on BOTH sides. Until then every change is refused.
 """
 import os
+import secrets
 import time
 import uuid
 
 import bpy
 
-from . import pipe, protocol, views
+from . import changes, edit, pipe, protocol, views
 
 WAIT_S = 120.0
 HANDSHAKE_S = 5.0
@@ -19,6 +23,7 @@ RETRY_S = 0.5
 TICK_S = 0.05
 STATE_S = 0.5
 QUEUE_MAX = 32
+EDIT_S = 60.0
 
 
 class Session:
@@ -45,6 +50,17 @@ class Session:
         self.state = None
         self.next_state = 0.0
         self.deadline = 0.0
+        # changing: view -> checking -> open. One try per connection; all of it ends with the connection.
+        self.bound = None  # what the second key is tied to
+        self.edit = 'view'
+        self.stage = ''  # while checking: commit (waiting for the app's value) | confirm (digits shown)
+        self.tried = False
+        self.secret = None
+        self.digits = None
+        self.token = None  # of the one button that may still be pressed
+        self.mine = False
+        self.theirs = False
+        self.edit_until = 0.0
 
 
 S = Session()
@@ -132,6 +148,92 @@ def send(obj):
     S.sent += 1
 
 
+def is_change(msg):
+    op = msg.get('op') if isinstance(msg, dict) else None
+    return isinstance(op, str) and (op == 'plan' or op in changes.MAKE)
+
+
+def open_when_both():
+    if S.mine and S.theirs:
+        S.edit = 'open'
+        S.stage = ''
+        S.digits = None
+        S.state = None  # tell the app how things are now
+        S.next_state = 0.0
+    redraw()
+
+
+def edit_message(msg, now):
+    """The messages that make the second key. Handled at once and in order: the keys change between two of them."""
+    kind = msg.get('edit')
+    # the clock is looked at as each one arrives: what comes too late opens nothing, also before the next tick
+    if S.edit == 'checking' and time.monotonic() > S.edit_until:
+        stop('60초가 지나 연결을 끊었어요. 번호를 새로 복사하세요.')
+        return
+    if kind == 'begin':
+        if S.edit != 'view' or S.tried:
+            raise protocol.ProtocolError('once per connection')
+        S.tried = True
+        S.edit, S.stage = 'checking', 'commit'
+        S.queue = []  # nothing asked before is done after
+        S.secret = edit.private()
+        S.edit_until = now + EDIT_S
+        send({'edit': 'commit', 'c': edit.commitment(edit.public(S.secret)).hex()})
+    elif kind == 'A' and S.stage == 'commit':
+        mine = edit.public(S.secret)
+        theirs = bytes.fromhex(msg.get('a') if isinstance(msg.get('a'), str) else '')
+        z = edit.shared(S.secret, theirs)
+        nc, ns, hello_bytes = S.bound
+        digits, to_blender, to_app = edit.values(z, nc, ns, hello_bytes, edit.commitment(mine), theirs, mine)
+        send({'edit': 'B', 'b': mine.hex()})  # the last message under the old key
+        if S.decoder.buf:
+            raise protocol.ProtocolError('sent across the change of keys')
+        S.keys = (to_blender, to_app)
+        S.decoder = protocol.Decoder(to_blender, protocol.MAX_FROM_APP)
+        S.sent = 0
+        S.secret = None
+        S.stage, S.digits, S.token = 'confirm', digits, secrets.token_hex(16)
+    elif kind == 'confirm' and S.stage == 'confirm' and not S.theirs:
+        S.theirs = True
+        open_when_both()
+    elif kind == 'cancel':
+        stop('AI Hub 에서 그만두어 연결을 끊었어요.')
+    else:
+        raise protocol.ProtocolError('not now')
+    redraw()
+
+
+def allow(token):
+    """The button in Blender: only the one that was drawn for this very exchange, once."""
+    if S.phase != 'connected' or S.edit != 'checking' or S.stage != 'confirm' or not token or token != S.token:
+        return False
+    if time.monotonic() > S.edit_until:
+        stop('60초가 지나 연결을 끊었어요. 번호를 새로 복사하세요.')
+        return False
+    S.mine, S.token = True, None
+    try:
+        send({'edit': 'confirm'})
+    except (OSError, protocol.ProtocolError):
+        lost()
+        return False
+    open_when_both()
+    return True
+
+
+def receive(msg, now):
+    """One message of a connection that stands."""
+    if isinstance(msg, dict) and 'edit' in msg:
+        edit_message(msg, now)
+    elif S.edit == 'checking':
+        raise protocol.ProtocolError('nothing else while the numbers are compared')
+    elif is_change(msg) and S.edit != 'open':
+        send(answer(msg))  # refused as it arrives, never kept for later
+    else:
+        S.queue.append(msg)
+        if len(S.queue) > QUEUE_MAX:
+            raise protocol.ProtocolError('too many')
+
+
 def answer(msg):
     rid = msg.get('id') if isinstance(msg, dict) else None
     op = msg.get('op') if isinstance(msg, dict) else None
@@ -139,6 +241,8 @@ def answer(msg):
     if type(rid) is not int or rid in S.seen:
         raise protocol.ProtocolError('bad request')  # a request is done once
     S.seen.add(rid)
+    if is_change(msg) and S.edit != 'open':
+        return {'id': rid, 'ok': False, 'error': 'not-open'}
     # asked in the very turn that looks: the file may have changed since the app was last told
     target = msg.get('target')
     track()
@@ -146,6 +250,24 @@ def answer(msg):
         S.next_state = 0.0
         return {'id': rid, 'ok': False, 'error': 'moved'}
     fn = views.OPS.get(op) if isinstance(op, str) else None
+    if op == 'plan':
+        def fn(a):
+            return changes.plan(a.get('op'), a.get('args'), S.opens)
+    elif isinstance(op, str) and op in changes.MAKE:
+        until = msg.get('until')
+        if type(until) not in (int, float):
+            return {'id': rid, 'ok': False, 'error': 'bad-args'}
+
+        def late():
+            return time.time() * 1000 > until  # the app has given up: not done late
+
+        def fn(a):
+            if late():
+                raise views.Refused('late')
+            try:
+                return changes.apply(op, a.get('plan'), S.opens, late)
+            finally:
+                S.next_state = 0.0
     if fn is None:
         return {'id': rid, 'ok': False, 'error': 'bad-op'}
     if not isinstance(args, dict):
@@ -194,7 +316,7 @@ def step(now):
             return
         line, rest = bytes(S.line).split(b'\n', 1)
         me = hello()
-        out, to_blender, to_app = protocol.answer_app(S.code, S.nonce, line, me)
+        out, to_blender, to_app, S.bound = protocol.answer_app(S.code, S.nonce, line, me)
         S.state = {k: me[k] for k in ('file', 'opens', 'dirty', 'mode')}  # a change from now on is told
         S.keys = (to_blender, to_app)
         S.decoder = protocol.Decoder(to_blender, protocol.MAX_FROM_APP)
@@ -207,7 +329,11 @@ def step(now):
     if S.line:
         data = bytes(S.line) + data
         S.line = bytearray()
-    for msg in S.decoder.feed(data):
+    S.decoder.push(data)
+    while S.phase != 'idle':
+        msg = S.decoder.next()
+        if msg is None:
+            break
         if S.phase == 'welcome':
             if msg != {'welcome': True}:
                 raise protocol.ProtocolError('no welcome')
@@ -218,12 +344,16 @@ def step(now):
             S.message = ''
             redraw()
             continue
-        S.queue.append(msg)
-        if len(S.queue) > QUEUE_MAX:
-            raise protocol.ProtocolError('too many')
+        receive(msg, now)
+    if S.phase == 'idle':
+        return
     if S.phase == 'welcome':
         if now > S.deadline:
             raise protocol.ProtocolError('no welcome')
+        return
+    if S.edit == 'checking':
+        if now > S.edit_until:
+            stop('60초가 지나 연결을 끊었어요. 번호를 새로 복사하세요.')
         return
     if now >= S.next_state:
         S.next_state = now + STATE_S
@@ -284,6 +414,18 @@ class AIHUB_OT_disconnect(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class AIHUB_OT_allow_edit(bpy.types.Operator):
+    bl_idname = 'aihub.allow_edit'
+    bl_label = '숫자가 같아요, 바꾸기 허용'
+    bl_description = 'AI Hub 에 보이는 숫자와 같을 때만 누르세요'
+    bl_options = {'INTERNAL'}  # not in the search, not repeated
+
+    token: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        return {'FINISHED'} if allow(self.token) else {'CANCELLED'}
+
+
 class AIHUB_PT_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -294,6 +436,24 @@ class AIHUB_PT_panel(bpy.types.Panel):
         col = self.layout.column()
         if S.phase == 'connected':
             col.label(text='AI Hub 와 연결됐어요.', icon='CHECKMARK')
+            if S.edit == 'open':
+                col.label(text='바꾸기를 허용했어요.')
+                col.label(text='바꿀 때마다 AI Hub 가 물어봐요.')
+            elif S.stage == 'confirm':
+                col.separator()
+                col.label(text='확인 숫자:  %s %s' % (S.digits[:3], S.digits[3:]))
+                col.label(text='AI Hub 에 보이는 숫자와')
+                col.label(text='같을 때만 누르세요.')
+                if S.mine:
+                    col.label(text='AI Hub 에서도 눌러 주세요.')
+                else:
+                    col.operator('aihub.allow_edit').token = S.token
+                col.operator('aihub.disconnect', text='숫자가 달라요 (연결 끊기)')
+                return
+            elif S.edit == 'checking':
+                col.label(text='확인 숫자를 만드는 중이에요.')
+            else:
+                col.label(text='지금은 보기만 할 수 있어요.')
             col.operator('aihub.disconnect')
             return
         col.operator('aihub.copy_code', icon='COPYDOWN')
@@ -307,7 +467,7 @@ class AIHUB_PT_panel(bpy.types.Panel):
         col.label(text='대화에는 붙여넣지 마세요.')
 
 
-CLASSES = (AIHUB_OT_copy_code, AIHUB_OT_disconnect, AIHUB_PT_panel)
+CLASSES = (AIHUB_OT_copy_code, AIHUB_OT_disconnect, AIHUB_OT_allow_edit, AIHUB_PT_panel)
 
 
 def register():
