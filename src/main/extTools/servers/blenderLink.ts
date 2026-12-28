@@ -3,7 +3,7 @@
 // ever sent, a request is sent once, and nothing is sent to a Blender whose installed add-on is not the app's.
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { basename } from 'node:path'
+import { win32 } from 'node:path'
 import { clipboard } from 'electron'
 import words from '../../../../config/blender.default.json'
 import { atLeast, errorText, opArgs, parseHello, parseState, type BlenderCalled, type BlenderFile } from './blenderCore'
@@ -82,7 +82,7 @@ export function createBlenderHub(d: LinkDeps) {
     pid: e.pid,
     version: e.version,
     file: e.file,
-    name: e.state.file ? basename(e.state.file) : UNSAVED,
+    name: e.state.file ? win32.basename(e.state.file) : UNSAVED,
     opens: e.state.opens,
     dirty: e.state.dirty,
     mode: e.state.mode,
