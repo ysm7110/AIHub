@@ -512,7 +512,7 @@ function askCard(s: ExtSession, tool: string, ext: ExtCardInfo, signal: AbortSig
     }, ANSWER_MS)
     const taken = (): void => resolvePending(run, requestId, 'cancelled')
     signal.addEventListener('abort', taken, { once: true })
-    const request = { requestId, toolName, kind: 'external' as const, summary: `${ext.program} · ${ext.action}`, ext }
+    const request = { requestId, toolName, kind: 'external' as const, summary: ext.action.startsWith(ext.program) ? ext.action : `${ext.program} · ${ext.action}`, ext }
     run.pending.set(requestId, {
       request,
       kind: 'external',

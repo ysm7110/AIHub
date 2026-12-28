@@ -259,6 +259,7 @@ const linkTo = (key: string): ExtLink => ({
 
 const program: ExtProgram = {
   name: 'Blender',
+  locks: '이 파일을',
   tools: BLENDER_TOOLS,
   plans,
   picture: (_tool, call) =>

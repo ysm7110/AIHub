@@ -154,6 +154,8 @@ export interface ExtPlans {
 /** what the server module knows (./servers/unityCore.ts) */
 export interface ExtProgram {
   name: string
+  /** what one room at a time may change, with 을/를 */
+  locks?: string
   tools: readonly ExtToolDef[]
   /** every change goes this way then (ExtHub planned), and what is said below about changes is not asked */
   plans?: ExtPlans
@@ -516,7 +518,7 @@ export class ExtHub {
     if (r.claimed) return
     this.owner.set(s.project, s.serverId)
     const got = this.lock(s.project, () => this.locks.claim(s.project, { runId: s.runId, roomId: s.roomId, roomName: this.d.now(s).roomName }))
-    if (!got.ok) throw new Refused('locked', `지금 '${got.by.roomName}' 방이 이 프로젝트를 고치는 중이라 바꾸지 않았어요. 그 방의 작업이 끝난 뒤 다시 해 주세요.`)
+    if (!got.ok) throw new Refused('locked', `지금 '${got.by.roomName}' 방이 ${this.d.program(s.serverId).locks ?? '이 프로젝트를'} 고치는 중이라 바꾸지 않았어요. 그 방의 작업이 끝난 뒤 다시 해 주세요.`)
     r.claimed = true
   }
 
