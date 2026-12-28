@@ -631,7 +631,7 @@ export function PermissionCard({ req, onAnswer, onSaveRule, onExplain }: CardPro
           거절
         </button>
         {!req.rule && !helperCall && (
-          <button className="cx-btn" onClick={() => onAnswer('allowAlways')} title="이 방에서는 이 도구를 다시 묻지 않아요">
+          <button className="cx-btn cc-perm-lasting" onClick={() => onAnswer('allowAlways')} title="이 방에서는 이 도구를 다시 묻지 않아요">
             이 방에서 {words ? `${words.action}(${req.toolName})` : `'${req.toolName}'`} 계속 허용
           </button>
         )}

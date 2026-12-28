@@ -15,27 +15,27 @@ export const THEME_FIELDS: { key: string; label: string }[] = [
 ]
 
 export const DARK_VARS: Record<string, string> = {
-  '--bg': '#16171d',
-  '--bg-elev': '#1e1f27',
-  '--bg-hover': '#2a2b35',
-  '--border': '#2f303b',
-  '--text': '#e6e6ec',
-  '--text-dim': '#9a9bab',
+  '--bg': '#111218',
+  '--bg-elev': '#1a1c26',
+  '--bg-hover': '#272a39',
+  '--border': '#2b2d3a',
+  '--text': '#eeeef4',
+  '--text-dim': '#9a9db3',
   '--accent': '#7c6cf2',
   '--accent-weak': 'rgba(124, 108, 242, 0.18)',
-  '--danger': '#ef6b73'
+  '--danger': '#f87171'
 }
 
 export const LIGHT_VARS: Record<string, string> = {
-  '--bg': '#f6f6f9',
-  '--bg-elev': '#ffffff',
-  '--bg-hover': '#ececf2',
-  '--border': '#d9dae3',
-  '--text': '#1c1d24',
-  '--text-dim': '#6b6c7c',
-  '--accent': '#6355e0',
-  '--accent-weak': 'rgba(99, 85, 224, 0.14)',
-  '--danger': '#d6454f'
+  '--bg': '#ffffff',
+  '--bg-elev': '#f5f6fa',
+  '--bg-hover': '#eaecf4',
+  '--border': '#dfe1ea',
+  '--text': '#171923',
+  '--text-dim': '#5e6378',
+  '--accent': '#6353e8',
+  '--accent-weak': 'rgba(99, 83, 232, 0.12)',
+  '--danger': '#cf2a35'
 }
 
 /** accent-weak is derived from the accent color so users edit only one value. */

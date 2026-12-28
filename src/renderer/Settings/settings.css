@@ -41,7 +41,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(8, 9, 14, 0.58);
+}
+:root[data-theme='light'] .cx-backdrop {
+  background: rgba(22, 25, 42, 0.4);
 }
 .cx-modal {
   display: flex;
@@ -49,8 +52,8 @@
   width: min(720px, calc(100vw - 48px));
   height: min(640px, calc(100vh - 48px));
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
   box-shadow: var(--shadow-pop);
   overflow: hidden;
   user-select: text;
@@ -278,17 +281,17 @@ p.cx-ok {
   cursor: default;
 }
 .cx-btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
 }
 .cx-btn.primary:hover:not(:disabled) {
-  filter: brightness(1.1);
-  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-fill);
 }
 .cx-btn.primary:active:not(:disabled) {
   filter: brightness(0.95);
-  background: var(--accent);
+  background: var(--accent-fill);
 }
 .cx-btn.danger:hover:not(:disabled) {
   color: var(--danger);
@@ -368,8 +371,8 @@ p.cx-ok {
   border-left: 1px solid var(--border);
 }
 .cx-seg button.on {
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-fill);
+  color: var(--on-accent);
 }
 .cx-kbd {
   width: 200px;

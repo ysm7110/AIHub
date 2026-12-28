@@ -36,14 +36,18 @@ export function planHead(
   avail: number,
   availWithMore: number,
   gap: number,
-  alwaysMenu: readonly string[] = []
+  alwaysMenu: readonly string[] = [],
+  /** how much wider the menu button is with full labels (it names what is on) than with short ones */
+  moreExtra = 0,
+  /** chips that never move to the menu, however narrow the header is (head.alwaysRow) */
+  alwaysRow: readonly string[] = []
 ): FitResult {
   const pinned = new Set(alwaysMenu)
   const rest = items.filter((i) => !pinned.has(i.key))
   const out = new Set(items.filter((i) => pinned.has(i.key)).map((i) => i.key))
   const result = (compact: boolean): FitResult => ({ compact, hidden: items.filter((i) => out.has(i.key)).map((i) => i.key) })
   const room = out.size ? availWithMore : avail
-  if (rowWidth(rest.map((i) => i.full), gap) <= room) return result(false)
+  if (rowWidth(rest.map((i) => i.full), gap) <= room - (out.size ? moreExtra : 0)) return result(false)
   if (rowWidth(rest.map((i) => i.compact), gap) <= room) return result(true)
   const keep = [...rest]
   // least important first; among equals the one further right goes first
@@ -53,6 +57,7 @@ export function planHead(
     .map((x) => x.it)
   for (const it of order) {
     if (rowWidth(keep.map((i) => i.compact), gap) <= availWithMore) break
+    if (alwaysRow.includes(it.key)) continue
     keep.splice(keep.indexOf(it), 1)
     if (it.compact > 0 || it.full > 0) out.add(it.key)
   }

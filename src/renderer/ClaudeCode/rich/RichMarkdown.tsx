@@ -238,7 +238,7 @@ function mermaidOptions(dark: boolean): MermaidOptions {
         pieTitleTextSize: '16px',
         pieSectionTextSize: '13px',
         pieLegendTextSize: '13px',
-        pieStrokeColor: dark ? '#16171d' : '#ffffff',
+        pieStrokeColor: dark ? '#111218' : '#ffffff',
         pieOuterStrokeColor: dark ? '#2f303b' : '#d5d6de',
         pieStrokeWidth: '1px',
         // xychart does not follow the dark theme by itself (white box, black text)

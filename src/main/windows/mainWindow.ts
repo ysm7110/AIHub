@@ -34,7 +34,7 @@ export function createMainWindow(): BrowserWindow {
     show: false,
     title: 'AI Hub',
     icon: iconPath,
-    backgroundColor: '#16171d',
+    backgroundColor: '#111218',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/app.cjs'),

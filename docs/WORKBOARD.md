@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-29 | 화면 다듬기 방 (집 PC) | 화면 다듬기 2·3차 | src/renderer 의 ClaudeCode(방 머리·입력창·방 설정·css), TabBar, styles.css, Settings/theme.ts·settings.css, Activity/activity.css |

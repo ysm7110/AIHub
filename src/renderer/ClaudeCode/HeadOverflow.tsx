@@ -1,4 +1,5 @@
 // [cc] Room header chips that adapt to the header's real width (not the window: works with any app zoom / split).
+// The menu button is [옵션 ▾]: it names the options that are on (short labels: how many).
 // Every render the chips in the row are measured with full and short labels (.cc-chip-long hidden by
 // ".cc-head.compact"); headFit.ts planHead decides: as is → short labels → the least important chips (priority in
 // narrow.config.json) move to a "⋯" menu under the header. The menu is drawn over the chat: useOverlay(true).
@@ -6,7 +7,7 @@
 // them is among the items).
 // Chips moved to the menu are remounted there (their own popovers keep working inside the menu).
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { Ellipsis } from 'lucide-react'
+import { ChevronDown, SlidersHorizontal } from 'lucide-react'
 import { useOverlay } from '../layout/overlay'
 import { planHead, sameFit, type FitResult } from './headFit'
 import { Ic } from './icons'
@@ -28,6 +29,8 @@ interface Props {
   roomId: string
   /** width kept for the name place when something else is drawn there (the find box, ChatFind.tsx) */
   mainMin?: number
+  /** names of the options inside the menu that are on now (답변 방식을 바꾸는 것만) */
+  onNames?: string[]
 }
 
 const PRIO: Record<string, number> = cfg.head.priority
@@ -36,9 +39,10 @@ const ALWAYS_MENU: string[] = cfg.head.alwaysMenu
 /** a chip never measured yet (it started in the menu): assumed width until it comes back and is measured */
 const GUESS_FULL = 110
 const GUESS_COMPACT = 90
-const MORE_W = 26
+/** the [옵션] button before it is measured */
+const MORE_W = 62
 
-export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Props): React.JSX.Element {
+export function HeadOverflow({ headRef, items, level = '', roomId, mainMin, onNames = [] }: Props): React.JSX.Element {
   const rowRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLDivElement>(null)
   const widths = useRef(new Map<string, { full: number; compact: number }>())
@@ -67,8 +71,10 @@ export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Pr
     const els = [...row.children] as HTMLElement[]
     head.classList.remove('compact')
     const full = els.map((el) => el.offsetWidth)
+    const moreFull = moreRef.current?.offsetWidth || MORE_W
     head.classList.add('compact')
     const short = els.map((el) => el.offsetWidth)
+    const moreShort = moreRef.current?.offsetWidth || MORE_W
     if (!wasCompact) head.classList.remove('compact')
     els.forEach((el, i) => {
       const k = el.dataset.key
@@ -90,7 +96,7 @@ export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Pr
     const nameMin = mainMin ?? Math.max(72, Math.min(name?.scrollWidth ?? 0, cfg.head.nameMinPx))
     // items in the line: the others + name + row (+ ⋯)
     const avail = head.clientWidth - pad - others - nameMin - gap * (count + 1) - cfg.head.spareMinPx
-    const availWithMore = avail - MORE_W - gap
+    const availWithMore = avail - moreShort - gap
     const next = planHead(
       items.map((it) => {
         const w = widths.current.get(it.key)
@@ -99,7 +105,9 @@ export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Pr
       avail,
       availWithMore,
       gap,
-      ALWAYS_MENU
+      ALWAYS_MENU,
+      Math.max(0, moreFull - moreShort),
+      cfg.head.alwaysRow
     )
     if (!sameFit(next, fit)) setFit(next)
   })
@@ -138,6 +146,9 @@ export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Pr
   const inRow = items.filter((it) => !hidden.has(it.key))
   const inMenu = items.filter((it) => hidden.has(it.key))
   const ctxHidden = hidden.has('ctx')
+  // room left under the header (a low pane, 격자 4분할): the menu scrolls inside it
+  const head = headRef.current
+  const menuMax = Math.max(120, (head?.parentElement?.clientHeight ?? 600) - (head?.offsetHeight ?? 46) - 12)
   void tick // re-render on resize; the measuring effect does the rest
 
   return (
@@ -152,20 +163,27 @@ export function HeadOverflow({ headRef, items, level = '', roomId, mainMin }: Pr
       {inMenu.length > 0 && (
         <div className="cc-hmore" ref={moreRef}>
           <button
-            className={`cc-icon cc-head-more cc-hmore-btn${open ? ' on' : ''}${ctxHidden && level ? ` ${level}` : ''}`}
-            title={open ? '버튼 더 보기 닫기' : '버튼 더 보기'}
-            aria-label="버튼 더 보기"
+            className={`cc-chip cc-chip-btn cc-hmore-btn${open || onNames.length ? ' on' : ''}${ctxHidden && level ? ` ${level}` : ''}`}
+            title={cfg.head.menuTip + (onNames.length ? `\n켜짐: ${onNames.join(', ')}` : '')}
+            aria-label={cfg.head.menuLabel + (onNames.length ? ` (켜짐: ${onNames.join(', ')})` : '')}
             aria-haspopup="menu"
             aria-expanded={open}
             onClick={() => setOpen((o) => !o)}
           >
-            <Ic icon={Ellipsis} size="md" />
+            <Ic icon={SlidersHorizontal} size="xs" />
+            {onNames.length > 0 && <span className="cc-chip-long">{`${cfg.head.menuLabel}: ${onNames.join(' · ')}`}</span>}
+            <span className={onNames.length ? 'cc-opt-short' : undefined}>
+              {cfg.head.menuLabel}
+              {onNames.length ? ` ${onNames.length}` : ''}
+            </span>
+            <Ic icon={ChevronDown} size="xs" />
           </button>
           {open && (
             <div
               className="cc-hmenu"
               role="menu"
-              aria-label="버튼 더 보기"
+              aria-label={cfg.head.menuLabel}
+              style={{ '--cc-hmenu-max': `${menuMax}px` } as React.CSSProperties}
               onClick={() => {
                 // a chip that opened a full window (결과물 …) must not leave this menu open behind it. A window drawn
                 // inside the menu (승인 규칙, Unity) lives in the chip itself, so the menu has to stay for those.

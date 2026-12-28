@@ -65,7 +65,7 @@ function readLook(): ChartLook {
     text: v('--text', '#e6e6ec'),
     dim: v('--text-dim', '#9a9bab'),
     border: v('--border', '#2f303b'),
-    bg: v('--bg', '#16171d'),
+    bg: v('--bg', '#111218'),
     font: v('--font', "'Segoe UI', 'Malgun Gothic', sans-serif"),
     palette: CHART_PALETTE
   }

@@ -102,10 +102,10 @@ function buildTheme(): ITheme {
   const accent = cssVar('--accent', '#7c6cf2')
   return {
     ...(light ? LIGHT_ANSI : DARK_ANSI),
-    background: cssVar('--bg', '#16171d'),
+    background: cssVar('--bg', '#111218'),
     foreground: cssVar('--text', '#e6e6ec'),
     cursor: accent,
-    cursorAccent: cssVar('--bg', '#16171d'),
+    cursorAccent: cssVar('--bg', '#111218'),
     selectionBackground: cssVar('--accent-weak', 'rgba(124,108,242,0.35)'),
     selectionInactiveBackground: cssVar('--accent-weak', 'rgba(124,108,242,0.2)')
   }

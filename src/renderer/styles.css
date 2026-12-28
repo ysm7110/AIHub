@@ -1,24 +1,30 @@
 /* [shell] Base app styles. Theme variables are overridden by customization-dev (Settings > 테마). */
 :root {
-  --bg: #16171d;
-  --bg-elev: #1e1f27;
-  --bg-hover: #2a2b35;
-  --border: #2f303b;
-  --text: #e6e6ec;
-  --text-dim: #9a9bab;
+  --bg: #111218;
+  --bg-elev: #1a1c26;
+  --bg-hover: #272a39;
+  --border: #2b2d3a;
+  --text: #eeeef4;
+  --text-dim: #9a9db3;
   --accent: #7c6cf2;
   --accent-weak: rgba(124, 108, 242, 0.18);
-  --danger: #ef6b73;
-  --radius: 6px;
+  --danger: #f87171;
+  /* 카드 바탕 · 진한 테두리: 위 색에서 계산해요 (직접 고른 테마에서도 어울리게) */
+  --bg-card: color-mix(in srgb, var(--bg-elev) 97%, var(--text));
+  --border-strong: color-mix(in srgb, var(--border) 82%, var(--text));
+  /* 강조색으로 채운 단추: 글자가 읽히게 조금 진하게, 글자색은 바탕 밝기에 맞춰 검정/흰색 */
+  --accent-fill: color-mix(in srgb, var(--accent) 86%, #000);
+  --on-accent: contrast-color(var(--accent-fill));
+  --radius: 8px;
   --font: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
   /* 공통 디자인 토큰 (UI 폴리싱 1차) */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
   --font-xs: 11px;
   --font-sm: 12px;
   --font-md: 13px;
@@ -47,14 +53,17 @@
   --focus-ring: 0 0 0 2px var(--accent-weak), 0 0 0 1px var(--accent);
   /* 이 방에서 찾기(Ctrl+F): 지금 고른 곳. 다른 찾은 곳은 --accent-weak */
   --find-now: rgba(255, 166, 0, 0.5);
-  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.24);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
   --ease: 120ms ease;
   color-scheme: dark;
 }
 :root[data-theme='light'] {
-  --warn: #b7791f;
-  --ok: #1f8a5b;
-  --shadow-pop: 0 8px 24px rgba(30, 30, 50, 0.18);
+  --warn: #925d0c;
+  --ok: #18774d;
+  --bg-card: var(--bg);
+  --shadow-card: 0 4px 16px rgba(20, 24, 48, 0.07);
+  --shadow-pop: 0 12px 32px rgba(20, 24, 48, 0.18);
   --st-work: #15803d;
   --st-wait: #8a5a00;
   --st-error: #c2283a;
@@ -203,14 +212,18 @@ select {
 .more-pop ul {
   margin-top: 0;
 }
-.more-pop .dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.35;
+.popover.more-pop li .apply {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.more-btn {
+  position: relative;
+}
+.more-btn .dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
 }
 .view-pop {
   width: min(280px, calc(100vw - 16px));
@@ -259,7 +272,7 @@ select {
   padding: 0 8px;
 }
 .tabbar.compact .tab:not(.active) {
-  max-width: 120px;
+  max-width: 150px;
 }
 .tabbar.compact .tab.active {
   max-width: none;
@@ -305,18 +318,20 @@ select {
 .tab.active {
   background: var(--accent-weak);
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  font-weight: 600;
 }
-.tab .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.35;
+/* 탭 아이콘(tabbar.config.json icons). 지금 화면에 나온 탭은 강조색 */
+.tab .tab-ico {
+  flex: none;
+  opacity: 0.8;
 }
-.tab.visible .dot {
-  background: var(--accent);
+.tab.visible .tab-ico {
+  color: var(--accent);
   opacity: 1;
+}
+/* 상태 점: 일이 있는 탭에만 이름 뒤에 (Activity/activity.css) */
+.tab .dot {
+  border-radius: 50%;
 }
 
 .tab .tab-warn {
@@ -366,8 +381,8 @@ select {
   color: var(--text);
 }
 .seg button.on {
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-fill);
+  color: var(--on-accent);
 }
 .seg button:disabled {
   opacity: 0.35;

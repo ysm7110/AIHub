@@ -31,14 +31,14 @@ import { ErrorItem, useErrorExplain } from './ErrorRetry'
 import { ExternalCard, MarkdownText, MessageItem, PermissionCard } from './Messages'
 import { LiveRunLog, RunLogBlock } from './RunLog'
 import { RulesDialog } from './Rules'
-import { SaverChips } from './TokenSaver'
+import { saverOn, SaverChips } from './TokenSaver'
 import { BlenderDialog } from './Blender'
 import { ExtChip } from './ExtTools'
 import { McpDialog } from './Mcp'
 import { UnityDialog } from './Unity'
 import { GalleryPanel } from './Gallery'
 import { Images, Workflow } from 'lucide-react'
-import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Search, Settings } from 'lucide-react'
+import { Folder, ListChecks, MoveHorizontal, PanelLeft, PanelLeftClose, Paperclip, Scale, Search, Settings, Shield, ShieldOff, Lock } from 'lucide-react'
 import { ChatFind, FIND_CFG } from './ChatFind'
 import { selectionQuery } from './chatFindCore'
 import { Ic } from './icons'
@@ -51,7 +51,8 @@ interface Props {
   chat: RoomChat | undefined
   listOpen: boolean
   onToggleList: () => void
-  onEdit: () => void
+  /** 방 설정; 'more' opens its 추가 설정 tab */
+  onEdit: (tab?: 'more') => void
   /** full-width column instead of the readable centered one */
   wide: boolean
   onToggleWide: () => void
@@ -87,6 +88,21 @@ function speakerOf(role: CcMessage['role']): Speaker | null {
 }
 
 /** Name tag shown when the speaker changes (styles: .cc-speaker in claude-code.css). */
+/** 권한 칩의 글자. 좁으면 앞말("파일 수정 ")부터, 아주 좁으면 방패만 남아요 (claude-code.css .cc-perm-name) */
+function PermName({ room }: { room: CcRoom }): React.JSX.Element {
+  const label = permLabel(room.engine, room.permission)
+  const cut = label.startsWith('파일 수정 ') ? '파일 수정 '.length : 0
+  return (
+    <>
+      <Ic icon={room.permission === 'edit' ? ShieldOff : room.permission === 'ask' ? Shield : Lock} size="xs" />
+      <span className="cc-perm-name">
+        {cut > 0 && <span className="cc-chip-long">{label.slice(0, cut)}</span>}
+        {label.slice(cut)}
+      </span>
+    </>
+  )
+}
+
 function SpeakerLabel({ who, room }: { who: Speaker; room: CcRoom }): React.JSX.Element {
   useModelCatalogs([room.engine])
   if (who === 'me') return <div className="cc-speaker cc-speaker-me">나</div>
@@ -424,6 +440,7 @@ export function ChatView({
           headRef={headRef}
           roomId={room.id}
           level={ctxLevel}
+          onNames={saverOn(room)}
           mainMin={find ? FIND_CFG.headMinPx : undefined}
           items={[
             ...(hasCompare
@@ -447,15 +464,16 @@ export function ChatView({
               node: claude ? (
                 <button
                   className={`cc-chip cc-chip-btn perm-${room.permission}`}
-                  title={`${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
+                  aria-label={`${permLabel(room.engine, room.permission)}${room.rules?.length ? ` · 규칙 ${room.rules.length}개` : ''}`}
+                  title={`${permLabel(room.engine, room.permission)}: ${permHelp(room.engine, room.permission)}\n눌러서 승인 규칙을 관리해요 (지금 ${room.rules?.length ?? 0}개)`}
                   onClick={() => setRulesOpen(true)}
                 >
-                  {permLabel(room.engine, room.permission)}
+                  <PermName room={room} />
                   {room.rules?.length ? <span className="cc-chip-long"> · 규칙 {room.rules.length}</span> : null}
                 </button>
               ) : (
-                <span className={`cc-chip perm-${room.permission}`} title={permHelp(room.engine, room.permission)}>
-                  {permLabel(room.engine, room.permission)}
+                <span role="img" aria-label={permLabel(room.engine, room.permission)} className={`cc-chip perm-${room.permission}`} title={`${permLabel(room.engine, room.permission)}: ${permHelp(room.engine, room.permission)}`}>
+                  <PermName room={room} />
                 </span>
               )
             },
@@ -483,7 +501,7 @@ export function ChatView({
                   }
                 ]
               : []),
-            { key: 'saver', node: <SaverChips room={room} onOpenSettings={onEdit} /> },
+            { key: 'saver', node: <SaverChips room={room} onOpenSettings={() => onEdit('more')} /> },
             ...(!room.teamId ? [{ key: 'unity', node: <ExtChip room={room} onOpen={setExtOpen} /> }] : []),
             {
               key: 'workroom',
@@ -496,7 +514,7 @@ export function ChatView({
                   onClick={onToggleWorkroom}
                 >
                   <Ic icon={Workflow} size="xs" />
-                  <span className="cc-chip-long">작업실</span>
+                  작업실
                 </button>
               )
             },
@@ -541,7 +559,7 @@ export function ChatView({
             }
           ]}
         />
-        <button className="cc-icon" title="방 설정" aria-label="방 설정" onClick={onEdit}>
+        <button className="cc-icon" title="방 설정" aria-label="방 설정" onClick={() => onEdit()}>
           <Ic icon={Settings} size="md" />
         </button>
       </div>

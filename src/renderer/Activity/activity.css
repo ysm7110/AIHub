@@ -1,38 +1,40 @@
-/* [activity] Tab / room badge dots. working = pulsing accent, done = green, approval = red */
+/* [activity] Tab / room badge dots. working = pulsing accent, done = green, approval = yellow (내 답을 기다림), failed = red */
 :root {
   --act-done: var(--ok, #2fbf71);
-  --act-approval: var(--danger, #ef4b55);
+  --act-approval: var(--st-wait, #ffc83d);
   --act-failed: var(--danger, #ef4b55);
 }
 
-.tab .dot.act-done.act-failed,
+:is(.tab, .more-wrap) .dot.act-done.act-failed,
 .cc-dot.act-done.act-failed {
   background: var(--act-failed);
 }
 
-.tab .dot.act-working,
+:is(.tab, .more-wrap) .dot.act-working,
 .cc-dot.act-working {
   background: var(--accent);
   opacity: 1;
   animation: act-pulse 1.1s ease-in-out infinite;
 }
-.tab .dot.act-done,
+:is(.tab, .more-wrap) .dot.act-done,
 .cc-dot.act-done {
   background: var(--act-done);
   opacity: 1;
   animation: none;
 }
-.tab .dot.act-approval,
+:is(.tab, .more-wrap) .dot.act-approval,
 .cc-dot.act-approval {
   background: var(--act-approval);
   opacity: 1;
   animation: act-blink 0.9s ease-in-out infinite;
 }
-.tab .dot.act-working,
-.tab .dot.act-done,
-.tab .dot.act-approval {
-  width: 8px;
-  height: 8px;
+:is(.tab, .more-wrap) .dot.act-working,
+:is(.tab, .more-wrap) .dot.act-done,
+:is(.tab, .more-wrap) .dot.act-approval {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
 }
 
 @keyframes act-pulse {

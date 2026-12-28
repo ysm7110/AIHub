@@ -61,7 +61,7 @@ export function ModelChip({ room }: { room: CcRoom }): React.JSX.Element {
   const label = (
     <>
       {modelChip(room)}
-      <span className="cc-chip-long"> · 추론 {EFFORT_SHORT[room.effort]}</span>
+      {room.effort !== 'default' && <span className="cc-chip-long"> · 추론 {EFFORT_SHORT[room.effort]}</span>}
     </>
   )
   return (

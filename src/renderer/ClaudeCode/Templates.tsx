@@ -46,10 +46,12 @@ interface Props {
   /** the dialog's current settings (for [템플릿으로 저장]) */
   current: () => CcRoomTemplateInput
   onPick: (t: CcRoomTemplate) => void
+  /** new room with 세부 설정 folded: only the picker (saving and the default come with the details) */
+  brief?: boolean
   defaultAction?: MutableRefObject<(() => void) | null>
 }
 
-export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }: Props): React.JSX.Element {
+export function RoomTemplates({ engine, isNew, brief, current, onPick, defaultAction }: Props): React.JSX.Element {
   const [list, setList] = useState<CcTemplateList | null>(null)
   const key = 'aihub.room-default.v1.' + engine
   const [savedDefault] = useState(() => {
@@ -148,7 +150,7 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
   return (
     <div className="cc-field cx-tpl">
       <span>
-        <Ic icon={LayoutTemplate} size="xs" className="lead" /> 프리셋과 템플릿
+        <Ic icon={LayoutTemplate} size="xs" className="lead" /> {brief ? '작업에 맞게 채우기 (선택)' : '프리셋과 템플릿'}
       </span>
       <div className="cx-tpl-row">
           <select
@@ -158,7 +160,7 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
             onChange={(e) => pick(e.target.value)}
             title="고르면 아래 설정이 채워져요. 저장 전에 수정할 수 있어요."
           >
-            <option value="" disabled>작업에 맞게 채우기</option>
+            <option value="" disabled>{brief ? '직접 고르기' : '작업에 맞게 채우기'}</option>
             <optgroup label="공통 프리셋 · 협업 끔">
               {presets.map(t => <option key={t.id} value={t.id}>{t.name} · {t.permission === 'edit' ? '수정 허용' : t.permission === 'ask' ? '승인 후 수정' : '읽기만'}</option>)}
             </optgroup>
@@ -166,17 +168,17 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
               {mine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
             </optgroup>}
           </select>
-        <button className="cx-btn" disabled={busy} onClick={() => setSaving((v) => !v)} title="지금 이 창의 설정을 이름 붙여 저장해요">
+        {!brief && <button className="cx-btn" disabled={busy} onClick={() => setSaving((v) => !v)} title="지금 이 창의 설정을 이름 붙여 저장해요">
           <Ic icon={BookmarkPlus} size="xs" />
           이 설정을 템플릿으로 저장
-        </button>
-        {mine.length > 0 && (
+        </button>}
+        {!brief && mine.length > 0 && (
           <button className={`cx-btn${manage ? ' on' : ''}`} onClick={() => setManage((v) => !v)}>
             관리
           </button>
         )}
       </div>
-      {defaultAction && <div className="cx-tpl-row">
+      {!brief && defaultAction && <div className="cx-tpl-row">
         <span>이 AI의 새 방 기본값</span>
         <select className="cx-select" aria-label="이 AI의 새 방 기본값" value={action} onChange={e => setAction(e.target.value)}>
           <option value="keep">{savedDefault ? '내 기본값 유지' : '앱 기본값 유지'}</option>
@@ -184,13 +186,14 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
           {savedDefault && <option value="reset">저장할 때 앱 기본값으로 초기화</option>}
         </select>
       </div>}
+      {brief && action === 'reset' && <small className="cx-hint">만들 때 새 방 기본값을 앱 기본값으로 되돌려요. (세부 설정에서 고름)</small>}
       {action === 'set' && <small className="cx-hint">
         이 PC에서 다음 방부터 모델·추론·권한과 답변 설정을 사용해요. 작업 폴더는 복사하지 않아요.
         {engine !== 'antigravity' && (current().reviewMode === 'off' ? ' 자동 교차 검토는 꺼져요.' : ' 자동 교차 검토는 앱 기본값을 따라요.')}
         {!!current().helpers?.length && ` ${helperWords()('defaultHelpers')}`}
         {current().permission === 'edit' && ' 새 방도 파일 수정을 허용해요.'}
       </small>}
-      {saving && (
+      {!brief && saving && (
         <div className="cx-tpl-save">
           <input
             className="cx-input"
@@ -215,7 +218,7 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
           <small className="cx-hint">같은 이름이 있으면 지금 설정으로 바꿔요. 모델·권한·토큰 절약·자동 검토·도우미 설정이 함께 저장돼요.</small>
         </div>
       )}
-      {manage && (
+      {!brief && manage && (
         <ul className="cx-tpl-list">
           {mine.map((t) => (
             <li key={t.id}>
@@ -269,7 +272,7 @@ export function RoomTemplates({ engine, isNew, current, onPick, defaultAction }:
           {n}
         </small>
       ))}
-      {(manage || saving) && list?.file && (
+      {!brief && (manage || saving) && list?.file && (
         <small className="cx-hint">
           {list.examples ? '지금은 기본 예시예요. 처음 저장하면 ' : ''}템플릿 파일: {list.file} (직접 고쳐도 돼요)
         </small>

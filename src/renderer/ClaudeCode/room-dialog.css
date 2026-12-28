@@ -2,50 +2,66 @@
 .cx-modal.cc-dialog.cc-room-dialog {
   width: min(660px, calc(100vw - 48px));
 }
-.cc-room-jumps {
+/* 방 설정은 탭을 바꿔도 창 크기가 그대로 (새 방 만들기는 내용만큼) */
+.cx-modal.cc-dialog.cc-room-dialog.tabbed {
+  height: min(620px, calc(100vh - 48px));
+}
+.cc-room-dialog.tabbed .cc-dialog-body {
+  flex: 1;
+}
+.cc-room-tabs {
   display: flex;
-  flex-wrap: wrap;
   gap: 4px;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
-}
-.cc-room-jumps button {
-  flex: 1 0 auto;
-  padding: 6px 10px;
-  border-radius: var(--radius-md, 6px);
-  border: 1px solid transparent;
   background: var(--bg-elev);
-  color: inherit;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.cc-room-tabs button {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--text-dim);
   font: inherit;
   font-size: var(--font-sm, 12px);
   cursor: pointer;
 }
-.cc-room-jumps button:hover,
-.cc-room-jumps button:focus-visible {
-  border-color: var(--accent);
-  background: var(--accent-weak);
+.cc-room-tabs button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
-.cc-room-dialog .cc-dialog-body > * {
+.cc-room-tabs button.on {
+  background: var(--bg-card);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
+}
+.cc-room-dialog .cc-dialog-body > *,
+.cc-room-pane > * {
   flex-shrink: 0;
   min-width: 0;
 }
-.cc-room-dialog .cc-dialog-body > h3 {
+.cc-room-pane {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 0 0;
-  font-size: 14px;
-  font-weight: 650;
-  scroll-margin-top: 16px;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
 }
-.cc-room-dialog .cc-dialog-body > h3:first-child {
-  margin-top: 0;
+.cc-room-pane[hidden] {
+  display: none;
 }
-.cc-room-dialog .cc-dialog-body > h3::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border);
+/* 어느 탭에서나 보이는 안내 줄 (단추 줄 바로 위) */
+.cc-room-dialog .cc-room-note {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.cc-room-fix {
+  color: var(--danger);
 }
 .cc-room-option {
   display: grid;

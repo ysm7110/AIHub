@@ -71,7 +71,7 @@ const takePending = (serviceId: string, engine: CcEngine): string | null => {
   return r && roomMissing(engine, r) ? null : r // gone (휴지통): the room this pane remembers stays
 }
 
-type Dialog = { mode: 'create' } | { mode: 'edit'; room: CcRoom } | null
+type Dialog = { mode: 'create' } | { mode: 'edit'; room: CcRoom; tab?: 'more' } | null
 
 interface PaneProps {
   paneIndex?: number
@@ -263,8 +263,9 @@ export function ClaudeCodePane({
                   <Ic icon={Eye} size="xs" />
                 </button>
               )}
-              <button className="cc-icon" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
-                <Ic icon={Plus} size="md" />
+              <button className="cc-icon cc-new-room" title="새 방 만들기" aria-label="새 방 만들기" onClick={() => setDialog({ mode: 'create' })}>
+                <Ic icon={Plus} />
+                <span>새 방</span>
               </button>
               {/* [⋯] 목록 메뉴(보기 방식 · 새 섹션 · 예약 모두 보기): RoomList 가 여기에 그려요 (ListMenu.tsx) */}
               <span className="cc-rooms-more-slot" ref={setMoreSlot} />
@@ -317,7 +318,7 @@ export function ClaudeCodePane({
           onToggleList={side.toggle}
           wide={wide}
           onToggleWide={toggleWide}
-          onEdit={() => setDialog({ mode: 'edit', room })}
+          onEdit={(tab) => setDialog({ mode: 'edit', room, tab })}
           covered={wrOpen}
           workroomOpen={wrOpen}
           onToggleWorkroom={toggleWorkroom}
@@ -374,6 +375,7 @@ export function ClaudeCodePane({
           key={dialog.mode === 'edit' ? dialog.room.id : 'new'}
           engine={engine}
           room={dialog.mode === 'edit' ? dialog.room : undefined}
+          startTab={dialog.mode === 'edit' ? dialog.tab : undefined}
           trash={trash}
           onClose={() => setDialog(null)}
           onSaved={(r) => {

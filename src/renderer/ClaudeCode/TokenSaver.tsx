@@ -2,7 +2,7 @@
 // (cc:instructionWeight: the CLAUDE.md / memory files every request carries, sizes only).
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { CcEngine, CcInstructionWeight, CcRoom, CcSaverHints } from '../../shared/ipc'
-import { FileWarning, Minimize2, Scissors } from 'lucide-react'
+import { FileWarning, Minimize2, Scissors, type LucideIcon } from 'lucide-react'
 import { Ic } from './icons'
 
 const fmtTokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
@@ -172,43 +172,41 @@ export function InstructionWeightView({ room, cwdChanged }: { room: CcRoom; cwdC
   )
 }
 
-/** Room header: small chips while a switch is on (click = off), a yellow mark when the instruction files are heavy. */
+/** Names of the answer options that are on in this room, for the [옵션] button. */
+export const saverOn = (room: CcRoom): string[] =>
+  room.engine === 'claude' && !room.teamId ? [room.concise && '간결', room.trimOutput && '결과 줄임'].filter((v): v is string => !!v) : []
+
+/** [옵션] menu of the room header: the two switches, and a yellow mark when the instruction files are heavy. */
 export function SaverChips({ room, onOpenSettings }: { room: CcRoom; onOpenSettings: () => void }): React.JSX.Element | null {
   const claude = room.engine === 'claude'
   const w = useInstructionWeight(claude ? room.id : undefined, room.cwd)
   const [busy, setBusy] = useState(false)
   if (!claude) return null
-  const off = (key: 'concise' | 'trimOutput'): void => {
+  const toggle = (key: 'concise' | 'trimOutput'): void => {
     setBusy(true)
     void window.hub
-      .invoke('cc:setSaver', { roomId: room.id, [key]: false })
+      .invoke('cc:setSaver', { roomId: room.id, [key]: !room[key] })
       .catch(() => undefined)
       .finally(() => setBusy(false))
   }
+  const sw = (key: 'concise' | 'trimOutput', icon: LucideIcon, name: string, help: string): React.JSX.Element => (
+    <button
+      className={`cc-chip cc-chip-btn cc-chip-saver${room[key] ? ' on' : ''}`}
+      disabled={busy}
+      aria-pressed={!!room[key]}
+      title={`${name}: ${room[key] ? '켜짐' : '꺼짐'}. ${help} (다음 메시지부터)`}
+      onClick={() => toggle(key)}
+    >
+      <Ic icon={icon} size="xs" />
+      {name}
+      {room[key] ? ' 켬' : ''}
+    </button>
+  )
   return (
     <>
-      {room.concise && !room.teamId && (
-        <button
-          className="cc-chip cc-chip-btn cc-chip-saver on"
-          disabled={busy}
-          title="간결 답변: 켜짐. 군말 없이 답하게 해요 (코드·명령·오류는 그대로). 눌러서 끄기"
-          onClick={() => off('concise')}
-        >
-          <Ic icon={Minimize2} size="xs" />
-          간결
-        </button>
-      )}
-      {room.trimOutput && !room.teamId && (
-        <button
-          className="cc-chip cc-chip-btn cc-chip-saver on"
-          disabled={busy}
-          title="긴 명령 결과 줄이기: 켜짐. 빌드·테스트처럼 긴 출력은 로그 파일에 두고 오류·끝부분만 Claude 에게 보여 줘요. 눌러서 끄기"
-          onClick={() => off('trimOutput')}
-        >
-          <Ic icon={Scissors} size="xs" />
-          출력 줄임
-        </button>
-      )}
+      {!room.teamId && sw('concise', Minimize2, '간결 답변', '군말 없이 답하게 해요. 코드·명령·오류는 그대로예요.')}
+      {!room.teamId &&
+        sw('trimOutput', Scissors, '긴 명령 결과 줄이기', '빌드·테스트처럼 긴 출력은 로그 파일에 두고 오류·끝부분만 Claude 에게 보여 줘요.')}
       {w?.over && (
         <button
           className="cc-chip cc-chip-btn cc-chip-weight"

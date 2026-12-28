@@ -731,7 +731,7 @@ export function Composer({ room, running, reviewing, messages, pendingCount, pen
           <textarea
             ref={inputRef}
             value={text}
-            rows={3}
+            rows={1}
             placeholder={
               denyHint
                 ? approvalCfg.input[pendingKind === 'question' || pendingKind === 'plan' ? pendingKind : 'approval']

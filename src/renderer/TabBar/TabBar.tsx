@@ -8,6 +8,7 @@ import { useOverlay } from '../layout/overlay'
 import { useUsageStatuses } from '../StatusBar'
 import { fitTabs } from '../layout/tabFit'
 import cfg from '../layout/tabbar.config.json'
+import { TabIcon } from './tabIcons'
 import type { ShellModel } from '../layout/useShellState'
 
 /** px: gap between tabs (styles.css .tabs-wrap) and the width reserved for the [more] button */
@@ -96,8 +97,9 @@ export function TabBar({ shell, toolbar, notice }: Props): React.JSX.Element {
             }`
       }
     >
-      <span className={`dot${actClass(activity.services[s.id], !!activity.failedServices?.includes(s.id))}`} />
+      <TabIcon id={s.id} />
       <span className="tab-name">{s.name}</span>
+      {activity.services[s.id] && <span className={`dot${actClass(activity.services[s.id], !!activity.failedServices?.includes(s.id))}`} />}
       {injectErrors[s.id] && (
         <span
           className="tab-warn"
@@ -135,7 +137,7 @@ export function TabBar({ shell, toolbar, notice }: Props): React.JSX.Element {
     <header className={`tabbar${compact ? ' compact' : ''}`} ref={barRef}>
       <div className="tabs-wrap" ref={wrapRef}>
         <nav className="tabs">{services.map((s, i) => (isShown(i) ? renderTab(s, false) : null))}</nav>
-        {hidden.length > 0 && <MoreMenu hidden={hidden} activity={activity.services} onPick={pick} />}
+        {hidden.length > 0 && <MoreMenu hidden={hidden} activity={activity.services} failed={activity.failedServices} onPick={pick} />}
         <div className="tabs-measure" aria-hidden ref={measureRef}>
           {services.map((s) => renderTab(s, true))}
         </div>
@@ -171,7 +173,7 @@ function usePopover(): { open: boolean; setOpen: (v: boolean | ((o: boolean) => 
       if (!ref.current?.contains(e.target as Node)) setOpen(false)
     }
     const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape' && !e.isComposing) setOpen(false)
     }
     window.addEventListener('mousedown', close)
     window.addEventListener('keydown', esc)
@@ -183,12 +185,23 @@ function usePopover(): { open: boolean; setOpen: (v: boolean | ((o: boolean) => 
   return { open, setOpen, ref }
 }
 
-function MoreMenu({ hidden, activity, onPick }: { hidden: ServiceInfo[]; activity: Record<string, ActivityState | undefined>; onPick: (s: ServiceInfo) => void }): React.JSX.Element {
+function MoreMenu({ hidden, activity, failed, onPick }: { hidden: ServiceInfo[]; activity: Record<string, ActivityState | undefined>; failed?: string[]; onPick: (s: ServiceInfo) => void }): React.JSX.Element {
   const { open, setOpen, ref } = usePopover()
+  const word = (s: ServiceInfo): string => {
+    const st = activity[s.id]
+    return !st ? '' : st === 'done' && failed?.includes(s.id) ? '오류로 멈춤' : STATE_LABEL[st]
+  }
+  // a tab in here that waits for an answer must not go unnoticed: its state shows on the button too
+  const urgent =
+    hidden.find((s) => activity[s.id] === 'approval') ??
+    hidden.find((s) => activity[s.id] && failed?.includes(s.id)) ??
+    hidden.find((s) => activity[s.id])
+  const tip = `탭 ${hidden.length}개 더 보기${hidden.filter((s) => activity[s.id]).map((s) => `\n${s.name}: ${word(s)}`).join('')}`
   return (
     <div ref={ref} className="more-wrap">
-      <button className="more-btn" onClick={() => setOpen((o) => !o)} title={`탭 ${hidden.length}개 더 보기`} aria-label="탭 더 보기" data-testid="tabs-more">
+      <button className="more-btn" onClick={() => setOpen((o) => !o)} title={tip} aria-label={tip} data-testid="tabs-more">
         <Ellipsis size={16} strokeWidth={1.75} aria-hidden />
+        {urgent && <span className={`dot${actClass(activity[urgent.id], !!failed?.includes(urgent.id))}`} />}
       </button>
       {open && (
         <div className="popover more-pop">
@@ -202,7 +215,13 @@ function MoreMenu({ hidden, activity, onPick }: { hidden: ServiceInfo[]; activit
                     setOpen(false)
                   }}
                 >
-                  <span className={`dot${actClass(activity[s.id])}`} /> {s.name}
+                  <TabIcon id={s.id} /> {s.name}
+                  {activity[s.id] && (
+                    <>
+                      <span className={`dot${actClass(activity[s.id], !!failed?.includes(s.id))}`} />
+                      <small>{word(s)}</small>
+                    </>
+                  )}
                 </button>
               </li>
             ))}
@@ -313,7 +332,7 @@ function PresetBody({ shell, onApplied }: { shell: ShellModel; onApplied: () => 
           placeholder="현재 배치 이름"
           maxLength={40}
           onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void save()}
+          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void save()}
         />
         <button className="btn" onClick={() => void save()}>
           저장
