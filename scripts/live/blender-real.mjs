@@ -124,6 +124,9 @@ addon.start()
   await json('1', 'C.location[0] = 0.00004')
   p = (await plan('set_transform', { name: 'Cube', location: [0, 2, 3] })).plan
   assert.equal(p.before.location[0], 0.00004)
+  await json('1', 'C.location[0] = 1.0000001')
+  p = (await plan('set_transform', { name: 'Cube', location: [1, 2, 3] })).plan
+  assert.equal(p.before.location[0], 1.0000001)
   ok('작은 차이도 카드 값에 보임')
 
   // make
@@ -140,6 +143,7 @@ addon.start()
   assert.deepEqual(await json(`[bpy.data.materials['${old}'].users, bpy.data.materials['${old}'].use_fake_user]`), [1, false])
   ;({ p, r } = await change('set_color', { name: 'Cube', color: [1, 0, 0] }))
   assert.ok(r.ok, r.why)
+  assert.deepEqual(p.before.color, [0.8, 0.8, 0.8])
   assert.equal(await json('C.material_slots[0].material.name'), 'AIHub_Cube')
   await undo()
   assert.deepEqual(await json(`[C.material_slots[0].material.name, bpy.data.materials['${old}'].use_fake_user, 'AIHub_Cube' in bpy.data.materials]`), [old, false, false])

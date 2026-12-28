@@ -681,7 +681,7 @@ export function ChatView({
               entries={chat.log}
               startedAt={chat.runStartedAt}
               // the status line names the waiting tool: Korean name for an 외부 도구 card
-              pending={chat.pending.map((p) => (p.ext ? { ...p, toolName: `${p.ext.program} ${p.ext.action}` } : p))}
+              pending={chat.pending.map((p) => (p.ext ? { ...p, toolName: p.ext.action.startsWith(p.ext.program) ? p.ext.action : `${p.ext.program} ${p.ext.action}` } : p))}
               live={chat.live}
             />
           )}

@@ -9,6 +9,7 @@ the mode or the selection, no code, no file.
 import hashlib
 import json
 import math
+import struct
 
 import bpy
 
@@ -99,9 +100,19 @@ def _in_other_scene(collection, scene):
     return any(s != scene and (s.collection == collection or collection in s.collection.children_recursive) for s in bpy.data.scenes)
 
 
-def _shown(v):
-    """as exact as Blender keeps it (32 bit): a small difference is never shown as none"""
-    return float('%.7g' % v) + 0.0
+def _kept(v):
+    """as Blender keeps it: 32 bit"""
+    return struct.unpack('f', struct.pack('f', v))[0]
+
+
+def _shown(v, turn=False):
+    """The shortest number that is this very value for Blender: two that differ never look the same. turn = shown in degrees"""
+    full = math.degrees(v) if turn else v
+    for digits in range(1, 17):
+        short = float('%.*g' % (digits, full))
+        if _kept(math.radians(short) if turn else short) == _kept(v):
+            return short + 0.0
+    return full + 0.0
 
 
 def _unique(wanted, taken):
@@ -159,16 +170,10 @@ def _transform(window, args):
             raise Refused('locked')
         if c == 'rotation' and o.rotation_mode != 'XYZ':
             raise Refused('rotation-mode')
-        before[c] = [_shown(math.degrees(v) if c == 'rotation' else v) for v in raw[c]]
+        before[c] = [_shown(v, c == 'rotation') for v in raw[c]]
     state = [window.scene.session_uid, o.session_uid, o.data.session_uid if o.data else 0, raw, locks,
              o.rotation_mode, o.parent.session_uid if o.parent else 0]
     return before, after, {'object': o.name, 'scene': window.scene.name}, state
-
-
-def _base_color(m):
-    if m is None:
-        return None
-    return views._color(m)
 
 
 def _raw_color(m):
@@ -181,6 +186,13 @@ def _raw_color(m):
         socket = node.inputs.get('Base Color') if node else None
     return [list(m.diffuse_color), None if socket is None else bool(socket.is_linked),
             None if socket is None else list(socket.default_value)]
+
+
+def _base_color(raw):
+    """what the card shows of it: red, green, blue. None = from a texture or nodes"""
+    if raw is None or raw[1]:
+        return None
+    return [_shown(v) for v in (raw[0] if raw[2] is None else raw[2])[:3]]
 
 
 def _color(window, args):
@@ -196,8 +208,11 @@ def _color(window, args):
         raise Refused('slots')
     slot = o.material_slots[0] if len(o.material_slots) else None
     old = slot.material if slot else None
+    # one from another file is not saved here once nobody uses it
+    if old is not None and old.library is not None:
+        raise Refused('linked')
     name = _unique(('AIHub_' + o.name).encode('utf-8')[:NAME_MAX].decode('utf-8', 'ignore'), set(m.name for m in bpy.data.materials))
-    before = {'material': old.name if old else None, 'color': _base_color(old)}
+    before = {'material': old.name if old else None, 'color': _base_color(_raw_color(old))}
     state = [window.scene.session_uid, o.session_uid, o.data.session_uid, len(o.material_slots),
              slot.link if slot else '', old.session_uid if old else 0, _raw_color(old),
              # a modifier may decide what is seen: one added or switched after the card is another state
@@ -252,7 +267,7 @@ def _made(undo, group, item):
     undo.append((lambda: group.remove(item), lambda: all(x.session_uid != uid for x in group)))
 
 
-def _put_back(undo):
+def _put_back(window, undo):
     """Every step is tried, also when another one fails. True only when everything was looked at and is as it was."""
     for put, _ in reversed(undo):
         try:
@@ -260,6 +275,7 @@ def _put_back(undo):
         except Exception as e:
             print('AI Hub Link: put back', type(e).__name__)
     try:
+        window.view_layer.update()  # the scene follows, and only then it is looked at
         return all([back() for _, back in undo])
     except Exception:
         return False
@@ -311,7 +327,7 @@ def _do_color(window, p, undo):
         undo.append((lambda: setattr(o.material_slots[0], 'material', old), lambda: o.material_slots[0].material == old))
         slot.material = mat
         # Blender leaves out what nobody uses when the file is saved: the person's material is kept
-        if old is not None and old.library is None and old.users == 0:
+        if old is not None and old.users == 0:
             undo.append((lambda: setattr(old, 'use_fake_user', False), lambda: not old.use_fake_user))
             old.use_fake_user = True
     else:
@@ -350,5 +366,5 @@ def apply(op, sent, opens, late=lambda: False):
         _push(window, op)
     except Exception as e:
         print('AI Hub Link:', op, type(e).__name__)
-        raise Refused('undone' if _put_back(undo) else 'unsure')
+        raise Refused('undone' if _put_back(window, undo) else 'unsure')
     return {'done': True, 'op': op, **fresh['names']}

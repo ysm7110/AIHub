@@ -179,7 +179,8 @@ export function createBlenderHub(d: LinkDeps) {
   const receive = (e: Entry, m: unknown): void => {
     if (!isObj(m)) return drop(e)
     // from the new key on only the two buttons are spoken about
-    if (e.exchange && e.exchange.step !== 'commit' && !('edit' in m)) return drop(e)
+    if ('edit' in m) return 'event' in m || 'id' in m ? drop(e) : editMessage(e, m)
+    if (e.exchange && e.exchange.step !== 'commit') return drop(e)
     if (m.event === 'state') {
       const state = parseState(m.state)
       if (!state) return drop(e)
@@ -189,7 +190,6 @@ export function createBlenderHub(d: LinkDeps) {
       e.state = state
       return changed()
     }
-    if ('edit' in m) return editMessage(e, m)
     // an answer to something that was given up is let go
     if (typeof m.id !== 'number') return drop(e)
     e.waiting.get(m.id)?.answer(m.ok === true ? { ok: true, data: m.data } : failed(typeof m.error === 'string' ? m.error.slice(0, 40) : 'failed'))

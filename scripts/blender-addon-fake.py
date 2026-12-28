@@ -385,7 +385,7 @@ def test_after_card():
     # what is changed between the card and the approval of a new color
     from aihub_link import changes
     pushed, cube = prepare()
-    material = types.SimpleNamespace(name='Red', use_nodes=False, node_tree=None, session_uid=5, diffuse_color=[0.50001, 0, 0, 1])
+    material = types.SimpleNamespace(name='Red', use_nodes=False, node_tree=None, session_uid=5, library=None, diffuse_color=[0.50001, 0, 0, 1])
     slot = Slot(material)
     slot.link = 'DATA'
     cube._slots = [slot]
@@ -465,6 +465,17 @@ def boom(*a, **k):
     raise RuntimeError('broken on purpose')
 
 
+def fails(times):
+    """breaks that often, then works"""
+    left = [times]
+
+    def f():
+        left[0] -= 1
+        if left[0] >= 0:
+            boom()
+    return f
+
+
 def test_create():
     # whatever step fails, nothing is left behind; what cannot be taken away is never called undone
     from aihub_link import changes
@@ -492,11 +503,11 @@ def test_create():
     bpy.data.scenes = [scene]
     for name in ('bmesh', 'uv', 'cube', 'to_mesh', 'mesh.update', 'object', 'link', 'layer'):
         broken.add(name)
-        assert outcome(changes, 'create_object', {'kind': 'cube'}) == 'undone', name
+        assert outcome(changes, 'create_object', {'kind': 'cube'}) == ('unsure' if name == 'layer' else 'undone'), name
         assert bpy.data.meshes.items == [] and bpy.data.objects.items == [cube], name
         broken.clear()
     # the object cannot be taken away: the mesh still is, and it is told as not known
-    broken.add('layer')
+    broken.add('link')
     remove, bpy.data.objects.remove = bpy.data.objects.remove, boom
     assert outcome(changes, 'create_object', {'kind': 'cube'}) == 'unsure' and bpy.data.meshes.items == []
     bpy.data.objects.remove = remove
@@ -546,13 +557,22 @@ def test_color():
     wood = bpy.data.materials.new('Wood')
     cube._slots = [Counting(wood)]
     # failed: the material is back, and no mark is left on it
-    window.view_layer = types.SimpleNamespace(update=boom)
+    window.view_layer = types.SimpleNamespace(update=fails(1))
     assert outcome(changes, 'set_color', {'name': 'Cube', 'color': [1, 0, 0]}) == 'undone'
     assert cube._slots[0].material is wood and not wood.use_fake_user and bpy.data.materials.items == [wood] and wood.users == 1
     window.view_layer = types.SimpleNamespace(update=lambda: None)
     # done: nobody uses it any more, and it is kept in the file all the same
     got = outcome(changes, 'set_color', {'name': 'Cube', 'color': [1, 0, 0]})
     assert got['material'] == 'AIHub_Cube' and wood.own == 0 and wood.use_fake_user, got
+    # one from another file could not be kept
+    away = bpy.data.materials.new('Away')
+    away.library = object()
+    cube._slots = [Counting(away)]
+    try:
+        changes.plan('set_color', {'name': 'Cube', 'color': [1, 0, 0]}, addon.S.opens)
+        raise AssertionError('a material of another file was taken off')
+    except changes.Refused as e:
+        assert str(e) == 'linked', e
     # still used elsewhere: nothing about it is touched
     shared = bpy.data.materials.new('Shared')
     other = Counting(shared)
@@ -645,6 +665,14 @@ def test_changes():
     # changed after the person saw it
     cube.location = [0.00001, 0, 0]
     assert plan()['before']['location'][0] == 0.00001, 'a small difference is shown'
+    for v, short in ((1.0000001192092896, 1.0000001), (0.10000000149011612, 0.1), (-0.0, 0.0), (99999.9921875, 99999.99)):
+        assert changes._shown(v) == short, (v, changes._shown(v))
+    for v in (30, 45, 90, -123.4, 359.99, 36000):
+        assert changes._shown(changes._kept(changes.math.radians(v)), True) == v, v
+    import random
+    for _ in range(20000):
+        v = changes._kept(random.uniform(-1, 1) * 10 ** random.randint(-6, 5))
+        assert changes._kept(changes._shown(v)) == v and changes._kept(changes.math.radians(changes._shown(v, True))) == v, v
     refused('stale', lambda: changes.apply(p['op'], p, addon.S.opens))
     cube.location = [0.0] * 3
     refused('stale', lambda: changes.apply(p['op'], dict(p, mark='0' * 64), addon.S.opens))
@@ -654,11 +682,12 @@ def test_changes():
     # done once, one undo step
     assert changes.apply(p['op'], p, addon.S.opens)['done']
     assert cube.location == [1.0, 2.0, 3.0] and abs(cube.rotation_euler[2] - 1.5707963) < 1e-6 and pushed == ['AI Hub: set_transform']
-    # something goes wrong half way: put back
-    p = plan(location=[5, 5, 5])
-    window.view_layer = types.SimpleNamespace(update=lambda: 1 / 0)
-    refused('undone', lambda: changes.apply(p['op'], p, addon.S.opens))
-    assert cube.location == [1.0, 2.0, 3.0] and len(pushed) == 1
+    # something goes wrong half way: put back; when the scene cannot be brought up to date after that, nothing is promised
+    for word, times in (('undone', 1), ('unsure', 2)):
+        p = plan(location=[5, 5, 5])
+        window.view_layer = types.SimpleNamespace(update=fails(times))
+        refused(word, lambda: changes.apply(p['op'], p, addon.S.opens))
+        assert cube.location == [1.0, 2.0, 3.0] and len(pushed) == 1
     window.view_layer = types.SimpleNamespace(update=lambda: None)
 
     def with_(obj, name, value, word):

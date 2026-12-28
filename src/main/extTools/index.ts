@@ -416,6 +416,7 @@ const hub = new ExtHub({
   link: (s) => hostOf(s.serverId).link(s.target, s.project, projectChanged, wanted),
   program: (id) => hostOf(id).program,
   label,
+  words: (id, text) => named(hostOf(id), text),
   ask: askCard,
   record: (r) =>
     store.addCall({
@@ -718,6 +719,8 @@ async function prepareExt(run: Run, room: CcRoom, direct: ReadonlyMap<ExtHost, D
     leads.push(made.text)
   }
   if (!all.length) return undefined
+  // Codex gets a first word back after half a minute, long before a card must be answered: it has to wait on, not to give up
+  if (room.engine === 'codex' && all.some((s) => canChange(s.ceiling))) leads.push(defaults.codexWait)
   active.set(run.runId, all)
   run.extTools = extToolNames(tools)
   const p = helperPaths()

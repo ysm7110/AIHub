@@ -152,12 +152,12 @@ export function parsePlan(raw: unknown, op: string, args: ExtArgs): BlenderPlan 
   const vec = (v: PlanValue): boolean => Array.isArray(v) && v.length === 3
   const spots = ['location', 'rotation', 'scale']
   if (op === 'create_object') {
-    if (!has(names, ['object', 'collection', 'scene']) || !has(before, []) || !has(after, ['kind', ...spots]) || !spots.every((k) => vec(after[k]))) return null
+    if (!has(names, ['object', 'collection', 'scene']) || !has(before, []) || !has(after, ['kind', ...spots]) || !spots.every((k) => k in args || JSON.stringify(after[k]) === JSON.stringify(k === 'scale' ? [1, 1, 1] : [0, 0, 0]))) return null
   } else if (op === 'set_transform') {
     if (!has(names, ['object', 'scene']) || !has(before, Object.keys(after)) || !Object.values(before).every(vec)) return null
   } else {
     if (!has(names, ['object', 'material', 'scene']) || !has(before, ['material', 'color']) || !has(after, ['color'])) return null
-    if ((before.material !== null && typeof before.material !== 'string') || (before.color !== null && !Array.isArray(before.color))) return null
+    if ((before.material !== null && typeof before.material !== 'string') || (before.color !== null && !vec(before.color))) return null
   }
   return { op, before, after, names, mark: raw.mark }
 }

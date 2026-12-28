@@ -222,6 +222,8 @@ export interface HubDeps {
   link: (s: ExtSession) => ExtLink
   program: (id: ExtServerId) => ExtProgram
   label: (tool: string) => string
+  /** the app's words about any program, as they are for this one */
+  words?: (program: ExtServerId, text: string) => string
   ask: (s: ExtSession, tool: string, card: ExtCardInfo, signal: AbortSignal) => Promise<CardAnswer>
   record: (r: CallRecord) => void
   /** a game plays although the run that started one is over or may not use the program any more; sure = just seen */
@@ -481,7 +483,7 @@ export class ExtHub {
   private check(r: Req, kind: ExtKind): void {
     const { state } = this.d.now(r.s)
     const why = refusal(state, kind) ?? (r.epoch !== this.epoch(r.s) || r.taken ? 'withdrawn' : r.lost ? 'not-connected' : r.ctl.signal.aborted ? 'cancelled' : kind === 'change' && this.clock() > r.until ? 'expired' : null)
-    if (why) throw new Refused(why, why === 'read-only' ? readOnlyDetail(state) : why === 'project' ? (state.moved ?? '') : why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s) ? r.taken : '')
+    if (why) throw new Refused(why, why === 'read-only' ? (this.d.words?.(r.s.serverId, readOnlyDetail(state)) ?? readOnlyDetail(state)) : why === 'project' ? (state.moved ?? '') : why === 'not-connected' ? CARD_LOST : why === 'withdrawn' && r.epoch === this.epoch(r.s) ? r.taken : '')
     const helper = kind === 'change' && !r.stop ? this.d.helper?.(r.s.target, r.s.serverId) : ''
     if (helper) throw new Refused('helper', helper)
   }

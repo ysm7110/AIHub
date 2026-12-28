@@ -379,7 +379,7 @@ await test('commit 과 다른 B, 범위 밖 공개값, 전환 경계를 넘은 �
 })
 
 await test('순서가 아닌 말은 끊음: 시작하지 않은 확인, 두 번 확인, 확인 중의 답과 상태 알림', async () => {
-  for (const act of [async (b, hub, id) => (await hub.startEdit(id), b.send({ event: 'state', state: { ...HELLO, dirty: true } })), (b) => b.send({ edit: 'confirm' }), (b) => b.send({ edit: 'B', b: '00' }), async (b, hub, id) => (await hub.startEdit(id), b.send({ edit: 'confirm' }), b.send({ edit: 'confirm' })), async (b, hub, id) => (await hub.startEdit(id), b.send({ id: 1, ok: true, data: {} }))]) {
+  for (const act of [async (b, hub, id) => (await hub.startEdit(id), b.send({ event: 'state', state: { ...HELLO, dirty: true } })), async (b, hub, id) => (await hub.startEdit(id), b.send({ edit: 'confirm', event: 'state', state: { ...HELLO, dirty: true } })), (b) => b.send({ edit: 'confirm' }), (b) => b.send({ edit: 'B', b: '00' }), async (b, hub, id) => (await hub.startEdit(id), b.send({ edit: 'confirm' }), b.send({ edit: 'confirm' })), async (b, hub, id) => (await hub.startEdit(id), b.send({ id: 1, ok: true, data: {} }))]) {
     const hub = hubWith()
     const { b, id } = await pair(hub)
     await act(b, hub, id)
@@ -538,6 +538,11 @@ await test('카드에 꼭 있어야 할 것이 빠지거나 더 있는 계획은
     }
     assert.equal(C.parsePlan({ ...good, before: { ...good.before, scale: [1, 1, 1] } }, op, args), null, `${op} 묻지 않은 값`)
   }
+  const make = PLAN({ op: 'create_object', args: asked.create_object }).data
+  for (const wrong of [{ location: [10, 0, 0] }, { scale: [0, 0, 0] }, { rotation: [0, 0, 1] }]) assert.equal(C.parsePlan({ ...make, after: { ...make.after, ...wrong } }, 'create_object', asked.create_object), null, '말하지 않은 값은 기본값')
+  const paint = PLAN({ op: 'set_color', args: asked.set_color }).data
+  assert.ok(C.parsePlan({ ...paint, before: { material: 'Wood', color: [0.8, 0.8, 0.8] } }, 'set_color', asked.set_color))
+  for (const color of [[], [1], [1, 1, 1, 1]]) assert.equal(C.parsePlan({ ...paint, before: { material: 'Wood', color } }, 'set_color', asked.set_color), null)
   const move = PLAN({ op: 'set_transform', args: asked.set_transform }).data
   assert.equal(C.parsePlan({ ...move, before: { location: [0, 0] } }, 'set_transform', asked.set_transform), null)
 })

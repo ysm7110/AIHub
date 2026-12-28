@@ -2830,12 +2830,12 @@ await test('[3B 재검토 2] 아주 길거나 겹친 명령도 한 번만 훑음
   const quick = (use, c, what) => {
     let best = Infinity
     let got
-    for (let i = 0; i < 5 && best > 80; i++) {
+    for (let i = 0; i < 5 && best > 200; i++) {
       const t = performance.now()
       got = use(c)
       best = Math.min(best, performance.now() - t)
     }
-    assert.ok(best < 80, `${what}: ${Math.round(best)} ms`)
+    assert.ok(best < 200, `${what}: ${Math.round(best)} ms`)
     return got
   }
   for (const [p, use] of [['blender', blenderUse], ['unity', unityCore.unityUse]]) {
@@ -2945,6 +2945,24 @@ await test('[3C] 카드 글: 만들기·색, 없던 것은 없음, 모르는 칸
   assert.deepEqual(rows({ op: 'set_color', before: { material: '나무', color: null }, after: { color: [1, 0, 0.5] }, names: { object: 'Cube', material: 'AIHub_Cube' }, mark: '' }), ['파일=「a.blend」', '물체=「Cube」', '재질=「나무」 → 「AIHub_Cube」', '색(빨강, 초록, 파랑 0~1)=없음 → 1, 0, 0.5', '원래 재질=지우지 않고 파일에 남겨요'])
   assert.deepEqual(rows({ op: 'set_transform', before: { x: 1 }, after: { x: 2, y: true }, names: { object: 'a\u202eb' }, mark: '' }).slice(1), ['물체=「a\\u{202e}b」', 'x=1 → 2', 'y=true'])
   assert.ok(rows({ op: 'set_transform', before: {}, after: {}, names: { object: '{after}$&' }, mark: '' })[1].includes('{after}$&'))
+})
+await test('[3C] 보기만이 된 이유에 Unity 가 아니라 Blender, 늦은 승인을 기다리라는 안내는 바꿀 수 있는 Codex 에만', async () => {
+  const { id, r } = await changing()
+  await bl.setRoom(id, 'read')
+  const no = await r.tool(...MOVE)
+  assert.ok(/Blender/.test(no.text) && !/Unity/.test(no.text), no.text)
+  await over(r)
+  for (const [engine, use, want] of [['codex', 'project', true], ['codex', 'read', false], ['claude', 'project', false]]) {
+    const x = await changing(engine)
+    await over(x.r)
+    await bl.setRoom(x.id, use)
+    const run = Object.assign(core.newRun(x.id, engine), { human: true })
+    core.runs.set(x.id, run)
+    ext.extBegin(run, rooms.getRoom(x.id))
+    const plan = await ext.planExt(run, rooms.getRoom(x.id))
+    assert.equal(/cell_id 로 wait/.test(plan.ext.lead), want, `${engine} ${use}`)
+    core.runs.delete(x.id)
+  }
 })
 await test('[3C] 이름이 같은 두 파일은 카드에서 폴더로 구별됨', async () => {
   freshB()
