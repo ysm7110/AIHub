@@ -584,5 +584,97 @@ await test('값과 계획 검사: 요청과 다른 계획, 상한, 코드·경�
   hub.dispose()
 })
 
+// ---------- 내보내기 ----------
+/** 가짜 추가 기능: 계획에 답하고, 파일 하나를 들고 조각으로 줌. change = 답 하나를 바꿔치기 */
+const exporter = (data, change = {}) => {
+  const id = 'e'.repeat(32)
+  const file = { id, size: data.length, sha256: createHash('sha256').update(data).digest('hex') }
+  return {
+    plan: (a) => ({ ok: true, data: { op: 'export_fbx', objects: a.args.names, faces: 6, nested: false, scene: 'Scene', mark: createHash('sha256').update(JSON.stringify(a)).digest('hex'), ...change.plan } }),
+    reply: (m) => {
+      if (m.op === 'export_fbx') return change.file === null ? null : { ok: true, data: { ...file, ...change.file } }
+      if (m.op !== 'export_part') return null
+      const at = m.args.at
+      return change.part?.(at, m) ?? { ok: true, data: { id, at, data: data.subarray(at, at + C.EXPORT_PART).toString('base64') } }
+    }
+  }
+}
+const exported = async (data, change, f, more) => {
+  const hub = hubWith(more)
+  const { b, id } = await pair(hub, exporter(data, change))
+  await openEdit(hub, id, b)
+  const t = target(hub, id)
+  const plan = async (names = ['Cube']) => hub.planExport(id, names, t)
+  try {
+    await f({ hub, b, id, t, plan, run: async () => hub.runExport(id, (await plan()).plan, t) })
+  } finally {
+    hub.dispose()
+  }
+}
+const BIG = randomBytes(C.EXPORT_PART * 2 + 5)
+
+await test('내보내기: 계획 그대로 한 번, 조각을 순서대로 모아 확인, 경로는 보내지 않음', async () => {
+  await exported(BIG, {}, async ({ hub, b, id, t, plan }) => {
+    const p = await plan(['Cube', '팔'])
+    assert.deepEqual([p.ok, p.plan.objects], [true, ['Cube', '팔']])
+    assert.equal((await hub.runExport(id, { ...p.plan, objects: ['Cube'] }, t)).why, 'stale')
+    const got = await hub.runExport(id, p.plan, t)
+    assert.ok(got.ok && got.data.equals(BIG))
+    const sent = changes(b).filter((m) => m.op.startsWith('export'))
+    assert.deepEqual(sent.map((m) => [m.op, m.args.at]), [['export_fbx', undefined], ['export_part', 0], ['export_part', C.EXPORT_PART], ['export_part', C.EXPORT_PART * 2]])
+    assert.deepEqual(sent[0].args, { plan: p.plan })
+    assert.ok(sent.slice(1).every((m) => m.args.id === 'e'.repeat(32) && Object.keys(m.args).length === 2 && m.target.file === HELLO.file))
+    assert.equal((await hub.runExport(id, p.plan, t)).why, 'stale', '같은 계획 두 번')
+    // 보기 길과 3C 의 길로는 갈 수 없음
+    for (const op of ['export_fbx', 'export_part']) assert.deepEqual([(await hub.call(id, op, {})).why, (await hub.plan(id, op, {}, t)).why], ['bad-op', 'bad-op'])
+    assert.equal(hub.problem(id, t), '')
+    assert.deepEqual([hub.problem(id, { ...t, opens: 9 }), hub.problem('x', t)], ['moved', 'gone'])
+  })
+})
+await test('내보내기: 요청과 다른 계획·엉뚱한 조각·다른 sha256·너무 큰 파일은 버림', async () => {
+  for (const plan of [{ objects: ['Other'] }, { objects: ['Cube', 'Cube'] }, { faces: 500_001 }, { faces: -1 }, { nested: 1 }, { scene: '' }, { mark: 'x' }, { path: 'C:/x' }]) await exported(BIG, { plan }, async (x) => assert.equal((await x.plan()).why, 'bad-answer', JSON.stringify(plan)))
+  const small = Buffer.from('hello')
+  const part = (more) => () => ({ ok: true, data: { id: 'e'.repeat(32), at: 0, data: small.toString('base64'), ...more } })
+  for (const [name, change] of Object.entries({
+    sha256: { file: { sha256: '0'.repeat(64) } }, '큰 파일': { file: { size: C.EXPORT_BYTES + 1 } }, '빈 파일': { file: { size: 0 } }, 번호: { file: { id: 'x' } }, '다른 번호의 조각': { part: part({ id: 'f'.repeat(32) }) }, '다른 자리': { part: part({ at: 1 }) }, 짧음: { part: part({ data: 'aGVs' }) }, '글자가 이상함': { part: part({ data: 'aGVsbG8' }) }
+  })) await exported(small, change, async (x) => assert.equal((await x.run()).why, 'bad-answer', name))
+  for (const names of [[], ['a', 'a'], Array(21).fill(0).map((_, i) => `o${i}`), ['a\u202eb'], ['']]) await exported(small, {}, async (x) => assert.equal((await x.plan(names)).why, 'bad-args', JSON.stringify(names)))
+})
+await test('내보내기: 하나씩만. 도중에 파일이 바뀌거나 끊기거나 늦으면 끝, 확인 필요가 아니라 하지 않음', async () => {
+  await exported(BIG, {}, async ({ hub, b, id, t, plan }) => {
+    const [one, two] = [await plan(['A']), await plan(['B'])]
+    const first = hub.runExport(id, one.plan, t)
+    assert.deepEqual([(await hub.runExport(id, two.plan, t)).why, (await plan(['C'])).why], ['export-busy', 'export-busy'])
+    assert.equal((await first).ok, true)
+    assert.equal((await hub.runExport(id, two.plan, t)).ok, true, '끝난 뒤에는 됨')
+    void b
+  })
+  // 둘째 조각 앞에서 다른 파일이 열림
+  let blender
+  const change = { part: (at) => (at === 0 && blender.send({ event: 'state', state: { ...HELLO, opens: 1 } }), null) }
+  await exported(BIG, change, async (x) => {
+    blender = x.b
+    assert.equal((await x.run()).why, 'moved')
+    assert.equal(changes(x.b).filter((m) => m.op === 'export_part').length, 1)
+  })
+  await exported(BIG, { file: null }, async (x) => {
+    assert.equal((await x.run()).why, 'timeout')
+    assert.equal((await x.plan()).ok, true, '차례가 풀림')
+    const running = x.run()
+    await until(() => changes(x.b).filter((m) => m.op === 'export_fbx').length === 2)
+    x.b.socket.destroy()
+    assert.equal((await running).why, 'gone')
+  }, { exportTimeoutMs: 150 })
+  // 마지막 조각까지 다 왔어도 그 사이 기한이 지났으면 만들지 않음
+  let clock = 0
+  await exported(BIG, { part: (at) => ((clock += at === C.EXPORT_PART * 2 ? 1e9 : 0), null) }, async (x) => assert.equal((await x.run()).why, 'timeout'), { now: () => performance.now() + clock })
+  await exported(BIG, { part: () => ({ ok: false, error: 'no-export' }) }, async (x) => assert.equal((await x.run()).why, 'no-export'))
+  // 열리지 않은 연결
+  const hub = hubWith()
+  const { id } = await pair(hub, exporter(BIG))
+  assert.equal((await hub.planExport(id, ['Cube'], target(hub, id))).why, 'not-open')
+  hub.dispose()
+})
+
 console.log(`blender-edit: ${n}개 통과`)
 process.reallyExit(0)

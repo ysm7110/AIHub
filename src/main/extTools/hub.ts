@@ -142,13 +142,15 @@ export type Checked = { key: string[]; notes: ExtCardInfo['values']; file?: File
  *  the card, before and after */
 export type ExtPlanned = { ok: true; plan: unknown; values: ExtCardInfo['values'] } | { ok: false; why: ExtRefuse; text: string }
 /** done / not (never begun) / undone (begun, failed and put back: nothing is changed) / not known */
-export type ExtPlanDone = { did: 'yes'; text: string } | { did: 'no'; why: ExtRefuse; text: string } | { did: 'undone'; text: string } | { did: 'unsure' }
+export type ExtPlanDone = { did: 'yes'; text: string } | { did: 'no'; why: ExtRefuse; text: string } | { did: 'undone'; text: string } | { did: 'unsure'; text?: string }
 /** A program that plans its changes (Blender): the card shows the plan, and that very plan is what is sent. project = ExtSession.project */
 export interface ExtPlans {
   /** changes nothing. folder = the one the card names */
   make: (project: string, def: ExtToolDef, args: ExtArgs, signal: AbortSignal, folder: string) => Promise<ExtPlanned>
-  /** once, with a plan of `make`. The program looks again itself, and does nothing when anything is another way by then */
-  run: (project: string, plan: unknown, signal: AbortSignal) => Promise<ExtPlanDone>
+  /** once, with a plan of `make`. The program looks again itself, and does nothing when anything is another way by then.
+   *  still = may it still be done? (null = yes). For a program that gets everything ready first and writes at the end: asked again
+   *  right before that, with nothing waited for in between */
+  run: (project: string, plan: unknown, signal: AbortSignal, still: () => (ExtPlanDone & { did: 'no' }) | null) => Promise<ExtPlanDone>
 }
 
 /** what the server module knows (./servers/unityCore.ts) */
@@ -799,7 +801,16 @@ export class ExtHub {
         // nothing was waited for since the check. Once sent it cannot be taken back: its answer is
         // waited for even when the run is stopped
         rec.decision = 'allowed'
-        const got = await bounded(CHANGE_MS, new AbortController().signal, (signal) => plans.run(s.project, fixed, signal))
+        const still = (): (ExtPlanDone & { did: 'no' }) | null => {
+          try {
+            this.check(r, 'change')
+            return null
+          } catch (e) {
+            if (!(e instanceof Refused)) throw e
+            return { did: 'no', why: e.why, text: e.detail }
+          }
+        }
+        const got = await bounded(CHANGE_MS, new AbortController().signal, (signal) => plans.run(s.project, fixed, signal, still))
         known = !!got && got.did !== 'unsure'
         if (got?.did === 'no') {
           rec.decision = 'refused'
@@ -811,7 +822,7 @@ export class ExtHub {
           return { ok: true, text: cutResult(got.text), isError: true }
         }
         rec.outcome = known ? 'ok' : 'unsure'
-        return got?.did === 'yes' ? { ok: true, text: cutResult(got.text), isError: false } : { ok: true, text: UNSURE, isError: true }
+        return got?.did === 'yes' ? { ok: true, text: cutResult(got.text), isError: false } : { ok: true, text: got?.text ? cutResult(`${UNSURE_MARK} ${got.text}`) : UNSURE, isError: true }
       } finally {
         this.lock(s.project, () => this.locks.settled(s.project, s.runId, known))
       }

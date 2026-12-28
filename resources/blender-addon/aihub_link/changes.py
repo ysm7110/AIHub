@@ -57,8 +57,9 @@ def _window():
     return wm.windows[0]
 
 
-def ready():
-    """What must hold to plan and, again, right before changing."""
+def ready(undo=True):
+    """What must hold to plan and, again, right before changing. undo = a step back must be possible (not for fbx.py, which
+    changes nothing)."""
     wm = bpy.context.window_manager
     window = _window()
     if any(w.scene != window.scene for w in wm.windows):
@@ -75,7 +76,7 @@ def ready():
     if not bpy.data.filepath:
         raise Refused('unsaved')
     edit = bpy.context.preferences.edit
-    if not edit.use_global_undo or edit.undo_steps < 1:
+    if undo and (not edit.use_global_undo or edit.undo_steps < 1):
         raise Refused('no-undo')
     return window
 

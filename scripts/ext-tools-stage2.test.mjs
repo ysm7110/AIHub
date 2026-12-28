@@ -2366,6 +2366,8 @@ const planOf = (op, args) => ({
   names: { object: args.name ?? 'Cube', scene: 'Scene', ...(op === 'create_object' ? { collection: 'Collection' } : op === 'set_color' ? { material: `AIHub_${args.name}` } : {}) },
   mark: 'a'.repeat(64)
 })
+const exportOf = (names) => ({ op: 'export_fbx', objects: [...names], faces: 1234, nested: names.length > 1, scene: 'Scene', mark: 'b'.repeat(64) })
+const FBX = Buffer.from('fbx!'.repeat(1000))
 const bModules = {
   ...shared,
   ...Object.fromEntries(['blenderCore', 'blenderDirect'].map((f) => [f, load(`extTools/servers/${f}`, shared)])),
@@ -2380,6 +2382,9 @@ const bModules = {
     confirmEdit: async (id) => (B.edits.push(['confirm', id]), { ok: true, text: '눌렀어요' }),
     cancelEdit: async (id) => (B.edits.push(['cancel', id]), { ok: true, text: '그만뒀어요' }),
     planBlender: async (id, op, args, target) => (B.plans.push([id, op, args, target]), B.plan ? B.plan(op, args) : { ok: true, plan: planOf(op, args) }),
+    planExport: async (id, names) => (B.plans.push([id, 'export_fbx', names]), B.plan ? B.plan('export_fbx', names) : { ok: true, plan: exportOf(names) }),
+    runExport: async (id, plan) => (B.runs.push([id, plan]), B.run ? B.run(plan) : { ok: true, data: FBX }),
+    blenderProblem: (id, t) => (B.list.some((b) => b.id === id && b.opens === t.opens) ? '' : 'gone'),
     runBlenderPlan: async (id, plan, target) => (B.runs.push([id, plan, target]), B.run ? B.run(plan) : { ok: true, data: { done: true, op: plan.op, ...plan.names } })
   },
   './blenderSetup': { blenderReady: () => B.ready, installAddon: async () => ({ ok: true, text: '설치함' }) },
@@ -2389,6 +2394,7 @@ const bModules = {
 for (const k of ['opened', 'edits', 'plans', 'runs']) B[k] = []
 B.targets = []
 for (const k of ['blenderLink', 'blenderSetup']) bModules[`./servers/${k}`] = bModules[`./${k}`]
+bModules.blenderExport = load('extTools/servers/blenderExport', bModules)
 bModules.blender = load('extTools/servers/blender', bModules)
 const { isBlenderMcp, blenderUse } = bModules.blenderDirect
 load('extTools/blenderIpc', bModules).registerBlenderIpc()
@@ -2901,7 +2907,7 @@ await test('[3B] 0030 까지의 자료에 0031: 전과 같고 파일 칸만 비�
 // ---------- 3C Blender 바꾸기 ----------
 const open = (file, more = {}) => blend(file, { edit: 'open', ...more })
 const MOVE = ['blender_set_transform', { name: 'Cube', location: [1, 2, 3.25] }]
-const BC = ['blender_create_object', 'blender_set_transform', 'blender_set_color']
+const BC = ['blender_create_object', 'blender_set_transform', 'blender_set_color', 'blender_export_fbx']
 /** 바꿀 수 있는 방 하나와 도는 실행 */
 const changing = async (engine = 'claude', more = engine === 'codex' ? { permission: 'edit' } : {}) => {
   freshB()
@@ -2913,7 +2919,7 @@ const changing = async (engine = 'claude', more = engine === 'codex' ? { permiss
 }
 const lastCall = (id) => ({ ...db.prepare('SELECT decision, outcome, reason FROM ext_calls WHERE room_id = ? ORDER BY id DESC').get(id) })
 
-await test('[3C] 열린 연결이면 도구 여덟, 카드는 계획의 전 → 후, 승인하면 그 계획 그대로 한 번', async () => {
+await test('[3C] 열린 연결이면 도구 아홉, 카드는 계획의 전 → 후, 승인하면 그 계획 그대로 한 번', async () => {
   for (const engine of ['claude', 'codex']) {
     const { file, id, r } = await changing(engine)
     const v = await bl.state(id)
@@ -3514,6 +3520,119 @@ await test('[3C 진짜 연결] 카드가 뜬 사이 Blender 가 말한 경로의
     r.allow(rid)
     assert.deepEqual([(await t).t, did(p).length], ['refused', 0])
   })
+})
+
+// ---------- 3D FBX 내보내기 ----------
+const SAVE = (names = ['Cube'], path = 'robot.fbx') => ['blender_export_fbx', { names: JSON.stringify(names), path }]
+const fbxs = (dir) => readdirSync(dir).filter((f) => /\.fbx$/i.test(f)).sort()
+
+await test('[3D] 카드에 파일·물체 전부·면 수·만들 파일, 승인하면 방 폴더에 새 파일 하나', async () => {
+  for (const engine of ['claude', 'codex']) {
+    const { dir, id, r } = await changing(engine)
+    if (engine === 'claude') assert.ok(/asset_import, model_place 를 차례로/.test(r.options.systemPrompt) && !/세 가지만/.test(r.options.systemPrompt))
+    mkdirSync(join(dir, 'models'))
+    const p = r.tool(...SAVE(['Cube', '팔'], 'models/robot.fbx'))
+    const rid = await waitCard(r, BL)
+    const { ext: card } = r.run.pending.get(rid).request
+    assert.equal(card.action, 'Blender 물체를 FBX 파일로 내보내기')
+    assert.deepEqual(card.values.slice(0, 5).map((v) => `${v.label}=${v.value}`), ['파일=「robot.blend」', '장면=「Scene」', '내보낼 물체 (2개)=「Cube」, 「팔」', '면 수=1,234', '만들 파일=「models/robot.fbx」'])
+    assert.match(card.values[5].value, /적힌 물체만 들어가고 그림 파일은 들어가지 않아요/)
+    assert.deepEqual([B.runs.length, fbxs(join(dir, 'models'))], [0, []])
+    r.allow(rid)
+    const got = await p
+    assert.deepEqual([got.t, !!got.isError], ['result', false], JSON.stringify(got))
+    assert.match(got.text, /「models\/robot\.fbx」.*asset_import.*270/)
+    assert.ok(readFileSync(join(dir, 'models/robot.fbx')).equals(FBX))
+    assert.ok(!JSON.stringify([B.plans, B.runs]).includes('robot.fbx'), 'Blender 쪽으로는 경로가 가지 않음')
+    assert.deepEqual(lastCall(id), { decision: 'allowed', outcome: 'ok', reason: '' })
+    // 있던 이름: 카드도 없이 거절하고 빈 이름을 알려 줌
+    const no = await r.tool(...SAVE(['Cube'], 'models/ROBOT.fbx'))
+    assert.deepEqual([no.reason, /models\/ROBOT_02\.fbx/.test(no.text), cardOf(r, BL), B.runs.length], ['target', true, undefined, 1])
+    await over(r)
+  }
+})
+await test('[3D] 받지 않는 값과 자리: 카드도 Blender 의 일도 없음', async () => {
+  const { dir, r } = await changing()
+  for (const d of ['Game/Assets', 'Game/ProjectSettings']) mkdirSync(join(dir, d), { recursive: true })
+  const out = folder()
+  symlinkSync(out, join(dir, 'away'), 'junction')
+  for (const args of [{ names: '["Cube"]' }, { names: 'Cube', path: 'a.fbx' }, { names: ['Cube'], path: 'a.fbx' }, { names: '["Cube","Cube"]', path: 'a.fbx' }, { names: '["Cube"]', path: '../a.fbx' }, { names: '["Cube"]', path: join(out, 'a.fbx') }, { names: '["Cube"]', path: 'a.exe' }, { names: '["Cube"]', path: 'a.fbx', scale: 1 }]) assert.equal((await r.tool('blender_export_fbx', args)).reason, 'bad-args', JSON.stringify(args))
+  for (const path of ['Game/Assets/a.fbx', 'away/a.fbx', 'none/a.fbx']) assert.equal((await r.tool(...SAVE(['Cube'], path))).reason, 'target', path)
+  assert.deepEqual([B.plans.length, B.runs.length, readdirSync(out), cardOf(r, BL)], [0, 0, [], undefined])
+  // Blender 가 안 된다고 함
+  for (const [why, reason] of [['hidden', 'target'], ['export-busy', 'editor-busy'], ['timeout', 'editor-busy'], ['gone', 'not-connected']]) {
+    B.plan = () => ({ ok: false, why, text: 'x' })
+    assert.equal((await r.tool(...SAVE())).reason, reason, why)
+  }
+  await over(r)
+  // 보기만인 방에서는 도구 자체가 없음
+  const x = await changing()
+  await bl.setRoom(x.id, 'read')
+  assert.equal((await x.r.tool(...SAVE())).reason, 'read-only')
+  await over(x.r)
+})
+await test('[3D] 카드가 뜬 사이: 거절, 같은 이름의 파일, 폴더가 링크로 바뀜 → 있던 것은 그대로', async () => {
+  const cases = {
+    거절: [(x, rid) => runner.answerPermission(x.id, rid, 'deny', true), 'denied'],
+    '같은 이름의 파일': [(x, rid) => (writeFileSync(join(x.at, 'Robot.fbx'), 'mine'), x.r.allow(rid)), 'target'],
+    '폴더가 밖을 가리킴': [(x, rid) => (rmSync(x.at, { recursive: true }), symlinkSync(x.out, x.at, 'junction'), x.r.allow(rid)), 'target'],
+    '다른 폴더가 됨': [(x, rid) => (renameSync(x.at, `${x.at}2`), mkdirSync(x.at), x.r.allow(rid)), 'changed-meanwhile']
+  }
+  for (const [name, [act, reason]] of Object.entries(cases)) {
+    const x = await changing()
+    Object.assign(x, { at: join(x.dir, 'models'), out: folder() })
+    mkdirSync(x.at)
+    const p = x.r.tool(...SAVE(['Cube'], 'models/robot.fbx'))
+    act(x, await waitCard(x.r, BL))
+    assert.deepEqual([(await p).reason, B.runs.length, readdirSync(x.out)], [reason, 0, []], name)
+    assert.deepEqual(fbxs(x.at), name === '같은 이름의 파일' ? ['Robot.fbx'] : [], name)
+    if (name === '같은 이름의 파일') assert.equal(readFileSync(join(x.at, 'Robot.fbx'), 'utf8'), 'mine')
+    await over(x.r)
+  }
+})
+await test('[3D] 다 받은 뒤 쓰기 직전에 한 번 더: 낮춤·차단·멈춤·중지·끊김·그 사이 생긴 파일이면 만들지 않음', async () => {
+  const cases = {
+    '이 방에서 보기만': [({ id }) => bl.setRoom(id, 'read')],
+    'AI 권한': [({ id }) => bl.setAi(id, 'claude', 'read')],
+    '방 권한': [({ id }) => update(id, { permission: 'read' })],
+    차단: [({ id }) => bl.block(id)],
+    '모든 방 멈춤': [({ id }) => bl.pause(id)],
+    '낮췄다가 올림': [async ({ id }) => (await bl.setRoom(id, 'read'), bl.setRoom(id, 'project'))],
+    '연결 끊김': [() => setB()],
+    '다른 파일을 엶': [({ file }) => setB(open(file, { opens: 1 }))],
+    '바꾸기가 풀림': [({ file }) => (B.list = [blend(file)])],
+    중지: [({ r }) => (r.run.stopping = true)],
+    '같은 이름의 파일': [({ dir }) => writeFileSync(join(dir, 'robot.fbx'), 'mine')]
+  }
+  for (const [name, [act]] of Object.entries(cases)) {
+    const x = await changing()
+    B.run = async () => (await act(x), { ok: true, data: FBX })
+    const p = x.r.tool(...SAVE())
+    x.r.allow(await waitCard(x.r, BL))
+    const got = await p
+    assert.equal(B.runs.length, 1, name)
+    assert.equal(got.t, 'refused', `${name} ${JSON.stringify(got)}`)
+    assert.ok(!/확인 필요/.test(got.text), name)
+    assert.deepEqual(fbxs(x.dir), name === '같은 이름의 파일' ? ['robot.fbx'] : [], name)
+    assert.equal(lastCall(x.id).decision, 'refused', name)
+    if (name === '같은 이름의 파일') assert.equal(readFileSync(join(x.dir, 'robot.fbx'), 'utf8'), 'mine')
+    if (name === '모든 방 멈춤') await bl.pause(x.id, false)
+    if (name === 'AI 권한') await bl.setAi(x.id, 'claude', 'ask')
+    await over(x.r)
+  }
+})
+await test('[3D] 두 방이 같은 파일에서 동시에: 뒤의 방은 고치는 중', async () => {
+  freshB()
+  const dir = folder()
+  setB(open(put(dir, 'a.blend')))
+  const ids = [await roomB(dir), await roomB(dir)]
+  const [a, b] = [await begin(ids[0]), await begin(ids[1])]
+  const p = a.tool(...SAVE(['Cube'], 'one.fbx'))
+  const rid = await waitCard(a, BL)
+  assert.equal((await b.tool(...SAVE(['Cube'], 'two.fbx'))).reason, 'locked')
+  a.allow(rid)
+  assert.equal((await p).t, 'result')
+  assert.deepEqual(fbxs(dir), ['one.fbx'])
 })
 
 console.log(`\n${n} tests passed`)

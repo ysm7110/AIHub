@@ -2,14 +2,15 @@
 // copied (./blenderPipe.ts); when it ends, nothing connects again by itself. Only the fixed ops of ./blenderCore.ts are
 // ever sent, a request is sent once, and nothing is sent to a Blender whose installed add-on is not the app's.
 // A connection only looks. To change things: startEdit makes a second key and six digits, the person presses on BOTH
-// screens, then each change is planned (planBlender), shown, and exactly that plan is sent once (runBlenderPlan).
-import { randomUUID } from 'node:crypto'
+// screens, then each change is planned (planBlender), shown, and exactly that plan is sent once (runBlenderPlan). An export goes
+// the same way (planExport, runExport); its bytes are fetched in parts. Blender is never told where the file will lie.
+import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { clipboard } from 'electron'
 import words from '../../../../config/blender.default.json'
 import more from '../../../../config/external-tools-blender.default.json'
-import { atLeast, changeArgs, errorText, isChange, opArgs, parseHello, parsePlan, parseState, type BlenderCalled, type BlenderFile } from './blenderCore'
+import { EXPORT_PART, atLeast, changeArgs, errorText, exportNames, isChange, opArgs, parseExportPlan, parseExported, parseHello, parsePart, parsePlan, parseState, type BlenderCalled, type BlenderFile } from './blenderCore'
 import { codeMark, editExchange, normalizeCode, pairBlender, type BlenderSession } from './blenderPipe'
 import { countConnected, trustedAddon } from './blenderSetup'
 
@@ -43,10 +44,22 @@ export interface BlenderPlan {
   names: Record<string, string>
   mark: string
 }
+/** what an export would hold, made by the add-on. nested = one of the objects lies below another one of them */
+export interface BlenderExportPlan {
+  op: 'export_fbx'
+  objects: string[]
+  /** with the modifiers applied */
+  faces: number
+  nested: boolean
+  scene: string
+  mark: string
+}
 /** what a change that was not reported done left behind. undone = tried, failed and put back (nothing changed);
  *  unsure = it may or may not have been done. Every other why of a change: it was never begun */
 export type BlenderRunWhy = 'undone' | 'unsure'
 export type BlenderPlanned = { ok: true; plan: BlenderPlan } | { ok: false; why: string; text: string }
+export type BlenderExportPlanned = { ok: true; plan: BlenderExportPlan } | { ok: false; why: string; text: string }
+export type BlenderExported = { ok: true; data: Buffer } | { ok: false; why: string; text: string }
 export interface BlenderEditStart {
   ok: boolean
   text: string
@@ -67,6 +80,8 @@ export interface LinkDeps {
   waitMs?: number
   handshakeMs?: number
   callTimeoutMs?: number
+  /** an export, up to its last part */
+  exportTimeoutMs?: number
   /** how long the comparing of the numbers may take, from [바꾸기 준비] to both buttons */
   editMs?: number
   /** a clock that only goes forward, in ms */
@@ -96,6 +111,8 @@ interface Entry {
   theirs: boolean
   /** the plans handed out and not used yet: mark -> the whole plan, letter for letter */
   plans: Map<string, string>
+  /** one export at a time, up to its last part */
+  exporting: boolean
 }
 
 interface Waiting {
@@ -314,7 +331,7 @@ export function createBlenderHub(d: LinkDeps) {
         return refuse ?? no('failed')
       }
       const { pid, version, dir, ...state } = hello
-      const e: Entry = { id: randomUUID(), pid, version, dir, session, state, file: resolved(state.file), next: 1, waiting: new Map(), edit: 'view', tried: false, exchange: null, theirs: false, plans: new Map() }
+      const e: Entry = { id: randomUUID(), pid, version, dir, session, state, file: resolved(state.file), next: 1, waiting: new Map(), edit: 'view', tried: false, exchange: null, theirs: false, plans: new Map(), exporting: false }
       // the same program connected again: the old connection is over
       for (const old of [...all.values()]) if (old.pid === pid) drop(old)
       all.set(e.id, e)
@@ -383,14 +400,29 @@ export function createBlenderHub(d: LinkDeps) {
     return send(r.e, { op, args: checked, target: r.meant }, signal, LOOK, d.callTimeoutMs ?? words.callTimeoutMs)
   }
 
+  /** the plan is kept, letter for letter: only a kept one is ever carried out */
+  const keep = (e: Entry, p: { mark: string }): void => {
+    e.plans.set(p.mark, JSON.stringify(p))
+    // only the latest ones are kept
+    for (const mark of e.plans.keys()) {
+      if (e.plans.size <= PLANS_MAX) break
+      e.plans.delete(mark)
+    }
+  }
+  /** `reach` for what needs the person's yes in both programs */
+  const reachOpen = (id: string, signal: AbortSignal | undefined, target: BlenderTarget): ReturnType<typeof reach> => {
+    if (!target) return { why: 'moved' }
+    const r = reach(id, signal, target)
+    if ('why' in r) return r
+    if (r.e.edit !== 'open') return { why: 'not-open' }
+    // a path that cannot be followed is nothing to change (never saved: the add-on says so itself)
+    return r.e.state.file && !r.e.file ? { why: 'moved' } : r
+  }
+
   const plan = async (id: string, op: string, args: unknown, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderPlanned> => {
     const no = (why: string): BlenderPlanned => ({ ok: false, why, text: errorText(why) })
-    if (!target) return no('moved')
-    const r = reach(id, signal, target)
+    const r = reachOpen(id, signal, target)
     if ('why' in r) return no(r.why)
-    if (r.e.edit !== 'open') return no('not-open')
-    // a path that cannot be followed is nothing to change (never saved: the add-on says so itself)
-    if (r.e.state.file && !r.e.file) return no('moved')
     if (!isChange(op)) return no('bad-op')
     const checked = changeArgs(op, args)
     if (!checked) return no('bad-args')
@@ -398,28 +430,80 @@ export function createBlenderHub(d: LinkDeps) {
     if (!a.ok) return { ok: false, why: a.why, text: a.text }
     const got = parsePlan(a.data, op, checked)
     if (!got) return no('bad-answer')
-    r.e.plans.set(got.mark, JSON.stringify(got))
-    // only the latest ones are kept
-    for (const mark of r.e.plans.keys()) {
-      if (r.e.plans.size <= PLANS_MAX) break
-      r.e.plans.delete(mark)
-    }
+    keep(r.e, got)
     return { ok: true, plan: got }
   }
 
   /** carries out the plan the person approved, once. why 'unsure' = it was sent and may or may not have been done */
   const run = async (id: string, wanted: BlenderPlan, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderCalled> => {
-    if (!target) return failed('moved')
-    const r = reach(id, signal, target)
+    const r = reachOpen(id, signal, target)
     if ('why' in r) return failed(r.why)
-    if (r.e.edit !== 'open') return failed('not-open')
-    if (r.e.state.file && !r.e.file) return failed('moved')
     const kept = r.e.plans.get(wanted?.mark)
     if (!kept || kept !== JSON.stringify(wanted)) return failed('stale')
     r.e.plans.delete(wanted.mark)
     const limit = d.callTimeoutMs ?? words.callTimeoutMs
     // the clock of this PC: Blender does nothing after it
     return send(r.e, { op: wanted.op, args: { plan: JSON.parse(kept) as unknown }, target: r.meant, until: Date.now() + limit }, signal, CHANGE, limit)
+  }
+
+  /** changes nothing. names = the exact names, each once */
+  const planExport = async (id: string, names: readonly string[], target: BlenderTarget, signal?: AbortSignal): Promise<BlenderExportPlanned> => {
+    const no = (why: string): BlenderExportPlanned => ({ ok: false, why, text: errorText(why) })
+    const r = reachOpen(id, signal, target)
+    if ('why' in r) return no(r.why)
+    if (!exportNames(JSON.stringify(names))) return no('bad-args')
+    if (r.e.exporting) return no('export-busy')
+    const a = await send(r.e, { op: 'plan', args: { op: 'export_fbx', args: { names: [...names] } }, target: r.meant }, signal, LOOK, d.callTimeoutMs ?? words.callTimeoutMs)
+    if (!a.ok) return { ok: false, why: a.why, text: a.text }
+    const got = parseExportPlan(a.data, names)
+    if (!got) return no('bad-answer')
+    keep(r.e, got)
+    return { ok: true, plan: got }
+  }
+
+  /** The approved export, once: the whole .fbx, checked. Nothing is written here, so whatever goes wrong nothing was done.
+   *  Before every part the connection and the file are looked at again. */
+  const runExport = async (id: string, wanted: BlenderExportPlan, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderExported> => {
+    const no = (why: string): BlenderExported => ({ ok: false, why, text: errorText(why) })
+    const first = reachOpen(id, signal, target)
+    if ('why' in first) return no(first.why)
+    const { e } = first
+    if (e.exporting) return no('export-busy')
+    const kept = e.plans.get(wanted?.mark)
+    if (!kept || kept !== JSON.stringify(wanted)) return no('stale')
+    e.plans.delete(wanted.mark)
+    const limit = d.exportTimeoutMs ?? words.exportTimeoutMs
+    const end = now() + limit
+    e.exporting = true
+    try {
+      const a = await send(e, { op: 'export_fbx', args: { plan: JSON.parse(kept) as unknown }, target: first.meant, until: Date.now() + limit }, signal, LOOK, limit)
+      if (!a.ok) return no(a.why)
+      const file = parseExported(a.data)
+      if (!file) return no('bad-answer')
+      const parts: Buffer[] = []
+      for (let at = 0; at < file.size; at += EXPORT_PART) {
+        const r = reachOpen(id, signal, target)
+        if ('why' in r) return no(r.why)
+        const left = end - now()
+        if (left <= 0) return no('timeout')
+        const got = await send(e, { op: 'export_part', args: { id: file.id, at }, target: r.meant }, signal, LOOK, Math.min(left, d.callTimeoutMs ?? words.callTimeoutMs))
+        if (!got.ok) return no(got.why)
+        const part = parsePart(got.data, file, at)
+        if (!part) return no('bad-answer')
+        parts.push(part)
+      }
+      const data = Buffer.concat(parts)
+      if (createHash('sha256').update(data).digest('hex') !== file.sha256) return no('bad-answer')
+      return now() < end ? { ok: true, data } : no('timeout')
+    } finally {
+      e.exporting = false
+    }
+  }
+
+  /** why this very file of this connection may not be changed right now ('' = it may). Asks nothing, waits for nothing */
+  const problem = (id: string, target: BlenderTarget): string => {
+    const r = reachOpen(id, undefined, target)
+    return 'why' in r ? r.why : ''
   }
 
   const disconnect = (id: string): void => {
@@ -437,6 +521,9 @@ export function createBlenderHub(d: LinkDeps) {
     cancelEdit,
     plan,
     run,
+    planExport,
+    runExport,
+    problem,
     on: (cb: (list: Blender[]) => void): (() => void) => {
       listeners.add(cb)
       return () => void listeners.delete(cb)
@@ -467,3 +554,6 @@ export const confirmEdit = async (id: string): Promise<{ ok: boolean; text: stri
 export const cancelEdit = async (id: string): Promise<{ ok: boolean; text: string }> => links.cancelEdit(id)
 export const planBlender = (id: string, op: string, args: unknown, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderPlanned> => links.plan(id, op, args, target, signal)
 export const runBlenderPlan = (id: string, plan: BlenderPlan, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderCalled> => links.run(id, plan, target, signal)
+export const planExport = (id: string, names: readonly string[], target: BlenderTarget, signal?: AbortSignal): Promise<BlenderExportPlanned> => links.planExport(id, names, target, signal)
+export const runExport = (id: string, plan: BlenderExportPlan, target: BlenderTarget, signal?: AbortSignal): Promise<BlenderExported> => links.runExport(id, plan, target, signal)
+export const blenderProblem = (id: string, target: BlenderTarget): string => links.problem(id, target)

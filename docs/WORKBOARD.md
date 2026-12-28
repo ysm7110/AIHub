@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-28 | AIHub 방 | 외부 도구 3D: Blender FBX 내보내기 | resources/blender-addon, extTools/servers/blender*.ts, config/*blender*.default.json, scripts/blender-*.test.mjs |

@@ -6,6 +6,7 @@
   "handshakeMs": 5000,
   "maxFails": 20,
   "callTimeoutMs": 15000,
+  "exportTimeoutMs": 100000,
   "installTimeoutMs": 90000,
   "capture": { "maxEdge": 1024, "maxKb": 1024 },
   "labels": {
@@ -69,7 +70,7 @@
   },
   "card": {
     "folder": "작업 폴더",
-    "save": "바꾼 뒤 저장은 Blender 에서 직접 해 주세요 (Ctrl+S)."
+    "save": "Blender 파일은 저장하지 않아요. 저장은 Blender 에서 직접 해 주세요 (Ctrl+S)."
   },
   "install": {
     "done": "설치했어요. Blender 를 열면 3D 화면 옆(N 키)에 AI Hub 칸이 생겨요.",

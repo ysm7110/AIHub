@@ -62,7 +62,7 @@ class Counted:
 
 
 bpy = types.ModuleType('bpy')
-scene = types.SimpleNamespace(name='Scene', objects=Counted([]))
+scene = types.SimpleNamespace(name='Scene', objects=Counted([]), unit_settings=types.SimpleNamespace(system='METRIC', scale_length=1.0))
 window = types.SimpleNamespace(scene=scene, view_layer=None, screen=types.SimpleNamespace(areas=[]))
 bpy.context = types.SimpleNamespace(window_manager=types.SimpleNamespace(windows=[window], clipboard=''), mode='OBJECT')
 bpy.data = types.SimpleNamespace(filepath='', is_dirty=False, materials=[])
@@ -752,6 +752,260 @@ def test_changes():
     assert app.out[-1]['ok'], app.out[-1]
     app.say(change(5, args={'plan': app.out[-1]['data']}))
     assert app.out[-1]['ok'] and cube.location == [1.0, 2.0, 3.0] and len(pushed) == 2, app.out[-1]
+
+
+class Exporter:
+    """export_scene.fbx: writes what `body` says, or breaks"""
+
+    def __init__(self, folder):
+        import struct
+        self.folder, self.calls, self.seen, self.done = folder, [], [], {'FINISHED'}
+        self.extra, self.after = b'', None
+        self.tag = lambda name: b'S' + struct.pack('<I', len(name.encode('utf-8')) + 7) + name.encode('utf-8') + b'\x00\x01Model'
+        self.names = None  # None = the ones selected for this call
+        self.on = True
+
+    def get_rna_type(self):
+        if not self.on:
+            raise KeyError('off')
+
+    def __call__(self, filepath, **settings):
+        chosen = [o.name for o in overrides[-1]['selected_objects']]
+        self.calls.append((chosen, settings))
+        with open(filepath, 'wb') as f:
+            f.write(b'Kaydara FBX Binary  \x00' + b''.join(self.tag(n) for n in (self.names or chosen)) + self.extra)
+        self.seen.append(sorted(os.listdir(self.folder)))
+        if self.after:
+            self.after()
+        return self.done
+
+
+overrides = []
+
+
+def exporting(folder):
+    """a scene to export from. Returns the exporter and the objects"""
+    prepare()
+    out = Exporter(folder)
+    bpy.ops.export_scene = types.SimpleNamespace(fbx=out)
+    bpy.utils.extension_path_user = lambda package, path='', create=False: folder
+
+    @contextlib.contextmanager
+    def override(**more):
+        overrides.append(more)
+        try:
+            yield
+        finally:
+            overrides.pop()
+
+    bpy.context.temp_override = override
+    bpy.context.evaluated_depsgraph_get = lambda: None
+
+    def mesh(name, parent=None, **more):
+        o = Thing(name, parent=parent, is_instancer=False, matrix_world=[[1.0, 0.0], [0.0, 1.0]], **more)
+        o.data.vertices, o.data.polygons = [0] * 8, [0] * 6
+        o.shown = types.SimpleNamespace(data=types.SimpleNamespace(vertices=[0] * 16, polygons=[0] * 12), modifiers=[])
+        o.evaluated_get = lambda graph: o.shown
+        return o
+
+    a = mesh('A')
+    b = mesh('B', a)
+    c = mesh('C', b)
+    solo = mesh('Solo')
+    scene.objects = Counted([a, b, c, solo])
+    return out, mesh, (a, b, c, solo)
+
+
+def test_export():
+    import tempfile
+    from aihub_link import fbx
+    with tempfile.TemporaryDirectory() as folder:
+        out, mesh, (a, b, c, solo) = exporting(folder)
+
+        def word(f):
+            try:
+                f()
+            except fbx.Refused as e:
+                return str(e)
+            return 'ok'
+
+        def plan(*names):
+            return fbx.plan({'names': list(names)}, 0)
+
+        p = plan('Solo')
+        assert (p['objects'], p['faces'], p['nested'], p['scene']) == (['Solo'], 12, False, 'Scene'), p
+        # below another one that goes along, however far: also when the one between stays behind
+        assert [plan(*n)['nested'] for n in (('A', 'Solo'), ('A', 'B'), ('C', 'A'), ('B',), ('B', 'C'))] == [False, True, True, False, True]
+        assert not out.calls and os.listdir(folder) == [], 'a plan writes nothing'
+        held = fbx.export(p, 0)
+        chosen, settings = out.calls[-1]
+        assert chosen == ['Solo'] and settings['bake_space_transform'] is True and settings['use_selection'] is True and settings['object_types'] == {'MESH'}
+        assert len(out.seen[-1]) == 1 and fbx.OWN_RE.fullmatch(out.seen[-1][0]) and os.listdir(folder) == [], 'deleted in the same turn'
+        assert held['data'].startswith(b'Kaydara') and fbx.told(held)['size'] == len(held['data'])
+        fbx.export(plan('C', 'A'), 0)
+        assert out.calls[-1][0] == ['C', 'A'] and out.calls[-1][1]['bake_space_transform'] is False
+        # refused before anything is written
+        calls = len(out.calls)
+        for names in ([], ['A'] * 2, ['x'] * 21, 'A', [1], ['a\nb'], None):
+            assert word(lambda: fbx.plan({'names': names}, 0)) == 'bad-args', names
+        assert word(lambda: fbx.plan({'names': ['A'], 'path': 'C:/x.fbx'}, 0)) == 'bad-args', 'no place is taken'
+        assert word(lambda: plan('Nobody')) == 'no-object'
+
+        def with_(obj, name, value, want):
+            old = getattr(obj, name)
+            setattr(obj, name, value)
+            assert word(lambda: plan('Solo')) == want, (want, word(lambda: plan('Solo')))
+            setattr(obj, name, old)
+
+        with_(solo, 'type', 'LIGHT', 'mesh-only')
+        with_(solo, 'is_instancer', True, 'instancer')
+        with_(solo, 'visible_get', lambda view_layer=None: False, 'hidden')
+        with_(scene, 'objects', Counted([solo, mesh('Solo', library=object())]), 'same-name')
+        with_(solo.shown.data, 'polygons', range(500001), 'too-many-faces')
+        with_(solo.shown, 'modifiers', [types.SimpleNamespace(type='NODES')], word_nodes(solo))
+        with_(out, 'on', False, 'no-fbx')
+        with_(bpy.context, 'mode', 'EDIT_MESH', 'not-object-mode')
+        with_(bpy.app, 'is_job_running', lambda kind: kind == 'RENDER', 'rendering')
+        with_(bpy.data, 'filepath', '', 'unsaved')
+        # only looked at: from another file, animated, locked, without undo are all fine
+        with_(solo, 'library', types.SimpleNamespace(name='lib.blend'), 'ok')
+        with_(bpy.context.preferences.edit, 'use_global_undo', False, 'ok')
+        # another state than on the card
+        p = plan('Solo')
+
+        def stale(obj, name, value):
+            old = getattr(obj, name)
+            setattr(obj, name, value)
+            assert word(lambda: fbx.export(p, 0)) == 'stale', name
+            setattr(obj, name, old)
+
+        stale(solo, 'matrix_world', [[1.0, 0.0], [0.0, 1.00001]])
+        stale(solo.data, 'vertices', [0] * 9)
+        stale(solo.shown.data, 'polygons', [0] * 13)
+        stale(solo, 'parent', a)
+        stale(scene.unit_settings, 'scale_length', 0.01)
+        stale(scene.unit_settings, 'system', 'NONE')
+        stale(solo, 'modifiers', [types.SimpleNamespace(type='ARRAY', name='x', show_viewport=True, show_render=True)])
+        assert word(lambda: fbx.export(p, 1)) == 'stale' and word(lambda: fbx.export(dict(p, objects=['A']), 0)) == 'stale'
+        assert word(lambda: fbx.export(p, 0, lambda: True)) == 'late'
+        assert len(out.calls) == calls and os.listdir(folder) == []
+        # a file that is not what was asked for, or none: thrown away
+        for names in (['Solo', 'A'], ['A'], ['Solo', 'Solo'], ['Solo2']):
+            out.names = names
+            assert word(lambda: fbx.export(p, 0)) == 'export-other', names
+        out.names = None
+        out.done = {'CANCELLED'}
+        assert word(lambda: fbx.export(p, 0)) == 'export-failed'
+        out.done = {'FINISHED'}
+        out.after = boom
+        assert word(lambda: fbx.export(p, 0)) == 'export-failed'
+        out.after = None
+        size, fbx.SIZE_MAX = fbx.SIZE_MAX, 10
+        assert word(lambda: fbx.export(p, 0)) == 'too-large'
+        fbx.SIZE_MAX = size
+        assert os.listdir(folder) == [], 'nothing is left by what failed'
+        # one from another file is called after that file too
+        solo.library = types.SimpleNamespace(name='lib.blend')
+        out.names = ['Solo_L_lib.blend']
+        assert word(lambda: fbx.export(plan('Solo'), 0)) == 'ok'
+        solo.library, out.names = None, None
+        # where things lie on this PC is not passed on, and nothing moves in the file
+        import struct
+        path = os.path.abspath(folder).encode('utf-8')
+        blend = bpy.data.filepath.encode('utf-8')
+        out.extra = b'S' + struct.pack('<I', 30) + fbx.NATIVE + b'S\x07\0\0\0KString' + b'S' + struct.pack('<I', len(blend)) + blend + b'S' + path + b'/pic.png' + blend
+        data = fbx.export(plan('Solo'), 0)['data']
+        assert path not in data and data.count(blend) == 1 and len(data) == len(b'Kaydara FBX Binary  \x00' + out.tag('Solo') + out.extra)
+        assert data.endswith(b' ' * len(path) + b'/pic.png' + blend), 'only the note about the .blend'
+        out.extra = b''
+        # left behind by a Blender that was ended by force: only ours, only old
+        old, new, other = 'aihub-%s.fbx' % ('a' * 32), 'aihub-%s.fbx' % ('b' * 32), 'mine.fbx'
+        for name in (old, new, other):
+            with open(os.path.join(folder, name), 'wb'):
+                pass
+        for name in (old, other):
+            os.utime(os.path.join(folder, name), (time.time() - 4000,) * 2)
+        # one that cannot be removed does not keep the others
+        stuck, remove = 'aihub-%s.fbx' % ('0' * 32), os.remove
+        with open(os.path.join(folder, stuck), 'wb'):
+            pass
+        os.utime(os.path.join(folder, stuck), (time.time() - 4000,) * 2)
+
+        def removing(path):
+            if path.endswith(stuck):
+                raise PermissionError('in use')
+            remove(path)
+
+        os.remove = removing
+        try:
+            fbx.sweep()
+        finally:
+            os.remove = remove
+        assert sorted(os.listdir(folder)) == [stuck, new, other]
+        fbx.sweep()
+        assert sorted(os.listdir(folder)) == [new, other]
+
+
+def word_nodes(o):
+    """geometry nodes that show instances"""
+    o.shown.evaluated_geometry = lambda: types.SimpleNamespace(instances_pointcloud=lambda: types.SimpleNamespace(points=[1]))
+    return 'instancer'
+
+
+def test_export_link():
+    import base64
+    import hashlib
+    import tempfile
+    from aihub_link import fbx
+    with tempfile.TemporaryDirectory() as folder:
+        out, mesh, _ = exporting(folder)
+        # not opened by the person: nothing of it
+        app = App()
+        for rid, op in enumerate(('plan', 'export_fbx', 'export_part')):
+            app.say(change(rid, op, args={'op': 'export_fbx', 'args': {'names': ['Solo']}}))
+        assert [m['error'] for m in app.out] == ['not-open'] * 3 and not out.calls
+        app = App()
+        app.exchange()
+        addon.allow(addon.S.token)
+        app.say({'edit': 'confirm'})
+        rid = iter(range(1, 1000))
+
+        def ask(op, args, **more):
+            app.say(change(next(rid), op, args=args, **more))
+            return app.out[-1]
+
+        def export():
+            p = ask('plan', {'op': 'export_fbx', 'args': {'names': ['Solo']}})['data']
+            return ask('export_fbx', {'plan': p})['data']
+
+        fbx.PART = 16
+        first = export()
+        whole = b''
+        for at in range(0, first['size'], 16):
+            assert ask('export_part', {'id': first['id'], 'at': at + 1})['error'] == 'bad-args'
+            got = ask('export_part', {'id': first['id'], 'at': at})['data']
+            assert got['id'] == first['id'] and got['at'] == at
+            whole += base64.b64decode(got['data'])
+        assert len(whole) == first['size'] and hashlib.sha256(whole).hexdigest() == first['sha256']
+        assert addon.S.held is None and ask('export_part', {'id': first['id'], 'at': 0})['error'] == 'no-export', 'gone with the last part'
+        # a new one takes the place of the old one, also when it fails
+        first, second = export(), export()
+        assert ask('export_part', {'id': first['id'], 'at': 0})['error'] == 'no-export'
+        assert ask('export_part', {'id': second['id'], 'at': 0})['ok']
+        assert ask('export_fbx', {'plan': {'op': 'export_fbx', 'objects': ['Solo']}})['error'] == 'stale' and addon.S.held is None
+        # 60 seconds, too late, another file, no way out
+        export()
+        addon.S.held['until'] = time.monotonic() - 1
+        addon.tick()
+        assert addon.S.held is None
+        p = ask('plan', {'op': 'export_fbx', 'args': {'names': ['Solo']}})['data']
+        calls = len(out.calls)
+        assert ask('export_fbx', {'plan': p}, until=time.time() * 1000 - 1)['error'] == 'late'
+        assert ask('export_fbx', {'plan': p}, target={'file': 'C:\\room\\b.blend', 'opens': 0})['error'] == 'moved'
+        assert ask('export_fbx', {'plan': p, 'path': 'C:/x.fbx'})['ok'] and len(out.calls) == calls + 1 and os.listdir(folder) == []
+        assert addon.S.held
+        addon.stop('')
+        assert addon.S.held is None, 'gone with the connection'
 
 
 globals()['test_' + sys.argv[2]]()

@@ -6,7 +6,8 @@ follows from the code is looked for. AI Hub (given the code by the person) opens
 code, then Blender proves it. The code is never written to a file and is forgotten after the handshake.
 
 Such a connection only looks. To change things the person asks for it in AI Hub, a second key is made (edit.py) and
-both screens show six digits: the person presses on BOTH sides. Until then every change is refused.
+both screens show six digits: the person presses on BOTH sides. Until then every change is refused, and so is handing out a
+copy of objects as a file (fbx.py).
 """
 import os
 import secrets
@@ -15,7 +16,7 @@ import uuid
 
 import bpy
 
-from . import changes, edit, pipe, protocol, views
+from . import changes, edit, fbx, pipe, protocol, views
 
 WAIT_S = 120.0
 HANDSHAKE_S = 5.0
@@ -61,6 +62,7 @@ class Session:
         self.mine = False
         self.theirs = False
         self.edit_until = 0.0
+        self.held = None  # an exported file until the app has fetched it (fbx.py)
 
 
 S = Session()
@@ -150,7 +152,7 @@ def send(obj):
 
 def is_change(msg):
     op = msg.get('op') if isinstance(msg, dict) else None
-    return isinstance(op, str) and (op == 'plan' or op in changes.MAKE)
+    return isinstance(op, str) and (op in ('plan', fbx.OP, fbx.PART_OP) or op in changes.MAKE)
 
 
 def open_when_both():
@@ -252,8 +254,16 @@ def answer(msg):
     fn = views.OPS.get(op) if isinstance(op, str) else None
     if op == 'plan':
         def fn(a):
+            if a.get('op') == fbx.OP:
+                return fbx.plan(a.get('args'), S.opens)
             return changes.plan(a.get('op'), a.get('args'), S.opens)
-    elif isinstance(op, str) and op in changes.MAKE:
+    elif op == fbx.PART_OP:
+        def fn(a):
+            piece, last = fbx.part(S.held, a)
+            if last:
+                S.held = None
+            return piece
+    elif isinstance(op, str) and (op == fbx.OP or op in changes.MAKE):
         until = msg.get('until')
         if type(until) not in (int, float):
             return {'id': rid, 'ok': False, 'error': 'bad-args'}
@@ -264,6 +274,10 @@ def answer(msg):
         def fn(a):
             if late():
                 raise views.Refused('late')
+            if op == fbx.OP:
+                S.held = None  # one at a time
+                S.held = fbx.export(a.get('plan'), S.opens, late)
+                return fbx.told(S.held)
             try:
                 return changes.apply(op, a.get('plan'), S.opens, late)
             finally:
@@ -365,6 +379,8 @@ def step(now):
         if state != S.state:
             S.state = state
             send({'event': 'state', 'state': state})
+    if S.held and now > S.held['until']:
+        S.held = None
     if S.queue:  # one request per tick, so the screen keeps being drawn
         send(answer(S.queue.pop(0)))
 
@@ -484,6 +500,7 @@ def register():
         track()
     except AttributeError:  # no file data yet while Blender starts
         pass
+    fbx.sweep()
 
 
 def unregister():

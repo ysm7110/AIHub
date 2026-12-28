@@ -331,8 +331,8 @@ await test('표에 없는 일·값은 보내지 않음, 바꾸기 일은 없음'
   assert.deepEqual(b.got[1], { id: 1, op: 'get_object', args: { name: 'Cube' }, target: { file: HELLO.file, opens: 0 } })
   await hub.call(id, 'status', {})
   assert.equal(b.got[2].id, 2, '요청 번호는 다시 쓰지 않음')
-  assert.deepEqual(Object.values(C.BLENDER_OPS).sort(), ['capture', 'create_object', 'get_object', 'list_materials', 'list_objects', 'set_color', 'set_transform', 'status'])
-  assert.ok(C.BLENDER_TOOLS.every((d) => d.kind === (C.isChange(C.BLENDER_OPS[d.name]) ? 'change' : 'read') && C.BLENDER_LABELS[d.name]))
+  assert.deepEqual(Object.values(C.BLENDER_OPS).sort(), ['capture', 'create_object', 'export_fbx', 'get_object', 'list_materials', 'list_objects', 'set_color', 'set_transform', 'status'])
+  assert.ok(C.BLENDER_TOOLS.every((d) => d.kind === (C.isChange(C.BLENDER_OPS[d.name]) || d.name === C.EXPORT_TOOL ? 'change' : 'read') && C.BLENDER_LABELS[d.name]))
   hub.dispose()
 })
 

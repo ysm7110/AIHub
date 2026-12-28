@@ -3,6 +3,7 @@
 // was opened there. Only the person picks it; when any of the three is another one, the room stops and it is picked again.
 // A change also needs what `limit` asks for (saved, the app's own add-on, no folder of Blender or of this app in reach, and the
 // person opened changing on both sides). Blender plans it, the card shows the plan, and that very plan is sent.
+// An export is such a change too, though of the room's folder: its plan also holds the place of the new file (./blenderExport.ts).
 // Connection: ./blenderLink.ts · what an answer becomes: ./blenderCore.ts · joins the gate in ../blenderIpc.ts.
 import { createHash } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
@@ -16,11 +17,12 @@ import { foldersOverlap } from '../../codex/collabCore'
 import { sameFolder } from '../folder'
 import { canChange, projectKey, type ExtRefuse } from '../gateCore'
 import type { ExtHost, ExtPick, ExtPicks } from '../host'
-import type { ExtLink, ExtPlans, ExtProgram } from '../hub'
+import type { ExtLink, ExtPlanDone, ExtPlanned, ExtPlans, ExtProgram } from '../hub'
 import { getFile, setFile } from '../store'
-import { BLENDER_LABELS, BLENDER_OPS, BLENDER_TOOLS, answerText, errorText, fitCapture } from './blenderCore'
+import { BLENDER_LABELS, BLENDER_OPS, BLENDER_TOOLS, EXPORT_TOOL, answerText, errorText, exportNames, fitCapture } from './blenderCore'
 import { isBlenderMcp, blenderUse } from './blenderDirect'
-import { blenders, callBlender, disposeBlender, planBlender, runBlenderPlan, type Blender, type BlenderPlan, type PlanValue } from './blenderLink'
+import { findPlace, writeNew, type ExportPlace } from './blenderExport'
+import { blenderProblem, blenders, callBlender, disposeBlender, planBlender, planExport, runBlenderPlan, runExport, type Blender, type BlenderExportPlan, type BlenderPlan, type PlanValue } from './blenderLink'
 import { blenderReady } from './blenderSetup'
 import { LinkSlow, NotSent, type McpAnswer } from './stdioClient'
 import { quoted } from './toolCore'
@@ -206,10 +208,67 @@ const placeIn = (folder: string, file: string): string => {
   return !at || at.startsWith('..') || isAbsolute(at) ? file : at
 }
 
+// ---------- a copy of objects as a new .fbx ----------
+
+const X = more.export
+/** all of an approved export: what Blender will put into it, and where the app will write it */
+interface ExportPlan {
+  blender: BlenderExportPlan
+  place: ExportPlace
+}
+const isExport = (plan: unknown): plan is ExportPlan => !!plan && typeof plan === 'object' && 'place' in plan
+/** until the app writes, nothing was done whatever went wrong */
+const exportRefused = (why: string): ExtRefuse => (Object.prototype.hasOwnProperty.call(NO_PLAN, why) ? NO_PLAN[why] : why === 'export-busy' ? 'editor-busy' : 'target')
+
+export function exportCard(file: string, p: BlenderExportPlan, place: ExportPlace): ExtCardInfo['values'] {
+  return [
+    { label: C.file, value: quoted(file, 1000) },
+    { label: C.labels.scene, value: quoted(p.scene, 255) },
+    { label: X.card.objects.replace('{count}', String(p.objects.length)), value: p.objects.map((n) => quoted(n, 255)).join(', ') },
+    { label: X.card.faces, value: p.faces.toLocaleString('en-US') },
+    { label: X.card.made, value: quoted(place.file, 1000) },
+    { label: X.card.holds, value: X.card.holdsText },
+    { label: X.card.undo, value: X.card.undoText }
+  ]
+}
+
+async function makeExport(b: Blender, args: Record<string, unknown>, signal: AbortSignal, folder: string): Promise<ExtPlanned> {
+  const names = exportNames(args.names)
+  if (!names) return { ok: false, why: 'bad-args', text: X.badNames }
+  // the cheap look first: a place that is no good needs no work of Blender
+  const at = findPlace(folder, String(args.path))
+  if (!at.ok) return { ok: false, why: 'target', text: at.text }
+  const got = await planExport(b.id, names, { file: b.file, opens: b.opens }, signal)
+  if (!got.ok) return { ok: false, why: exportRefused(got.why), text: got.text }
+  const plan: ExportPlan = { blender: got.plan, place: at.place }
+  return { ok: true, plan, values: exportCard(placeIn(folder, b.file), got.plan, at.place) }
+}
+
+async function doExport(b: Blender, p: ExportPlan, signal: AbortSignal, still: () => (ExtPlanDone & { did: 'no' }) | null): Promise<ExtPlanDone> {
+  const target = { file: b.file, opens: b.opens }
+  const got = await runExport(b.id, p.blender, target, signal)
+  if (!got.ok) return { did: 'no', why: exportRefused(got.why), text: got.text }
+  // From here to the end nothing is waited for. Fetching took a while: may it still be done, and is it still that file?
+  // (aborted = the room was told already that no answer came)
+  if (signal.aborted) return { did: 'no', why: 'expired', text: '' }
+  const no = still()
+  if (no) return no
+  const problem = blenderProblem(b.id, target)
+  if (problem) return { did: 'no', why: exportRefused(problem), text: errorText(problem) }
+  const written = writeNew(p.place, got.data)
+  if (written.did === 'left') return { did: 'unsure', text: X.left.replace('{file}', () => quoted(p.place.file, 1000)) }
+  if (written.did === 'no') return { did: 'no', why: 'target', text: written.text }
+  const kb = Math.max(1, Math.round(got.data.length / 1024)).toLocaleString('en-US')
+  // (in one go: the name itself may read "{size}")
+  const text = X.done.replace(/\{(file|size)\}/g, (_, what) => (what === 'file' ? quoted(p.place.file, 1000) : `${kb}KB`))
+  return { did: 'yes', text: p.blender.nested ? `${text} ${X.nested}` : text }
+}
+
 const plans: ExtPlans = {
   make: async (project, def, args, signal, folder) => {
     const b = byKey(project)
     if (!b) return { ok: false, why: 'not-connected', text: errorText('gone') }
+    if (def.name === EXPORT_TOOL) return makeExport(b, args, signal, folder)
     const got = await planBlender(b.id, BLENDER_OPS[def.name], args, { file: b.file, opens: b.opens }, signal)
     if (!got.ok) return { ok: false, why: NO_PLAN[got.why] ?? 'target', text: got.text }
     try {
@@ -218,9 +277,10 @@ const plans: ExtPlans = {
       return { ok: false, why: 'target', text: more.badPlan }
     }
   },
-  run: async (project, plan, signal) => {
+  run: async (project, plan, signal, still) => {
     const b = byKey(project)
     if (!b) return { did: 'no', why: 'not-connected', text: errorText('gone') }
+    if (isExport(plan)) return doExport(b, plan, signal, still)
     const p = plan as BlenderPlan
     const got = await runBlenderPlan(b.id, p, { file: b.file, opens: b.opens }, signal)
     if (!got.ok && got.why === 'undone') return { did: 'undone', text: got.text }

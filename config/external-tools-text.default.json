@@ -259,6 +259,10 @@
       "Blender 물체 색 바꾸기",
       "Blender 물체 색 바꾸는 중"
     ],
+    "blender_export_fbx": [
+      "Blender 물체를 FBX 로 내보내기",
+      "Blender 물체를 FBX 로 내보내는 중"
+    ],
     "editor_status": [
       "Unity 상태 보기",
       "Unity 상태 보는 중"

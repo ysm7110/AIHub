@@ -1,11 +1,13 @@
-// [cc/ext] The Blender tools (pure): five that only look and three that change (make a basic object, move it, color it).
+// [cc/ext] The Blender tools (pure): five that only look, three that change (make a basic object, move it, color it) and one that
+// saves a copy of objects as a new .fbx in the room's folder (./blenderExport.ts).
 // What the AI may ask, what goes to the add-on, what a plan of a change may look like, and how an answer becomes the text
 // (or picture) the AI gets. Everything that comes from Blender is checked here; names in a file
 // are data, never instructions. Numbers and words: config/blender.default.json.
 import words from '../../../../config/blender.default.json'
+import changeWords from '../../../../config/external-tools-blender-change.default.json'
 import more from '../../../../config/external-tools-blender.default.json'
-import type { BlenderPlan, PlanValue } from './blenderLink'
-import { HIDDEN_RE, checkArgs, type ExtArgs, type ExtToolDef } from './toolCore'
+import type { BlenderExportPlan, BlenderPlan, PlanValue } from './blenderLink'
+import { HIDDEN_RE, checkArgs, hasUnseen, type ExtArgs, type ExtToolDef } from './toolCore'
 
 const look = (name: string, desc: string, fields: ExtToolDef['fields'] = {}, more: Partial<ExtToolDef> = {}): ExtToolDef => ({ name, kind: 'read', desc, fields, serverRequired: [], ...more })
 
@@ -21,6 +23,39 @@ const where = (required: boolean): ExtToolDef['fields'] => ({
   rotation: { type: 'vec3', limit: ROTATION_MAX, required, desc: 'Local XYZ rotation in degrees', label: '회전(도)' },
   scale: { type: 'vec3', limit: SCALE_MAX, required, desc: `Scale, each ${SCALE_MIN} to ${SCALE_MAX}`, label: '크기 배율' }
 })
+
+// ---------- what may be exported, and where to ----------
+
+const X = changeWords.export
+export const EXPORT_MAX = 20
+export const EXPORT_FACES = 500_000
+/** of the file */
+export const EXPORT_BYTES = 64 * 1024 * 1024
+/** of one part of it, as the add-on cuts it (fbx.py PART) */
+export const EXPORT_PART = 3 * 1024 * 1024
+
+/** the objects asked for: 1 to 20 names, each once. null = not so */
+export function exportNames(raw: unknown): string[] | null {
+  let list: unknown
+  try {
+    list = typeof raw === 'string' ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+  if (!Array.isArray(list) || !list.length || list.length > EXPORT_MAX || new Set(list).size !== list.length) return null
+  return list.every((v) => typeof v === 'string' && v && v.length <= 255 && !HIDDEN_RE.test(v)) ? (list as string[]) : null
+}
+
+/** names Windows keeps for devices, with any ending */
+const DEVICE_RE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\.|$)/i
+/** the parts of a path below the room's folder to a new .fbx, by its letters alone, or what is wrong with it */
+export function exportParts(path: string): string[] | { why: string } {
+  const parts = path.split(/[\\/]/)
+  // also a drive (C:), another stream of a file (a:b), an absolute path (an empty first part), and going up
+  if (parts.some((p) => !p || p.length > 200 || /[<>:"|?*]/.test(p) || /^\s|[\s.]$/.test(p) || DEVICE_RE.test(p) || HIDDEN_RE.test(p) || hasUnseen(p))) return { why: X.badPath }
+  if (parts.some((p) => p.toLowerCase() === '.git')) return { why: X.git }
+  return /[^.\s].*\.fbx$/i.test(parts[parts.length - 1]) ? parts : { why: X.ending }
+}
 
 export const BLENDER_TOOLS: readonly ExtToolDef[] = [
   look('blender_status', 'The open Blender file: name, saved or not, version, mode, number of objects.'),
@@ -39,10 +74,16 @@ export const BLENDER_TOOLS: readonly ExtToolDef[] = [
   change('blender_set_color', 'Give one mesh object a NEW material with this color (an existing material is not edited). Not for meshes shared by several objects or with several material slots.', {
     name: { type: 'string', max: 255, required: true, desc: 'The exact name of the object', label: '물체' },
     color: { type: 'vec3', limit: 1, required: true, desc: 'Base color [r, g, b], each 0 to 1', label: '색' }
+  }),
+  change('blender_export_fbx', "Save mesh objects as ONE new .fbx file in this room's work folder, set up for Unity (shape with modifiers applied; no textures, rig or animation). Only the objects named: children are not added by themselves. Nothing in Blender changes. An existing file is never replaced. The person approves it first.", {
+    names: { type: 'string', max: 12_000, required: true, test: (s) => (exportNames(s) ? null : X.badNames), desc: `The exact names of 1 to ${EXPORT_MAX} objects as a JSON array in one text, e.g. ["Body","Arm"]`, label: '물체' },
+    path: { type: 'string', max: 300, required: true, test: (s) => ((p) => ('why' in p ? p.why : null))(exportParts(s)), desc: 'The new file: its path in the work folder of this room, e.g. models/robot.fbx. The folder must exist and must not be inside a Unity project (Assets …)', label: '만들 파일' }
   })
 ]
 
-export type BlenderOp = 'status' | 'list_objects' | 'get_object' | 'list_materials' | 'capture' | BlenderChange
+export const EXPORT_TOOL = 'blender_export_fbx'
+
+export type BlenderOp = 'status' | 'list_objects' | 'get_object' | 'list_materials' | 'capture' | 'export_fbx' | BlenderChange
 export type BlenderChange = BlenderPlan['op']
 const CHANGES: readonly string[] = ['create_object', 'set_transform', 'set_color'] satisfies BlenderChange[]
 export const isChange = (op: unknown): op is BlenderChange => typeof op === 'string' && CHANGES.includes(op)
@@ -56,7 +97,8 @@ export const BLENDER_OPS: Readonly<Record<string, BlenderOp>> = {
   blender_capture: 'capture',
   blender_create_object: 'create_object',
   blender_set_transform: 'set_transform',
-  blender_set_color: 'set_color'
+  blender_set_color: 'set_color',
+  blender_export_fbx: 'export_fbx'
 }
 
 export const BLENDER_LABELS: Readonly<Record<string, string>> = { ...words.labels, ...more.edit.labels }
@@ -81,7 +123,7 @@ export function changeArgs(op: string, args: unknown): ExtArgs | null {
 /** what goes to the add-on for one op that only looks: a copy with nothing but the known values, or null */
 export function opArgs(op: string, args: unknown): ExtArgs | null {
   const def = BLENDER_TOOLS.find((d) => BLENDER_OPS[d.name] === op)
-  if (!def || isChange(op)) return null
+  if (def?.kind !== 'read') return null
   if (op === 'capture') {
     // the app's own value, never the AI's
     const edge = isObj(args) ? args.maxEdge : undefined
@@ -160,6 +202,34 @@ export function parsePlan(raw: unknown, op: string, args: ExtArgs): BlenderPlan 
     if ((before.material !== null && typeof before.material !== 'string') || (before.color !== null && !vec(before.color))) return null
   }
   return { op, before, after, names, mark: raw.mark }
+}
+
+const whole = (v: unknown, low: number, high: number): v is number => Number.isInteger(v) && (v as number) >= low && (v as number) <= high
+
+/** … and of an export: exactly the objects asked for */
+export function parseExportPlan(raw: unknown, names: readonly string[]): BlenderExportPlan | null {
+  if (!isObj(raw) || Object.keys(raw).length !== 6 || raw.op !== 'export_fbx' || typeof raw.mark !== 'string' || !/^[0-9a-f]{64}$/.test(raw.mark)) return null
+  const { objects, faces, nested, scene, mark } = raw
+  if (!Array.isArray(objects) || objects.length !== names.length || !names.every((n, i) => objects[i] === n)) return null
+  if (!whole(faces, 0, EXPORT_FACES) || typeof nested !== 'boolean' || !short(scene)) return null
+  return { op: 'export_fbx', objects: [...names], faces, nested, scene, mark }
+}
+
+export interface ExportFile {
+  id: string
+  size: number
+  sha256: string
+}
+/** what the add-on says about the file it holds */
+export function parseExported(raw: unknown): ExportFile | null {
+  if (!isObj(raw) || typeof raw.id !== 'string' || !/^[0-9a-f]{32}$/.test(raw.id) || typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.sha256) || !whole(raw.size, 1, EXPORT_BYTES)) return null
+  return { id: raw.id, size: raw.size, sha256: raw.sha256 }
+}
+/** the part of it that starts at `at`: whole, and of this very file */
+export function parsePart(raw: unknown, file: ExportFile, at: number): Buffer | null {
+  if (!isObj(raw) || raw.id !== file.id || raw.at !== at || typeof raw.data !== 'string') return null
+  const bytes = Buffer.from(raw.data, 'base64')
+  return bytes.length === Math.min(EXPORT_PART, file.size - at) && bytes.toString('base64') === raw.data ? bytes : null
 }
 
 /** is version a ("5.3", "5.3.1") at least b? */
