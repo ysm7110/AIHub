@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-28 | AIHub 방 | Antigravity 사용량 한도 표시 | src/main/usage/limits.ts·agyLimitsCore.ts, src/main/antigravity/exe.ts(끝에 추가), LimitsSection.tsx·UsageCard.tsx, claude-code.css(cc-lim) |
