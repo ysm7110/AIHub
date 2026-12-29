@@ -469,7 +469,7 @@ export function ChatView({
                   onClick={() => setRulesOpen(true)}
                 >
                   <PermName room={room} />
-                  {room.rules?.length ? <span className="cc-chip-long"> · 규칙 {room.rules.length}</span> : null}
+                  {room.rules?.length ? <span className="cc-chip-long">{'\u00a0'}· 규칙 {room.rules.length}</span> : null}
                 </button>
               ) : (
                 <span role="img" aria-label={permLabel(room.engine, room.permission)} className={`cc-chip perm-${room.permission}`} title={`${permLabel(room.engine, room.permission)}: ${permHelp(room.engine, room.permission)}`}>
