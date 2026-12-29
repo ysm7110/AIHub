@@ -2,9 +2,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { TriangleAlert } from 'lucide-react'
-import type { LimitSource, UsageHistoryRow, UsageLimits, UsageStatus } from '../../shared/ipc'
+import type { LimitSource, LimitWindow, UsageHistoryRow, UsageLimits, UsageStatus } from '../../shared/ipc'
 import { useOverlay } from '../layout/overlay'
-import { CLAUDE_LOGIN_TIP, fmtRemain, fmtResetAbs, fmtTime, fmtTokens } from '../StatusBar/format'
+import { AGY_GROUP_NAME, AGY_GROUPS, CLAUDE_LOGIN_TIP, fmtRemain, fmtResetAbs, fmtTime, fmtTokens } from '../StatusBar/format'
 import './UsagePanel.css'
 
 const COLORS = ['#7c6cf2', '#4fb68a', '#e8a93a', '#ef6b73', '#4aa3df', '#b07cd8']
@@ -104,23 +104,47 @@ function Chart({
   )
 }
 
+function LimitRows({ windows, alertPct }: { windows: LimitWindow[]; alertPct: number }): React.JSX.Element {
+  return (
+    <div className="usage-rows">
+      {windows.map((w) => (
+        <div key={w.key}>
+          <Meter label={w.label} pct={w.usedPct} alertPct={alertPct} />
+          <div className="usage-note">
+            {w.resetsAt
+              ? `초기화: ${fmtResetAbs(w.resetsAt)} · 남은 시간 ${fmtRemain(w.resetsAt)}`
+              : w.group && w.usedPct === 0 // Antigravity gives no reset time to a group nobody used yet
+                ? '아직 쓰지 않았어요'
+                : `초기화: ${fmtResetAbs(w.resetsAt)}`}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function LimitSection({ name, src, alertPct }: { name: string; src: LimitSource; alertPct: number }): React.JSX.Element {
+  // Antigravity: two model groups, each with its own limits
+  const groups = AGY_GROUPS.map((g) => ({ g, windows: src.windows.filter((w) => w.group === g) })).filter((x) => x.windows.length)
   return (
     <div className="usage-snap">
       <div className="usage-note">
         {name}
-        {src.plan ? ` (${src.plan})` : ''} · 마지막 확인 {fmtTime(src.updatedAt)}
-        {src.stale ? ` · 이후 읽기 실패${src.error ? `: ${src.error}` : ''}` : ''}
+        {src.plan ? ` (${src.plan})` : ''}
+        {src.windows.length
+          ? ` · 마지막 확인 ${fmtTime(src.updatedAt)}${src.stale ? ` · 이후 읽기 실패${src.error ? `: ${src.error}` : ''}` : ''}`
+          : ` · 한도를 읽지 못했어요${src.error ? `: ${src.error}` : ''}`}
       </div>
-      {src.windows.map((w) => (
-        <div key={w.key}>
-          <Meter label={w.label} pct={w.usedPct} alertPct={alertPct} />
-          <div className="usage-note">
-            초기화: {fmtResetAbs(w.resetsAt)}
-            {w.resetsAt ? ` · 남은 시간 ${fmtRemain(w.resetsAt)}` : ''}
+      {groups.length ? (
+        groups.map(({ g, windows }) => (
+          <div key={g} className="usage-group">
+            <div className="usage-group-name">{AGY_GROUP_NAME[g]} 모델</div>
+            <LimitRows windows={windows} alertPct={alertPct} />
           </div>
-        </div>
-      ))}
+        ))
+      ) : (
+        <LimitRows windows={src.windows} alertPct={alertPct} />
+      )}
     </div>
   )
 }
@@ -208,7 +232,8 @@ export function UsagePanel({
     for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0
     return COLORS[(statuses.length + h) % COLORS.length]
   }
-  const hasLimits = !!(limits?.claude?.windows.length || limits?.codex?.windows.length)
+  // antigravity is there only while it is switched on (also when its numbers could not be read: the reason is shown)
+  const hasLimits = !!(limits?.claude?.windows.length || limits?.codex?.windows.length || limits?.antigravity)
   const showDaily = counted.length > 0 || hasOld
 
   return createPortal(
@@ -249,7 +274,7 @@ export function UsagePanel({
           </>
         )}
 
-        {(limits?.claude?.windows.length || limits?.codex?.windows.length) ? (
+        {limits && hasLimits ? (
           <>
             <div className="head">
               <h3>요금제 한도 (공식 수치)</h3>
@@ -260,6 +285,7 @@ export function UsagePanel({
             </div>
             {limits.claude?.windows.length ? <LimitSection name="Claude" src={limits.claude} alertPct={alertPct} /> : null}
             {limits.codex?.windows.length ? <LimitSection name="Codex" src={limits.codex} alertPct={alertPct} /> : null}
+            {limits.antigravity ? <LimitSection name="Antigravity" src={limits.antigravity} alertPct={alertPct} /> : null}
           </>
         ) : null}
 

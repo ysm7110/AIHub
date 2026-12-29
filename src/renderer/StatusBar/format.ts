@@ -1,5 +1,9 @@
 // [usage] Formatting helpers for status bar / panel.
-import type { LimitSource, LimitWindow, UsageStatus } from '../../shared/ipc'
+import type { AgyLimitGroup, LimitSource, LimitWindow, UsageStatus } from '../../shared/ipc'
+
+/** Antigravity counts these two apart, each with its own limits */
+export const AGY_GROUPS: AgyLimitGroup[] = ['gemini', 'other']
+export const AGY_GROUP_NAME: Record<AgyLimitGroup, string> = { gemini: 'Gemini', other: 'Claude·GPT' }
 
 export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`

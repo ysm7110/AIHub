@@ -7,7 +7,7 @@ import { useLimits } from '../StatusBar'
 import { History, RefreshCw, Timer } from 'lucide-react'
 import { FORECAST_TIP, fmtSpanShort, forecastLine, setAdvisorEnabled, useAdvisorPrefs } from './advisor'
 import { Ic } from './icons'
-import { cellWindows, fmtRemain, limitClass, limitTooltip, limitTop } from '../StatusBar/format'
+import { AGY_GROUP_NAME as GROUP_NAME, AGY_GROUPS, cellWindows, fmtRemain, limitClass, limitTooltip, limitTop } from '../StatusBar/format'
 
 /** settings.usage.alertPct, read once for every pane */
 let alertPctCache: number | null = null
@@ -34,7 +34,6 @@ export function useAlertPct(): number {
 }
 
 const NAME: Record<CcEngine, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
-const GROUP_NAME: Record<AgyLimitGroup, string> = { gemini: 'Gemini', other: 'Claude·GPT' }
 /** which Antigravity limit a model uses; a room without a chosen model gets the Gemini one (the chip says which is shown) */
 const groupOfModel = (slug: string | undefined): AgyLimitGroup => (!slug?.trim() || /gemini/i.test(slug) ? 'gemini' : 'other')
 const remainText = (ms: number | null): string => {
@@ -96,7 +95,7 @@ export function LimitsSection({ engine, modelSlug }: { engine: CcEngine; modelSl
             className="cc-lim-plan cc-lim-group"
             title={[
               modelSlug?.trim() ? '이 방의 모델이 쓰는 한도예요.' : '방에 모델을 정하지 않아 Gemini 한도를 보여 줘요.',
-              ...(['gemini', 'other'] as const).map(
+              ...AGY_GROUPS.map(
                 (g) =>
                   `${GROUP_NAME[g]}: ${
                     all.windows
@@ -124,15 +123,14 @@ export function LimitsSection({ engine, modelSlug }: { engine: CcEngine; modelSl
         >
           <Ic icon={RefreshCw} size="xs" />
         </button>
-        {/* 상세 패널과 한도 도우미는 아직 Claude·Codex 만 다뤄요 */}
-        {!agy && <button
+        <button
           className="cc-lim-link"
-          title="사용량 상세 패널 열기"
+          title="사용량 상세 패널 열기 (Claude·Codex·Antigravity 한도를 한자리에서 봐요)"
           onClick={() => emitApp('panel:open', { panel: 'usage' })}
         >
           상세
-        </button>}
-        {/* 낮은 목록에서만 보이는 한도 도우미 스위치 (아래 체크 줄 대신, claude-code.css) */}
+        </button>
+        {/* 낮은 목록에서만 보이는 한도 도우미 스위치 (아래 체크 줄 대신, claude-code.css). 한도 도우미는 Claude·Codex 만 다뤄요 */}
         {!agy && <button
           className={`cc-lim-advbtn${adv.enabled ? ' on' : ''}`}
           aria-pressed={adv.enabled}

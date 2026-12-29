@@ -111,6 +111,45 @@ test('다른 날 표시: 하루 안의 회복은 시각까지, 어제 읽은 값
   assert.match(quotaNote({ codex: s }, 'codex', cfg, now), /Codex \(12월 15일 23:00 확인\)\n- 5시간 잔여 90% \/ 회복 12월 17일 00:30/)
 })
 
+const agy = (g5, gw, o5, ow, more = {}) => ({
+  windows: [
+    { ...win('gemini:five_hour', '5시간', g5, at(16, 15, 20)), group: 'gemini' },
+    { ...win('gemini:seven_day', '주간', gw, at(20, 9, 0)), group: 'gemini' },
+    { ...win('other:five_hour', '5시간', o5, at(16, 18, 0)), group: 'other' },
+    { ...win('other:seven_day', '주간', ow, at(20, 9, 0)), group: 'other' }
+  ],
+  updatedAt: at(16, 14, 5),
+  ...more
+})
+const agyLines = (t) => t.slice(t.indexOf('Antigravity')).split('\n').slice(0, -1)
+
+test('Antigravity: 모델 묶음마다 한 줄, 권장도 따로', () => {
+  assert.deepEqual(agyLines(quotaNote({ antigravity: agy(10, 20, 95, 30) }, 'claude', cfg, now)), [
+    'Antigravity (14:05 확인)',
+    '- Gemini 모델: 5시간 잔여 90% (회복 15:20), 주간 잔여 80% (회복 12월 20일) / 권장: 적극적인 개발',
+    '- Claude·GPT 모델: 5시간 잔여 5% (회복 18:00), 주간 잔여 70% (회복 12월 20일) / 권장: 작업 마무리 및 인계 준비'
+  ])
+  assert.ok(!quotaNote({ antigravity: agy(10, 20, 95, 30) }, 'claude', cfg, now).includes('한 일과 남은 일'))
+})
+
+test('Antigravity: 꺼져 있으면 줄이 없음, 못 읽음·지난 값·갱신 실패', () => {
+  assert.ok(!quotaNote({ codex: src(1, 1) }, 'codex', cfg, now).includes('Antigravity'))
+  assert.deepEqual(agyLines(quotaNote({ antigravity: { windows: [], updatedAt: 0, stale: true, error: 'x' } }, 'codex', cfg, now)), ['Antigravity (확인 불가)'])
+  assert.deepEqual(agyLines(quotaNote({ antigravity: agy(1, 1, 1, 1) }, 'codex', cfg, at(21, 9, 0))), ['Antigravity (확인 불가)'])
+  const t = agyLines(quotaNote({ antigravity: agy(99, 40, 1, 1, { stale: true }) }, 'codex', cfg, at(16, 16, 0)))
+  assert.equal(t[0], 'Antigravity (14:05 확인, 이후 갱신 실패)')
+  assert.equal(t[1], '- Gemini 모델: 5시간 잔여 확인 불가, 주간 잔여 60% (회복 12월 20일) / 권장: 적극적인 개발')
+})
+
+test('Antigravity: 아직 안 쓴 묶음은 회복 시각 없이 100%, 한 묶음만 지난 값이면 그 묶음만 확인 불가', () => {
+  const s = agy(10, 10, 0, 0)
+  s.windows[2].resetsAt = s.windows[3].resetsAt = null
+  assert.equal(agyLines(quotaNote({ antigravity: s }, 'claude', cfg, now))[2], '- Claude·GPT 모델: 5시간 잔여 100%, 주간 잔여 100% / 권장: 적극적인 개발')
+  const late = agyLines(quotaNote({ antigravity: s }, 'claude', cfg, at(21, 9, 0)))
+  assert.equal(late[1], '- Gemini 모델: 확인 불가')
+  assert.match(late[2], /^- Claude·GPT 모델: 5시간 잔여 100%/)
+})
+
 test('어느 메시지에 붙나: 양쪽 총괄, 사람이 보낸 것만', () => {
   // on = 방의 잔여량 안내 스위치(Claude) 또는 도우미가 하나라도 있음 (runner.ts 가 정함)
   const base = { engine: 'codex', on: true, human: true, appMade: false, teamRoom: false, compareRoom: false, prompt: '해 줘' }

@@ -10,6 +10,11 @@
 .usage-meter .fill { height: 100%; background: var(--accent); }
 .usage-meter .fill.warn { background: var(--warn); }
 .usage-meter .fill.full { background: var(--danger); }
+/* 5시간 · 주간을 나란히 (좁으면 한 줄씩): 세 AI 가 작은 화면에서도 한눈에 */
+.usage-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 8px 20px; }
+.usage-group { display: grid; gap: 4px; }
+.usage-group + .usage-group { padding-top: 8px; border-top: 1px solid var(--border); }
+.usage-group-name { font-size: var(--font-sm); font-weight: 600; }
 .usage-note { color: var(--text-dim); font-size: var(--font-sm); }
 .usage-warn { color: var(--danger); font-size: var(--font-md); margin-bottom: 6px; user-select: text; }
 .usage-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 6px; font-size: var(--font-sm); color: var(--text-dim); }

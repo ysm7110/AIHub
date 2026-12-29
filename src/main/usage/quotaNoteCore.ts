@@ -1,5 +1,5 @@
 // [usage] AI Hub 잔여량 안내 — pure rules, no electron / fs (tested by scripts/quota-note.test.mjs).
-// A short note about what is LEFT of both subscriptions (Claude, Codex), put before the message a person sends in a
+// A short note about what is LEFT of the subscriptions (Codex, Claude, and Antigravity while it is switched on), put before the message a person sends in a
 // room that has it on (or has helpers), whichever of the two AIs runs the room. Only the AI sees it: it is never stored in the room.
 // The app only reports numbers it already read; how work is split is decided by the AI that runs the room.
 import type { CcEngine, LimitSource, LimitWindow, UsageLimits } from '../../shared/ipc'
@@ -123,6 +123,36 @@ function section(name: string, src: LimitSource | undefined, cfg: QuotaNoteConfi
   return out
 }
 
+/** the same names as on the screen (renderer StatusBar/format.ts AGY_GROUP_NAME) */
+const AGY_GROUPS = [
+  ['gemini', 'Gemini 모델'],
+  ['other', 'Claude·GPT 모델']
+] as const
+
+/** Antigravity: one line per model group (each has its own limits). Switched off / never read = nothing at all. */
+function agySection(src: LimitSource | undefined, cfg: QuotaNoteConfig, now: number): string[] {
+  if (!src) return []
+  const lines: string[] = []
+  let known = false
+  for (const [group, name] of AGY_GROUPS) {
+    const windows = src.windows.filter((w) => w.group === group && usable(w)).slice(0, 4)
+    if (!windows.some((w) => !passed(w, now))) {
+      lines.push(`- ${name}: 확인 불가`)
+      continue
+    }
+    known = true
+    const parts = windows.map((w) =>
+      passed(w, now)
+        ? `${label(w)} 잔여 확인 불가`
+        : `${label(w)} 잔여 ${remainingPct(w.usedPct)}%${w.resetsAt === null ? '' : ` (회복 ${resetText(w.resetsAt, now)})`}`
+    )
+    const tier = tierOf({ ...src, windows }, cfg, now)
+    lines.push(`- ${name}: ${parts.join(', ')}${tier ? ` / 권장: ${tier.text}` : ''}`)
+  }
+  if (!src.updatedAt || !known) return ['Antigravity (확인 불가)']
+  return [`Antigravity (${when(src.updatedAt, now)} 확인${src.stale ? ', 이후 갱신 실패' : ''})`, ...lines]
+}
+
 /** own = the AI that runs this room */
 export function quotaNote(limits: UsageLimits, own: 'claude' | 'codex', cfg: QuotaNoteConfig, now: number): string {
   const ownSrc = limits[own]
@@ -131,6 +161,7 @@ export function quotaNote(limits: UsageLimits, own: 'claude' | 'codex', cfg: Quo
     `[AI Hub 잔여량 안내 · 지금 ${clock(new Date(now))}]`,
     ...section('Codex', limits.codex, cfg, now),
     ...section('Claude', limits.claude, cfg, now),
+    ...agySection(limits.antigravity, cfg, now),
     ...(handoff ? [handoff] : []),
     ...(cfg.footer ? [cfg.footer] : [])
   ].join('\n')

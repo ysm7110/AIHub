@@ -1,6 +1,6 @@
 // [usage] Subscription plan limits (5-hour / weekly) for Claude Code and Codex.
 // Claude: Agent SDK control request (no prompt is sent, no usage spent). EXPERIMENTAL API -> always guarded.
-// Antigravity: `agy usage --json` (official, no prompt), only while it is switched on; shown, never used for forecasts or alerts.
+// Antigravity: `agy usage --json` (official, no prompt), only while it is switched on; shown (screens and 잔여량 안내), never used for forecasts or alerts.
 // Codex: `codex app-server` JSON-RPC (account/rateLimits/read only; never account/read = personal data).
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'

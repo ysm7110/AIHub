@@ -76,7 +76,7 @@ export interface LimitSource {
 export interface UsageLimits {
   claude?: LimitSource
   codex?: LimitSource
-  /** windows of both model groups (LimitWindow.group); no forecast, no alerts */
+  /** windows of both model groups (LimitWindow.group); no forecast, no alerts. Absent while Antigravity is off */
   antigravity?: LimitSource
 }
 
