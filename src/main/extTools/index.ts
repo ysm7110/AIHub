@@ -15,7 +15,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import defaults from '../../../config/external-tools.default.json'
-import { EXT_AIS, EXT_LEVELS, EXT_ROOM_USES, type CcEngine, type CcPermission, type CcRoom, type ExtAi, type ExtCallView, type ExtCardInfo, type ExtLevel, type ExtListRow, type ExtMenuPickResult, type ExtMenuRow, type ExtMenusStatus, type ExtMenusView, type ExtProjectView, type ExtRoomUse, type ExtRoomView, type ExtServerId, type ExtTestResult, type ExtWhy } from '../../shared/ipc'
+import { EXT_AIS, EXT_LEVELS, EXT_ROOM_USES, type CcEngine, type CcPermission, type CcRoom, type ExtAi, type ExtCallView, type ExtCardInfo, type ExtLevel, type ExtMenuAllResult, type ExtListRow, type ExtMenuPickResult, type ExtMenuRow, type ExtMenusStatus, type ExtMenusView, type ExtProjectView, type ExtRoomUse, type ExtRoomView, type ExtServerId, type ExtTestResult, type ExtWhy } from '../../shared/ipc'
 import * as rooms from '../claudeCode/rooms'
 import { emitRoom, logAdd, persist, resolvePending, runs, send, type Run } from '../claudeCode/runCore'
 import { paths as helperPaths } from '../claudeCode/subagents'
@@ -1173,7 +1173,8 @@ interface Listing {
 }
 /** What a view on the screen stood for: a pick names the view, never the code. offers = what could be picked in it, and that was
  *  really in it */
-const lists = new Map<string, { roomId: string; from: Listing; offers: Map<string, MenuCode> }>()
+/** (fresh = the ones it showed as not picked, in its order) */
+const lists = new Map<string, { roomId: string; from: Listing; offers: Map<string, MenuCode>; fresh: string[] }>()
 
 function menusView(roomId: string, l: Listing): ExtMenusView {
   const rows = l.project ? store.pickedMenus(UNITY, l.project) : []
@@ -1187,10 +1188,10 @@ function menusView(roomId: string, l: Listing): ExtMenusView {
   const menus = [...mine, ...others.slice(0, SHOWN_MAX).map((m): ExtMenuRow => ({ path: m.path, file: m.file, picked: false, state: 'ok' }))]
   const list = randomUUID()
   const offers = l.status === 'ready' ? menus.flatMap((m) => l.menus?.get(m.path) ?? []) : []
-  lists.set(list, { roomId, from: l, offers: new Map(offers.map((m) => [m.path, m])) })
+  lists.set(list, { roomId, from: l, offers: new Map(offers.map((m) => [m.path, m])), fresh: l.status === 'ready' ? menus.filter((m) => !m.picked).map((m) => m.path) : [] })
   for (const k of lists.keys()) if (lists.size > LISTS_KEPT) lists.delete(k)
   const twice = l.status === 'ready' || l.status === 'read-only' ? (l.twice ?? []) : []
-  return { twice: twice.slice(0, TWICE_MAX).map(({ path, file, also }) => ({ path: quoted(path, 200), files: [...new Set([file, also])].map((f) => quoted(f, 200)) })), twiceMore: Math.max(0, twice.length - TWICE_MAX), status: l.status, text: l.text, list, menus: menus.sort((a, b) => a.path.localeCompare(b.path, 'ko')), more: Math.max(0, others.length - SHOWN_MAX) }
+  return { twice: twice.slice(0, TWICE_MAX).map(({ path, file, also }) => ({ path: quoted(path, 200), files: [...new Set([file, also])].map((f) => quoted(f, 200)) })), twiceMore: Math.max(0, twice.length - TWICE_MAX), status: l.status, text: l.text, list, menus: menus.sort((a, b) => a.path.localeCompare(b.path, 'ko')), max: PICKS_MAX, more: Math.max(0, others.length - SHOWN_MAX) }
 }
 
 /** Only looks: Unity's list of its menus and the project's scripts, both now. */
@@ -1260,6 +1261,8 @@ function listingNow(roomId: string, l: Listing): Listing {
 
 /** project + menu -> number of its newest click: a pick that is still being looked up is dropped by a later click */
 const menuClicks = new Map<string, number>()
+/** project -> how often all of its picks were taken off: a pick from before that is dropped too */
+const menuClears = new Map<string, number>()
 
 async function pickMenu(roomId: string, path: string, on: boolean, list: string): Promise<ExtMenuPickResult> {
   const words = defaults.menu.pick
@@ -1270,6 +1273,7 @@ async function pickMenu(roomId: string, path: string, on: boolean, list: string)
   const key = `${project.folder}\n${path}`
   const mine = (menuClicks.get(key) ?? 0) + 1
   menuClicks.set(key, mine)
+  const clears = menuClears.get(project.folder)
   if (!on) {
     // a list of another project (or too old to know): the menu of the same name here was not meant
     if (!shown) return { ok: false, text: words.oldOff, view: menusView(roomId, listingNow(roomId, await readMenus(roomId))) }
@@ -1283,7 +1287,7 @@ async function pickMenu(roomId: string, path: string, on: boolean, list: string)
   // nothing is waited for from here on
   if (now.project !== project.folder) return no(words.moved)
   if (now.status !== 'ready') return no(now.text || words.cannot)
-  if (menuClicks.get(key) !== mine) return { ok: true, text: '', view: menusView(roomId, now) }
+  if (menuClicks.get(key) !== mine || menuClears.get(project.folder) !== clears) return { ok: true, text: '', view: menusView(roomId, now) }
   if (!shown) return no(words.old)
   const was = shown.offers.get(path)
   const m = now.menus?.get(path)
@@ -1292,6 +1296,63 @@ async function pickMenu(roomId: string, path: string, on: boolean, list: string)
   if (rows.length >= PICKS_MAX && !rows.some((r) => r.path === path)) return no(words.many.replace('{n}', String(PICKS_MAX)))
   store.pickMenu(UNITY, project.folder, m)
   return { ok: true, text: '', view: menusView(roomId, now) }
+}
+
+/** [모두 고르기] / [모두 빼기]: the same rules as one box, with one look for all of them */
+async function pickAllMenus(roomId: string, on: boolean, list: string): Promise<ExtMenuAllResult> {
+  const words = defaults.menu.pick
+  const project = unityProject(rooms.getRoom(roomId)?.cwd ?? '')
+  if (!project) return { ok: false, text: words.moved, part: false, view: menusView(roomId, await readMenus(roomId)) }
+  const seen = lists.get(list)
+  const shown = seen?.roomId === roomId && seen.from.project === project.folder ? seen : null
+  if (!on) {
+    if (!shown) return { ok: false, text: words.oldOff, part: false, view: menusView(roomId, listingNow(roomId, await readMenus(roomId))) }
+    // never waits for Unity
+    menuClears.set(project.folder, (menuClears.get(project.folder) ?? 0) + 1)
+    const rows = store.pickedMenus(UNITY, project.folder)
+    for (const r of rows) {
+      store.dropMenu(UNITY, project.folder, r.path)
+      hub.recall(project.key, r.path, words.removed)
+    }
+    return { ok: true, text: words.allOff.replace('{n}', String(rows.length)), part: false, view: menusView(roomId, listingNow(roomId, shown.from)) }
+  }
+  const clears = menuClears.get(project.folder)
+  const clicked = new Map(shown?.fresh.map((path) => [path, menuClicks.get(`${project.folder}\n${path}`)]))
+  const now = listingNow(roomId, await readMenus(roomId))
+  const no = (text: string): ExtMenuAllResult => ({ ok: false, text, part: false, view: menusView(roomId, now) })
+  // nothing is waited for from here on
+  if (now.project !== project.folder) return no(words.moved)
+  if (now.status !== 'ready') return no(now.text || words.cannot)
+  if (!shown) return no(words.old)
+  if (menuClears.get(project.folder) !== clears) return no(words.allTaken)
+  const rows = store.pickedMenus(UNITY, project.folder)
+  const have = new Set(rows.map((r) => r.path))
+  let changed = rows.filter((r) => stateOf(r, now.menus?.get(r.path)) === 'changed').length
+  let room = PICKS_MAX - rows.length
+  let picked = 0
+  let over = 0
+  let gone = 0
+  for (const path of shown.fresh) {
+    // meanwhile clicked by itself, here or in another room: that counts
+    if (have.has(path) || menuClicks.get(`${project.folder}\n${path}`) !== clicked.get(path)) continue
+    const was = shown.offers.get(path)
+    const m = now.menus?.get(path)
+    if (!m) gone++
+    else if (!was || was.file !== m.file || was.hash !== m.hash) changed++
+    else if (room <= 0) over++
+    else {
+      store.pickMenu(UNITY, project.folder, m)
+      picked++
+      room--
+    }
+  }
+  const text = [
+    picked ? words.allOn.replace('{n}', String(picked)) : words.allNone,
+    changed > 0 && words.allChanged.replace('{n}', String(changed)),
+    gone > 0 && words.allGone.replace('{n}', String(gone)),
+    over > 0 && words.allOver.replace('{n}', String(over)).replace('{max}', String(PICKS_MAX))
+  ]
+  return { ok: true, text: text.filter(Boolean).join(' '), part: changed + gone + over > 0, view: menusView(roomId, now) }
 }
 
 /** program and room id -> number of its newest switch / block click: an older one that is still waiting is dropped */
@@ -1519,6 +1580,7 @@ export function registerExtToolsIpc(): void {
     const id = unityRoom(req).id
     return pickMenu(id, text(req.path, MENU_PATH_MAX), bool(req.on), text(req.list, 100))
   })
+  handle('cc:extMenuPickAll', (req) => pickAllMenus(unityRoom(req).id, bool(req.on), text(req.list, 100)))
 }
 
 /** App start: old records go, then once a day. */

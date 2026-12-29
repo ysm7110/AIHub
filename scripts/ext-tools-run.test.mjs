@@ -929,5 +929,95 @@ await test('[메뉴] 빼기: 차단·읽기만·Unity 가 꺼진 방에서도 �
     }
   }))
 
+await test('[메뉴] 모두 고르기·모두 빼기: 화면에 보인 것만, 바뀐 코드·100개·늦은 답·다른 방의 목록', () =>
+  inGame(async () => {
+    const all = (on, list, more = {}) => handlers.get('cc:extMenuPickAll')({ ...REQ, on, list, ...more })
+    const mine = () => realStore.pickedMenus('unity', gameDir).map((x) => x.path)
+    const recalled = []
+    const was = hub.ExtHub.prototype.recall
+    hub.ExtHub.prototype.recall = function (...a) {
+      recalled.push(a.slice(0, 2))
+      return was.apply(this, a)
+    }
+    try {
+      let v = await menusNow()
+      for (const bad of [{ on: 'yes' }, { list: 7 }, { roomId: 'x' }, { serverId: 'godot' }]) await assert.rejects(async () => all(true, v.list, bad), JSON.stringify(bad))
+      for (const on of [true, false]) assert.deepEqual([(await all(on, 'x'.repeat(36))).ok, mine()], [false, []])
+      // 한 번 읽어 모두
+      asked = 0
+      let r = await all(true, v.list)
+      assert.deepEqual([r.ok, r.part, r.text, mine(), asked], [true, false, '2개를 골랐어요.', ['T/B', MENU], 1])
+      assert.ok(r.view.menus.every((m) => m.picked && m.state === 'ok'))
+      // 코드가 바뀌어 멈춘 것은 다시 켜지 않고, 목록에 없던 새 메뉴도 고르지 않음
+      write(LAB, code(MENU, 'T/B', 'T/C'))
+      write('Assets/Editor/New.cs', code('T/D'))
+      editorMenus = async () => [MENU, 'T/B', 'T/D']
+      v = await menusNow()
+      write('Assets/Editor/Newer.cs', code('T/E'))
+      editorMenus = async () => [MENU, 'T/B', 'T/D', 'T/E']
+      r = await all(true, v.list)
+      assert.deepEqual([r.ok, r.part, r.text], [true, true, '1개를 골랐어요. 코드가 바뀐 2개는 고르지 않았어요. 확인한 뒤 직접 골라 주세요.'])
+      assert.deepEqual(rowsOf(r.view), [[MENU, true, 'changed'], ['T/B', true, 'changed'], ['T/D', true, 'ok'], ['T/E', false, 'ok']])
+      // 목록을 본 뒤 바뀐 코드
+      write('Assets/Editor/Newer.cs', code('T/E', 'T/F'))
+      r = await all(true, r.view.list)
+      assert.deepEqual([r.ok, r.part, /새로 고른 메뉴가 없어요/.test(r.text), mine().includes('T/E')], [true, true, true, false])
+      // 목록을 본 뒤 없어진 메뉴
+      editorMenus = async () => [MENU, 'T/B', 'T/D']
+      r = await all(true, r.view.list)
+      assert.match(r.text, /없어진 1개는/)
+      // 모두 빼기: 멈춘 것까지, 카드도 거둠. 보기만·차단·꺼짐에서도 바로
+      recalled.length = 0
+      r = await all(false, r.view.list)
+      assert.deepEqual([r.ok, r.text, mine(), recalled.length], [true, '3개를 모두 뺐어요.', [], 3])
+      for (const change of [() => (row.blocked = true), () => (room.permission = 'read'), () => (editorMenus = async () => ({ ok: false, why: 'not-connected', text: '꺼짐', trouble: 'closed' }))]) {
+        realStore.pickMenu('unity', gameDir, { path: MENU, file: LAB, hash: 'h' })
+        change()
+        v = await menusNow()
+        assert.equal((await all(true, v.list)).ok, false)
+        assert.deepEqual([(await all(false, v.list)).ok, mine()], [true, []])
+        row.blocked = false
+        room.permission = 'ask'
+      }
+      // 읽는 사이 뺀 것은 늦은 답이 되살리지 않음: 모두 빼기, 하나 빼기, 하나 고르기 뒤 모두 빼기
+      const during = async (start, meanwhile) => {
+        editorMenus = async () => [MENU, 'T/B']
+        const seen = await menusNow()
+        let open
+        editorMenus = () => new Promise((ok) => (open = () => ok([MENU, 'T/B'])))
+        const late = start(seen)
+        while (!open) await sleep(5)
+        await meanwhile(seen)
+        open()
+        return late
+      }
+      r = await during((s) => all(true, s.list), (s) => all(false, s.list))
+      assert.deepEqual([r.ok, mine()], [false, []])
+      await during((s) => pick(MENU, true, s.list), (s) => all(false, s.list))
+      assert.deepEqual(mine(), [])
+      await during((s) => all(true, s.list), (s) => pick(MENU, false, s.list))
+      assert.deepEqual(mine(), ['T/B'])
+      // 다른 방의 목록
+      editorMenus = async () => [MENU, 'T/B']
+      v = await menusNow()
+      room.id = 'r2'
+      try {
+        for (const on of [true, false]) assert.deepEqual([(await all(on, v.list, { roomId: 'r2' })).ok, mine()], [false, ['T/B']])
+      } finally {
+        room.id = 'r'
+      }
+      // 100개까지, 목록 순서대로
+      const many = Array.from({ length: 120 }, (_, i) => `T/${String(i).padStart(3, '0')}`)
+      write('Assets/Editor/Many.cs', code(...many))
+      editorMenus = async () => many
+      await all(false, (await menusNow()).list)
+      v = await menusNow()
+      r = await all(true, v.list)
+      assert.deepEqual([v.max, r.part, r.text, mine()], [100, true, '100개를 골랐어요. 20개는 한 프로젝트에서 100개까지라 고르지 못했어요.', many.slice(0, 100)])
+    } finally {
+      hub.ExtHub.prototype.recall = was
+    }
+  }))
+
 console.log(`\n${n} tests passed`)
 process.exit(0)

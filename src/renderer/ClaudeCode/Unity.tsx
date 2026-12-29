@@ -4,7 +4,7 @@
 // (cc:ext*, src/shared/ipc/ext.ts; words: config/external-tools-text.default.json).
 // Every command runs in main (cc:unityAction) and only after the user pressed the confirm button here; the renderer
 // sends nothing but the room id and a fixed action name.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type {
   CcRoom,
   CcUnityAction,
@@ -183,13 +183,17 @@ function Step({
 }
 
 const M = extText.menus
+const B = M.bar
+/** `busy` while all boxes are being saved (no menu is called so) */
+const ALL = '\n'
 
 /**
  * "AI 가 실행을 요청할 수 있는 메뉴": one folded line; unfolding reads the list once (cc:extMenus), a box saves at once
  * (cc:extMenuPick) and the answer's view is drawn. The picks belong to the project, not to the room.
+ * [모두 고르기] / [모두 빼기] above the list do it for all of them with one look (cc:extMenuPickAll). Look: docs/plans/2026-12-29-unity-menus-all.md.
  * Mounted anew for another room or folder (the key of the window), so a late answer never reaches it.
  */
-function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): React.JSX.Element {
+function UnityMenus({ room, ext, esc }: { room: CcRoom; ext: ExtRoomView | null; esc: RefObject<(() => void) | null> }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<ExtMenusView | null>(null)
   const [reading, setReading] = useState(false)
@@ -198,11 +202,19 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
   const [busy, setBusy] = useState('')
   /** why the last click changed nothing, shown at that menu */
   const [note, setNote] = useState<{ path: string; text: string } | null>(null)
+  /** what [모두 …] did, or why not */
+  const [done, setDone] = useState<{ tone: '' | 'warn' | 'bad'; text: string } | null>(null)
+  /** [모두 빼기] was pressed once: the bar asks */
+  const [asking, setAsking] = useState(false)
+  const dropAll = useRef<HTMLButtonElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  /** when all were taken off: [모두 고르기] then lies under the pointer, and a second press must not bring them back */
+  const offAt = useRef(-Infinity)
   /** goes up with every request: an older answer that arrives late is dropped */
   const seq = useRef(0)
   const fold = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLElement>(null)
-  const said = useRef<HTMLParagraphElement>(null)
+  const said = useRef<HTMLElement>(null)
   const acted = useRef(false)
   const req = { roomId: room.id, serverId: 'unity' as const }
 
@@ -234,6 +246,8 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
     setReading(false)
     setBusy(m.path)
     setNote(null)
+    setDone(null)
+    setAsking(false)
     let why = ''
     try {
       const r = await window.hub.invoke('cc:extMenuPick', { ...req, path: m.path, on, list: view.list })
@@ -249,6 +263,41 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
     setBusy('')
     if (cut && n === seq.current) void read()
   }
+  const pickAll = async (on: boolean): Promise<void> => {
+    if (busy || reading || !view) return
+    acted.current = true
+    const n = ++seq.current
+    setAsking(false)
+    setBusy(ALL)
+    if (!on) offAt.current = Infinity
+    setNote(null)
+    setDone(null)
+    try {
+      const r = await window.hub.invoke('cc:extMenuPickAll', { ...req, on, list: view.list })
+      if (n === seq.current) {
+        setView(r.view)
+        setError('')
+      }
+      setDone({ tone: !r.ok ? 'bad' : r.part ? 'warn' : '', text: r.text || B.failed })
+    } catch (e) {
+      setDone({ tone: 'bad', text: extWhy(e, B.failed) })
+    }
+    if (!on) offAt.current = performance.now()
+    setBusy('')
+  }
+  // Esc and [취소] only take the question back; the window stays
+  const stopAsking = useCallback(() => {
+    setAsking(false)
+    requestAnimationFrame(() => dropAll.current?.focus({ preventScroll: true }))
+  }, [])
+  useEffect(() => {
+    if (!asking) return
+    cancel.current?.focus({ preventScroll: true })
+    esc.current = stopAsking
+    return () => {
+      esc.current = null
+    }
+  }, [asking, esc, stopAsking])
   // the row or button that was pressed may be gone: the keyboard goes on from the line itself
   useEffect(() => {
     if (busy || !acted.current) return
@@ -273,16 +322,36 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
   const known = status === 'ready' || status === 'read-only'
   const summary = [
     M.scope,
-    view && M.count.replace('{n}', String(count)),
-    stopped > 0 && M.stopped.replace('{n}', String(stopped))
+    // unfolded, the bar above the list says it
+    !open && view && M.count.replace('{n}', String(count)),
+    !open && stopped > 0 && M.stopped.replace('{n}', String(stopped))
   ]
   const why = (m: ExtMenuRow): string =>
     !m.picked || m.state === 'ok' ? '' : m.state === 'changed' ? (status === 'ready' ? M.changed : M.changedOff) : M[m.state]
+  const total = rows.length + (view?.more ?? 0)
+  const free = rows.length - count - stopped
+  const full = count + stopped >= (view?.max ?? Infinity)
+  const put = (text: string): string =>
+    text.replace(/\{(n|all|stopped|max)\}/g, (_, k) => String(k === 'n' ? count : k === 'all' ? total : k === 'stopped' ? stopped : view?.max))
+  /** the counts, only here while the line is unfolded */
+  const counts = (
+    known
+      ? [
+          count === total ? <strong key="n">{put(B.every)}</strong> : <span key="n">{put(B.all)} <strong>{put(B.picked)}</strong></span>,
+          stopped > 0 && <span key="s" className="warn-txt">{put(M.stopped.replace('{n}', '{stopped}'))}</span>,
+          status === 'read-only' ? B.readOnly : full && free > 0 && put(B.max)
+        ]
+      : [
+          <strong key="n">{put(B.mine)}</strong>,
+          stopped > 0 && <span key="s" className="warn-txt">{put(M.stopped.replace('{n}', '{stopped}'))}</span>,
+          status === 'closed' ? B.closed : B.onlyOff
+        ]
+  ).filter(Boolean)
   const noteLost = note && !rows.some((m) => m.path === note.path)
 
   return (
     <>
-      <button ref={fold} className="cc-unity-fold cc-unity-menufold" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={fold} className="cc-unity-fold cc-unity-menufold" aria-expanded={open} onClick={() => (setAsking(false), setOpen(!open))}>
         <b>{M.title}</b>
         <span>{summary.filter(Boolean).join(' · ')}</span>
         <em>{open ? T.hide : T.show}</em>
@@ -292,7 +361,7 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
           <p className="cx-hint">{M.note}</p>
           <div role="status">
             {reading || (!view && !error) ? (
-              <p className="cx-hint">{M.reading}</p>
+              !rows.length && <p className="cx-hint">{M.reading}</p>
             ) : status === 'unread' ? (
               <p className="cx-warn">
                 {M.unread} {lines(error || view?.text || '')}
@@ -306,22 +375,78 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
                 {known && !rows.length && <p className="cx-hint">{M.empty}</p>}
               </>
             )}
-            {!reading && rows.length > 0 && (status === 'unread' || status === 'closed') && <p className="cx-hint">{M.onlyOff}</p>}
           </div>
           {noteLost && (
-            <p ref={said} className="cx-warn" role="alert">
+            <p ref={said as RefObject<HTMLParagraphElement>} className="cx-warn" role="alert">
               {note.path}: {lines(note.text)}
             </p>
           )}
           {rows.length > 0 && (
-            <ul className="cc-unity-menulist">
+            <div className={`cc-unity-menubar${asking ? ' confirm' : ''}`}>
+              <span className="cc-unity-menucount" role="status">
+                {asking ? (
+                  put(stopped > 0 ? B.askStopped : B.ask)
+                ) : busy === ALL || reading ? (
+                  <>
+                    <span className="cc-busy-dot" aria-hidden="true" />
+                    {busy === ALL ? B.saving : B.reading}
+                  </>
+                ) : (
+                  counts.map((c, i) => (
+                    <Fragment key={i}>
+                      {i > 0 && <span aria-hidden="true">·</span>}
+                      {c}
+                    </Fragment>
+                  ))
+                )}
+              </span>
+              <div className="cc-unity-menuacts">
+                {asking ? (
+                  // (keys: another button, not the same one with another word, which would keep the keyboard focus)
+                  // [취소] lies where [모두 빼기] was: a double click takes nothing off
+                  <>
+                    <button key="yes" className="cx-btn cx-small danger-fill" disabled={!!busy || reading} onClick={() => void pickAll(false)}>
+                      {B.dropAll}
+                    </button>
+                    <button key="no" ref={cancel} className="cx-btn cx-small" onClick={stopAsking}>
+                      {B.cancel}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      key="all"
+                      className="cx-btn cx-small"
+                      disabled={!!busy || reading || status !== 'ready' || !free || full}
+                      onClick={(e) => e.detail < 2 && performance.now() - offAt.current > 800 && void pickAll(true)}
+                    >
+                      {busy === ALL ? M.saving : status === 'ready' && !free ? B.allPicked : B.pickAll}
+                    </button>
+                    <button key="none" ref={dropAll} className="cx-btn cx-small danger" disabled={!!busy || reading || count + stopped === 0} onClick={() => setAsking(true)}>
+                      {B.dropAll}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+          {done && (
+            <div className={`cc-unity-menuresult ${done.tone}`} role={done.tone === 'bad' ? 'alert' : 'status'}>
+              <span>{lines(done.text)}</span>
+              <button className="cc-unity-menuresult-close" aria-label={B.close} title={B.close} onClick={() => setDone(null)}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          {rows.length > 0 && (
+            <ul className={`cc-unity-menulist${busy === ALL ? ' busy' : ''}`}>
               {rows.map((m) => {
                 const on = m.picked && m.state === 'ok'
                 const canOn = status === 'ready' && !reading && (!m.picked || m.state === 'changed')
                 // the pressed box stays enabled (it would lose the keyboard focus); pick() lets one through at a time
                 const off = busy !== m.path && (!!busy || (!on && !canOn))
                 return (
-                  <li key={m.path}>
+                  <li key={m.path} className={m.picked && !on ? 'stopped' : ''}>
                     <label className={off ? 'off' : ''}>
                       <input
                         type="checkbox"
@@ -330,9 +455,20 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
                         aria-busy={busy === m.path}
                         onChange={() => (on || canOn) && void pick(m, !on)}
                       />
-                      <span>
-                        {m.path}
-                        <small>{busy === m.path ? M.saving : m.file}</small>
+                      <span className="cc-unity-menuinfo">
+                        <span className="cc-unity-menuname">
+                          {m.path}
+                          {m.picked && !on && <span className="cc-unity-menutag">{B.stopped}</span>}
+                        </span>
+                        <span className="cc-unity-menufile" title={m.file}>
+                          {busy === m.path ? M.saving : m.file}
+                        </span>
+                        {why(m) && <span className="cc-unity-menuwhy">{why(m)}</span>}
+                        {note?.path === m.path && (
+                          <span ref={said} className="cc-unity-menuwhy" role="alert">
+                            {lines(note.text)}
+                          </span>
+                        )}
                       </span>
                     </label>
                     {m.picked && !on && (
@@ -344,12 +480,6 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
                       >
                         {M.remove}
                       </button>
-                    )}
-                    {why(m) && <p className="cx-hint">{why(m)}</p>}
-                    {note?.path === m.path && (
-                      <p ref={said} className="cx-warn" role="alert">
-                        {lines(note.text)}
-                      </p>
                     )}
                   </li>
                 )
@@ -368,6 +498,7 @@ function UnityMenus({ room, ext }: { room: CcRoom; ext: ExtRoomView | null }): R
             <button
               className="cx-btn cx-small"
               onClick={() => {
+                setDone(null)
                 fold.current?.focus({ preventScroll: true }) // this button goes away while it reads
                 void read()
               }}
@@ -423,7 +554,9 @@ function Dialog({ room, onClose, onLeave = onClose, leaveBusy }: DialogProps): R
     }
   }, [])
 
-  const box = useExtWindow(() => (confirm ? setConfirm(null) : onClose()))
+  /** a question inside the window that Esc takes back first */
+  const inner = useRef<(() => void) | null>(null)
+  const box = useExtWindow(() => (inner.current ? inner.current() : confirm ? setConfirm(null) : onClose()))
 
   const [asked] = useState(latest)
   /** files + CLI first (fast), then `unity status`. Checks may overlap (while polling, or by hand): only the newest one is drawn */
@@ -681,7 +814,7 @@ function Dialog({ room, onClose, onLeave = onClose, leaveBusy }: DialogProps): R
           </ExtRoomSet>
           <ExtAiSet s={set} />
 
-          <UnityMenus room={room} ext={ext} />
+          <UnityMenus esc={inner} room={room} ext={ext} />
           <ExtCalls room={room} serverId="unity" />
 
           <details className="cc-unity-more">

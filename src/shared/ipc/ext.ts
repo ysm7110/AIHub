@@ -240,6 +240,8 @@ export interface ExtMenusView {
   list: string
   /** sorted by path; picked ones are always all in it */
   menus: ExtMenuRow[]
+  /** how many a project may have */
+  max: number
   /** how many more there are that are not in `menus` (0 = all are) */
   more: number
   /** Unity has these and their code was found, but the same path is written once more, so they cannot be picked: the first few,
@@ -255,6 +257,15 @@ export interface ExtMenuPickResult {
   ok: boolean
   text: string
   /** the list as it is now: replaces the one on the screen */
+  view: ExtMenusView
+}
+export interface ExtMenuAllResult {
+  /** false = nothing was changed, `text` says why */
+  ok: boolean
+  /** what was done, in one plain-Korean line, also when ok */
+  text: string
+  /** some were left out: `text` says how many and why */
+  part: boolean
   view: ExtMenusView
 }
 
@@ -330,6 +341,9 @@ export interface ExtInvoke {
   /** on: true = pick, only from a view with status 'ready'. on: false = take off the list: whatever the status is, and takes back
    *  every open card for it (ok false: the list was of another project, or too old). path / list as they came in the view; main reads code and list again and trusts neither */
   'cc:extMenuPick': { req: { roomId: string; serverId: ExtServerId; path: string; on: boolean; list: string }; res: ExtMenuPickResult }
+  /** on: true = pick every menu that this list showed as not picked (ready only; stopped ones stay as they are; up to `max`).
+   *  on: false = take every picked one of the project off, whatever the status is, as cc:extMenuPick does */
+  'cc:extMenuPickAll': { req: { roomId: string; serverId: ExtServerId; on: boolean; list: string }; res: ExtMenuAllResult }
   'cc:extState': { req: { roomId: string; serverId: ExtServerId }; res: ExtRoomView }
   // Everything that sets something: lowering counts at once, also in a run that is going on (its open cards are taken back; a
   // change that was already sent to Unity stays), raising from a message sent after that run. The answer is the room's new view; every other
