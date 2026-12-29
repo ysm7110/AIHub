@@ -15,6 +15,7 @@ description: |
 
 ## 명령 (Windows: 항상 npm.cmd)
 - `npm.cmd run dist`      : build(타입검사 포함) + 설치 파일
+- `dist`·`dist:team` 은 성공한 뒤 `scripts/clean-installers.mjs` 로 그 폴더의 옛 AI-Hub-Setup 파일을 지운다(최신 3개 버전과 방금 만든 버전은 남김, 개수는 scripts/clean-installers.json). 미리 보기: `node scripts/clean-installers.mjs release --dry`
 - `npm.cmd run dist:dir`  : 설치 없이 release\win-unpacked\AI Hub.exe 만 만든다 (빠른 테스트)
 
 ## 팀원용 설치 파일 (사용자용과 섞지 않는다)

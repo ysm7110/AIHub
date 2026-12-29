@@ -1,0 +1,4 @@
+{
+  "_help": "설치 파일을 새로 만든 뒤 예전 것을 몇 개 버전까지 남길지예요(1~50). 지우는 것은 release 와 release/team 바로 아래의 AI-Hub-Setup-<버전> 파일뿐이에요.",
+  "keepVersions": 3
+}
