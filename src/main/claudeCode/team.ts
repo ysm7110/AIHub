@@ -22,6 +22,7 @@ import {
   type CcTeamQueued,
   type CcTeamState
 } from '../../shared/ipc'
+import { remarkText } from '../../shared/teamText'
 import { agyAllowed } from '../antigravity/exe'
 import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
@@ -700,7 +701,7 @@ export function teamMarkdown(team: CcTeam, messages: CcTeamMessage[]): string {
     }
     const name = m.speaker === 'user' ? '나' : ENGINE_LABEL[m.speaker as CcEngine]
     const round = m.round ? ` · 라운드 ${m.round}` : ''
-    out.push(`## ${name}${round} · ${stamp(m.createdAt)}`, '', m.text || '(내용 없음)', '')
+    out.push(`## ${name}${round} · ${stamp(m.createdAt)}`, '', (m.speaker === 'user' ? m.text : remarkText(m.text)) || '(내용 없음)', '')
     const l = m.log
     if (l) {
       const parts = [l.outcome === 'ok' ? '완료' : l.outcome === 'stopped' ? '중지' : '오류']

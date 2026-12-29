@@ -10,6 +10,7 @@ import {
   type CcTeamMessage,
   type CcTeamState
 } from '../../shared/ipc'
+import { remarkText } from '../../shared/teamText'
 import { RunChanges } from './Changes'
 import { HeadTools } from './HeadTools'
 import { Folder, Hourglass, MoveHorizontal, PanelLeft, PanelLeftClose, Pause, Pencil, Play, Settings, Square, X } from 'lucide-react'
@@ -217,7 +218,7 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
       <Fragment key={m.id}>
         <SpeakerTag engine={e} round={m.round} model={m.log?.model} />
         <div className={`cc-msg cc-assistant team-remark team-${e}${m.error ? ' error' : ''}`} data-mid={m.id}>
-          <MarkdownText text={m.text} />
+          <MarkdownText text={remarkText(m.text)} />
         </div>
         {m.log && <RunLogBlock log={m.log} />}
         {m.log?.changes && m.ref && (
@@ -331,12 +332,12 @@ export function TeamChat({ team, listOpen, onToggleList, wide, onToggleWide, onE
               <SpeakerTag engine={st.speaker} round={st.round} live />
               {liveBlocks.map((m) => (
                 <div key={m.id} className={`cc-msg cc-assistant team-remark team-${st.speaker}`}>
-                  <MarkdownText text={m.text} />
+                  <MarkdownText text={remarkText(m.text)} />
                 </div>
               ))}
               {speakerChat.live && (
                 <div className={`cc-msg cc-assistant streaming team-remark team-${st.speaker}`}>
-                  <MarkdownText text={speakerChat.live} />
+                  <MarkdownText text={remarkText(speakerChat.live)} />
                 </div>
               )}
               {speakerChat.pending.map((p) =>

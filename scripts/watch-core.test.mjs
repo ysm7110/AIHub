@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict'
 import { handoffAsk, askLine, doingOf, hostOf, humanAsk, plainDescription, safeLine, stripAuto, tailInfo } from '../src/main/claudeCode/watchCore.ts'
 
+import { withLead } from '../src/main/codex/winSandboxCore.ts'
+import { quotaNote } from '../src/main/usage/quotaNoteCore.ts'
+
 const J = (o) => JSON.stringify(o)
 const user = (content, extra = {}) => J({ type: 'user', message: { role: 'user', content }, ...extra })
 const tool = (name, input, extra = {}) => J({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name, input }] }, ...extra })
@@ -12,6 +15,15 @@ const test = (name, fn) => {
   console.log(`ok - ${name}`)
 }
 
+test('AI Hub 잔여량 안내는 맡긴 일이 아니에요', () => {
+  const now = Date.now()
+  const src = { updatedAt: now, windows: [{ key: 'five_hour', label: '5시간', usedPct: 5, resetsAt: now + 3600000 }] }
+  const note = quotaNote({ claude: src, codex: src }, 'claude', { tiers: [{ min: 0, text: '적극적인 개발' }], footer: '참고용이에요.' }, now)
+  assert.equal(humanAsk(user(withLead('세 개 고쳐줘', note))), '세 개 고쳐줘')
+  assert.equal(humanAsk(user(withLead('로그인 화면을 고쳐 주세요\n\n---\n\n둘째 부분', note))), '로그인 화면을 고쳐 주세요')
+  assert.equal(humanAsk(user(note)), '')
+  assert.equal(humanAsk(user('[AI Hub 잔여량 안내가 왜 뜨나요?]')), '[AI Hub 잔여량 안내가 왜 뜨나요?]')
+})
 test('사람 말: 문자열·글 블록', () => {
   assert.equal(humanAsk(user('주간 보고서를 만들어 주세요')), '주간 보고서를 만들어 주세요')
   assert.equal(humanAsk(user([{ type: 'text', text: '로그인 화면 글자가 잘려요, 고쳐 주세요' }])), '로그인 화면 글자가 잘려요, 고쳐 주세요')

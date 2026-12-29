@@ -545,6 +545,15 @@ export function askLine(text: string, max = ASK_MAX): string {
   return safeLine(got.join(' · '), max)
 }
 
+/** the 잔여량 안내 AI Hub puts before a message (../usage/quotaNoteCore.ts + withLead: note, a '---' line, the message) */
+const QUOTA_NOTE_HEAD_RE = /^\[AI Hub 잔여량 안내 · 지금 \d{1,2}:\d{2}\](?:\r?\n|$)/
+/** the message without that note; '' = only the note (its end was not found) */
+export function stripQuotaNote(text: string): string {
+  if (!QUOTA_NOTE_HEAD_RE.test(text)) return text
+  const end = /\r?\n---\r?\n/.exec(text)
+  return end ? text.slice(end.index + end[0].length).trim() : ''
+}
+
 /** what a person wrote in one record line ('' = this line is not a person's message: a tool result, a system
  *  notice, text the app or editor added, a side chain, a summary) */
 export function humanAsk(line: string): string {
@@ -563,7 +572,7 @@ export function humanAsk(line: string): string {
     }
   }
   for (const t of texts) {
-    const rest = stripAuto(t).trim()
+    const rest = stripQuotaNote(stripAuto(t).trim())
     if (!rest || AUTO_OPEN_RE.test(rest)) continue
     if (/^(\[Request interrupted by user|Caveat:|\[Image[: #])/.test(rest)) continue
     const a = rest.startsWith('[이어받은 맥락]') ? handoffAsk(rest) : askLine(rest)
