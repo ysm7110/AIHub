@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-29 | AIHub 방 | Unity 메뉴 모두 고르기·모두 빼기 (마무리 점검 중) | ClaudeCode/Unity.tsx, claude-code.css, extTools/index.ts(메뉴 부분), shared/ipc/ext.ts, config/external-tools*.default.json |
