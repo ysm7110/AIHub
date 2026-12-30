@@ -88,7 +88,7 @@ for (const bad of ['--model', 'low"', 'high\n', {}, ['low'], 1, null]) {
 console.log('subagent models and efforts ok')
 
 // Claude 협업 호출 한도(collabMaxCalls): 1~10 의 정수만, 아니면 앞 값 유지
-assert.equal(mergeSubagentOptions({}).collabMaxCalls, 3)
+assert.equal(mergeSubagentOptions({}).collabMaxCalls, 8)
 assert.equal(mergeSubagentOptions({ collabMaxCalls: 5 }).collabMaxCalls, 5)
 assert.equal(mergeSubagentOptions({ collabMaxCalls: 5 }, { collabMaxCalls: 10 }).collabMaxCalls, 10)
 for (const bad of [0, 11, 2.5, '4', null, true]) assert.equal(mergeSubagentOptions({ collabMaxCalls: 5 }, { collabMaxCalls: bad }).collabMaxCalls, 5)

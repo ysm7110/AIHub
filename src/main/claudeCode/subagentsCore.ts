@@ -78,7 +78,7 @@ export interface SubagentOptions {
   /** Antigravity 도우미 switch (default off; also needs Antigravity on in Settings) */
   antigravityHelper: boolean
   timeoutMin: number
-  /** Claude 협업: ask_claude calls Codex may make in one turn (1..10) */
+  /** Claude 협업: helper answers a room's AI may get in one turn (1..10) */
   collabMaxCalls: number
   claudeRole: string
   codexRole: string
@@ -125,7 +125,7 @@ export function mergeSubagentOptions(...layers: unknown[]): SubagentOptions {
     allowEdits: false,
     antigravityHelper: false,
     timeoutMin: 10,
-    collabMaxCalls: 3,
+    collabMaxCalls: 8,
     claudeRole: '',
     codexRole: '',
     antigravityRole: '',

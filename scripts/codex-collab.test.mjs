@@ -106,7 +106,7 @@ try {
     assert.equal(core.legacyCollab('claude', ['codex'], 'edit', false), undefined)
     assert.equal(core.clampCollabMax(1), 1)
     assert.equal(core.clampCollabMax(10), 10)
-    for (const v of [0, 11, 2.5, '3', null, undefined]) assert.equal(core.clampCollabMax(v), 3)
+    for (const v of [0, 11, 2.5, '3', null, undefined]) assert.equal(core.clampCollabMax(v), 8)
   })
 
   // ---------- 대상 판정 ----------
@@ -179,8 +179,8 @@ try {
     assert.equal(core.isCollabConfig({ mcp_servers: { 'aihub-room': { enabled: false, command: 'x' } } }), false)
     assert.equal(core.isCollabConfig({ mcp_servers: { 'aihub-room': { enabled: true } } }), false)
     // 한도는 1~10 으로, 기다리는 시간은 2분~61분으로 맞춰짐
-    assert.equal(server(make('review', roomDir, 99)).env.AIHUB_COLLAB_MAX, '3')
-    assert.equal(server(make('review', roomDir, 0)).env.AIHUB_COLLAB_MAX, '3')
+    assert.equal(server(make('review', roomDir, 99)).env.AIHUB_COLLAB_MAX, '8')
+    assert.equal(server(make('review', roomDir, 0)).env.AIHUB_COLLAB_MAX, '8')
     assert.equal(server(make('review', roomDir, 10)).env.AIHUB_COLLAB_MAX, '10')
     assert.equal(server(make('review', roomDir, 3, 5)).tool_timeout_sec, 120)
     assert.equal(server(make('review', roomDir, 3, 999999)).tool_timeout_sec, 3660)
@@ -486,11 +486,11 @@ try {
     const of = (env, side = 'codex') => helper.collabOf(env, side)
     assert.equal(of({}), null)
     assert.equal(of({ AIHUB_COLLAB_CWD: roomDir, AIHUB_COLLAB_MAX: '3' }), null) // 모드가 없으면 방 모드 아님
-    assert.deepEqual(of(env0()), { mode: 'review', cwd: roomDir, max: 3, room: ROOM, run: RUN, helpers: ['claude'], tools: ['ask_claude'] })
+    assert.deepEqual(of(env0()), { mode: 'review', cwd: roomDir, max: 8, room: ROOM, run: RUN, helpers: ['claude'], tools: ['ask_claude'] })
     assert.deepEqual(of(env0({ AIHUB_COLLAB_MODE: 'dev', AIHUB_COLLAB_MAX: '10', AIHUB_COLLAB_HELPERS: 'claude,antigravity' })),
       { mode: 'dev', cwd: roomDir, max: 10, room: ROOM, run: RUN, helpers: ['claude', 'antigravity'], tools: ['ask_claude', 'ask_antigravity'] })
     assert.deepEqual(of(env0({ AIHUB_COLLAB_HELPERS: 'codex,antigravity' }), 'claude').tools, ['ask_codex', 'ask_antigravity'])
-    for (const max of ['0', '11', 'abc', '3.5', '-1', '']) assert.equal(of(env0({ AIHUB_COLLAB_MAX: max })).max, 3)
+    for (const max of ['0', '11', 'abc', '3.5', '-1', '']) assert.equal(of(env0({ AIHUB_COLLAB_MAX: max })).max, 8)
     const refused = { error: true }
     for (const bad of [
       { AIHUB_COLLAB_MODE: '' }, { AIHUB_COLLAB_MODE: 'full' }, { AIHUB_COLLAB_CWD: undefined }, { AIHUB_COLLAB_CWD: 'room' },
@@ -740,13 +740,13 @@ try {
     return { request, ask, close }
   }
 
-  await test('실행: 방 모드는 고른 도구만, 폴더 밖 cwd 거절, 한도는 실패도 셈', async () => {
+  await test('실행: 방 모드는 고른 도구만, 폴더 밖 cwd 거절, 답하지 못한 호출은 한도에 안 세되 이어서 3번이면 그 도우미는 그만', async () => {
     const s = startServer(env0({ AIHUB_COLLAB_MAX: '2' }))
     try {
       const list = await s.request('tools/list')
       assert.deepEqual(list.tools.map((t) => t.name), ['ask_claude'])
       assert.match(list.tools[0].description, /Read-only/)
-      assert.match(list.tools[0].description, /at most 2 calls/)
+      assert.match(list.tools[0].description, /at most 2 answers/)
       const mark = helper.COLLAB_FAIL_MARK
       // 거절된 요청은 한도에 들지 않음
       const outside = await s.ask({ prompt: 'x', cwd: otherDir })
@@ -761,17 +761,40 @@ try {
       const first = await s.ask({ prompt: 'x' })
       assert.equal(first.isError, true)
       assert.ok(first.text.startsWith(`${mark} ${failHead}`), first.text.slice(0, 80))
-      const second = await s.ask({ prompt: 'x', cwd: subDir })
-      assert.ok(second.text.startsWith(`${mark} ${failHead}`))
-      // 세 번째부터는 한도
+      for (let i = 0; i < 2; i++) assert.ok((await s.ask({ prompt: 'x', cwd: subDir })).text.startsWith(`${mark} ${failHead}`))
       for (let i = 0; i < 2; i++) {
-        const third = await s.ask({ prompt: 'x' })
-        assert.equal(third.isError, true)
-        assert.equal(third.text, `${mark} ${helper.COLLAB_TEXT.limit(2)}`)
+        const more = await s.ask({ prompt: 'x' })
+        assert.equal(more.isError, true)
+        assert.equal(more.text, `${mark} ${helper.COLLAB_TEXT.failing(3)}`)
+        assert.equal(core.collabFailKind(more.text), 'failing')
       }
     } finally {
       await s.close()
     }
+  })
+
+  await test('횟수: 답만 세고, 실패는 도우미마다 이어서 3번, 모두 합쳐 한도의 두 배까지. 남은 수를 알려 줌', () => {
+    const run = (c, name, ok, max = 8) => (assert.equal(c.no(name, max), '', name), c.begin(), c.end(name, ok))
+    const { limit, failing, left } = helper.COLLAB_TEXT
+    const a = helper.collabCount()
+    for (const ok of [true, false, false, true, false, false, true]) run(a, 'ask_codex', ok)
+    assert.equal(a.left(8), 5)
+    run(a, 'ask_codex', false), run(a, 'ask_codex', false), run(a, 'ask_codex', false)
+    assert.equal(a.no('ask_codex', 8), failing(3))
+    assert.equal(a.no('ask_antigravity', 8), '') // 다른 도우미는 됨
+    for (let i = 0; i < 5; i++) run(a, 'ask_antigravity', true)
+    assert.deepEqual([a.left(8), a.no('ask_antigravity', 8)], [0, limit(8)])
+    // 실패와 성공을 번갈아 끝없이 부르지는 못함
+    const b = helper.collabCount()
+    for (const ok of [false, false, true, false]) run(b, 'ask_codex', ok, 2)
+    assert.deepEqual([b.left(2), b.no('ask_codex', 2)], [0, limit(2)])
+    assert.match(left(4), /4번 더/)
+    assert.match(left(1), /마지막 확인/)
+    assert.match(left(0), /검토받지 못했다고/)
+    assert.equal(core.collabFailKind(limit(8)), 'limit')
+    assert.equal(core.collabFailKind(helper.COLLAB_TEXT.empty(true)), 'empty')
+    for (const k of [0, 1, 4]) assert.equal(core.withoutCallsLeft(core.collabResultText({ content: [{ type: 'text', text: '답\n둘째 줄' }, { type: 'text', text: left(k) }] })), '답\n둘째 줄')
+    assert.equal(core.withoutCallsLeft('답\n[AI Hub 안내] 다른 글'), '답\n[AI Hub 안내] 다른 글')
   })
 
   await test('실행: 방 설정이 바뀌면 다음 호출부터 거절 (한도에 안 셈)', async () => {
@@ -1212,7 +1235,7 @@ try {
         const list = await s.request('tools/list')
         assert.deepEqual(list.tools.map((t) => t.name), ['ask_claude', 'ask_codex'])
         assert.match(list.tools[0].description, /Read-only/)
-        assert.match(list.tools[0].description, /at most 2 calls/)
+        assert.match(list.tools[0].description, /at most 2 answers/)
         assert.equal((await s.ask({ prompt: 'x' }, 'ask_antigravity')).text, refused('ask_antigravity')) // 자기 자신 없음
         assert.equal((await s.ask({ prompt: 'x', cwd: otherDir })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.outside}`)
         const first = await s.ask({ prompt: 'x' }) // 가짜 claude: 실패한 실행 (한 번 셈)
@@ -1229,7 +1252,8 @@ try {
         writeAgyLive()
         const second = await s.ask({ prompt: 'x', cwd: subDir })
         assert.ok(second.text.startsWith(`${helper.COLLAB_FAIL_MARK} ${failHead}`), second.text.slice(0, 80))
-        assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.limit(2)}`)
+        await s.ask({ prompt: 'x' })
+        assert.equal((await s.ask({ prompt: 'x' })).text, `${helper.COLLAB_FAIL_MARK} ${helper.COLLAB_TEXT.failing(3)}`)
       } finally {
         writeAgyLive()
         await s.close()
@@ -1277,8 +1301,7 @@ try {
 
   await test('기본 설정 파일의 한도와 화면 문구', () => {
     const d = JSON.parse(readFileSync(join(root, 'config', 'subagents.default.json'), 'utf8'))
-    assert.equal(d.collabMaxCalls, 3)
-    assert.equal(core.COLLAB_MAX_DEFAULT, 3)
+    assert.deepEqual([d.collabMaxCalls, core.COLLAB_MAX_DEFAULT, helper.COLLAB_MAX_DEFAULT], [8, 8, 8])
     for (const k of ['helpersTitle', 'agyReadOnly', 'agyOff', 'delegateTitle', 'delegateAdvice', 'delegateEdit', 'delegateEditOff', 'sendNote', 'quotaNote', 'cardReason', 'cardEditYes', 'cardEditNo', 'cardPrompt', 'cardFolder']) {
       assert.equal(typeof d.text[k], 'string', k)
     }

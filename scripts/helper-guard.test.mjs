@@ -69,7 +69,7 @@ fs.writeFileSync(path.join(here, 'started'), String(process.pid))
 const t = setInterval(() => {
   if (!fs.existsSync(path.join(here, 'stop'))) return
   clearInterval(t)
-  fs.writeFileSync(process.argv[process.argv.indexOf('-o') + 1], '끝')
+  fs.writeFileSync(process.argv[process.argv.indexOf('-o') + 1], fs.existsSync(path.join(here, 'say')) ? fs.readFileSync(path.join(here, 'say'), 'utf8') : '끝')
 }, 10)
 `)
 
@@ -173,7 +173,7 @@ async function world({ start = true, name, stuckMs = 60_000 } = {}) {
       over,
       ask: (args = {}) => {
         const id = ++n
-        const p = new Promise((ok) => waits.set(id, (r) => ok({ ok: !r.isError, text: r.content[0].text, meta: r._meta })))
+        const p = new Promise((ok) => waits.set(id, (r) => ((s.after = r.content[1]?.text), ok({ ok: !r.isError, text: r.content[0].text, meta: r._meta }))))
         say({ id, method: 'tools/call', params: { name: 'ask_codex', arguments: { prompt: 'x', ...args } } })
         return Object.assign(p, { cancel: () => say({ method: 'notifications/cancelled', params: { requestId: id } }) })
       },
@@ -706,6 +706,30 @@ await test('[검토] 묻는 중 취소: 막 허락한 자리도 바로 풀림', 
     assert.equal((await p).ok, false)
     await until(() => !w.guard.here(w.game), '풀림')
   }
+})
+
+await test('빈 답은 실패로 치고 세지 않음, 받은 답마다 남은 횟수, 다 쓰면 거절', async () => {
+  const w = await world()
+  await w.room('A', w.game)
+  const s = w.server('A')
+  const say = (t) => writeFileSync(join(w.game, 'say'), t)
+  w.stop(w.game)
+  say(' \n')
+  let r = await s.ask()
+  assert.deepEqual([r.ok, r.text, r.meta && Object.values(r.meta)[0].ok, s.after], [false, FAIL + T.empty(true), false, undefined])
+  // 다른 방 때문에 읽기 전용으로 돌았으면 그 이유를 남기고, 바뀐 파일 이야기는 안 함
+  await w.room('B', w.game, { permission: 'ask', helpers: [] })
+  r = await s.ask()
+  assert.deepEqual([r.ok, r.text], [false, `${FAIL}${T.empty(false)}\n${T.readOnly.busy}`])
+  w.runs.delete('B')
+  w.helpers.writeLive()
+  say('(빈 답변)') // 도우미가 정말 이렇게 답한 것은 답
+  r = await s.ask()
+  assert.deepEqual([r.ok, r.text, s.after], [true, '(빈 답변)', T.left(1)])
+  say('끝')
+  r = await s.ask()
+  assert.deepEqual([r.ok, r.text, s.after], [true, '끝', T.left(0)])
+  assert.deepEqual([(await s.ask()).text, s.after], [FAIL + T.limit(2), undefined])
 })
 
 console.log(`\n${n} tests passed`)

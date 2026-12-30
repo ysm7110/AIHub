@@ -44,6 +44,7 @@ import {
   collabLead,
   collabOffLine,
   collabResultText,
+  withoutCallsLeft,
   helperOfTool,
   mergeCodexConfig,
   type CollabConfig
@@ -277,7 +278,7 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
       // app itself set up with helpers.
       if (run.collab && run.helpers?.includes(helper) && answer) {
         if (helper === 'claude') run.collabUsed = true // Claude (this room's reviewer) already answered
-        persist(run.roomId, 'system', `${HELPER_NAME[helper]} 답변\n${answer.slice(0, 200_000)}`)
+        persist(run.roomId, 'system', `${HELPER_NAME[helper]} 답변\n${withoutCallsLeft(answer).slice(0, 200_000)}`)
       }
       return
     }

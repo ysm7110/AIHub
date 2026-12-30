@@ -30,7 +30,7 @@
 //    only while the room is still 'edit' with delegate 'edit' AND no other running room may change files in that
 //    folder, otherwise the call runs read-only with a note. review = read-only whatever allowEdits says; dev = Claude
 //    acceptEdits with Bash / PowerShell still disallowed, Codex workspace-write; Antigravity always read-only. One
-//    call at a time and at most AIHUB_COLLAB_MAX calls per process (= one turn); API key / other provider variables
+//    call at a time and at most AIHUB_COLLAB_MAX answers per process (= one turn; see mayCall); API key / other provider variables
 //    are removed from the child's env (subscription login only). Bad room values = every call refused. Without that
 //    env nothing here changes.
 //  - 도우미와 부딪히지 않기 (room mode, ask_claude / ask_codex that may edit): right before it starts, the app is asked on the
@@ -597,6 +597,14 @@ const COLLAB_TEXT = {
   outside: 'cwd 는 이 방의 작업 폴더이거나 그 안의 폴더여야 해요. cwd 를 빼고 다시 요청하세요. (cwd outside the room folder)',
   busy: '도우미가 이미 일하는 중이에요. 끝난 뒤 한 번에 하나씩 요청하세요. (one call at a time)',
   limit: (max) => `이번 턴의 도우미 호출 한도(${max}번)에 닿았어요. 더 부르지 말고 지금까지의 결과와 남은 일을 사용자에게 보고하세요. (collab call limit reached)`,
+  empty: (edit) => `도우미가 끝났지만 답이 비어 있어요.${edit ? ' 도우미가 고친 파일이 있을 수 있으니 확인하세요.' : ''} (empty answer)`,
+  failing: (n) => `이 도우미가 이번 턴에 이어서 ${n}번 답하지 못해 더 부르지 않아요. 이 도우미를 다시 부르지 말고, 무엇을 확인받지 못했는지 사용자에게 알리세요. (helper keeps failing)`,
+  /** its own block after an answer: how many more the turn has */
+  left: (n) => n > 1
+    ? `[AI Hub 안내] 이번 턴에 도우미 답을 ${n}번 더 받을 수 있어요.`
+    : n === 1
+      ? '[AI Hub 안내] 이번 턴에 도우미 답을 1번만 더 받을 수 있어요. 검토를 이어 가는 중이면 모두 고친 뒤의 마지막 확인에 쓰세요.'
+      : '[AI Hub 안내] 이번 턴의 도우미 호출을 모두 썼어요. 이 답을 반영하며 고친 것이 있으면, 그 부분은 검토받지 못했다고 사용자에게 알리세요.',
   login: `Claude Code 로그인이 풀렸어요. 다시 부르지 말고 사용자에게 AI Hub 설정 > 서비스에서 [로그인 창 열기]를 눌러 달라고 하세요. (login required)`,
   unity: 'Unity 를 바꾸는 중이라 도우미에게 맡기지 않았어요. 끝난 뒤 다시 맡겨 주세요.',
   path: '이 방 폴더의 실제 위치를 확인하지 못해 도우미에게 고치기를 맡기지 않았어요. 사용자에게 방의 작업 폴더를 확인해 달라고 알리세요. (helper guard: folder)',
@@ -608,6 +616,28 @@ const COLLAB_TEXT = {
   readOnly: {
     permission: '[AI Hub 안내] 방 설정이 바뀌어(작업 폴더 수정 허용 + 수정 맡기기가 아님) 이번 요청은 읽기 전용으로 실행했어요. 도우미는 파일을 바꾸지 않았어요.',
     busy: '[AI Hub 안내] 같은 폴더에서 다른 방이 일하는 중이라, 파일이 겹쳐 바뀌지 않게 이번 요청은 읽기 전용으로 실행했어요. 도우미는 파일을 바꾸지 않았어요.'
+  }
+}
+
+/** a helper that gave no answer this many times in a row is not called again in this turn */
+const COLLAB_FAILS_MAX = 3
+/** must equal COLLAB_MAX_DEFAULT in src/main/codex/collabCore.ts */
+const COLLAB_MAX_DEFAULT = 8
+/** One turn's calls. Only answers count towards max; calls without one are held by COLLAB_FAILS_MAX, and all together by twice max. */
+function collabCount() {
+  let answers = 0
+  let tries = 0
+  const fails = new Map()
+  return {
+    /** why this helper may not be called now ('' = it may) */
+    no: (name, max) =>
+      answers >= max || tries >= max * 2 ? COLLAB_TEXT.limit(max) : (fails.get(name) || 0) >= COLLAB_FAILS_MAX ? COLLAB_TEXT.failing(COLLAB_FAILS_MAX) : '',
+    begin: () => void tries++,
+    end: (name, ok) => {
+      if (ok) answers++
+      fails.set(name, ok ? 0 : (fails.get(name) || 0) + 1)
+    },
+    left: (max) => Math.max(0, Math.min(max - answers, max * 2 - tries))
   }
 }
 
@@ -632,7 +662,7 @@ function collabOf(env, side) {
   if (!list[0] || new Set(list).size !== list.length || list.some((h) => !mine.includes(h))) return { error: true }
   if (mode === 'dev' && !list.some((h) => h !== 'antigravity')) return { error: true }
   const raw = String(env.AIHUB_COLLAB_MAX === undefined ? '' : env.AIHUB_COLLAB_MAX)
-  const max = /^(?:[1-9]|10)$/.test(raw) ? Number(raw) : 3
+  const max = /^(?:[1-9]|10)$/.test(raw) ? Number(raw) : COLLAB_MAX_DEFAULT
   return { mode, cwd, max, room, run, helpers: list, tools: list.map((h) => HELPER_TOOL[h]) }
 }
 
@@ -932,7 +962,7 @@ const PROMPT_SCHEMA = {
 }
 
 function toolDefs(names, opts, maxCalls) {
-  const limit = maxCalls ? ` In this room: one call at a time, at most ${maxCalls} calls in this turn.` : ''
+  const limit = maxCalls ? ` In this room: one call at a time, at most ${maxCalls} answers in this turn (a call that fails does not count). When a review goes back and forth, keep the last one for the final check.` : ''
   const mode = (opts.allowEdits ? 'It may edit files in the folder.' : 'Read-only: it cannot change files or run commands that modify anything.') + limit
   const desc = {
     ask_codex: `Ask OpenAI Codex CLI (a separate coding agent) to do a task or answer a question, and get its final answer. ${mode} Takes up to ${opts.timeoutMin} min.`,
@@ -970,7 +1000,7 @@ function main() {
   const refresh = () => {
     if (agySide && agyBase) collab = (!agyBase.error && agyCollabFrom(agyBase, readJson('rooms.live.json'))) || { error: true }
   }
-  let collabCalls = 0 // this process = one turn; finished and failed runs both count
+  const count = collabCount() // this process = one turn
 
   const readJson = (file) => {
     try {
@@ -1004,8 +1034,8 @@ function main() {
   const replyError = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } })
   /** meta = how the helper's tool run ended, beside the text (MCP _meta, read by AI Hub as runAuthCore.ts
    *  helperMetaOf): never mixed into the answer */
-  const toolText = (id, text, isError, meta) =>
-    reply(id, { content: [{ type: 'text', text }], isError: !!isError, ...(meta ? { _meta: { [HELPER_META_KEY]: meta } } : {}) })
+  const toolText = (id, text, isError, meta, after) =>
+    reply(id, { content: [{ type: 'text', text }, ...(after ? [{ type: 'text', text: after }] : [])], isError: !!isError, ...(meta ? { _meta: { [HELPER_META_KEY]: meta } } : {}) })
 
   /** Run one child; resolves { code, stdout, stderr, timedOut, cancelled, lost }. slot = this call in `running`; hold = the app's
    *  leave to edit (askGuard), given back when the child is really gone, however the call itself ended. */
@@ -1105,7 +1135,7 @@ function main() {
     const r = await runChild(exe, args, { cwd: input.cwd, stdin: withRole(input.prompt, opts.claudeRole), timeoutMs: opts.timeoutMin * 60000 }, input)
     const j = parseClaudeJson(r.stdout)
     // a success = exit code 0 AND an explicit success result
-    if (j && j.ok && r.code === 0 && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
+    if (j && j.ok && r.code === 0 && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars), false]
     // the failed result's own error parts, stderr and a plain-text stdout: Claude Code's error output, not an answer
     const errOut = [j && !j.ok ? j.error : '', r.stderr, j ? '' : r.stdout]
     if (!r.timedOut && !r.cancelled && loginFailure('claude', errOut, authWords())) return [COLLAB_TEXT.login, true, true]
@@ -1144,7 +1174,7 @@ function main() {
         /* not written */
       }
       const ev = codexJsonEvents(r.stdout)
-      if (r.code === 0 && !r.timedOut && !r.cancelled) return [cut(last || ev.answer, opts.maxAnswerChars) || '(빈 답변)', false]
+      if (r.code === 0 && !r.timedOut && !r.cancelled) return [cut(last || ev.answer, opts.maxAnswerChars), false]
       // only Codex's own errors (its 'error' / turn.failed events, error lines of stderr), never the AI's messages
       const errOut = [...ev.errors, codexErrorLines(r.stderr)]
       if (!r.timedOut && !r.cancelled && loginFailure('codex', errOut, authWords())) return [loginText('Codex'), true, true]
@@ -1171,7 +1201,7 @@ function main() {
     if (!agyHelperOn(options())) return [AGY_OFF_TEXT, true] // checked again right before the spawn
     const r = await runChild(sp.command, [...sp.prefix, ...flags], { cwd: input.cwd, stdin: '', timeoutMs: opts.timeoutMin * 60000 }, input)
     const j = parseAgyStream(r.stdout)
-    if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars) || '(빈 답변)', false]
+    if (j && j.ok && !r.timedOut && !r.cancelled) return [cut(j.text, opts.maxAnswerChars), false]
     // the result's error and agy's stderr (the answer is only in the JSON lines of stdout, never looked at)
     if (!r.timedOut && !r.cancelled && loginFailure('antigravity', [j && !j.ok ? j.text : '', r.stderr], authWords())) {
       return [loginText('Antigravity'), true, true]
@@ -1186,12 +1216,13 @@ function main() {
     let opts = options()
     const mark = collab ? `${failMark(typeof name === 'string' && /^ask_[a-z]{1,20}$/.test(name) ? name : 'ask')} ` : ''
     if (collab) {
-      // 방 도우미: refused values / tools the room did not choose, one call at a time, at most collab.max calls in
-      // this process (= one turn)
+      // 방 도우미: refused values / tools the room did not choose, one call at a time, only as often as
+      // count allows in this process (= one turn)
       if (collab.error || !collab.tools.includes(name) || depth >= 1) return toolText(id, `${mark}${COLLAB_TEXT.notAllowed}`, true)
       if (name === 'ask_antigravity' && !agyOn()) return toolText(id, `${mark}${AGY_OFF_TEXT}`, true)
       if (running.size >= 1) return toolText(id, `${mark}${COLLAB_TEXT.busy}`, true)
-      if (collabCalls >= collab.max) return toolText(id, `${mark}${COLLAB_TEXT.limit(collab.max)}`, true)
+      const stop = count.no(name, collab.max)
+      if (stop) return toolText(id, `${mark}${stop}`, true)
     } else if (!names(opts).includes(name)) {
       if (name === 'ask_antigravity' && depth < 1) return toolText(id, AGY_OFF_TEXT, true)
       return toolText(id, depth >= 1 ? '도우미 안에서는 다른 도우미를 부를 수 없어요. (nested helper calls are not allowed)' : `unknown tool ${String(name).slice(0, 40)}`, true)
@@ -1244,12 +1275,13 @@ function main() {
       }
       opts = { ...opts, allowEdits: live.edit }
       note = live.why ? COLLAB_TEXT.readOnly[live.why] || '' : ''
-      collabCalls++ // counted from here on, whether the run succeeds or fails
+      count.begin()
     }
     running.set(id, slot) // before the first await
     const startedAt = Date.now()
+    let ended = false
     try {
-      const [text, isError, login] =
+      let [text, isError, login] =
         name === 'ask_codex'
           ? await askCodex(input, opts)
           : name === 'ask_claude'
@@ -1257,17 +1289,25 @@ function main() {
             : name === 'ask_antigravity'
               ? await askAgy(input, opts)
               : ['이 도우미는 쓸 수 없어요. (not available)', true]
+      if (!isError && !String(text).trim()) {
+        // a room's AI must not take an empty answer for one (nor the app for a review)
+        if (collab) [text, isError] = [`${COLLAB_TEXT.empty(opts.allowEdits && name !== 'ask_antigravity')}${note ? `\n${note}` : ''}`, true]
+        else text = '(빈 답변)'
+      }
       if (input.hold) {
         if (!input.hold.started) input.hold.free()
         await input.hold.settled(2000) // so that a Unity change right after this answer finds the project free
       }
+      if (collab) count.end(name, !isError)
+      ended = true
       // the sign-in mark only at the end of a real lost sign-in (AI Hub main reads nothing else)
       toolText(id, isError ? `${mark}${login ? text : withoutLoginMark(text)}` : note ? `${note}\n\n${text}` : text, isError, {
         ok: !isError,
         login: !!isError && !!login,
         startedAt
-      })
+      }, collab && !collab.error && !isError ? COLLAB_TEXT.left(count.left(collab.max)) : '')
     } catch {
+      if (collab && !ended) count.end(name, false)
       toolText(id, `${mark}도우미를 실행하지 못했어요. (internal error)`, true)
     } finally {
       if (input.hold && !input.hold.started) input.hold.free()
@@ -1338,6 +1378,9 @@ function main() {
 }
 
 module.exports = {
+  COLLAB_MAX_DEFAULT,
+  COLLAB_FAILS_MAX,
+  collabCount,
   parseArgs,
   depthOf,
   toolNames,
