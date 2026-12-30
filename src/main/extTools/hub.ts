@@ -325,6 +325,7 @@ const STOP_UNSURE = `${UNSURE_MARK} 게임을 멈추라고 보냈지만 멈춘 �
 const NOT_PLAYING = '게임이 재생 중이 아니에요. 이미 멈춰 있어서 아무것도 하지 않았어요.'
 const NO_MARKS = '지금 재생을 다른 재생과 구별할 정보를 받지 못해 멈추지 않았어요. 사용자에게 Unity 에서 재생(▶) 버튼을 다시 눌러 직접 멈춰 달라고 하세요.'
 const PLAYING = '게임이 이미 재생 중이라 새로 시작하지 않았어요. 사용자가 켠 것일 수 있어요. 지금 화면을 보려면 capture_game_view 를 쓰세요.'
+const UNANSWERED = '앞서 보낸 테스트 요청의 답을 아직 기다리는 중이라 아무것도 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 const UNSETTLED = '테스트가 끝난 뒤 Unity 가 장면을 되돌리는 중일 수 있어 아무것도 바꾸지 않았어요. 잠시 뒤 다시 해 주세요. 계속 같으면 사용자에게 Unity 에서 열린 장면을 저장하거나 저장된 장면을 열어 달라고 하세요.'
 const SLOW = 'Unity 의 답이 느려 지금 상태를 확실히 알 수 없어서 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 
@@ -389,7 +390,7 @@ export class ExtHub {
   /** project -> tests that were started: nothing is changed until they are seen to be over and Unity went back to the scenes from before
    *  (`scene`), or the editor was started again (only stopping a game is never held back). unsure = their end was not seen; over = when it
    *  was (0 = not yet). Looking at the scenes says nothing about that. (The lock of their run does not wait for it.) */
-  private loose = new Map<string, { editor: string; scene: string; since: number; unsure: boolean; over: number }>()
+  private loose = new Map<string, { editor: string; scene: string; since: number; unsure: boolean; over: number; open: boolean }>()
 
   /** the program of a project's key */
   private owner = new Map<string, ExtServerId>()
@@ -686,6 +687,8 @@ export class ExtHub {
     const editor = link.editor()
     if (was.editor && editor && editor !== was.editor) return done()
     if (!was.over) {
+      // its call is not even answered: it may still be about to begin
+      if (was.open) throw new Refused('editor-busy', UNANSWERED)
       const ask: TestIo['ask'] = async (tool, args, ms) => {
         if (link.verdict(tool) !== 'read') throw new NotSent('no question')
         return link.call(gen, tool, args, ms, () => !r.ctl.signal.aborted)
@@ -1012,11 +1015,27 @@ export class ExtHub {
     const { tests } = this.d.program(s.serverId)
     if (!tests || !was.tests) throw new NotSent('no plan')
     this.auto(s)?.own.clear() // tests open scenes of their own, and any code of the project may run
+    /** the runner gave up before the call was answered */
+    let left = false
+    let refused = false
+    // refused after all: nothing of it runs, or ever did
+    const free = (): void => {
+      if (left && refused && this.loose.get(s.project) === mine) this.loose.delete(s.project)
+    }
     const io: TestIo = {
-      ask: (tool, args, ms) => link.call(gen, tool, args, ms),
+      ask: (tool, args, ms) => {
+        const asked = link.call(gen, tool, args, ms)
+        if (tool !== 'test_run') return asked
+        mine.open = true
+        asked.then((a) => void (refused = this.d.program(s.serverId).failure(a) === 'refused'), () => undefined).finally(() => {
+          mine.open = false
+          free()
+        })
+        return asked
+      },
       go: () => !r.ctl.signal.aborted && canChange(currentAccess(this.d.now(s).state))
     }
-    const mine = { editor: was.base.editor, scene: was.base.scene, since: Date.now(), unsure: true, over: 0 }
+    const mine = { editor: was.base.editor, scene: was.base.scene, since: Date.now(), unsure: true, over: 0, open: false }
     this.loose.set(s.project, mine)
     const got = await tests(io, s.target, was.fixed, was.tests).catch((e: unknown) => {
       if (e instanceof NotSent) this.loose.delete(s.project)
@@ -1024,6 +1043,8 @@ export class ExtHub {
     })
     mine.unsure = !got.known
     if (got.known) mine.over = this.clock()
+    left = !got.known
+    free()
     rec.outcome = got.outcome
     rec.reason = got.reason
     if (got.running && r.deaf()) {

@@ -1,5 +1,5 @@
 // [cc/ext] Running the project's edit mode tests (test_start; docs/plans/2026-12-29-unity-test-run.md): what must be so before they
-// start, waiting for their end, stopping them, and what the result means. Written against com.unity.pipeline 1.0.1
+// start, waiting for their end, stopping them, and what the result means. Tried with com.unity.pipeline 1.0.1 and 1.2.0
 // (PipelineTestRunner.cs, TestCommands.cs, RecompileCommand.cs).
 //  - one start = at most one stop. Its call stays open until the tests are over; they are stopped only while it is open, Unity says
 //    that they run, and the project's request file still names the very run id read soon after the start
@@ -164,7 +164,7 @@ async function filePackages(base: string, up: number): Promise<string[]> {
 /**
  * Since when does Unity surely have every code file as it is now? 0 = not known. While it starts it reads all of them, after it made its lock
  * file; later ones count only with its record of a compile without errors. (That this one had no errors is asked of the editor:
- * script_recompile_status.) A record that cannot be read, or not every folder looked at = 0. (Missed: a file copied with its old
+ * script_recompile_status. 1.2.0 leaves 'reloading' in its record for good, and only its answer says that this is over: Before.reload.) A record that cannot be read, or not every folder looked at = 0. (Missed: a file copied with its old
  * date, a removed one, one that was written while Unity compiled.)
  */
 export async function codeReadAt(project: string, signal: AbortSignal): Promise<number> {
@@ -177,9 +177,9 @@ export async function codeReadAt(project: string, signal: AbortSignal): Promise<
     let at = up
     if (record !== 'gone') {
       const j = record && parse(record.text)
-      if (!record || !isObj(j) || j.failed !== false || (j.status !== 'completed' && j.status !== 'up_to_date')) return 0
+      if (!record || !isObj(j) || j.failed !== false || !['completed', 'reloading', 'up_to_date'].includes(String(j.status))) return 0
       // (up_to_date: nothing was compiled, and what was before it is not told any more)
-      if (j.status === 'completed' && record.at > Math.max(lock.mtimeMs, lock.birthtimeMs)) at = record.at
+      if (j.status !== 'up_to_date' && record.at > Math.max(lock.mtimeMs, lock.birthtimeMs)) at = record.at
     }
     if (!(at > 0)) return 0
     const go = (): void => {
@@ -210,6 +210,8 @@ export async function codeReadAt(project: string, signal: AbortSignal): Promise<
 interface Request {
   /** '' = not named yet */
   id: string
+  /** from 1.2.0 on: the package's own name of the run, also in its status. '' = none */
+  own: string
   /** what it says it is: compared with what we asked for (askedLikeUs) */
   like: string
 }
@@ -217,8 +219,8 @@ interface Request {
 function requestIn(f: { text: string } | 'gone' | null): Request | 'gone' | null {
   if (!f || f === 'gone') return f
   const j = parse(f.text)
-  if (!isObj(j) || ![j.filter, j.filterType, j.mode, j.runId ?? ''].every((x) => typeof x === 'string') || ![j.includeExplicit, j.isSync, j.allModes].every((x) => typeof x === 'boolean')) return null
-  return { id: String(j.runId ?? ''), like: JSON.stringify([j.mode, j.isSync, j.includeExplicit, j.allModes, String(j.filterType).toLowerCase(), j.filter]) }
+  if (!isObj(j) || ![j.filter, j.filterType, j.mode, j.runId ?? '', j.id ?? ''].every((x) => typeof x === 'string') || ![j.includeExplicit, j.isSync, j.allModes].every((x) => typeof x === 'boolean')) return null
+  return { id: String(j.runId ?? ''), own: String(j.id ?? ''), like: JSON.stringify([j.mode, j.isSync, j.includeExplicit, j.allModes, String(j.filterType).toLowerCase(), j.filter]) }
 }
 const askedLikeUs = (sent: ExtArgs): string => JSON.stringify(['EditMode', false, false, false, 'testname', sent.filter ?? ''])
 
@@ -228,8 +230,11 @@ type Status = { is: 'running' } | { is: 'none' } | { is: 'over'; j: Record<strin
 const UNKNOWN: Status = { is: 'unknown' }
 const jsonOf = (f: { text: string } | 'gone' | null): unknown => (f && f !== 'gone' ? parse(f.text) : null)
 /** How the package answers with an error for a run that is over, and only its error text (TestRunVerdict.cs): "1 of 4 tests failed:
- *  Quick.Fails". Whatever else is known of that run is in its status file, which must say the very same. */
+ *  Quick.Fails", from 1.2.0 on with the message and the stack of each after an empty line. Whatever else is known of that run is in its
+ *  status file, which must say the very same. */
 const NO_TESTS = /^No \S+ tests (?:found|matched)\b/
+/** 1.2.0 counts them before it begins: nothing was started, and there is no status of it */
+const NONE_TO_RUN = /^Invalid Command Arguments: No \S+ tests (?:found|matched)\b/
 const endedAs = (a: McpAnswer): { kind: string; why: string } => {
   const m = a.isError ? /^Error: Pipeline server returned 400\b[ \w]*: ([A-Za-z ]+)\.\s*([\s\S]*)$/.exec(a.text) : null
   return { kind: m?.[1] ?? '', why: (m?.[2] ?? '').trim() }
@@ -244,7 +249,8 @@ function sameFailures(why: string, j: Record<string, unknown>): boolean {
   // it names the first ones only
   for (const [i, n] of names.entries()) {
     said += `${i ? ', ' : ''}${n}`
-    if (m[3] === (i + 1 < names.length ? `${said}, and ${names.length - i - 1} more` : said)) return true
+    const all = i + 1 < names.length ? `${said}, and ${names.length - i - 1} more` : said
+    if (m[3] === all || m[3].startsWith(`${all}\n\n`)) return true
   }
   return false
 }
@@ -271,13 +277,22 @@ export function statusOf(a: McpAnswer | undefined, file: unknown): Status {
 interface Before {
   /** codeReadAt */
   readAt: number
+  /** the compile whose record says 'reloading': only the editor's answer about this very one tells that it is over */
+  reload?: string
   request: Request | 'gone' | null
   status: unknown
 }
 async function filesNow(project: string, env: TestEnv, signal: AbortSignal): Promise<Before> {
-  const readAt = await env.codeAt(project, signal)
+  const record = await env.temp(project, COMPILE_FILE, SMALL_MAX)
+  const c = jsonOf(record)
+  const reload = isObj(c) && c.status === 'reloading' ? String(c.id ?? '') : undefined
+  const at = await env.codeAt(project, signal)
+  // another record by now: which compile codeAt saw is not known
+  const again = await env.temp(project, COMPILE_FILE, SMALL_MAX)
+  const same = (record === 'gone' && again === 'gone') || (!!record && !!again && record !== 'gone' && again !== 'gone' && record.at === again.at && record.text === again.text)
+  const readAt = same ? at : 0
   const status = jsonOf(await env.temp(project, STATUS_FILE, STATUS_MAX))
-  return { readAt, status, request: requestIn(await env.temp(project, REQUEST_FILE, SMALL_MAX)) } // last: a run that begins writes it first
+  return { readAt, status, ...(reload === undefined ? {} : { reload }), request: requestIn(await env.temp(project, REQUEST_FILE, SMALL_MAX)) } // last: a run that begins writes it first
 }
 
 /** the time and the files, for a test with its own */
@@ -379,7 +394,7 @@ export function judgeTests(status: Record<string, unknown>, plan: Omit<TestPlan,
   const c: TestCounts = { passed: 0, failed: 0, skipped: 0, inconclusive: 0, notRun: 0 }
   for (const r of results) if (isKind(r.status)) c[KINDS[r.status]]++
   const total = c.passed + c.failed + c.skipped + c.inconclusive
-  const sane = total === results.length && sum.total === total && (['passed', 'failed', 'skipped', 'inconclusive'] as const).every((k) => sum[k] === c[k])
+  const sane = total === results.length && sum.total === total && (['passed', 'failed', 'skipped', 'inconclusive'] as const).every((k) => sum[k] === c[k]) && (sum.selected === undefined || sum.selected === total) // selected: how many it meant to run (1.2.0)
   const got = results.map((r) => r.name)
   const missing = without(plan.names, got)
   const extra = without(got, plan.names).length > 0
@@ -442,7 +457,7 @@ const ASK_MS = 10_000
 /** one of the package's small files */
 const FILE_MS = 2000
 
-/** test_run is answered when the tests are over (tried with 1.0.1, CLI 1.4.0; also with --async-tests), so that one call is the thread
+/** test_run is answered when the tests are over (tried with 1.0.1 and 1.2.0, CLI 1.4.0; also with --async-tests), so that one call is the thread
  *  to our run: its answer says how it ended, and while it is open the run may be ours to stop. The connection answers other questions
  *  meanwhile. Every wait in here has an end: `all` after the start, and at most `stop` more. Nothing is sent after that. */
 export const testRunner =
@@ -476,13 +491,17 @@ export const testRunner =
     /** Ours, by its id: null at first, then the same for as long as the run goes on. Only taken over soon after the start, and never by a look
      *  that is there to compare it. */
     let id = ''
+    let own = ''
     const idBy = env.now() + t.id
     const request = async (until: number): Promise<'ours' | 'other' | 'gone' | 'unread'> => {
       const q = requestIn(await within(() => env.temp(project, REQUEST_FILE, SMALL_MAX), Math.min(until, env.now() + FILE_MS)))
       if (!q) return 'unread'
       if (q === 'gone') return 'gone'
-      if (q.like !== askedLikeUs(sent) || (id && q.id !== id)) return 'other'
-      if (left(idBy) > 0) id = q.id
+      if (q.like !== askedLikeUs(sent) || (id && q.id !== id) || (own && q.own !== own)) return 'other'
+      if (left(idBy) > 0) {
+        id = q.id
+        own = q.own
+      }
       return 'ours'
     }
 
@@ -491,6 +510,7 @@ export const testRunner =
     const finish = async (a: McpAnswer, until: number): Promise<TestEnd> => {
       const kind = failureOf(a)
       if (kind === 'lost') return lost()
+      if (kind === 'refused' && NONE_TO_RUN.test(endedAs(a).why)) return told(judgeTests({ status: 'completed', summary: { total: 0, passed: 0, failed: 0, skipped: 0, inconclusive: 0 }, results: [] }, plan, w))
       if (kind === 'refused' && !NO_TESTS.test(endedAs(a).why)) return told({ text: [TEST_REFUSED_MARK, say.base, say.refused.replace('{why}', () => dataText(firstLine(a.text)).trim())].join('\n'), outcome: 'fail', reason: 'tests-refused', known: true })
       const soon = Math.min(until, env.now() + t.soon)
       for (;;) {
@@ -505,6 +525,7 @@ export const testRunner =
       if (s.is === 'unknown' && endedAs(a).kind) return unsure('tests-mixed', say.sum)
       // (without any test it never gets an id)
       if (s.is !== 'over' || (!id && !NO_TESTS.test(endedAs(a).why))) return lost()
+      if (own && s.j.id !== own) return other()
       const readAt = await within(() => env.codeAt(project, quit.signal), Math.min(until, env.now() + ASK_MS))
       return told(judgeTests(s.j, { ...plan, old: plan.old || readAt !== plan.readAt }, w))
     }
@@ -612,8 +633,9 @@ const reads: Queries = (got) => (got.some(isLost) ? null : (ASKED[got.length] ??
 const STILL = new Set(['completed', 'up_to_date', 'idle'])
 /** this many classes are named when no test fits */
 const CLASSES = 30
-/** tests that were sent but left no file at all count as never begun after this */
-const NEVER_MS = 60_000
+/** Tests that were sent but left no file at all count as never begun after this. Before it writes one, 1.2.0 counts the tests, for as long as
+ *  its own timeout (600 s, which we leave as it is) lets it: only after that nothing can begin any more */
+const NEVER_MS = 11 * 60_000
 
 /** Adds test_start to the program */
 export function withTests(p: ExtProgram, w: TestWords, times: TestTimes = TEST_TIMES, env: TestEnv = REAL): ExtProgram {
@@ -670,7 +692,7 @@ export function withTests(p: ExtProgram, w: TestWords, times: TestTimes = TEST_T
       // every open one, by itself: what the editor says about all of them together is not told by every version
       if (now.key !== scene.key || !now.open.every((s) => s.path && s.dirty === false)) return no(TEST_UNSAVED)
       const filter = typeof args.filter === 'string' ? args.filter : ''
-      const old = !f.readAt
+      const old = !f.readAt || (f.reload !== undefined && (!f.reload || compiled.status !== 'completed' || compiled.id !== f.reload))
       const c = w.card
       const notes: ExtCardInfo['values'] = [
         ...(filter ? [] : [{ label: c.what, value: c.all }]),

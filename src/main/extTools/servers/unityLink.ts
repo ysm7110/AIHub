@@ -26,6 +26,9 @@ const TRIES_BUSY = 20
 const WAIT_MS = 40_000
 /** a connection that lasted this long was a good one: the tries are counted from the start again */
 const STABLE_MS = 30_000
+/** a connection that lacks some of our tools is opened anew for the next request after this: the package may be another one by now
+ *  (`unity mcp` does not say so when it is updated while the editor runs: seen with 1.0.1 -> 1.2.0) */
+const ODD_MS = 5000
 /** closing it takes at most this long (./stdioClient.ts ends it for certain after 2 seconds) */
 const GONE_MS = 6000
 /** while a card waits, the editor is asked this often whether it is still there */
@@ -78,6 +81,7 @@ export interface UnityLinkDeps {
   retryMs?: readonly number[]
   waitMs?: number
   stableMs?: number
+  oddMs?: number
   beatMs?: number
 }
 
@@ -339,8 +343,9 @@ export class UnityLink {
           await this.peeking
           continue
         }
-        if (this.deps.mark() === this.mark) return { ok: true, gen: this.gen }
-        this.drop('off') // another start of the editor: every check again
+        const odd = !this.inUse && Date.now() - this.upAt >= (this.deps.oddMs ?? ODD_MS) && SERVER_TOOLS.some((d) => !this.verdicts.get(d.name))
+        if (this.deps.mark() === this.mark && !odd) return { ok: true, gen: this.gen }
+        this.drop('off') // another start of the editor, or maybe another package: every check again
       }
       const r = await this.attempt()
       if (r.ok || !r.trouble) return r

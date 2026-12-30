@@ -98,7 +98,7 @@ export function UnityUpdateSection(): React.JSX.Element {
     setUpPath(p.projectPath)
     try {
       const r = await window.hub.invoke('cc:unityAction', { roomId: p.roomId, action: 'upgradePipeline' })
-      if (alive.current) setUpgradeOut((m) => ({ ...m, [p.projectPath]: { ok: r.ok, text: r.ok ? '올렸어요.' : r.error || '실패했어요.', output: r.output } }))
+      if (alive.current) setUpgradeOut((m) => ({ ...m, [p.projectPath]: { ok: r.ok, text: r.ok ? '올렸어요. 장면을 저장하고 Unity 를 껐다 켜면 새 버전이 적용돼요.' : r.error || '실패했어요.', output: r.output } }))
     } catch (e) {
       if (alive.current) setUpgradeOut((m) => ({ ...m, [p.projectPath]: { ok: false, text: errMsg(e), output: '' } }))
     } finally {

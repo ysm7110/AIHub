@@ -672,7 +672,7 @@ function Dialog({ room, onClose, onLeave = onClose, leaveBusy }: DialogProps): R
   const resultFor = (action: CcUnityAction): React.JSX.Element | null =>
     result?.action === action ? (
       <div className={`cc-unity-result${result.r.ok ? ' ok' : ' bad'}`}>
-        <p>{result.r.ok ? '끝났어요.' : result.r.error || '실패했어요.'}</p>
+        <p>{result.r.ok ? (action === 'upgradePipeline' ? '올렸어요. 장면을 저장하고 Unity 를 껐다 켜면 새 버전이 적용돼요.' : '끝났어요.') : result.r.error || '실패했어요.'}</p>
         {result.r.output && <pre>{result.r.output}</pre>}
       </div>
     ) : null

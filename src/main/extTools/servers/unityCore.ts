@@ -569,11 +569,12 @@ const INNER_TOOLS: ExtToolDef[] = [
       'async-tests': { type: 'boolean', label: '', desc: '' }
     },
     withheld: { timeout: 600 },
+    newer: { save: false }, // 1.2.0: never sent, so it refuses what is not saved
     serverRequired: []
   },
   { name: 'test_cancel', kind: 'change', desc: '', fields: {}, serverRequired: [] },
-  { name: 'test_status', kind: 'read', desc: '', fields: {}, withheld: { detail: null }, serverRequired: [] },
-  { name: 'script_recompile_status', kind: 'read', desc: '', fields: {}, serverRequired: [] }
+  { name: 'test_status', kind: 'read', desc: '', fields: {}, withheld: { detail: null }, newer: { id: null }, serverRequired: [] },
+  { name: 'script_recompile_status', kind: 'read', desc: '', fields: {}, newer: { id: null }, serverRequired: [] }
 ]
 /** what `unity mcp` is asked for and compared with */
 export const SERVER_TOOLS: ExtToolDef[] = [...UNITY_TOOLS.filter((t) => !t.uses), ...INNER_TOOLS]

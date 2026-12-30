@@ -43,6 +43,8 @@ export interface ExtToolDef {
   /** values the server knows and the AI is neither told about nor can set (the app may fill one in itself), with what the
    *  server must say it does without them (its default; null = it names none) */
   withheld?: Readonly<Record<string, boolean | number | null>>
+  /** the same, for values only some versions of the program have */
+  newer?: Readonly<Record<string, boolean | number | null>>
   /** the server calls it destructive; offered all the same because what it could destroy is refused by our own checks
    *  (./unityCheck.ts) */
   destructive?: boolean
@@ -240,7 +242,7 @@ export function serverVerdict(def: ExtToolDef, tool: unknown): ExtKind | null {
   if (s.properties !== undefined && !isObj(s.properties)) return null
   const props = isObj(s.properties) ? s.properties : {}
   const keys = Object.keys(def.fields)
-  const withheld = Object.entries(def.withheld ?? {})
+  const withheld = [...Object.entries(def.withheld ?? {}), ...Object.entries(def.newer ?? {}).filter(([k]) => own(props, k))]
   if (Object.keys(props).length !== keys.length + withheld.length || !withheld.every(([k, d]) => isObj(props[k]) && (props[k].default ?? null) === d)) return null
   if (!keys.every((k) => own(props, k) && sameField(def.fields[k], props[k]))) return null
   if (s.required !== undefined && !Array.isArray(s.required)) return null

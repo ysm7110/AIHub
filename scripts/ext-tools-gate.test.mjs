@@ -663,7 +663,7 @@ async function answer(m) {
   const say = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n')
   if (m.method === 'initialize') return say({ protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } })
   if (m.method === 'tools/list') { fs.appendFileSync('lists.txt', 'x'); if (world().slowList) await new Promise((r) => setTimeout(r, world().slowList)) }
-  if (m.method === 'tools/list') return say({ tools: world().outage ? [{ name: 'open_editor', inputSchema: { type: 'object' } }] : TOOLS.flatMap((t) => world().noMark === t.name ? { ...t, annotations: {} } : world().twice === t.name ? [t, t] : world().old && t.name === 'scene_get_hierarchy' ? (world().tree === null ? [] : { ...t, inputSchema: { type: 'object', properties: world().tree ?? { path: { type: 'string' } }, required: [], additionalProperties: false } }) : t) })
+  if (m.method === 'tools/list') return say({ tools: world().outage ? [{ name: 'open_editor', inputSchema: { type: 'object' } }] : TOOLS.flatMap((t) => world().lacks === t.name ? [] : world().noMark === t.name ? { ...t, annotations: {} } : world().twice === t.name ? [t, t] : world().old && t.name === 'scene_get_hierarchy' ? (world().tree === null ? [] : { ...t, inputSchema: { type: 'object', properties: world().tree ?? { path: { type: 'string' } }, required: [], additionalProperties: false } }) : t) })
   const { name, arguments: a } = m.params
   fs.appendFileSync('calls.txt', name + ' ' + JSON.stringify(a) + '\\n')
   let w = world()
@@ -935,6 +935,7 @@ function editor(over = {}) {
     retryMs: over.retryMs ?? [40, 80, 160],
     waitMs: over.waitMs ?? 3000,
     stableMs: over.stableMs,
+    oddMs: over.oddMs,
     beatMs: over.beatMs,
     changed: () => e.seen.push([e.link.state, e.link.problem]),
     idleMs: over.idleMs
@@ -1650,6 +1651,26 @@ await test('[1B] 도구 모양이 다르다는 말은 에디터가 준비됐는�
   assert.equal((await e.link.ensure()).text, SAY('toolMismatch'))
   e.why = 'dialog'
   assert.equal((await e.link.ensure()).text, SAY('dialog'))
+  e.link.dispose()
+})
+await test('[연결 패키지 1.2.0] 도구가 빠진 연결은 다음 요청 때 새로 열어 올린 패키지를 알아봄, 쓰는 중이거나 다 있으면 그대로', async () => {
+  const e = editor({ lacks: 'scene_get_hierarchy', oddMs: 60 })
+  const k = desk(e)
+  const make = () => k.hub.call(SESSION, ...CREATE, signal())
+  assert.deepEqual([(await make()).reason, e.starts.length], ['tool-changed', 1])
+  await e.link.ensure()
+  assert.equal(e.starts.length, 1) // 방금 연 것은 다시 열지 않음
+  // 에디터는 그대로인데 패키지만 올라감
+  e.set({ lacks: undefined })
+  await sleep(80)
+  const { release } = e.link.hold(e.link.gen, () => assert.fail('카드가 끊김'))
+  await e.link.ensure()
+  assert.equal(e.starts.length, 1) // 카드가 기다리는 연결은 끊지 않음
+  release()
+  assert.deepEqual([(await make()).isError, e.starts.length], [false, 2])
+  await sleep(80)
+  await make()
+  assert.equal(e.starts.length, 2)
   e.link.dispose()
 })
 await test('[1B] 보내는 중 끊긴 변경: 확인 필요, 다시 붙어도 다시 보내지 않고 조회한 뒤에만 다음 변경', async () => {
@@ -6509,8 +6530,8 @@ await test('[테스트 3차 3] 끝났다고 적혀도 장면이 돌아올 때까
   assert.equal((await h.make()).isError, false)
   h.end()
 })
-await test('[테스트 3차 4] 60초 뒤에도 파일이 하나도 없고 no_tests 일 때만 풀림, 거절 글에 푸는 방법이 있음', async () => {
-  const over = async ({ says = { status: 'no_tests' }, status = 'gone', request = 'gone', ago = 61_000 }) => {
+await test('[테스트 3차 4] 11분 뒤에도 파일이 하나도 없고 no_tests 일 때만 풀림, 거절 글에 푸는 방법이 있음', async () => {
+  const over = async ({ says = { status: 'no_tests' }, status = 'gone', request = 'gone', ago = 661_000 }) => {
     const env = { now: () => 0, wait: never, codeAt: async () => 7, temp: async (_p, name) => (name === 'pipeline_test_request.json' ? request : status) }
     return testsOf.withTests(plain, WORDS, FAST, env).testsOver(async () => (typeof says === 'string' ? { isError: true, text: says } : { isError: false, text: JSON.stringify(says) }), 'x', Date.now() - ago)
   }
@@ -6518,6 +6539,7 @@ await test('[테스트 3차 4] 60초 뒤에도 파일이 하나도 없고 no_tes
   const no = WORDS.no.unsure
   assert.equal(await over({}), '')
   assert.equal(await over({ ago: 30_000 }), no)
+  assert.equal(await over({ ago: 601_000 }), no) // 1.2.0 은 시작 전에 600초까지 셀 수 있음
   assert.equal(await over({ status: null }), no)
   assert.equal(await over({ request: null }), no)
   assert.equal(await over({ request: file(0) }), no)
@@ -6567,6 +6589,124 @@ await test('[테스트 3차 6] 3분 직전에 끊긴 실행은 중지 처리 중
   // 사람이 멈출 때도
   const z = await oneRun({ over: 13_000, stopAt: 10_000, request: gone(7000) })
   assert.deepEqual([z.got.reason, z.cancels.length], ['tests-lost', 0])
+})
+
+await test('[연결 패키지 1.2.0] 새로 생긴 값이 있어도 없어도 아는 도구, 그 밖의 값이나 다른 기본값은 모르는 도구', () => {
+  const of = (name) => unity.SERVER_TOOLS.find((t) => t.name === name)
+  for (const [name, key, is, type] of [['test_run', 'save', false, 'boolean'], ['test_status', 'id', null, 'string'], ['script_recompile_status', 'id', null, 'string']]) {
+    const d = of(name), t = serverTool(d)
+    const more = (props) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties, ...props } } })
+    const fine = { type, ...(is === null ? {} : { default: is }) }
+    assert.equal(tool.serverVerdict(d, t), d.kind, name)
+    assert.equal(tool.serverVerdict(d, more({ [key]: fine })), d.kind, name)
+    assert.equal(tool.serverVerdict(d, more({ [key]: { type, default: is === null ? 'x' : true } })), null, name)
+    assert.equal(tool.serverVerdict(d, more({ [key]: fine, other: { type: 'string' } })), null, name)
+    assert.equal(tool.serverVerdict(d, { ...more({ [key]: fine }), inputSchema: { ...more({ [key]: fine }).inputSchema, required: [key] } }), null, name)
+  }
+})
+await test('[연결 패키지 1.2.0] 실패 글 뒤에 메시지와 스택이 붙어도 우리 실행의 실패, 개수·이름이 다르면 모름', () => {
+  const list = (n) => Array.from({ length: n }, (_, i) => R(`N.A.f${i}`, 'Failed', { message: '왜, and 3 more' }))
+  const file = (bad) => ({ status: 'completed', summary: { total: bad.length + 1, failed: bad.length }, results: [...bad, R('N.A.ok')] })
+  const is = (why, f, want) => assert.equal(testsOf.statusOf({ isError: true, text: `${BAD}Command Execution Failed. ${why}` }, f).is, want, why)
+  const more = '\n\nN.A.f0\n  왜, and 3 more\n  at N.A.f0 () in A.cs:7'
+  is(`1 of 2 tests failed: N.A.f0${more}`, file(list(1)), 'over')
+  is('1 of 2 tests failed: N.A.f0', file(list(1)), 'over')
+  const ten = list(10).map((r) => r.fullName).join(', ')
+  is(`12 of 13 tests failed: ${ten}, and 2 more${more}`, file(list(12)), 'over')
+  is(`12 of 13 tests failed: ${ten}${more}`, file(list(12)), 'unknown')
+  is(`1 of 2 tests failed: N.A.f${more}`, file(list(1)), 'unknown')
+  is(`1 of 2 tests failed: N.A.f0\nN.A.f1`, file(list(1)), 'unknown')
+  is(`2 of 3 tests failed: N.A.f0${more}`, file(list(2)), 'unknown')
+  is(`1 of 3 tests failed: N.A.f0${more}`, file(list(1)), 'unknown')
+})
+
+await test('[연결 패키지 1.2.0] 컴파일 기록이 reloading 이어도, 에디터가 바로 그 컴파일이 끝났다고 하면 새 코드', async () => {
+  const run = async (file, says) => {
+    const g = testDesk({ compiled: { status: 'completed', failed: false, errors: [], compilationFailed: false, ...says } })
+    writeFileSync(g.done, JSON.stringify({ failed: false, ...file }))
+    utimesSync(g.done, Date.now() / 1000 + 1, Date.now() / 1000 + 1)
+    const now = Date.now() / 1000 + 0.5
+    utimesSync(g.code, now, now) // 에디터를 켠 뒤, 컴파일 전에 고친 코드
+    const r = await g.run()
+    g.end()
+    return r.reason ?? g.last().reason
+  }
+  assert.equal(await run({ status: 'reloading', id: 'c1' }, { id: 'c1' }), 'tests-pass')
+  assert.equal(await run({ status: 'completed', id: 'c1' }, { id: 'c1' }), 'tests-pass')
+  assert.equal(await run({ status: 'reloading', id: 'c1' }, { id: 'c2' }), 'tests-old')
+  assert.equal(await run({ status: 'reloading' }, {}), 'tests-old')
+  assert.equal(await run({ status: 'compiling', id: 'c1' }, { id: 'c1' }), 'tests-old')
+  assert.equal(await run({ status: 'reloading', id: 'c1', failed: true }, { id: 'c1' }), 'tests-old')
+  assert.equal(await run({ status: 'reloading', id: 'c1' }, { id: 'c1', status: 'reloading' }), 'editor-busy')
+})
+await test('[연결 패키지 1.2.0] 코드를 훑는 사이 컴파일 기록이 바뀌면 새 코드라고 하지 않음', async () => {
+  const at = async (texts) => {
+    let n = 0
+    const env = { now: () => 0, wait: never, codeAt: async () => 7, temp: async (_p, name) => (name === 'pipeline_recompile_status.json' ? texts[Math.min(n++, texts.length - 1)] : 'gone') }
+    const p = testsOf.withTests(plain, WORDS, FAST, env), args = {}
+    await p.prepare(def('test_start'), args, { project: 'x' }, signal())
+    const scene = { key: 'k', open: [{ path: 'a', dirty: false }] }
+    const say = (x) => ({ isError: false, text: JSON.stringify(x) })
+    const got = [say([{ name: 'S', path: 'Assets/S.unity', isLoaded: true, isDirty: false, isActive: true, rootCount: 1 }]), say({ status: 'completed', failed: false, compilationFailed: false, id: 'c1' }), say({ status: 'no_tests' })]
+    scene.key = unity.parseScenes(got[0].text).key
+    return p.check(def('test_start'), args, [], { project: 'x' }, scene, [say({ status: 'no_tests' }), ...got]).key
+  }
+  const f = (status, id, t) => ({ text: JSON.stringify({ status, id, failed: false }), at: t })
+  assert.deepEqual(await at([f('reloading', 'c1', 1)]), ['read'])
+  assert.deepEqual(await at(['gone']), ['read'])
+  assert.deepEqual(await at([null]), ['old code'])
+  assert.deepEqual(await at([f('compiling', 'c1', 1), f('reloading', 'c1', 2)]), ['old code'])
+  assert.deepEqual(await at(['gone', f('compiling', 'c1', 1)]), ['old code'])
+  assert.deepEqual(await at([f('reloading', 'c1', 1), f('reloading', 'c1', 2)]), ['old code'])
+})
+await test('[연결 패키지 1.2.0] 요청과 결과의 번호가 다르거나, 고른 수와 돌린 수가 다르면 통과도 실패도 아님', async () => {
+  const text = (x) => ({ isError: false, text: JSON.stringify(x) })
+  const request = (id) => (t) => (t >= 150 && t < 20_000 ? { ...REQ, runId: t < 450 ? null : 'r1', id } : undefined)
+  const of = async (o) => (await oneRun(o)).got.reason
+  assert.equal(await of({ request: request('a'), reply: text({ ...OVER, id: 'a' }) }), 'tests-pass')
+  assert.equal(await of({ request: request('a'), reply: text({ ...OVER, id: 'b' }) }), 'tests-mixed')
+  assert.equal(await of({ request: request('a'), reply: text(OVER) }), 'tests-mixed')
+  assert.equal(await of({ request: (t) => (t >= 8000 && t < 20_000 ? { ...REQ, id: 'b' } : request('a')(t)), reply: text({ ...OVER, id: 'a' }) }), 'tests-mixed')
+  // 번호가 아직 비어 있을 때 다른 실행으로 바뀜
+  const early = await oneRun({ request: (t) => (t >= 150 && t < 20_000 ? { ...REQ, runId: t < 450 ? null : 'r2', id: t < 300 ? 'a' : 'b' } : undefined), reply: text({ ...OVER, id: 'b' }) })
+  assert.deepEqual([early.got.reason, early.cancels.length], ['tests-mixed', 0])
+  const failed = { status: 'completed', summary: { total: 1, passed: 0, failed: 1, skipped: 0, inconclusive: 0 }, results: [R('N.A.x', 'Failed')] }
+  const reply = { isError: true, text: `${BAD}Command Execution Failed. 1 of 1 tests failed: N.A.x` }
+  assert.equal(await of({ request: request('a'), reply, status: { ...failed, id: 'a' } }), 'tests-fail')
+  assert.equal(await of({ request: request('a'), reply, status: { ...failed, id: 'b' } }), 'tests-mixed')
+  const picked = (selected) => ({ ...OVER, summary: { ...OVER.summary, selected } })
+  assert.equal(await of({ reply: text(picked(1)) }), 'tests-pass')
+  assert.equal(await of({ reply: text(picked(2)) }), 'tests-mixed')
+})
+await test('[연결 패키지 1.2.0] 세어 보니 돌릴 것이 없으면 시작 안 함: 통과한 것 없음과 돌지 않은 묶음', async () => {
+  const { got } = await oneRun({ over: 100, request: () => 'gone', reply: { isError: true, text: `${BAD}Parameter Validation Failed. Invalid Command Arguments: No EditMode tests matched testname: x.` } })
+  assert.deepEqual([got.outcome, got.reason, got.known], ['fail', 'tests-none', true])
+  assert.match(got.text, /클래스 전체가 돌지 않았어요: 「N\.A」/)
+  const no = (await oneRun({ over: 100, request: () => 'gone', reply: { isError: true, text: `${BAD}Parameter Validation Failed. Invalid Command Arguments: Cannot run tests: Prefab Mode is open` } })).got
+  assert.deepEqual([no.reason, no.known], ['tests-refused', true])
+})
+await test('[연결 패키지 1.2.0] 시작 전에 멈춘 뒤 늦게 거절되면 풀리고, 답이 오기 전에는 풀리지 않음', async () => {
+  const g = testDesk()
+  let give
+  const call = g.e.link.call.bind(g.e.link)
+  g.e.link.call = (gen, t, ...x) => (t === 'test_run' ? new Promise((r) => (give = r)) : call(gen, t, ...x))
+  const stop = new AbortController()
+  const p = g.run({}, stop.signal)
+  await waitFor(() => !!give, '보냄')
+  stop.abort()
+  await p
+  const key = g.s.project
+  await waitFor(() => g.k.hub.loose.get(key)?.unsure, '모름')
+  await sleep(50)
+  assert.equal(g.k.hub.loose.get(key).open, true)
+  g.k.hub.loose.get(key).since = Date.now() - 661_000 // 파일이 하나도 없는 채 11분이 지나도
+  const r = await g.run()
+  assert.deepEqual([r.reason, /답을 아직 기다리는/.test(r.text)], ['editor-busy', true])
+  give({ isError: true, text: `${BAD}Parameter Validation Failed. Cannot run tests: Prefab Mode is open` })
+  await waitFor(() => !g.k.hub.loose.has(key), '풀림', 15_000)
+  g.e.link.call = call
+  assert.equal((await g.run()).isError, false)
+  g.end()
 })
 
 // 가짜 프로그램이 정말 끝난 뒤에 폴더를 지움
