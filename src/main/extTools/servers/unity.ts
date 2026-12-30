@@ -13,6 +13,7 @@ import { stopNotes, unityCheck, unityPicture, unityPrepare, unityProved, unityRe
 import { UNITY_TOOLS, busyText, failureOf, isUntouched, parseChange, parseMade, productGuid, shortConsole, statePasses, troubleOf, unityWord, type UnityTrouble } from './unityCore'
 import { UnityLink, holderOf } from './unityLink'
 import { withMenus } from './unityMenus'
+import { withTests } from './unityTests'
 import { unityOwn, unityReads } from './unityValues'
 
 /** bytes of one imported file at most */
@@ -21,7 +22,7 @@ const IMPORT_MAX = defaults.importMaxMb * 1024 * 1024
 const within = (v: unknown, min: number, max: number, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : or)
 const picture = unityPicture(defaults.capture, within(defaults.capture.maxEdge, 256, 1568, 1024), within(defaults.capture.maxKb, 64, 1500, 1024) * 1024)
 const plain: ExtProgram = { name: 'Unity', tools: UNITY_TOOLS, busy: busyText, passing: statePasses, word: unityWord, result: parseChange, made: parseMade, reads: unityReads, own: unityOwn, prepare: unityPrepare(IMPORT_MAX), check: unityCheck(defaults.cards, IMPORT_MAX), untouched: isUntouched, stage: unityStage, proved: unityProved, saved: unitySaved, refuse: unityRefuse, failure: failureOf, picture, stopNotes: stopNotes(defaults.cards), shorten: (tool, text) => (tool === 'console_get' ? shortConsole(text) : null), calls: defaults.menu.run }
-export const unityProgram = withMenus(plain, defaults.cards, defaults.menu.say, (project) => pickedMenus('unity', project))
+export const unityProgram = withTests(withMenus(plain, defaults.cards, defaults.menu.say, (project) => pickedMenus('unity', project)), defaults.tests)
 
 /** cause and what to do, one line each */
 const say = (t: UnityTrouble | 'again'): string => defaults.problems[t].join('\n')

@@ -83,6 +83,8 @@ export const MENU_PATH_MAX = 200
 /** a menu as Unity lists it: "Tools/Plant trees". Without a path Unity would list its menus instead */
 export const menuPathProblem = (s: string): string | null => (s.length <= MENU_PATH_MAX && s === s.trim() && s.includes('/') && s.split('/').every((p) => p.trim()) ? null : 'menu_list 가 알려 준 메뉴 경로를 글자 그대로 적어요 (예: Tools/나무 심기)')
 
+const testFilter = (s: string): string | null => (!s.trim() ? '빈칸만으로는 안 돼요. 모두 돌리려면 이 값을 빼세요' : hasUnseen(s) ? UNSEEN_KO : null)
+
 export const PRIMITIVES = ['cube', 'sphere', 'capsule', 'cylinder', 'plane', 'quad'] as const
 const NUMBER_LIMIT = 1_000_000
 
@@ -495,6 +497,17 @@ export const UNITY_TOOLS: ExtToolDef[] = [
     closer: true,
     calls: true,
     serverRequired: []
+  },
+  {
+    name: 'test_start',
+    kind: 'change',
+    desc: "Run the project's edit mode tests with the code Unity has loaded NOW (it does not compile), wait for the end (3 minutes at most) and get the result. No play mode tests, none marked [Explicit]. Look up test names in the project's test code files. Refused while a scene is unsaved or scripts have compile errors. The user approves every call.",
+    fields: { filter: { type: 'string', max: 200, test: testFilter, label: '테스트', desc: 'Part of the full test name (upper / lower case does not count), e.g. Inventory. Omit to run all of them.' } },
+    uses: ['test_run', 'test_cancel', 'test_status', 'script_recompile_status', 'test_list'],
+    asks: ['test_status', 'script_recompile_status', 'test_list'],
+    sends: 'test_run',
+    tests: true,
+    serverRequired: []
   }
 ]
 
@@ -540,10 +553,33 @@ const INNER_TOOLS: ExtToolDef[] = [
     fields: { target: { type: 'string', max: 500, label: '', desc: '' }, component: { type: 'string', max: 200, label: '', desc: '' } },
     withheld: { field: null, detail: null },
     serverRequired: ['target']
-  }
+  },
+  // only for test_start (./unityTests.ts): always edit mode, by name, without [Explicit], and without waiting for the end. test_list runs code
+  // of the project ([TestCaseSource] …), so it is only asked after the card was allowed
+  { name: 'test_list', kind: 'read', desc: '', fields: { mode: { type: 'string', max: 10, oneOf: ['editor'], label: '', desc: '' } }, serverRequired: [] },
+  {
+    name: 'test_run',
+    kind: 'change',
+    desc: '',
+    fields: {
+      mode: { type: 'string', max: 10, oneOf: ['editor'], label: '', desc: '' },
+      filter: { type: 'string', max: 200, label: '', desc: '' },
+      'filter-type': { type: 'string', max: 10, oneOf: ['TestName'], label: '', desc: '' },
+      'include-explicit': { type: 'boolean', label: '', desc: '' },
+      'async-tests': { type: 'boolean', label: '', desc: '' }
+    },
+    withheld: { timeout: 600 },
+    serverRequired: []
+  },
+  { name: 'test_cancel', kind: 'change', desc: '', fields: {}, serverRequired: [] },
+  { name: 'test_status', kind: 'read', desc: '', fields: {}, withheld: { detail: null }, serverRequired: [] },
+  { name: 'script_recompile_status', kind: 'read', desc: '', fields: {}, serverRequired: [] }
 ]
 /** what `unity mcp` is asked for and compared with */
 export const SERVER_TOOLS: ExtToolDef[] = [...UNITY_TOOLS.filter((t) => !t.uses), ...INNER_TOOLS]
+/** scene_get_hierarchy as com.unity.pipeline 1.0.1 has it: only a whole scene, so nobody can ask what is needed for a change. Tests go without
+ *  it there, and with no other shape (./unityLink.ts look) */
+export const OLD_TREE: ExtToolDef = { name: 'scene_get_hierarchy', kind: 'read', desc: '', fields: { path: { type: 'string', max: 500, label: '', desc: '' } }, serverRequired: [] }
 
 /** The whole content of the file model_place makes: a prefab that is nothing but the model. Only a guid gets into it. */
 export function modelPrefab(guid: string): string {
@@ -721,10 +757,16 @@ export function parseState(text: string): UnityState | null {
   }
 }
 
+export const TEST_UNSAVED = '저장하지 않은 장면이 있어 테스트를 돌리지 않았어요. 그대로 돌리면 Unity 에 저장 창이 떠서 멈춰요. 사용자에게 Unity 에서 장면을 저장한 뒤 다시 말해 달라고 하세요.'
+/** Not told whether something is unsaved: only running tests may go on then, because every open scene is looked at on its own there
+ *  (./unityTests.ts). Unsaved for certain: no tests (Unity would ask in a window of its own) */
+const dirtyKnown = (s: UnityState, def?: ExtToolDef): boolean => (def?.tests ? s.dirty !== true : s.dirty !== null)
+
 /** why the editor cannot be changed now ('' = it can) */
-export function busyText(s: UnityState): string {
+export function busyText(s: UnityState, def?: ExtToolDef): string {
   if (s.playMode !== 'stopped') return 'Unity 가 재생(플레이) 중이라 바꾸지 않았어요. 재생을 멈춘 뒤 다시 해 주세요.'
-  if (s.loads < 0 || s.dirty === null) return 'Unity 에디터의 상태를 다 확인하지 못해 바꾸지 않았어요. Unity CLI 와 연결 패키지를 새 버전으로 맞춰 주세요.'
+  if (def?.tests && s.dirty) return TEST_UNSAVED
+  if (s.loads < 0 || !dirtyKnown(s, def)) return 'Unity 에디터의 상태를 다 확인하지 못해 바꾸지 않았어요. Unity CLI 와 연결 패키지를 새 버전으로 맞춰 주세요.'
   if (s.compiling || s.reloading) return 'Unity 가 스크립트를 컴파일하는 중이라 바꾸지 않았어요. 끝난 뒤 다시 해 주세요.'
   return s.ready ? '' : 'Unity 에디터가 아직 준비되지 않아 바꾸지 않았어요. 잠시 뒤 다시 해 주세요.'
 }
@@ -754,7 +796,7 @@ export const isOutage = (a: { text: string; isError: boolean }): boolean =>
   a.isError && /^Error: (?:Cannot connect to Unity Editor|No Pipeline instance found|Failed to execute command )/.test(a.text)
 
 /** compiling, reloading scripts or loading: over by itself. Play mode is not: a person has to stop it. */
-export const statePasses = (s: UnityState): boolean => s.playMode === 'stopped' && s.loads >= 0 && s.dirty !== null && (s.compiling || s.reloading || !s.ready)
+export const statePasses = (s: UnityState, def?: ExtToolDef): boolean => s.playMode === 'stopped' && s.loads >= 0 && dirtyKnown(s, def) && (s.compiling || s.reloading || !s.ready)
 
 const UNSAVED = '저장하지 않은 장면'
 const clean = (s: string): string => s.replace(new RegExp(HIDDEN_RE, 'g'), '')
@@ -967,13 +1009,13 @@ function edge(s: string, at: number): number {
   for (let n = 0; n < 20 && i > 0 && i < s.length && (/[\udc00-\udfff\u0300-\u036f\u1160-\u11ff\u200d\ufe0f]/.test(s[i]) || s[i - 1] === '\u200d'); n++) i--
   return i
 }
-const headOf = (s: string, max: number): string => (s.length > max ? `${s.slice(0, edge(s, max))}… (${s.length - max}자 더)` : s)
+export const headOf = (s: string, max: number): string => (s.length > max ? `${s.slice(0, edge(s, max))}… (${s.length - max}자 더)` : s)
 /** a line of the project's own code, not of Unity or a downloaded package */
 const isOwnLine = (l: string): boolean => /(?:^|[\s\\/])(?:Assets|Packages)[\\/]/.test(l) && !/PackageCache/.test(l)
 /** a longer stack is not counted to its end */
 const STACK_LINES_MAX = 2000
 /** Its first lines, those of the project's own code before any other. Goes through it once and keeps no more than it shows */
-function shortStack(stack: string, keep: number, max: number): string {
+export function shortStack(stack: string, keep: number, max: number): string {
   const own: [number, string][] = []
   const any: [number, string][] = []
   let n = 0

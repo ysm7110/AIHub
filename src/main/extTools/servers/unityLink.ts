@@ -14,7 +14,7 @@ import type { ExtRefuse } from '../gateCore'
 import { LinkLost, LinkSlow, NotSent, StdioClient, type McpAnswer } from './stdioClient'
 import { serverVerdict, type ExtArgs, type ExtKind } from './toolCore'
 import type { Queries } from './unityValues'
-import { MENU_TOOL, NO_OBJECT, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isNotThere, isOutage, linkOf, parentPath, parseFound, parseInside, parseMenus, parseScenes, parseState, parseTree, parseWhole, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
+import { MENU_TOOL, NO_OBJECT, OLD_TREE, PREFAB_MODE, SERVER_TOOLS, UNITY_TOOLS, isGlobalId, isNotThere, isOutage, linkOf, parentPath, parseFound, parseInside, parseMenus, parseScenes, parseState, parseTree, parseWhole, passes, pinObject, troubleWhy, type OpenScenes, type PinnedObject, type UnityState, type UnityTrouble } from './unityCore'
 
 const IDLE_MS = 5 * 60_000
 const OPEN_MS = 15_000
@@ -41,8 +41,9 @@ export interface StateNow {
   editor: string
   /** null = not readable. place = the active one (as where() tells it); saved = it has a file; roots = the numbers of
    *  its top objects; count = open scenes; path = the file of the active one; open = every open one;
+   *  flat = only the scenes were looked at: roots says nothing, and a prefab may be open for editing;
    *  whole = a mark of everything in the active one (only when asked for; '' = not readable) */
-  scene: { label: string; key: string; place: string; saved: boolean; roots: string[]; count: number; path: string; open: OpenScenes['open']; whole?: string } | null
+  scene: { label: string; key: string; place: string; saved: boolean; roots: string[]; count: number; path: string; open: OpenScenes['open']; whole?: string; flat?: true } | null
   /** the objects asked for, in order */
   targets: PinnedObject[]
   /** the answers to `more` */
@@ -92,12 +93,15 @@ export function holderOf(l: Pick<UnityLink, 'project' | 'inUse'> | undefined, fo
 }
 const placeOf = (s: { name: string; path: string }): string => JSON.stringify([s.name, s.path])
 
+/** where the verdict about OLD_TREE is kept */
+const FLAT = 'scene_get_hierarchy 1.0.1'
 const verdictsOf = (tools: readonly unknown[]): Map<string, ExtKind | null> => {
   const byName = (n: string): unknown => {
     const same = tools.filter((t) => (t as { name?: unknown } | null)?.name === n)
     return same.length === 1 ? same[0] : undefined // twice the same name: which one runs is not known
   }
   const out = new Map<string, ExtKind | null>(SERVER_TOOLS.map((d) => [d.name, serverVerdict(d, byName(d.name))]))
+  out.set(FLAT, serverVerdict(OLD_TREE, byName(OLD_TREE.name)))
   for (const d of UNITY_TOOLS) if (d.uses) out.set(d.name, d.uses.every((n) => out.get(n)) ? d.kind : null)
   for (const d of UNITY_TOOLS) if (d.asks?.some((n) => out.get(n) !== 'read')) out.set(d.name, null)
   return out
@@ -535,6 +539,10 @@ export class UnityLink {
     return this.verdicts.get(tool)
   }
 
+  editor(): string {
+    return this.deps.mark()
+  }
+
   /** Runs f on the connection `gen` and on no other one (NotSent when that is over). */
   private async use<T>(gen: number, f: (c: StdioClient) => Promise<T>): Promise<T> {
     const c = this.client
@@ -563,9 +571,13 @@ export class UnityLink {
    * more = what else is asked about the objects just found (only with tools that count as 'read', or for the list of menus).
    * last = waited for when only the state is left to ask.
    */
-  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false, more?: (targets: readonly PinnedObject[]) => Queries | undefined, last?: () => Promise<void>): Promise<StateNow | LinkFail> {
+  async look(gen: number, handles: readonly string[] = [], go: () => boolean = () => true, closer = false, whole = false, more?: (targets: readonly PinnedObject[]) => Queries | undefined, last?: () => Promise<void>, tests = false): Promise<StateNow | LinkFail> {
     const stop = (why: ExtRefuse, text = ''): LinkFail => ({ ok: false, why, text })
-    const needs = ['editor_status', 'scene_list_open', 'scene_get_hierarchy', ...(handles.length || closer ? ['gameobject_find'] : [])]
+    // tests are about no object: 1.0.1, which cannot tell the top objects only, is just asked which scenes are open, and then nobody knows
+    // whether a prefab is open for editing (scene.flat)
+    const flat = tests && this.verdicts.get(FLAT) === 'read'
+    closer ||= tests && !flat
+    const needs = ['editor_status', 'scene_list_open', ...(flat ? [] : ['scene_get_hierarchy']), ...(handles.length || closer ? ['gameobject_find'] : [])]
     try {
       return await this.use(gen, async (c): Promise<StateNow | LinkFail> => {
         if (needs.some((n) => this.verdicts.get(n) !== 'read')) return this.failed('toolMismatch')
@@ -577,9 +589,9 @@ export class UnityLink {
         const l = await ask('scene_list_open', {})
         if (!l) return stop('cancelled')
         const scenes = l.isError ? null : parseScenes(l.text)
-        const t = await ask('scene_get_hierarchy', { depth: 0, 'include-components': false })
-        if (!t) return stop('cancelled')
-        const tree = t.isError ? null : parseTree(t.text)
+        const t = flat ? undefined : await ask('scene_get_hierarchy', { depth: 0, 'include-components': false })
+        if (t === null) return stop('cancelled')
+        const tree = t ? (t.isError ? null : parseTree(t.text)) : flat && scenes ? { name: scenes.name, path: scenes.path, active: true, roots: [] } : null
         const same = !!scenes && !!tree && tree.active && tree.name === scenes.name && tree.path === scenes.path
         const targets: PinnedObject[] = []
         // closer: every object of the open scenes, so the ones below are not asked for one by one
@@ -669,7 +681,7 @@ export class UnityLink {
         return {
           state,
           editor: this.deps.mark() === editor ? editor : '',
-          scene: scenes && tree && same ? { label: scenes.label, key: scenes.key, place: placeOf(scenes), saved: !!scenes.path, roots: tree.roots.map((r) => r.id), count: scenes.count, path: scenes.path, open: scenes.open, ...(mark === undefined ? {} : { whole: mark }) } : null,
+          scene: scenes && tree && same ? { label: scenes.label, key: scenes.key, place: placeOf(scenes), saved: !!scenes.path, roots: tree.roots.map((r) => r.id), count: scenes.count, path: scenes.path, open: scenes.open, ...(flat ? { flat } : {}), ...(mark === undefined ? {} : { whole: mark }) } : null,
           targets,
           reads
         }

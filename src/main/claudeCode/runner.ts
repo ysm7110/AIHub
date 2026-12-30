@@ -1082,8 +1082,9 @@ function handleMessage(run: Run, m: SDKMessage): void {
       for (const b of content as Block[]) {
         if (b.type !== 'tool_result' || !b.tool_use_id) continue
         // 외부 도구: a fixed word, never the program's own text (it may hold values)
-        const result = (run.tools.get(b.tool_use_id)?.tool?.name ?? '').startsWith(EXT_TOOL_PREFIX)
-          ? extOutcome(resultText(b.content), !!b.is_error)
+        const extTool = run.tools.get(b.tool_use_id)?.tool?.name ?? ''
+        const result = extTool.startsWith(EXT_TOOL_PREFIX)
+          ? extOutcome(resultText(b.content), !!b.is_error, extTool)
           : summarizeToolResult(b.content, !!b.is_error)
         logEnd(run, run.toolEntries.get(b.tool_use_id), b.is_error ? 'error' : 'ok', { result: result || undefined })
         const msg = run.tools.get(b.tool_use_id)

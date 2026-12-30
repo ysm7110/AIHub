@@ -434,6 +434,7 @@ const hub = new ExtHub({
       ms: r.ms
     }),
   stillPlaying: tellStillPlaying,
+  testsLeft: tellTestsLeft,
   autoDone: tellAuto,
   askWhy: (why) => defaults.auto.why[why],
   helper: (project, id) => {
@@ -455,6 +456,12 @@ helperGuard.bindUnity({
 function tellStillPlaying(s: ExtSession, sure: boolean): void {
   if (closed || !rooms.getRoom(s.roomId)) return
   persist(s.roomId, 'system', sure ? defaults.play.still : defaults.play.maybe)
+}
+
+/** One line in the room: its tests were still running when it was stopped (./hub.ts runTests). */
+function tellTestsLeft(s: ExtSession, how: 'stopped' | 'left'): void {
+  if (closed || !rooms.getRoom(s.roomId)) return
+  persist(s.roomId, 'system', defaults.tests.room[how])
 }
 
 /** One line in the room when a run is over: what it changed without asking. */
@@ -1403,7 +1410,7 @@ const AUTO_TOOLS = new Set(UNITY_TOOLS.flatMap((t) => (t.auto ? [t.name] : [])))
 function callView(h: ExtHost, c: store.RecentCall, roomId: string): ExtCallView {
   const w = defaults.calls
   const result = c.outcome === 'ok' || c.outcome === 'fail' ? c.outcome : c.outcome ? 'unsure' : 'refused'
-  const reason = h.reasons?.[c.reason] ?? (w.reasons as Record<string, string>)[c.reason] ?? (c.reason ? refusalDetail(c.reason as ExtRefuse) ?? '' : '')
+  const reason = h.reasons?.[c.reason] ?? (w.reasons as Record<string, string>)[c.reason] ?? (defaults.tests.reasons as Record<string, string>)[c.reason] ?? (c.reason ? refusalDetail(c.reason as ExtRefuse) ?? '' : '')
   return {
     id: c.id,
     at: c.at,

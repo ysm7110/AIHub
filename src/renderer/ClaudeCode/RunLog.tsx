@@ -9,6 +9,8 @@ import { Ic } from './icons'
 /** Live view shows only the newest steps; the full list is in the folded log after the run. */
 const LIVE_MAX = 8
 const EDGE_KINDS = new Set(['start', 'done', 'error', 'stop'])
+/** its result (how many tests passed) is what the person waits for: shown on the row also when all went well */
+const TEST_TOOL = 'mcp__aihub-tools__test_start'
 
 const stepCount = (entries: CcLogEntry[]): number => entries.filter((e) => !EDGE_KINDS.has(e.kind)).length
 
@@ -53,7 +55,7 @@ const LogRow = memo(function LogRow({ e }: { e: CcLogEntry }): React.JSX.Element
       <span className="cc-log-icon">{status === 'running' ? <span className="cc-spin" /> : <Ic icon={ICON[status]} size="xs" />}</span>
       <span className="cc-log-label">{label}</span>
       {target && <span className="cc-log-target">{target}</span>}
-      {e.result && (end || e.kind === 'permission' || e.kind === 'input' || status === 'error') && (
+      {e.result && (end || e.kind === 'permission' || e.kind === 'input' || status === 'error' || e.tool === TEST_TOOL) && (
         <span className="cc-log-result">{e.result}</span>
       )}
       {e.durationMs !== undefined && !end && <span className="cc-log-dur">{fmtDuration(e.durationMs)}</span>}

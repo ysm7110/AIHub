@@ -12,7 +12,8 @@ import { isAbsolute } from 'node:path'
 export const EXT_SERVER = 'aihub-tools'
 export const EXT_SCRIPT = 'aihub-tools-mcp.cjs'
 export const EXT_TOOL_PREFIX = `mcp__${EXT_SERVER}__`
-/** longer than the gate itself takes at most (./hub.ts SEND_BY_MS + the change + the look after it) */
+/** longer than the gate itself takes at most (./hub.ts SEND_BY_MS + the change + the look after it, or + the tests + stopping them:
+ *  ./servers/unityTests.ts TEST_TIMES) */
 export const EXT_TIMEOUT_SEC = 10 * 60
 export const EXT_PIPE_VAR = 'AIHUB_EXT_PIPE'
 export const EXT_TICKET_VAR = 'AIHUB_EXT_TOKEN'
@@ -135,7 +136,45 @@ export const UNSURE_MARK = '[AI Hub: 확인 필요]'
 
 export const CALLED_MARK = '[AI Hub: 결과 모름]'
 
+// ---------- tests ----------
+
+/** counted by the app itself (./servers/unityTests.ts), never taken from a text of the project */
+export interface TestCounts {
+  passed: number
+  failed: number
+  skipped: number
+  inconclusive: number
+  notRun: number
+}
+/** how every answer about a test run begins: only this much of it is ever read again */
+export const testMark = (c: TestCounts): string => `[AI Hub: 테스트 통과 ${c.passed} · 실패 ${c.failed} · 건너뜀 ${c.skipped} · 결론 없음 ${c.inconclusive} · 돌지 않음 ${c.notRun}]`
+export const TEST_UNSURE_MARK = '[AI Hub: 테스트 확인 필요]'
+export const TEST_STOP_MARK = '[AI Hub: 테스트 중지 요청]'
+export const TEST_REFUSED_MARK = '[AI Hub: 테스트 시작 안 됨]'
+const TEST_TOOL = 'test_start'
+/** a refusal that begins with this has its own word in the progress log */
+export const TEST_NONE = '맞는 테스트가 없어 돌리지 않았어요'
+const TEST_RE = /^(?:Error: )?\[AI Hub: 테스트 (?:(확인 필요)|(중지 요청)|시작 안 됨|통과 (\d{1,7}) · 실패 (\d{1,7}) · 건너뜀 (\d{1,7}) · 결론 없음 (\d{1,7}) · 돌지 않음 (\d{1,7}))\]/
+
+/** The progress line of a test run: fixed words and the numbers of the mark at the very beginning. '' = it is none.
+ *  tool = whose answer it is: what another tool's answer begins with is only data */
+export function testOutcome(text: string, isError: boolean, tool: string): string {
+  if (tool !== TEST_TOOL && tool !== `${EXT_TOOL_PREFIX}${TEST_TOOL}`) return ''
+  if (isError && text.replace(/^Error: /, '').startsWith(`${NOT_RUN_MARK} ${TEST_NONE}`)) return TEST_NONE
+  const m = TEST_RE.exec(text)
+  if (!m) return ''
+  if (m[2]) return '테스트 중지를 요청했어요. Unity 에서 멈췄는지 확인해 주세요'
+  if (!m[1] && m[3] === undefined) return isError ? '테스트를 시작하지 못했어요' : '결과 확인 필요'
+  const [passed, failed, skipped, inconclusive, notRun] = m.slice(3).map(Number)
+  const more = `${skipped ? ` · 건너뜀 ${skipped}개` : ''}${notRun ? ` · 돌지 않음 ${notRun}개` : ''}`
+  if (!m[1] && isError && failed) return `테스트 ${passed + failed + skipped + inconclusive}개 중 ${failed}개 실패${more}`
+  if (!m[1] && isError && !passed) return '통과한 테스트가 없어요'
+  if (!m[1] && !isError && passed && !failed && !inconclusive) return more ? `테스트 ${passed}개 통과${more}` : `테스트 ${passed}개 모두 통과`
+  return '결과 확인 필요'
+}
+
 /** What the progress log and the saved tool line say about a finished call: a fixed word, never the program's own text
  *  (it may hold values, paths or scene contents). */
-export const extOutcome = (text: string, isError: boolean): string =>
-  !isError ? (text.startsWith(CALLED_MARK) ? '불렀어요. 결과는 확인하지 못했어요' : '') : text.includes(NOT_RUN_MARK) ? '실행하지 않음' : text.includes(UNSURE_MARK) ? '됐는지 확인 필요' : '오류가 났어요'
+export const extOutcome = (text: string, isError: boolean, tool = ''): string =>
+  testOutcome(text, isError, tool) ||
+  (!isError ? (text.startsWith(CALLED_MARK) ? '불렀어요. 결과는 확인하지 못했어요' : '') : text.includes(NOT_RUN_MARK) ? '실행하지 않음' : text.includes(UNSURE_MARK) ? '됐는지 확인 필요' : '오류가 났어요')

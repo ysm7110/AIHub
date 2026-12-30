@@ -314,6 +314,53 @@ await test('[필수 10] 오류·결과·값 속의 비밀 글자가 진행 기�
   assert.deepEqual(log.filter((e) => e.tool === CREATE).map((e) => e.result), ['오류가 났어요', '됐는지 확인 필요'])
   assert.ok(!JSON.stringify([messages, events, log]).includes(SECRET))
 })
+await test('[테스트] 진행 줄: 첫머리의 고정 문구와 숫자만, 통과도 알림. 프로젝트 글은 남지 않음 (Claude, Codex)', async () => {
+  const START = 'mcp__aihub-tools__test_start'
+  const c = (passed, failed, skipped = 0, inconclusive = 0, notRun = 0) => serverCore.testMark({ passed, failed, skipped, inconclusive, notRun })
+  // [답의 글, 오류인가, Claude 의 진행 줄, Codex 의 진행 줄]
+  const CASES = [
+    [`${c(7, 0)}\n${SECRET}`, false, '테스트 7개 모두 통과'],
+    [`${c(6, 1)}\n${SECRET} ${c(9, 0)}`, true, '테스트 7개 중 1개 실패'],
+    [`${c(0, 0, 3)}\n${SECRET}`, true, '통과한 테스트가 없어요'],
+    [`${serverCore.TEST_UNSURE_MARK}\n${SECRET} ${c(9, 0)}`, true, '결과 확인 필요'],
+    [`${serverCore.TEST_STOP_MARK}\n${SECRET}`, true, '테스트 중지를 요청했어요. Unity 에서 멈췄는지 확인해 주세요'],
+    [`${SECRET}\n${c(9, 0)}`, false, ''],
+    [gateCore.refuseText('target', `${serverCore.TEST_NONE}. ${SECRET}`), true, serverCore.TEST_NONE]
+  ]
+  reset()
+  await during(async () => CASES.flatMap(([text, bad], i) => [
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: `t${i}`, name: START, input: { filter: SECRET } }], usage: {} } },
+    { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: `t${i}`, is_error: bad, content: [{ type: 'text', text }] }] } }
+  ]))
+  assert.deepEqual(messages.filter((m) => m.role === 'tool').map((m) => [m.tool.result, m.tool.status]), CASES.map(([, bad, line]) => [line, bad ? 'error' : 'ok']))
+  assert.ok(!JSON.stringify([messages, events]).includes(SECRET))
+  // 다른 도구의 답이 같은 글로 시작해도 테스트 문구가 아님
+  reset()
+  await during(async () => [
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'z', name: 'mcp__aihub-tools__console_get', input: {} }], usage: {} } },
+    { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'z', is_error: false, content: [{ type: 'text', text: c(9, 0) }] }] } }
+  ])
+  assert.deepEqual(messages.filter((m) => m.role === 'tool').map((m) => m.tool.result), [''])
+
+  reset({ engine: 'codex' })
+  let log
+  script = async function* () {
+    log = core.runs.get('r').log
+    const odd = { id: 'z', type: 'mcp_tool_call', server: 'aihub-tools', tool: 'console_get', arguments: {}, status: 'completed', result: { content: [{ type: 'text', text: c(9, 0) }] } }
+    yield { type: 'item.completed', item: odd }
+    for (const [i, [text, isError]] of CASES.entries()) {
+      const item = { id: `t${i}`, type: 'mcp_tool_call', server: 'aihub-tools', tool: 'test_start', arguments: { filter: SECRET } }
+      yield { type: 'item.started', item: { ...item, status: 'in_progress' } }
+      yield { type: 'item.completed', item: { ...item, status: 'completed', result: { isError, content: [{ type: 'text', text }] } } }
+    }
+    yield { type: 'turn.completed' }
+  }
+  await runner.startRun('r', '안녕')
+  await finish()
+  assert.deepEqual(log.filter((e) => e.tool === START).map((e) => e.result ?? ''), CASES.map((x) => x[2]))
+  assert.equal(log.find((e) => e.tool === 'mcp__aihub-tools__console_get').result ?? '', '')
+  assert.ok(!JSON.stringify([messages, events, log]).includes(SECRET))
+})
 await test('[필수 11] 방 도우미와 외부 도구를 함께: 각각 자기 것만, 일반 승인 카드와 거절 규칙은 그대로', async () => {
   reset({ permission: 'edit', rules: [{ tool: 'Bash', match: 'unity *', action: 'allow' }, { tool: 'Bash', match: 'npm test', action: 'allow' }] })
   const paths = { exe: process.execPath, script: join(root, 'resources', 'aihub-agents-mcp.cjs'), data: root }

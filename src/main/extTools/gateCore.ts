@@ -150,6 +150,7 @@ export type ExtRefuse =
   | 'expired'
   | 'target'
   | 'helper'
+  | 'no-tests'
 
 const TEXT: Record<ExtRefuse, string> = {
   ended: '이 작업은 이미 끝났거나 중지됐어요.',
@@ -176,7 +177,8 @@ const TEXT: Record<ExtRefuse, string> = {
   withdrawn: '요청한 뒤에 사용자가 이 방의 설정(차단·스위치·권한·폴더)을 바꿔서 실행하지 않았어요.',
   expired: '요청한 지 너무 오래돼 실행하지 않았어요. 바뀐 것은 없어요. 필요하면 다시 요청하세요.',
   target: '바꿀 물체를 하나로 정할 수 없어 실행하지 않았어요.',
-  helper: '도우미가 코드를 고치는 중이라 바꾸지 않았어요. 끝난 뒤 다시 해 주세요.'
+  helper: '도우미가 코드를 고치는 중이라 바꾸지 않았어요. 끝난 뒤 다시 해 주세요.',
+  'no-tests': '맞는 테스트가 없어 돌리지 않았어요.'
 }
 /** refusals the AI must not try to get around */
 const FINAL = new Set<ExtRefuse>(['off', 'blocked', 'paused', 'no-access', 'lowered', 'read-only', 'denied', 'unknown-tool'])

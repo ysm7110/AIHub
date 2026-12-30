@@ -56,7 +56,7 @@ import { codexWinHint, winSandboxConfigFor } from './winSandbox'
 import { withLead } from './winSandboxCore'
 import { codexUnityLead } from '../claudeCode/unity'
 import { planExt } from '../extTools'
-import { EXT_SERVER, EXT_TOOL_PREFIX, codexExtServer, extEnv, extOutcome, type ExtWant } from '../extTools/serverCore'
+import { EXT_SERVER, EXT_TOOL_PREFIX, codexExtServer, extEnv, extOutcome, testOutcome, type ExtWant } from '../extTools/serverCore'
 import { noteWrites } from '../claudeCode/changes'
 import { loginLost, loginLostText, reportRun } from '../claudeCode/runAuth'
 import { helperMetaOf, helperStart } from '../claudeCode/runAuthCore'
@@ -241,7 +241,10 @@ function onItem(run: Run, phase: 'started' | 'updated' | 'completed', item: Thre
         if (!done && item.status === 'in_progress') return
         // a fixed word only: the program's own text may hold values and never goes into the log
         const bad = item.status === 'failed' || !!item.error || (item.result as { isError?: unknown } | undefined)?.isError === true
-        logEnd(run, e, bad ? 'error' : 'ok', bad ? { result: extOutcome(collabResultText(item.result), true) } : {})
+        const text = collabResultText(item.result)
+        // (what passed is said too, for tests)
+        const said = bad ? extOutcome(text, true, item.tool) : testOutcome(text, false, item.tool)
+        logEnd(run, e, bad ? 'error' : 'ok', said ? { result: said } : {})
         return
       }
       const e = entryFor(run, item, 'mcp', oneLine(`${item.server}.${item.tool}`, 100))

@@ -299,6 +299,7 @@ const none = { ok: false as const, why: 'not-connected' as const, text: errorTex
 const linkTo = (key: string): ExtLink => ({
   ensure: async () => (byKey(key) ? { ok: true, gen: 1 } : none),
   verdict: (tool) => BLENDER_TOOLS.find((t) => t.name === tool)?.kind ?? null,
+  editor: () => '',
   look: async () => none,
   menus: async () => none,
   where: async () => '',

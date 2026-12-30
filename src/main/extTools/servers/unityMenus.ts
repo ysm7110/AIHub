@@ -325,8 +325,9 @@ const isGone = (e: unknown): boolean => (e as NodeJS.ErrnoException | null)?.cod
 /** names Unity itself skips */
 const skipped = (name: string): boolean => /^\.|~$|\.tmp$/i.test(name) || name.toLowerCase() === 'cvs'
 
-/** Every .cs under Assets, and under Packages (the packages that lie in the project itself). */
-async function placesOf(project: string, go: () => void, max: ScanLimits): Promise<Place[]> {
+/** Every .cs under Assets, and under Packages (the packages that lie in the project itself). want = other files than .cs; more = the
+ *  real paths of other folders (./unityTests.ts). Only their names are read. */
+export async function placesOf(project: string, go: () => void, max: Pick<ScanLimits, 'entries' | 'scripts'>, want = /\.cs$/i, more: readonly string[] = []): Promise<Place[]> {
   const base = await realpath(project)
   const assets = await realpath(join(base, 'Assets'))
   if (!within(assets, base)) throw new Error('Assets is somewhere else')
@@ -336,6 +337,7 @@ async function placesOf(project: string, go: () => void, max: ScanLimits): Promi
   })
   /** links and packages last: what lies in Assets itself is never taken for something else */
   const later: Place[] = packages ? [{ real: packages, shown: 'Packages', other: true }] : []
+  for (const real of more) later.push({ real, shown: real, other: true })
   const dirs: Place[] = [{ real: assets, shown: 'Assets', other: false }]
   const seen = new Set([assets])
   const scripts: Place[] = []
@@ -373,7 +375,7 @@ async function placesOf(project: string, go: () => void, max: ScanLimits): Promi
           dirs.push(at)
           seen.add(at.real)
         }
-      } else if (/\.cs$/i.test(e.name)) scripts.push(at)
+      } else if (want.test(e.name)) scripts.push(at)
     }
     if (scripts.length > max.scripts) throw new TooMuch()
   }

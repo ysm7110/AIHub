@@ -77,6 +77,9 @@ export interface ExtToolDef {
   /** runs code of the project the person picked by name (the value `path`: ./unityMenus.ts). The program only says that it
    *  took the call, so this never counts as done; and after it, no card that is older is good any more */
   calls?: boolean
+  /** runs the project's tests and waits for their end (../hub.ts runTests, ./unityTests.ts). Always with a card. It needs `closer`,
+   *  as far as the program can tell (./unityLink.ts look) */
+  tests?: boolean
   /** starts / stops the game in the editor (../hub.ts startPlay, stopPlay) */
   play?: 'start' | 'stop'
   /** may go without a card in a room with 일부 자동 허용 (../autoCore.ts): it makes one basic object, with none of `refs` given ·

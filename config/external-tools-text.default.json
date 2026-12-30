@@ -411,6 +411,10 @@
     "menu_run": [
       "Unity 메뉴 부르기",
       "Unity 메뉴 실행하는 중 (Unity 에 창이 떴는지 봐 주세요)"
+    ],
+    "test_start": [
+      "Unity 테스트 실행하기",
+      "Unity 테스트 실행하는 중"
     ]
   }
 }
