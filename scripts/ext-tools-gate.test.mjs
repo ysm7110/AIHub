@@ -6536,7 +6536,9 @@ await test('[테스트 3차 5] 간소 검사 재시도는 끝났는지 모르는
   await g.run()
   assert.equal((await look()).scene.flat, true)
   // 끝난 것은 확인했고 장면만 아직이면 더는 아님
-  writeFileSync(join(g.e.dir, 'Temp', 'pipeline_test_status.json'), JSON.stringify(OVER))
+  const status = join(g.e.dir, 'Temp', 'pipeline_test_status.json')
+  writeFileSync(status, JSON.stringify(OVER))
+  utimesSync(status, Date.now() / 1000 + 1, Date.now() / 1000 + 1) // 리눅스는 파일 시각이 몇 ms 이르게 적혀 시작 전의 것으로 보일 수 있음
   g.e.set({ scenes: [{ name: '', path: '', isDirty: true }], objects: [] })
   g.k.hub.d.busyWaitMs = 100
   assert.equal((await g.run()).reason, 'editor-busy')
