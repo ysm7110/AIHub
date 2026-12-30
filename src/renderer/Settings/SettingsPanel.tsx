@@ -18,7 +18,7 @@ const SECTIONS = [
   { id: 'services', label: '서비스' },
   { id: 'layout', label: '레이아웃 프리셋' },
   { id: 'shortcuts', label: '단축키' },
-  { id: 'alerts', label: '알림·소리' },
+  { id: 'alerts', label: '알림·휴대폰' },
   { id: 'usage', label: '사용량' },
   { id: 'theme', label: '테마' },
   { id: 'api', label: 'API' }

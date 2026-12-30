@@ -12,7 +12,7 @@ import { closeSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSy
 import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { asarFiles, buildNeedles, checkBuildInfo, isAppVersion, readAsarFile, scanBytes, scanChunked } from './releaseCheckCore.mjs'
+import { asarFiles, buildNeedles, checkBuildInfo, isAppVersion, isPhonePage, readAsarFile, scanBytes, scanChunked } from './releaseCheckCore.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const teamDir = join(root, 'release', 'team')
@@ -169,6 +169,8 @@ try {
       const b = createHash('sha256').update(readFileSync(wu)).digest('hex')
       if (a !== b) warn('win-unpacked 의 app.asar 와 설치 파일 안의 app.asar 가 달라요(옛 빌드 찌꺼기일 수 있어요). 검사는 설치 파일 안의 것으로 했어요.')
     }
+    if ([...asarFiles(asarBuf)].some(([p]) => isPhonePage(p))) bad('폰 화면(out/renderer/phone)이 들어 있어요. 팀 배포판에는 넣지 않는 기능이에요.')
+    else ok('폰 화면 없음')
     if (existsSync(join(appDir, 'resources', 'app-update.yml'))) bad('app-update.yml 이 들어 있어요(1차에는 필요 없고 소스 저장소 이름이 담길 수 있어요).')
     else ok('app-update.yml 없음')
   }

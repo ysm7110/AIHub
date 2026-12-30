@@ -44,6 +44,7 @@ const mock = `
   export const exePath = async () => 'fake.exe', app = {getPath: () => 'not-an-app-folder'}
   export const CC_REVIEW_FOCUS_MAX = 0, CC_REVIEW_MODES = [], CcChannels = {}, hubEvents = {on(){}}
   export const handle = () => {}, settings = null, codexExePath = null, codexPathDirs = null
+  export const codexConfigTexts = null, codexHasServers = null
   export const codexWinHint = null, winSandboxArgsFor = null, emitRoom = null, persist = null, send = null
   export const mergeHelperText = () => ({})
   const M = globalThis.mockReview

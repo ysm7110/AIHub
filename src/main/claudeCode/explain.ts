@@ -231,7 +231,7 @@ const cut = (s: string): string => (s.length > DIFF_LINE_MAX ? `${s.slice(0, DIF
  * Lines of `before` -> `after` as ' ' / '-' / '+' lines. Lines both sides share at the start and at the end are
  * left out (two of each kept for context), so only the part that really changes is colored.
  */
-export function lineDiff(before: string, after: string): string[] {
+export function lineDiff(before: string, after: string, show: (l: string) => string = cut): string[] {
   const a = lines(before)
   const b = lines(after)
   let head = 0
@@ -239,11 +239,48 @@ export function lineDiff(before: string, after: string): string[] {
   let tail = 0
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
   const out: string[] = []
-  for (const l of a.slice(Math.max(0, head - DIFF_CONTEXT), head)) out.push(` ${cut(l)}`)
-  for (const l of a.slice(head, a.length - tail)) out.push(`-${cut(l)}`)
-  for (const l of b.slice(head, b.length - tail)) out.push(`+${cut(l)}`)
-  for (const l of a.slice(a.length - tail, a.length - tail + DIFF_CONTEXT)) out.push(` ${cut(l)}`)
+  for (const l of a.slice(Math.max(0, head - DIFF_CONTEXT), head)) out.push(` ${show(l)}`)
+  for (const l of a.slice(head, a.length - tail)) out.push(`-${show(l)}`)
+  for (const l of b.slice(head, b.length - tail)) out.push(`+${show(l)}`)
+  for (const l of a.slice(a.length - tail, a.length - tail + DIFF_CONTEXT)) out.push(` ${show(l)}`)
   return out
+}
+
+/** What a − / + view does not say itself, for a phone (./phoneRoomsCore.ts); the card on the PC is not changed by it.
+ *  whole = every changed line is in the view, in full · endings = line endings or the last newline change as well ·
+ *  mixed = a text holds several kinds of line ending: which line has which is not told by the view */
+export interface DiffFacts {
+  whole: boolean
+  endings: boolean
+  mixed: boolean
+}
+const diffFacts = new WeakMap<CcPermissionDiff, () => DiffFacts>()
+/** null = nothing is known about this view */
+export const diffFactsOf = (d: CcPermissionDiff): DiffFacts | null => diffFacts.get(d)?.() ?? null
+
+/** the kinds of line ending in a text */
+const endKinds = (s: string): Set<string> => new Set(s.match(/\r\n|\r|\n/g) ?? [])
+const endingsChange = (before: string, after: string): boolean => {
+  const last = (s: string): boolean => /[\r\n]$/.test(s)
+  const [had, come] = [endKinds(before), endKinds(after)]
+  if (!had.size) had.add('\n')
+  return last(before) !== last(after) || [...come].some((k) => !had.has(k))
+}
+
+/** pairs = before / after of every edit; before undefined = it is not known what the file holds now */
+function factsOf(d: CcPermissionDiff, path: string, pairs: readonly (readonly [string | null | undefined, string])[]): DiffFacts {
+  const asIs = (l: string): string => l
+  const full = pairs.map(([a, b]) => (typeof a === 'string' ? lineDiff(a, b, asIs) : lines(b).map((l) => `+${l}`)))
+  return {
+    whole:
+      !d.truncated &&
+      d.path === path &&
+      pairs.every(([a]) => a !== undefined) &&
+      full.length === d.hunks.length &&
+      full.every((h, i) => h.length === d.hunks[i].length && h.every((l, j) => l === d.hunks[i][j]) && h.some((l) => l[0] !== ' ')),
+    endings: pairs.some(([a, b]) => typeof a === 'string' && endingsChange(a, b)),
+    mixed: pairs.some((p) => p.some((s) => typeof s === 'string' && endKinds(s).size > 1))
+  }
 }
 
 /**
@@ -255,17 +292,22 @@ export function editDiff(tool: string, input: Record<string, unknown>, current?:
   const path = str(input.file_path) || str(input.notebook_path)
   if (!path) return undefined
   const raw: string[][] = []
+  /** the same edits, for factsOf (a cell of a notebook: what it replaces is not known) */
+  const pairs: [string | null | undefined, string][] = []
   let created = false
   if (tool === 'Edit') {
     if (input.old_string === undefined) return undefined
     raw.push(lineDiff(str(input.old_string), str(input.new_string)))
+    pairs.push([str(input.old_string), str(input.new_string)])
   } else if (tool === 'MultiEdit') {
     for (const e of Array.isArray(input.edits) ? input.edits : []) {
       const o = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>
       raw.push(lineDiff(str(o.old_string), str(o.new_string)))
+      pairs.push([str(o.old_string), str(o.new_string)])
     }
   } else if (tool === 'Write') {
     const next = str(input.content)
+    pairs.push([current, next])
     if (typeof current === 'string') raw.push(lineDiff(current, next))
     else {
       created = current === null
@@ -274,6 +316,7 @@ export function editDiff(tool: string, input: Record<string, unknown>, current?:
   } else if (tool === 'NotebookEdit') {
     if (input.new_source === undefined) return undefined
     raw.push(lines(str(input.new_source)).map((l) => `+${cut(l)}`))
+    pairs.push([undefined, str(input.new_source)])
   } else return undefined
 
   const hunks: string[][] = []
@@ -292,5 +335,7 @@ export function editDiff(tool: string, input: Record<string, unknown>, current?:
     total += part.length
   }
   if (!hunks.length) return undefined
-  return { path: path.slice(0, 1024), ...(created ? { created: true } : {}), hunks, ...(truncated ? { truncated: true } : {}) }
+  const diff: CcPermissionDiff = { path: path.slice(0, 1024), ...(created ? { created: true } : {}), hunks, ...(truncated ? { truncated: true } : {}) }
+  diffFacts.set(diff, () => factsOf(diff, path, pairs))
+  return diff
 }

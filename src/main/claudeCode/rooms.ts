@@ -1053,6 +1053,14 @@ export function listMessages(roomId: string): CcMessage[] {
   return rows.map(toMessage)
 }
 
+/** The newest messages people read (no tool lines, no run logs), oldest first: 폰에서 방 쓰기 (./phoneRooms.ts). */
+export function recentChat(roomId: string, limit: number): CcMessage[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM (SELECT * FROM cc_messages WHERE room_id = ? AND role IN ('user', 'assistant', 'system', 'error') ORDER BY id DESC LIMIT ?) ORDER BY id")
+    .all(roomId, limit) as MessageRow[]
+  return rows.map(toMessage)
+}
+
 export function addMessage(
   roomId: string,
   role: CcRole,

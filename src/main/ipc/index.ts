@@ -12,6 +12,7 @@ import { registerTerminalIpc } from '../terminal'
 import { registerQuickIpc } from '../quickAsk'
 import { registerUpdateIpc } from '../update'
 import { registerBackupIpc } from '../storage/backup'
+import { registerPhoneLinkIpc } from '../phoneLink'
 
 export { trustSender } from './handle'
 
@@ -29,4 +30,5 @@ export function registerIpc(): void {
   registerQuickIpc()
   registerUpdateIpc()
   registerBackupIpc()
+  registerPhoneLinkIpc()
 }

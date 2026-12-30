@@ -59,6 +59,31 @@ export function checkAnswers(card: AskCard, raw: unknown): Record<string, string
   return out
 }
 
+/** Does the card show every word of the questions as they were asked? (for a phone, which may only answer what it sees whole) */
+export function questionsWhole(raw: unknown, card: AskCard): boolean {
+  const same = (v: unknown, shown: string): boolean => (v === undefined ? '' : typeof v === 'string' ? one(v, Infinity) : null) === shown
+  const only = (o: object, keys: string[]): boolean => Object.entries(o).every(([k, v]) => keys.includes(k) || v === undefined || v === null || v === '')
+  if (!Array.isArray(raw) || raw.length !== card.questions.length) return false
+  return card.questions.every((q, i) => {
+    const o = raw[i] as Record<string, unknown>
+    const opts = o.options as Record<string, unknown>[]
+    return (
+      only(o, ['question', 'header', 'multiSelect', 'options']) &&
+      same(o.question, q.question) &&
+      same(o.header, q.header) &&
+      opts.length === q.options.length &&
+      // (an option's "preview" is not on the card)
+      q.options.every((s, j) => only(opts[j], ['label', 'description']) && same(opts[j].label, s.label) && same(opts[j].description, s.description))
+    )
+  })
+}
+
+/** Is the whole plan on the card? (false also when there was none) */
+export const planWhole = (input: Record<string, unknown>): boolean => {
+  const plan = str(input.plan).trim()
+  return !!plan && planText(input) === plan
+}
+
 /** The plan of an ExitPlanMode call as shown on the card. */
 export function planText(input: Record<string, unknown>): string {
   const plan = str(input.plan).trim()

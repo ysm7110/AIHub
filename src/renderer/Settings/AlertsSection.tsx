@@ -1,8 +1,9 @@
-// [activity] Settings > 알림·소리: mini window, toasts, taskbar, sounds (built-in or my own file).
+// [activity] Settings > 알림·휴대폰: mini window, toasts, taskbar, sounds (built-in or my own file).
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Eye, EyeOff, Play, QrCode, RefreshCw, Send, ShieldAlert, TriangleAlert } from 'lucide-react'
-import qrcode from 'qrcode-generator'
 import type { AlertsPatch, AlertsSettings, BuiltinSound, SoundEvent } from '../../shared/ipc'
+import { Fold } from '../ClaudeCode/CommonSettings'
+import { PhoneLinkSection, QrSvg } from './PhoneLinkSection'
 
 const BUILTIN_LABEL: Record<BuiltinSound, string> = {
   chime: '차임 (두 음 올라가기)',
@@ -24,6 +25,7 @@ export function AlertsSection(): React.JSX.Element {
   const [quietStart, setQuietStart] = useState('23:00')
   const [quietEnd, setQuietEnd] = useState('07:00')
   const volTimer = useRef<number | undefined>(undefined)
+  const [openQr, setOpenQr] = useState<'link' | 'ntfy' | null>(null) // one QR at a time
 
   useEffect(() => {
     void window.hub.invoke('activity:getAlerts').then(setA)
@@ -68,7 +70,7 @@ export function AlertsSection(): React.JSX.Element {
 
   return (
     <>
-      <h3>알림·소리</h3>
+      <h3>알림·휴대폰</h3>
       {toggle('miniWindow', '작은 상태 창 띄우기', '다른 프로그램을 보고 있을 때 화면 오른쪽 아래에 AI 작업 상태를 띄워요. 위쪽 막대를 끌어 옮길 수 있어요.')}
       {toggle('notifyDone', '답변이 끝나면 윈도우 알림 받기')}
       {toggle('notifyApproval', 'Claude Code 가 승인을 기다리면 알림 받기', '알림의 [허용]/[거절] 버튼으로 바로 답할 수 있어요. (개발 실행 중에는 버튼이 안 보일 수 있어요)')}
@@ -136,7 +138,15 @@ export function AlertsSection(): React.JSX.Element {
         밤을 넘겨도 돼요 (예: 23:00부터 07:00까지). 시작과 끝이 같으면 적용되지 않아요.
       </p>
 
-      <PhoneAlerts a={a} patch={patch} setA={setA} />
+      <PhoneLinkSection qrOpen={openQr === 'link'} onQr={(v) => setOpenQr((q) => (v ? 'link' : q === 'link' ? null : q))} />
+
+      <PhoneAlerts
+        a={a}
+        patch={patch}
+        setA={setA}
+        showQr={openQr === 'ntfy'}
+        setShowQr={(v) => setOpenQr((q) => (v ? 'ntfy' : q === 'ntfy' ? null : q))}
+      />
 
       <h3 style={{ marginTop: 18 }}>소리</h3>
       <div className="cx-row">
@@ -216,36 +226,30 @@ function ntfyLink(server: string, topic: string): string | null {
   }
 }
 
-/** Drawn locally as SVG: the topic never leaves this window. */
-function QrSvg({ text }: { text: string }): React.JSX.Element {
-  const q = qrcode(0, 'M')
-  q.addData(text)
-  q.make()
-  const n = q.getModuleCount()
-  const m = 3
-  let d = ''
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x + m} ${y + m}h1v1h-1z`
-  return (
-    <svg viewBox={`0 0 ${n + m * 2} ${n + m * 2}`} width={200} height={200} role="img" aria-label="ntfy 구독 QR 코드" shapeRendering="crispEdges">
-      <rect width="100%" height="100%" fill="#fff" />
-      <path d={d} fill="#000" />
-    </svg>
-  )
-}
-
-function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsPatch) => Promise<void>; setA: (v: AlertsSettings) => void }): React.JSX.Element {
+function PhoneAlerts({
+  a,
+  patch,
+  setA,
+  showQr,
+  setShowQr
+}: {
+  a: AlertsSettings
+  patch: (p: AlertsPatch) => Promise<void>
+  setA: (v: AlertsSettings) => void
+  showQr: boolean
+  setShowQr: (v: boolean) => void
+}): React.JSX.Element {
   const ph = a.phone
   const [server, setServer] = useState(ph.server)
   const [topic, setTopic] = useState(ph.topic)
   const [res, setRes] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [showQr, setShowQr] = useState(false)
   const serverOk = /^https:\/\/[^\s/]+/i.test(server.trim())
   const shortTopic = topic.length > 0 && topic.length < 16
 
   useEffect(() => setTopic(ph.topic), [ph.topic])
-  useEffect(() => setShowQr(false), [ph.topic, ph.server])
+  useEffect(() => setShowQr(false), [ph.topic, ph.server]) // eslint-disable-line react-hooks/exhaustive-deps
   const link = ntfyLink(ph.server, ph.topic)
 
   const check = (key: 'enabled' | 'onDone' | 'onApproval' | 'onError' | 'onStall' | 'includeRoomName' | 'onlyWhenAway', label: string, hint?: string) => (
@@ -273,14 +277,19 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
     <>
       <h3 style={{ marginTop: 18 }}>휴대폰 알림 (ntfy)</h3>
       <p className="cx-hint">자리를 비웠을 때 작업이 끝나거나 멈추면 휴대폰으로 알려 줘요. 무료이고 가입이 필요 없어요.</p>
-      <ol className="cx-hint" style={{ paddingLeft: 18 }}>
-        <li>휴대폰에 "ntfy" 앱을 설치해요 (안드로이드 Play 스토어, 아이폰 App Store).</li>
-        <li>아래 "주제 이름"을 복사해서 앱의 [+] 버튼으로 구독해요. (서버는 기본값 그대로)</li>
-        <li>아래 "시험 알림 보내기"를 눌러 휴대폰에 알림이 오는지 확인해요.</li>
-      </ol>
-      <p className="cx-hint">
-        <ShieldAlert size={14} strokeWidth={1.75} aria-hidden /> 서버로 전송되는 것: "작업 끝남 / 승인 대기 중 / 오류로 멈춤 / 오래 멈춘 듯해요" 문구와 (켠 경우) 방 이름뿐이에요. 대화·답변·코드·명령·파일 경로는 보내지 않아요.
-      </p>
+      <Fold id="cx-ntfy-how" label="처음 설정하는 법" tip="ntfy 앱 구독 방법, 서버로 보내는 내용, QR 설명이에요.">
+        <ol className="cx-hint" style={{ paddingLeft: 18 }}>
+          <li>휴대폰에 "ntfy" 앱을 설치해요 (안드로이드 Play 스토어, 아이폰 App Store).</li>
+          <li>아래 "주제 이름"을 복사해서 앱의 [+] 버튼으로 구독해요. (서버는 기본값 그대로)</li>
+          <li>아래 "시험 알림 보내기"를 눌러 휴대폰에 알림이 오는지 확인해요.</li>
+        </ol>
+        <p className="cx-hint">
+          <ShieldAlert size={14} strokeWidth={1.75} aria-hidden /> 서버로 전송되는 것: "작업 끝남 / 승인 대기 중 / 오류로 멈춤 / 오래 멈춘 듯해요" 문구와 (켠 경우) 방 이름뿐이에요. 대화·답변·코드·명령·파일 경로는 보내지 않아요.
+        </p>
+        <p className="cx-hint">
+          QR 로 구독하려면 휴대폰에 ntfy 앱을 먼저 설치하고, 카메라로 찍어 "ntfy 로 열기"를 눌러 주세요. QR 은 이 창 안에서만 만들어지고 어디로도 전송되지 않아요. 안드로이드용이라, 아이폰에서 안 열리면 "복사"한 이름을 메신저로 휴대폰에 보내서 붙여 넣어 주세요.
+        </p>
+      </Fold>
 
       {check('enabled', '휴대폰으로 알림 보내기')}
       <div className="cx-row">
@@ -331,16 +340,15 @@ function PhoneAlerts({ a, patch, setA }: { a: AlertsSettings; patch: (p: AlertsP
       <p className="cx-hint">이 이름을 아는 사람은 누구나 알림을 볼 수 있어요. 남에게 알려 주지 마세요.</p>
       <div className="cx-row">
         <span className="grow">휴대폰 카메라로 구독하기 (이름을 손으로 치지 않아도 돼요)</span>
-        <button className="cx-btn cx-small" disabled={!link} onClick={() => setShowQr((v) => !v)}>
+        <button className="cx-btn cx-small" disabled={!link} onClick={() => setShowQr(!showQr)}>
           {showQr ? <EyeOff size={14} strokeWidth={1.75} aria-hidden /> : <QrCode size={14} strokeWidth={1.75} aria-hidden />} {showQr ? 'QR 숨기기' : 'QR 보기'}
         </button>
       </div>
       {showQr && link && (
         <div style={{ margin: '4px 0 8px' }}>
-          <QrSvg text={link} />
+          <QrSvg text={link} label="ntfy 구독 QR 코드" />
           <p className="cx-hint">
-            <Eye size={14} strokeWidth={1.75} aria-hidden /> 휴대폰에 ntfy 앱을 먼저 설치하고, 카메라로 이 QR 을 찍어 "ntfy 로 열기"를 눌러 주세요. QR 에는 주제 이름이 들어 있으니 남에게 보여 주지 마세요.
-            이 QR 은 이 창 안에서만 만들어지고 어디로도 전송되지 않아요. 이 QR 은 안드로이드용이에요. 아이폰에서 안 열리면 "복사"한 이름을 메신저로 휴대폰에 보내서 붙여 넣어 주세요.
+            <Eye size={14} strokeWidth={1.75} aria-hidden /> QR 에는 주제 이름이 들어 있으니 남에게 보여 주지 마세요.
           </p>
         </div>
       )}

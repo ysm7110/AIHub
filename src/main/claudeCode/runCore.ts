@@ -22,6 +22,7 @@ import type { ExtServerId } from '../../shared/ipc'
 import type { ExtOfRun } from '../extTools/host'
 import { boardEmpty, boardSummary, finishBoard, newBoard, publicBoard, type BoardState } from './board'
 import type { BgTask } from './bgWaitCore'
+import { PHONE_NOT_SENT, type CardFacts } from './phoneRoomsCore'
 import { endChanges } from './changes'
 import { getMainWindow } from '../windows/mainWindow'
 import { idLabel, modelErrorHint } from './models'
@@ -46,6 +47,25 @@ export interface Pending {
   onAllow?: (answers?: Record<string, string>) => PermissionResult
   /** tool cards: would this very call go around the 외부 도구 gate if it were allowed now? (./runner.ts) */
   direct?: () => boolean
+  /** 폰에서 방 쓰기: does the card show everything it asks about? Worked out from the call itself, only when a phone looks */
+  facts?: () => CardFacts
+  /** an answer is on its way (what it needs is being looked up). 'pc': one from a phone comes too late. 'phone': the PC's does */
+  taken?: 'pc' | 'phone'
+  /** the answer came from a phone: a question that was not answered is not decided by the AI */
+  byPhone?: boolean
+  /** a command of an outside program that is asked every time (외부 도구): a phone may only refuse it */
+  outside?: boolean
+}
+
+export interface PhoneRun {
+  /** does the login that sent it still hold? Asked right before the AI is really started */
+  alive: () => boolean
+  /** the AI was started (or is about to be, in the same moment) */
+  went?: boolean
+  /** it was not: the login was gone */
+  refused?: boolean
+  /** tells ./runner.ts startRun that went is set */
+  onWent?: () => void
 }
 
 export interface Run {
@@ -64,6 +84,14 @@ export interface Run {
   claudeReviewOnce?: boolean
   /** the message was written by the app ([반영해 줘] of 자동 교차 검토 …), not typed by a person: no 도우미 */
   appMade?: boolean
+  /** sent from a phone (./phoneRooms.ts): without the person's Claude settings, every step that is not plain reading is asked */
+  phone?: PhoneRun
+  /** the room as this run was started with it (a compare send's overrides in it) */
+  startedAs?: CcRoom
+  /** … and what it lets the AI do and where, in one text (./runner.ts grantsOf): another one now = changed since */
+  grants?: string
+  /** Claude, phone: the CLAUDE.md text put before this run's message, not yet seen by the model */
+  phoneLead?: string
   /** 방 도우미 apply to this run (../codex/collabCore.ts, ./roomHelpers.ts) in this mode. Codex: their tools are
    *  pre-approved; Claude: every call still gets the approval card. */
   collab?: 'review' | 'dev'
@@ -603,6 +631,8 @@ export function pushDelta(run: Run, text: string): void {
 
 const QUESTION_SKIPPED =
   '사용자가 이 질문에 답하지 않고 넘겼어요. 가장 무난한 쪽으로 정해서 진행하고, 무엇을 가정했는지 답변에 적어 주세요.'
+const QUESTION_LEFT =
+  '사용자가 폰에서 이 질문에 답하지 않기로 했어요. 답을 짐작해서 정하거나 그대로 진행하지 말고 여기서 멈추세요. 무엇을 정해야 하는지 짧게 적고, 사용자가 답할 때까지 기다려 주세요.'
 const PLAN_REFUSED =
   '사용자가 이 계획대로 진행하지 않기로 했어요. 파일을 바꾸지 말고, 무엇을 바꾸면 좋을지 사용자에게 물어봐 주세요.'
 
@@ -658,7 +688,7 @@ export function resolvePending(
         (decision === 'cancelled'
           ? '사용자가 작업을 중지했어요.'
           : kind === 'question'
-            ? QUESTION_SKIPPED
+            ? p.byPhone ? QUESTION_LEFT : QUESTION_SKIPPED
             : kind === 'plan'
               ? PLAN_REFUSED
               : '사용자가 이 도구 사용을 거절했어요.')
@@ -675,6 +705,26 @@ export function resolvePending(
 
 export function denyAllPending(run: Run): void {
   for (const id of [...run.pending.keys()]) resolvePending(run, id, 'cancelled')
+}
+
+/**
+ * Asked by every driver in the moment before it starts the room's program (nothing is awaited in between). Always false, but for
+ * a run from a phone: its login must still hold then. true = do not start: the run ends like a stopped one, and the room says
+ * that the message was not sent.
+ */
+export function startRefused(run: Run): boolean {
+  const from = run.phone
+  if (!from) return false
+  if (run.stopping) return true
+  if (!from.alive()) {
+    from.refused = true
+    run.stopping = true
+    persist(run.roomId, 'system', PHONE_NOT_SENT)
+    return true
+  }
+  from.went = true
+  from.onWent?.()
+  return false
 }
 
 /** What a scheduled run did about approvals (nobody could answer). */

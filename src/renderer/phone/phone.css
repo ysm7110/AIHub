@@ -1,0 +1,570 @@
+/* [phone] The phone page. Colors are the app's own (src/renderer/styles.css :root, light: Settings/theme.ts);
+   here they follow the phone's dark / light setting. */
+:root {
+  color-scheme: dark;
+  --bg: #111218;
+  --bg-elev: #1a1c26;
+  --bg-hover: #272a39;
+  --border: #2b2d3a;
+  --text: #eeeef4;
+  --text-dim: #9a9db3;
+  --accent: #7c6cf2;
+  --accent-weak: rgba(124, 108, 242, 0.18);
+  --danger: #f87171;
+  --ok: #4cc38a;
+  --st-work: #3ddc84;
+  --st-wait: #ffc83d;
+  --st-ready: var(--text-dim);
+  --accent-fill: color-mix(in srgb, var(--accent) 86%, #000);
+  --on-accent: #fff;
+  --border-strong: color-mix(in srgb, var(--border) 82%, var(--text));
+  --font: system-ui, 'Segoe UI', 'Malgun Gothic', sans-serif;
+  --font-mono: 'Cascadia Mono', ui-monospace, Consolas, monospace;
+  --tap: 44px;
+  --side: 14px;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-elev: #f5f6fa;
+    --bg-hover: #eaecf4;
+    --border: #dfe1ea;
+    --text: #171923;
+    --text-dim: #5e6378;
+    --accent: #6353e8;
+    --accent-weak: rgba(99, 83, 232, 0.12);
+    --danger: #cf2a35;
+    --ok: #18774d;
+    --st-work: #15803d;
+    --st-wait: #8a5a00;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.55 var(--font);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+h1,
+h2,
+p,
+pre,
+ul {
+  margin: 0;
+  padding: 0;
+}
+button,
+textarea,
+input {
+  font: inherit;
+  color: inherit;
+}
+.dim {
+  color: var(--text-dim);
+}
+p.dim {
+  font-size: 14px;
+}
+.center p,
+.login p,
+.bar,
+.composer p,
+.card footer p {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.bad {
+  color: var(--danger);
+}
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- frame */
+.screen {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: var(--page-h, 100dvh);
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+/* the keyboard covers the home bar */
+[data-short] .screen {
+  padding-bottom: 0;
+}
+.fill {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 14px;
+  text-align: center;
+}
+main.center {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+.fill.center {
+  padding: 24px;
+}
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 6px var(--side);
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+.head h1 {
+  flex: 1;
+  font-size: 18px;
+  line-height: 1.35;
+}
+.head-name {
+  flex: 1;
+  min-width: 0;
+}
+.head-name h1 {
+  font-size: 16px;
+}
+.head-name p {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+/* ---- buttons, fields */
+.btn {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.3;
+  touch-action: manipulation;
+}
+.btn:active:not(:disabled),
+.room:active,
+.option:active:not(:disabled) {
+  background: var(--bg-hover);
+}
+.btn.primary {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.btn.primary:active:not(:disabled) {
+  background: var(--accent);
+}
+.btn.quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+.btn.stop {
+  color: var(--danger);
+  border-color: currentColor;
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.btn.wide {
+  width: 100%;
+  min-height: 52px;
+}
+.back {
+  margin-left: calc(var(--side) * -1);
+}
+.back span {
+  display: block;
+  width: 11px;
+  height: 11px;
+  margin: auto;
+  border: solid var(--text);
+  border-width: 0 0 2px 2px;
+  transform: translateX(2px) rotate(45deg);
+}
+/* 16px or more: smaller fields make iPhones zoom in */
+.field {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 16px;
+  line-height: 1.5;
+  resize: none;
+}
+.field:read-only {
+  color: var(--text-dim);
+}
+.field::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---- 들어가기 */
+.login {
+  overflow-y: auto;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+.login > * {
+  width: 100%;
+  max-width: 360px;
+}
+.login h1 {
+  font-size: 22px;
+}
+.login form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.login form .btn {
+  margin-top: 8px;
+}
+.login label {
+  font-weight: 600;
+}
+.code-field {
+  font-size: 24px;
+  letter-spacing: 0.15em;
+}
+
+/* ---- 방 목록 */
+.rooms {
+  list-style: none;
+}
+.room {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 12px var(--side);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  text-align: left;
+}
+.room-top,
+.room-sub {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.room-top b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.room-sub {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.room-sub span:last-child {
+  flex: none;
+}
+.state {
+  flex: none;
+  font-size: 13px;
+  line-height: 1.8;
+  font-weight: 600;
+  color: var(--st-ready);
+}
+.state.working {
+  color: var(--st-work);
+}
+.state.waiting {
+  color: var(--st-wait);
+}
+.room.waiting {
+  background: color-mix(in srgb, var(--st-wait) 9%, transparent);
+}
+.marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mark {
+  padding: 1px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+/* ---- 대화 */
+.talk {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+.with-card .talk {
+  min-height: 72px;
+}
+[data-short] .with-card .talk {
+  display: none;
+}
+.messages {
+  height: 100%;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 12px var(--side);
+}
+.msg {
+  margin-bottom: 18px;
+}
+.msg h2 {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.msg.me {
+  margin-left: 28px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--accent-weak);
+}
+.plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plain + *,
+.code + * {
+  margin-top: 8px;
+}
+.plain code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font: 0.9em var(--font-mono);
+}
+.plain a {
+  color: inherit;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+}
+.code {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  font: 14px/1.5 var(--font-mono);
+  tab-size: 2;
+}
+.code.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note {
+  margin: 4px 0 16px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--text-dim);
+}
+.down {
+  position: absolute;
+  right: var(--side);
+  bottom: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+/* ---- 알림 줄, 입력 */
+.bar {
+  flex: none;
+  padding: 8px var(--side);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 14px;
+}
+div.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.bar .btn:not(.primary) {
+  flex: none;
+  color: var(--text);
+}
+.bar.ask {
+  flex-direction: column;
+  align-items: stretch;
+}
+.bar.ask .btn.primary,
+.card footer .btn {
+  flex: 1;
+}
+.composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px var(--side) 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.composer .row {
+  align-items: flex-end;
+}
+.composer .btn {
+  flex: none;
+}
+
+/* ---- 카드 */
+.card {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 80%;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid var(--st-wait);
+  background: var(--bg-elev);
+}
+[data-short] .card {
+  max-height: none;
+}
+.card > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 10px var(--side) 6px;
+}
+.card small {
+  color: var(--text-dim);
+}
+.card-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--side) 10px;
+}
+.card-body > div {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card .code {
+  background: var(--bg);
+}
+.card-title,
+.plan,
+.question p,
+.diff p,
+.caution {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.caution {
+  padding-left: 10px;
+  border-left: 3px solid var(--st-wait);
+  font-size: 15px;
+}
+.diff {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+.diff pre {
+  padding: 6px 0;
+}
+.diff pre span {
+  display: block;
+  padding: 0 10px;
+}
+.diff .add {
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
+}
+.diff .del {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.option::before {
+  content: '';
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--text-dim);
+  border-radius: 4px;
+}
+.option.radio::before {
+  border-radius: 50%;
+}
+.option[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.option[aria-checked='true']::before {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--bg);
+}
+.option small {
+  display: block;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.card > footer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px var(--side);
+  border-top: 1px solid var(--border);
+}

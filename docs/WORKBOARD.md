@@ -5,4 +5,3 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
-| 2026-12-30 | 총괄 방 | 폰에서 AI Hub 방 쓰기 1단계 (docs/plans/2026-12-30-phone-rooms.md) | src/main/phoneLink(새 폴더), src/renderer/phone(새 폴더), claudeCode/index.ts·runner.ts·summarize.ts·explain.ts·ask.ts, Settings/AlertsSection.tsx·SettingsPanel.tsx, electron.vite.config.ts |

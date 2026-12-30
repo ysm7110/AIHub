@@ -7,6 +7,7 @@ import { disposeClaudeCode, initClaudeCode } from './claudeCode'
 import { disposeCustom, initCustom } from './custom'
 import { hubEvents } from './events'
 import { registerIpc, trustSender } from './ipc'
+import { disposePhoneLink, initPhoneLink, phoneLinkHoldsQuit } from './phoneLink'
 import { disposeQuickAsk } from './quickAsk'
 import { disposeBackup, initBackup, openDbWithRecovery } from './storage/backup'
 import { closeDb } from './storage/db'
@@ -83,6 +84,7 @@ if (!app.requestSingleInstanceLock()) {
     initTerminal(win)
     initUpdate()
     initBackup()
+    initPhoneLink()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) showMainWindow()
@@ -91,10 +93,11 @@ if (!app.requestSingleInstanceLock()) {
 
   // 모든 종료 경로(창 닫기, 트레이 종료, 메뉴·단축키)가 여기를 지난다. 작업 중인 방이 있으면 물어보고 막는다.
   app.on('before-quit', (e) => {
-    if (allowQuit(e)) markQuitting()
+    if (allowQuit(e) && !phoneLinkHoldsQuit(e)) markQuitting()
   })
 
   app.on('will-quit', () => {
+    disposePhoneLink()
     disposeUpdate()
     disposeFocusDiag()
     disposeBackup()

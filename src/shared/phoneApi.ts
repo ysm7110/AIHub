@@ -24,6 +24,9 @@ export const PHONE_ROUTES = {
 export type PhoneRoute = keyof typeof PHONE_ROUTES
 
 export const PHONE_TOKEN_HEADER = 'x-aihub-token'
+/** send, answer, stop: the onceId of the body once more, so that the entrance knows it before the body has arrived. Missing or
+ *  different from the body = refused ('bad') */
+export const PHONE_ONCE_HEADER = 'x-aihub-once'
 export const PHONE_LOGIN_MS = 12 * 60 * 60_000
 export const PHONE_FRESH_MS = 10 * 60_000
 /** the open page asks again this often (1단계 has no live connection) */
@@ -31,9 +34,10 @@ export const PHONE_POLL_MS = 3000
 export const PHONE_TEXT_MAX = 8000
 export const PHONE_MESSAGES_MAX = 60
 
-/** message = ready to show (Korean). login = sign in again, fresh = confirm again and repeat the same request (same onceId) */
+/** message = ready to show (Korean). login = sign in again, fresh = confirm again and repeat the same request (same onceId).
+ *  slow = still being done: ask again with the same onceId */
 export interface PhoneError {
-  error: 'login' | 'fresh' | 'busy' | 'gone' | 'blocked' | 'bad' | 'failed'
+  error: 'login' | 'fresh' | 'busy' | 'slow' | 'gone' | 'blocked' | 'bad' | 'failed'
   message: string
 }
 
@@ -44,6 +48,9 @@ export interface PhoneState {
   freshMs: number
   hasDevices: boolean
   token: string
+  /** names this login (no secret; kept when it is confirmed again, '' = not logged in). A thing left unfinished under another
+   *  one is never sent again by itself: its onceId means nothing there */
+  session: string
 }
 
 /** options / response: the WebAuthn JSON of @simplewebauthn, passed on as it is */
@@ -140,11 +147,13 @@ export interface PhoneStopReq {
 export type PhoneResult = { ok: true } | ({ ok: false } & PhoneError)
 
 /** What the entrance needs from the rooms. unasked = the PC's switch "허락 없이 바꾸는 방도 폰에서 쓰기" is on right now.
- *  Every judgement (kind of room, busy, whole card, run / request numbers, first answer only) is made in here, each time. */
+ *  Every judgement (kind of room, busy, whole card, run / request numbers, first answer only) is made in here, each time.
+ *  alive = the login that asked still holds, and the switch is as it was. Asked again right before anything really starts or
+ *  is answered: false = nothing is done ('login'). */
 export interface PhoneRoomsPort {
   list(unasked: boolean): PhoneRoom[]
   view(roomId: string, unasked: boolean): PhoneRoomView | null
-  send(req: PhoneSendReq, unasked: boolean): Promise<PhoneResult>
-  answer(req: PhoneAnswerReq, unasked: boolean): Promise<PhoneResult>
+  send(req: PhoneSendReq, unasked: boolean, alive: () => boolean): Promise<PhoneResult>
+  answer(req: PhoneAnswerReq, unasked: boolean, alive: () => boolean): Promise<PhoneResult>
   stop(req: PhoneStopReq): Promise<PhoneResult>
 }

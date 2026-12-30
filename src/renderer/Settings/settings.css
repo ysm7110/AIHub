@@ -155,7 +155,7 @@
   flex: 1;
   min-width: 0;
 }
-/* 알림·소리의 멈춤·실패 알림 줄: 좁으면 분 입력 칸이 다음 줄로 */
+/* 알림·휴대폰의 멈춤·실패 알림 줄: 좁으면 분 입력 칸이 다음 줄로 */
 .cx-row.cx-stall {
   flex-wrap: wrap;
 }
@@ -564,4 +564,69 @@ input[type='range'] {
 }
 .cx-cli-line .cx-hint {
   margin: var(--space-2) 0 var(--space-3);
+}
+
+/* 설정 > 알림·휴대폰 > 폰에서 방 쓰기: 긴 주소·기기 이름은 줄바꿈 */
+.cx-pl {
+  margin-top: 20px;
+}
+.cx-pl-break {
+  overflow-wrap: anywhere;
+}
+.cx-pl-good {
+  color: var(--ok);
+  font-weight: 600;
+  margin-right: var(--space-1);
+}
+.cx-pl-bad {
+  color: var(--danger);
+}
+.cx-pl-plan {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+.cx-pl-plan dt {
+  color: var(--text-dim);
+}
+.cx-pl-plan dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cx-pl-qr {
+  margin: var(--space-2) 0;
+}
+.cx-pl-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-3) 0;
+}
+.cx-pl-code strong {
+  font-family: var(--font-mono);
+  font-size: 34px;
+  letter-spacing: 0.18em;
+}
+.cx-pl-code .cx-hint {
+  margin: 0;
+}
+.cx-pl-sub {
+  margin: var(--space-3) 0 0;
+  font-weight: 600;
+}
+.cx-pl-more {
+  margin-top: var(--space-2);
+}
+.cx-pl-end {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-2) 0;
+}
+.cx-pl-steps {
+  padding-left: 18px;
+}
+.cx-pl .cc-fold,
+.cx-pl .cx-form {
+  margin-top: var(--space-2);
 }

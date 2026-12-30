@@ -148,6 +148,9 @@ export function scanChunked(readAt, size, needles, chunk = 8 * 1024 * 1024, over
   return { personal: [...personal], secrets: [...secrets.values()] }
 }
 
+/** 폰 화면 파일인가(팀 배포판에는 없어야 한다) */
+export const isPhonePage = (path) => /^out\/renderer\/phone(\.html$|-assets\/|\/)/.test(path)
+
 /** 앱이 읽는 버전 모양(숫자.숫자.숫자)인가 */
 export const isAppVersion = (v) => typeof v === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v)
 

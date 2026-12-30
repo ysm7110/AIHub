@@ -23,6 +23,7 @@ import {
   gotModel,
   logAdd,
   logEnd,
+  startRefused,
   persist,
   pushDelta,
   send,
@@ -343,6 +344,7 @@ export async function driveAgy(
     // last line of defence: never start agy while Antigravity is off (or the run was stopped meanwhile)
     if (run.stopping) throw new Error('중지했어요.')
     if (!agyAllowed()) throw new Error(AGY_OFF_MSG)
+    if (startRefused(run)) throw new Error('중지했어요.')
     run.cliRan = true
     cp = spawn(exe.command, [...exe.prefix, '-p', prompt, ...flags], {
       cwd: room.cwd,

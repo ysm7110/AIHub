@@ -1,6 +1,6 @@
 // 배포 검사의 순수 부분 시험: node scripts/release-check.test.mjs
 import assert from 'node:assert/strict'
-import { asarFiles, buildNeedles, checkBuildInfo, isAppVersion, looksReal, readAsarFile, scanBytes, scanChunked, scanPersonal, scanSecrets } from './releaseCheckCore.mjs'
+import { asarFiles, buildNeedles, checkBuildInfo, isAppVersion, isPhonePage, looksReal, readAsarFile, scanBytes, scanChunked, scanPersonal, scanSecrets } from './releaseCheckCore.mjs'
 
 let n = 0
 const test = (name, fn) => {
@@ -63,6 +63,11 @@ test('looksReal: 명백한 자리 표시만 가짜(느슨)', () => {
   assert.equal(looksReal('ghp_' + 'ab'.repeat(18)), false)
   assert.equal(looksReal('sk-ant-api03-' + 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnop'), true) // 소문자만이어도 진짜일 수 있다
   assert.equal(looksReal('ghp_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ2bD4fG6hJ8'), true)
+})
+
+test('폰 화면 파일을 알아본다', () => {
+  for (const p of ['out/renderer/phone.html', 'out/renderer/phone-assets/a.js']) assert.ok(isPhonePage(p))
+  for (const p of ['out/renderer/index.html', 'out/renderer/assets/phone.js', 'out/main/index.js']) assert.ok(!isPhonePage(p))
 })
 
 /** 작은 asar 를 직접 만든다 */

@@ -36,12 +36,13 @@ import { hubEvents } from '../events'
 import { handle } from '../ipc/handle'
 import { settings } from '../storage/settings'
 import { codexExePath, codexPathDirs } from '../codex/exe'
-import { codexWinHint, winSandboxArgsFor } from '../codex/winSandbox'
+import { codexConfigTexts, codexWinHint, winSandboxArgsFor } from '../codex/winSandbox'
 import { withLead } from '../codex/winSandboxCore'
 import * as changes from './changes'
 import { exePath } from './exe'
 import { toolStartBlock } from './toolGate'
 import * as midrun from './midrun'
+import { codexHasServers } from './phoneRoomsCore'
 import * as rooms from './rooms'
 import { mergeHelperText } from './subagentsCore'
 import { emitRoom, persist, runs, send, setAfterRun, type Run } from './runCore'
@@ -452,6 +453,26 @@ function setLive(roomId: string, live: CcReviewLive | null): void {
   send({ roomId, type: 'review', review: live })
 }
 
+/** phone runs whose line about it is written */
+const phoneTold = new WeakSet<Run>()
+
+/**
+ * 폰에서 보낸 실행: a review starts by itself, with no card on the phone, so only one that certainly changes nothing.
+ *  - Codex: its sandbox is read-only, but a tool server or plugin of its settings works outside it (the switch-off in
+ *    runReviewer knows only the person's own config.toml, no plugins, no project file)
+ *  - Claude: reads the person's settings, whose hooks run commands
+ */
+function phoneNoReview(run: Run, room: CcRoom, reviewer: CcReviewer): boolean {
+  if (!run.phone) return false
+  if (reviewer === 'codex') {
+    const { tomls, unreadable } = codexConfigTexts(room.cwd)
+    if (!codexHasServers(tomls, unreadable, false)) return false
+  }
+  if (!phoneTold.has(run)) line(room.id, `🔍 폰에서 보낸 작업이라 ${REVIEWER_NAME[reviewer]} 자동 검토를 건너뛰었어요. (${reviewer === 'codex' ? 'Codex 에 등록된 외부 도구' : 'Claude 설정의 훅'}가 허락 없이 움직일 수 있어요)`)
+  phoneTold.add(run)
+  return true
+}
+
 /** What the person asked in this run (first message + messages sent during it) and what the AI answered. */
 function runTexts(msgs: CcMessage[]): { request: string; answer: string } {
   const req: string[] = []
@@ -620,7 +641,7 @@ function onRunEnded(run: Run): void {
     reviewedDuring: !!run.collabUsed || planReviewed.has(run) || changes.askedReviewerByShell(run)
   })
   if (skip === 'reviewed') line(run.roomId, `🔍 ${cfg.skippedLine}`)
-  if (skip) return
+  if (skip || phoneNoReview(run, room, reviewerOf(room.engine))) return
   void startReview(run, room, msgs, cfg, extra).catch(() => undefined)
 }
 
@@ -650,6 +671,7 @@ function onPlanCard(roomId: string, requestId: string): void {
     if (skip === 'busy') line(roomId, '🔍 앞선 작업의 검토가 아직 진행 중이라 이번 계획은 Codex 검토를 건너뛰었어요.')
     return
   }
+  if (phoneNoReview(run, room, 'codex')) return
   void startPlanReview(run, room, requestId, p.request.plan ?? '').catch(() => undefined)
 }
 

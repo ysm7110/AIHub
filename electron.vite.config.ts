@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
+import { build as viteBuild } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import releaseRepoFile from './scripts/release-repo.json'
@@ -94,8 +95,35 @@ export default defineConfig(({ mode }) => {
           input: { index: resolve('src/renderer/index.html') }
         }
       },
+      // [phoneLink] The phone page (src/renderer/phone.html) is built on its own after the app: it shares no file with the app,
+      // so the entrance (src/main/phoneLink/page.ts) hands out phone.html + phone-assets/* and nothing of the app itself.
+      // The team installer does not have it.
       // tailwindcss: only generates the utility classes of the rich message renderer (src/renderer/ClaudeCode/rich/rich.css)
-      plugins: [react(), tailwindcss()]
+      plugins: [
+        react(),
+        tailwindcss(),
+        !team && {
+          name: 'aihub-phone-page',
+          apply: 'build',
+          async writeBundle({ dir }) {
+            await viteBuild({
+              configFile: false,
+              root: resolve('src/renderer'),
+              base: './',
+              logLevel: 'warn',
+              plugins: [react()],
+              build: {
+                outDir: dir,
+                emptyOutDir: false,
+                assetsDir: 'phone-assets',
+                assetsInlineLimit: 0,
+                modulePreload: false,
+                rollupOptions: { input: resolve('src/renderer/phone.html') }
+              }
+            })
+          }
+        }
+      ]
     }
   }
 })

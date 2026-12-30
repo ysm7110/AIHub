@@ -2,8 +2,9 @@
 // become inline cards); Codex rooms are handed to ../codex/runner.ts, Antigravity rooms to
 // ../antigravity/runner.ts. Shared run state: ./runCore.ts
 import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
-import { statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import {
   query,
   type CanUseTool,
@@ -45,6 +46,7 @@ import { quotaNoteFor } from '../usage/quotaNote'
 import { codexExePath } from '../codex/exe'
 import { hubEvents } from '../events'
 import { checkAnswers, cleanQuestions, modeAfterPlan, planText, type AskCard } from './ask'
+import { PHONE_ASK, instructionPaths, phoneLead, phoneMustAsk, phoneSentLine, planFacts, questionFacts, spaceAt, toolFacts, type Instruction } from './phoneRoomsCore'
 import { attachText, promptText, sendVideo, videoNote, type PreparedAttachments } from './attachments'
 import { BG_FOLLOW_MS, BG_LIMITS, deadlineOf, liveTasks, type BgTask } from './bgWaitCore'
 import { boardEmpty, publicBoard, taskEvent, toolResult, toolUse } from './board'
@@ -75,6 +77,7 @@ import {
   flushDelta,
   logAdd,
   logEnd,
+  startRefused,
   newRun,
   noteCompact,
   persist,
@@ -134,6 +137,9 @@ const denyWithMessage = (text: string, kind: CcCardKind = 'tool'): string =>
       : `사용자가 이 도구 사용을 거절했어요. 같은 내용이 사용자 메시지로도 함께 전달돼요. 이 메시지에 따라 진행해 주세요:\n\n${text}`
 const DENY_WITH_ATTACHMENTS =
   '사용자가 이 도구 사용을 거절하고 새 메시지(첨부)를 보냈어요. 이어서 오는 사용자 메시지에 따라 진행해 주세요.'
+
+const DENY_FOR_NEXT =
+  '사용자가 PC 에서 새 메시지를 보냈어요. 이 도구나 계획, 질문은 더 진행하지 말고 여기서 짧게 마무리해 주세요. 새 메시지는 이 작업이 끝난 뒤에 따로 전달돼요.'
 
 // ---------- streaming input (Claude) ----------
 
@@ -274,6 +280,11 @@ const settleWanted = (run: Run): void => void (bgWanted(run).length && settleInp
 const setupOf = (r: CcRoom): string =>
   JSON.stringify([r.cwd, r.permission, r.model, r.modelSlug, r.effort, r.planFirst, r.concise, r.trimOutput, r.helpers, r.delegate, extSetup(r)])
 
+/** … those of them that say where the AI works and what it, its helpers and the outside programs may do (폰에서 방 쓰기: a card of a run
+ *  is not allowed from a phone once they changed. 승인 규칙 are read anew for every call) */
+export const grantsOf = (r: CcRoom): string =>
+  JSON.stringify([r.cwd, r.permission, !!r.planFirst, [...(r.helpers ?? [])].sort(), r.delegate ?? 'advice', extSetup(r)])
+
 /** The answer is done and only background work keeps this run alive. */
 export const bgWaiting = (run: Run): boolean => run.resultSinceInput && bgWanted(run).length > 0 && !!run.input && !run.input.closed && !run.stopping
 
@@ -281,9 +292,11 @@ export const bgWaiting = (run: Run): boolean => run.resultSinceInput && bgWanted
  * May the person's next message go into this run? Always while it works on what it was started for (as ever). Once it
  * stayed on for background work (waiting, about to start the follow-up turn, or inside it) only where a new run would
  * work the same way: after a settings change (a lowered permission!), with 계획 먼저 받기 or in a run the app itself
- * started ([반영해 줘]: no helpers, no review) the message has to be a run of its own.
+ * started ([반영해 줘]: no helpers, no review) the message has to be a run of its own. Never into a run from a phone, from its
+ * first moment on: it works without the person's settings, and it may still turn out not to start at all.
  */
 export function bgTakes(run: Run): boolean {
+  if (run.phone) return false
   if (!run.bgStayed) return true
   const room = rooms.getRoom(run.roomId)
   return !!room && attended(run) && !run.appMade && !run.compacting && !room.planFirst && run.setup === setupOf(room)
@@ -294,6 +307,71 @@ const videoRuns = new WeakMap<Run, { file: string; calls: Set<string>; seen: boo
 
 /** room -> the 외부 도구 hint its conversation was last given (memory only) */
 const extLeadTold = new Map<string, string>()
+
+// ---------- 폰에서 보낸 실행 (./phoneRooms.ts) ----------
+
+/** room -> the CLAUDE.md text its conversation already holds from an earlier phone run (memory only; gone with a compaction) */
+const phoneLeadTold = new Map<string, { session: string | null; text: string }>()
+
+/** the same place? (Windows does not tell capitals apart) */
+const samePath = (a: string, b: string): boolean => relative(a, b) === ''
+
+const INSTRUCTIONS_READ_MAX = 256 * 1024
+/** The text of one instruction file: only an ordinary file that really is where it says (a link in a project could bring in any
+ *  other file of the PC), and the very file that was looked at. null = none, or not that */
+function instructionText(f: Instruction): string | null {
+  let fd: number | undefined
+  try {
+    const seen = lstatSync(f.path)
+    if (!seen.isFile() || !samePath(realpathSync.native(f.path), join(realpathSync.native(f.dir), relative(f.dir, f.path)))) return null
+    fd = openSync(f.path, 'r')
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.ino !== seen.ino) return null
+    const buf = Buffer.alloc(INSTRUCTIONS_READ_MAX + 1)
+    let size = 0
+    for (let n; size < buf.length && (n = readSync(fd, buf, size, buf.length - size, null)) > 0; ) size += n
+    return size > INSTRUCTIONS_READ_MAX ? null : buf.toString('utf8', 0, size)
+  } catch {
+    return null // none there
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+/** A phone run does not read the person's settings, and CLAUDE.md goes with them: the app puts it before the message. */
+function phoneInstructions(cwd: string): string {
+  return phoneLead(
+    instructionPaths(cwd, process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')).flatMap((f) => {
+      const text = instructionText(f)
+      return text === null ? [] : [{ ...f, text }]
+    })
+  )
+}
+
+/** Is this path of a call really inside the work folder, with every link on the way followed? Not certain = no. A file that is
+ *  not there yet counts by the folder it would be made in. */
+function insideFolder(cwd: string, path: string): boolean {
+  try {
+    let at = resolve(cwd, path)
+    let rest = ''
+    for (;;) {
+      try {
+        lstatSync(at)
+        break
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(at) === at) return false
+        rest = join(basename(at), rest)
+        at = dirname(at)
+      }
+    }
+    const rel = relative(realpathSync.native(cwd), join(realpathSync.native(at), rest)) // (a link to nothing: throws)
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+  } catch {
+    return false
+  }
+}
+/** A phone run: must this call be asked whatever else would let it through? (./phoneRoomsCore.ts phoneMustAsk) */
+const phoneAsks = (run: Run, room: CcRoom | null, tool: string, input: Record<string, unknown>, edits: boolean): boolean =>
+  !!run.phone && (!room || phoneMustAsk(tool, input, edits, (path) => insideFolder(run.cwd ?? room.cwd, path)))
 
 // ---------- safety guard ----------
 
@@ -529,16 +607,20 @@ function makeRuleHook(run: Run, trim: TrimSetup | null): HookCallback {
         updatedInput = null // the call goes on unchanged
       }
       const ask = hit?.action === 'ask'
-      if (!ask && !updatedInput) return {}
+      // 파일 수정 자동 허용: only while the room still has it
+      const room = run.phone ? rooms.getRoom(run.roomId) : null
+      const phone = phoneAsks(run, room, h.tool_name, input, run.permission === 'edit' && room?.permission === 'edit')
+      if (!ask && !phone && !updatedInput) return {}
       return {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
-          ...(ask && hit ? { permissionDecision: 'ask' as const, permissionDecisionReason: `규칙: ${ruleLabel(hit.rule)}` } : {}),
+          ...(ask && hit ? { permissionDecision: 'ask' as const, permissionDecisionReason: `규칙: ${ruleLabel(hit.rule)}` } : phone ? { permissionDecision: 'ask' as const, permissionDecisionReason: PHONE_ASK } : {}),
           ...(updatedInput ? { updatedInput } : {})
         }
       }
     } catch {
-      return {}
+      // a phone run has nothing else that asks: not certain = a card
+      return run.phone ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: PHONE_ASK } } : {}
     }
   }
 }
@@ -583,6 +665,7 @@ function askPerson(
     run.pending.set(request.requestId, {
       request,
       kind,
+      facts: () => (card ? questionFacts(input.questions, card) : planFacts(input)),
       resolve: (r) => {
         askCards.delete(request.requestId)
         if (r.behavior === 'deny') repeatOf(run)?.refused(toolUseId)
@@ -672,7 +755,8 @@ function makeCanUseTool(run: Run): CanUseTool {
     }
     const extCard = unsureCommand(run, input)
     const mustAsk = hit?.action === 'ask' || helperCall || !!extCard
-    if (!mustAsk && (run.permission === 'read' || hit?.action === 'allow')) return allow()
+    // from a phone: no allow rule and no 읽기만 room lets a call through here that goes beyond reading in the work folder
+    if (!mustAsk && !phoneAsks(run, room, toolName, input, false) && (run.permission === 'read' || hit?.action === 'allow')) return allow()
     if (run.stopping || opts.signal.aborted) return { behavior: 'deny', message: '사용자가 작업을 중지했어요.' }
 
     const s = summarizeToolInput(toolName, input)
@@ -713,6 +797,12 @@ function makeCanUseTool(run: Run): CanUseTool {
       run.pending.set(request.requestId, {
         request,
         direct: () => goesAround(run, toolName, input, opts.mcpServer, !!extCard),
+        ...(extCard ? { outside: true } : {}),
+        facts: () => {
+          const f = toolFacts(toolName, input, request)
+          // 긴 명령 결과 줄이기: what runs is not the text of the card
+          return callInput === input ? f : { ...f, whole: false, notes: [...f.notes, '긴 결과를 줄이는 명령으로 감싸서 실행돼요.'] }
+        },
         // allow keeps the original input (we never let the UI edit it)
         resolve: (r) => {
           // the person's own no (or a card that went away) is no failure; a no of the 외부 도구 gate is one
@@ -908,6 +998,7 @@ function handleMessage(run: Run, m: SDKMessage): void {
         const pre = Number(meta?.pre_tokens)
         const post = Number(meta?.post_tokens)
         run.compacting = false
+        phoneLeadTold.delete(roomId)
         noteCompact(
           run,
           meta?.trigger === 'auto' ? 'auto' : 'manual',
@@ -1006,6 +1097,10 @@ function handleMessage(run: Run, m: SDKMessage): void {
       if (!apiError && run.extLead) {
         extLeadTold.set(roomId, run.extLead)
         run.extLead = undefined
+      }
+      if (!apiError && run.phoneLead) {
+        phoneLeadTold.set(roomId, { session: rooms.getRoom(roomId)?.sessionId ?? null, text: run.phoneLead })
+        run.phoneLead = undefined
       }
       for (const b of (m.message.content ?? []) as Block[]) {
         if (b.type === 'text' && b.text?.trim()) {
@@ -1266,12 +1361,15 @@ async function drive(run: Run, room: CcRoom, exe: string, att: PreparedAttachmen
     includePartialMessages: true,
     // 계획 먼저 받기: plan mode until the plan card is answered; then the room's own level (askPerson)
     permissionMode: run.planMode ? 'plan' : run.permission === 'edit' ? 'acceptEdits' : 'default',
-    settingSources: ['user', 'project', 'local'],
+    // from a phone: nothing the person's settings allow (or their hooks answer) may skip a card, and only the app's own servers
+    settingSources: run.phone ? [] : ['user', 'project', 'local'],
+    ...(run.phone ? { strictMcpConfig: true } : {}),
     abortController: run.abort,
     env: childEnv(),
     canUseTool: makeCanUseTool(run),
     // 승인 규칙 (deny / ask) for every tool call, before the CLI's own permission check
-    hooks: { PreToolUse: [{ hooks: [makeRuleHook(run, trimSetup(room))] }] },
+    // (from a phone 긴 명령 결과 줄이기 is left out: the card has to show the very command that runs)
+    hooks: { PreToolUse: [{ hooks: [makeRuleHook(run, run.phone ? null : trimSetup(room))] }] },
     // the person's own aihub-agents is never offered in an app room; a same-named aihub-room from their settings
     // neither, unless this run hands its own (then the PreToolUse hook still refuses one from a settings file)
     disallowedTools: [
@@ -1303,6 +1401,12 @@ async function drive(run: Run, room: CcRoom, exe: string, att: PreparedAttachmen
   // a continued conversation a hint that changed since (권한을 '읽기만'으로 낮춤, 스위치를 켬) goes with the message
   if (!extLead) extLeadTold.delete(room.id)
   else if (!room.sessionId || (extLeadTold.get(room.id) !== extLead && (run.input as InputQueue).lead(extLead))) run.extLead = extLead
+  // (a changed system prompt does not reach a continued conversation: before the message, once per conversation)
+  const lead = run.phone ? phoneInstructions(room.cwd) : ''
+  if (lead) {
+    const had = room.sessionId ? phoneLeadTold.get(room.id) : undefined
+    if ((had?.session !== room.sessionId || had?.text !== lead) && (run.input as InputQueue).lead(lead)) run.phoneLead = lead
+  }
   if (helpers || ext) {
     options.mcpServers = {
       ...(helpers ? roomMcpServers(helpers.paths, helpers.mode, room.cwd, helpers.maxCalls, helpers.timeoutSec, helpers.helpers, run.roomId, run.runId) : {}),
@@ -1311,6 +1415,7 @@ async function drive(run: Run, room: CcRoom, exe: string, att: PreparedAttachmen
   }
   try {
     assertSafeOptions(options, run.permission, ext) // inside: a refused start ends the run with its error card
+    if (startRefused(run)) throw new Error('중지했어요.')
     // streaming input: the first message was pushed by startRun, messages sent during the run follow
     run.cliRan = true
     run.cliStartedAt = Date.now()
@@ -1381,6 +1486,8 @@ export interface StartOptions {
   reviewFix?: boolean
   /** sent by [2시간만 유지] of 캐시 만료 전 안내 (./cacheWarn.ts): tagged message, no tools, no plan mode, quiet end */
   keepAlive?: boolean
+  /** sent from a phone (./midrun.ts sendFromPhone): startRun then answers only once the AI is really started, or is not */
+  phone?: { alive: () => boolean }
 }
 
 /** Why a message with a video cannot be sent from this room ('' = it can, or there is none). room = as it is now. */
@@ -1401,7 +1508,7 @@ export async function startRun(
   text: string,
   att: PreparedAttachments | null = null,
   opts: StartOptions = {}
-): Promise<{ ok: boolean; error?: string; runId?: string }> {
+): Promise<{ ok: boolean; error?: string; runId?: string; refused?: boolean }> {
   if (runs.has(roomId))
     return {
       ok: false,
@@ -1425,7 +1532,8 @@ export async function startRun(
   const eff = supportedEffort(room, room.effort)
   room.effort = eff.effort
   const ownModel = room.model === saved.model && room.modelSlug === saved.modelSlug
-  const prompt = opts.prompt ?? text
+  // from a phone: @path must not pull a file in (the saved message keeps the person's own words)
+  const prompt = opts.phone ? spaceAt(text) : (opts.prompt ?? text)
 
   const codex = room.engine === 'codex'
   const agy = room.engine === 'antigravity'
@@ -1447,9 +1555,12 @@ export async function startRun(
   const run = newRun(roomId, room.engine, room.permission, !!opts.scheduled)
   run.cwd = room.cwd
   run.setup = setupOf(saved)
+  run.startedAs = room
+  run.grants = grantsOf(room)
   if (opts.claudeReviewOnce) run.claudeReviewOnce = true
   // [반영해 줘] of 자동 교차 검토: the app wrote this message, so no 도우미 (../codex/collabCore.ts collabPlanFor)
   if (opts.reviewFix) run.appMade = true
+  if (opts.phone) run.phone = { alive: opts.phone.alive }
   // a person sent this in the room's own chat (cc:send, 이어서 하기): cards can be answered there. A schedule, a
   // compare send (its result window shows no cards) and an AI 회의 participant (opts.override) have nobody.
   run.human = !opts.scheduled && !opts.override && !saved.teamId
@@ -1503,6 +1614,12 @@ export async function startRun(
     }
   }
 
+  // the login may have ended while all that was looked up: then nothing is left behind in the room
+  if (opts.phone && !opts.phone.alive()) {
+    runs.delete(roomId)
+    return { ok: false, refused: true }
+  }
+
   // nothing refuses the message any more: from here on the AI may open its video
   if (att?.video) {
     att = sendVideo(roomId, att)
@@ -1513,7 +1630,7 @@ export async function startRun(
   }
 
   // DEV TEST ONLY (./devFake.ts): never on in the installed app; "#한도" … typed by a person in a Claude / Codex room
-  const fake = !agy && run.human && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text, codex) : null
+  const fake = !agy && run.human && !opts.phone && !opts.compact && !opts.keepAlive && !opts.prompt && !att ? devFakeKind(text, codex) : null
   // Antigravity and AI 회의 participants (their chat is not on the screen) are not counted
   if (!agy && !saved.teamId) startRepeat(run, repeatFailCount(), (agent, n) => tellRepeat(run, agent, n))
   if (opts.compact) run.compacting = true
@@ -1524,6 +1641,7 @@ export async function startRun(
       ...(opts.keepAlive ? { keepAlive: true } : {})
     })
     if (um) run.userMsgId = um.id
+    if (opts.phone) persist(roomId, 'system', phoneSentLine(room.engine))
     // 작업실 "맡긴 일": only what a person asked for (a schedule's own words count; the app's own messages do not)
     if (!opts.keepAlive && !opts.reviewFix) run.asked = runAsk(text, att?.infos)
   }
@@ -1546,7 +1664,8 @@ export async function startRun(
   if (eff.dropped) persist(roomId, 'system', `이 모델은 추론 강도 '${eff.dropped}' 을(를) 지원하지 않아서, 이번에는 모델의 기본 강도로 실행해요.`)
   hubEvents.emit('cc:run-start', { roomId, roomName: room.name, engine: room.engine })
   emitRoom(roomId)
-  void (async () => {
+  const went = opts.phone ? new Promise<void>((resolve) => (run.phone!.onWent = resolve)) : null
+  const over = (async () => {
     // changed-files tracking: snapshot the work folder before the CLI can touch it (every engine)
     // A one-time review has no editing phase. Leave undo history and project files untouched.
     if (!run.claudeReviewOnce) await beginChanges(run, room.cwd)
@@ -1562,6 +1681,10 @@ export async function startRun(
       /* drivers end the run in their own finally */
     })
     .finally(() => dropRepeat(run))
+  if (went) {
+    await Promise.race([went, over])
+    if (!run.phone?.went) return { ok: false, runId: run.runId, ...(run.phone?.refused ? { refused: true } : {}) }
+  }
   return { ok: true, runId: run.runId }
 }
 
@@ -1662,7 +1785,9 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   // a video is never pushed into a running CLI (./midrun.ts): it waits for a run of its own
   if (!run || !run.input || run.input.closed || att?.video) return { ok: false, closed: true }
   if (run.stopping) return { ok: false, error: '중지하는 중이에요. 끝난 뒤에 보내 주세요.' }
-  const deny = run.pending.size > 0
+  // (a card a phone has just answered is not refused any more)
+  const open = [...run.pending.entries()].filter(([, p]) => p.taken !== 'phone')
+  const deny = open.length > 0
   const room = rooms.getRoom(roomId)
   const note = room
     ? quotaNoteFor({
@@ -1690,13 +1815,18 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
   repeatOf(run)?.reset()
   run.bgSince = undefined // the person is here: the wait is counted anew from the next answer
   if (deny) {
-    for (const [id, p] of [...run.pending.entries()]) {
-      resolvePending(run, id, 'deny', text ? denyWithMessage(text, p.kind) : DENY_WITH_ATTACHMENTS)
-    }
+    for (const [id, p] of open) resolvePending(run, id, 'deny', text ? denyWithMessage(text, p.kind) : DENY_WITH_ATTACHMENTS)
   }
   const le = logAdd(run, 'input', { target: text.replace(/\s+/g, ' ').slice(0, 80), status: 'running' })
   logEnd(run, le, 'ok', { result: deny ? '승인 요청 거절 + 메시지 전달' : '작업 중 전달' })
   return { ok: true, how: deny ? 'denied' : 'steered' }
+}
+
+/** A message typed on the PC during a run from a phone waits for its end (bgTakes). Open cards are refused like by steerRun, or
+ *  the message would wait for its own answer. */
+export function refuseForNext(roomId: string): void {
+  const run = runs.get(roomId)
+  for (const [id, p] of [...(run?.pending ?? [])]) if (run && p.taken !== 'phone') resolvePending(run, id, 'deny', DENY_FOR_NEXT)
 }
 
 /**
@@ -1707,7 +1837,7 @@ export function steerRun(roomId: string, text: string, att: PreparedAttachments 
 export function answerPermission(roomId: string, requestId: string, decision: CcDecision, viaCard = false): void {
   const run = runs.get(roomId)
   const p = run?.pending.get(requestId)
-  if (!run || !p) return
+  if (!run || !p || p.taken === 'phone') return
   const kind = p.kind ?? 'tool'
   // 외부 도구: answered on the card in the room only, with exactly yes or no for this one call
   if (kind === 'external') {
@@ -1726,6 +1856,7 @@ export function answerPermission(roomId: string, requestId: string, decision: Cc
     if (p.direct()) return refuseByGate(run, requestId)
     if (run.extOff && !run.extScanned && isOtherServer(p.request.toolName)) {
       // which servers go around it is being asked right now (4 seconds at most): then this answer counts
+      p.taken = 'pc'
       void scanServers(run).then(() => answerPermission(roomId, requestId, decision, viaCard))
       return
     }
@@ -1744,10 +1875,64 @@ export function answerQuestion(roomId: string, requestId: string, answers: unkno
   const run = runs.get(roomId)
   const p = run?.pending.get(requestId)
   const card = askCards.get(requestId)
-  if (!run || !p || p.kind !== 'question' || !card) return { ok: false, error: '이미 답했거나 끝난 질문이에요.' }
+  if (!run || !p || p.kind !== 'question' || !card || p.taken === 'phone') return { ok: false, error: '이미 답했거나 끝난 질문이에요.' }
   const checked = checkAnswers(card, answers)
   if (typeof checked === 'string') return { ok: false, error: checked }
   resolvePending(run, requestId, 'allow', undefined, checked)
+  return { ok: true }
+}
+
+export type PhoneAnswered = { ok: true } | { ok: false; why: 'gone' | 'blocked' | 'bad' | 'login'; text?: string }
+
+/**
+ * A card answered from a phone (./phoneRooms.ts): only the very card of the very run it looked at, only yes or no for this one
+ * call, and only the first answer. mayNot = why it may not be allowed right now ('' = it may); asked again after every wait. alive = the login still
+ * holds; asked last, right before anything is answered.
+ */
+export async function answerFromPhone(
+  a: { roomId: string; runId: string; requestId: string; kind: CcCardKind; decision: 'allow' | 'deny'; answers?: unknown },
+  mayNot: () => string,
+  alive: () => boolean
+): Promise<PhoneAnswered> {
+  const run = runs.get(a.roomId)
+  const p = run?.pending.get(a.requestId)
+  const open = (): boolean => !!run && !!p && runs.get(a.roomId) === run && run.pending.get(a.requestId) === p && !run.stopping
+  if (!run || !p || run.runId !== a.runId || (p.kind ?? 'tool') !== a.kind || p.taken || !open()) return { ok: false, why: 'gone' }
+  if (a.decision === 'deny') {
+    if (!alive()) return { ok: false, why: 'login' }
+    p.byPhone = true
+    resolvePending(run, a.requestId, 'deny')
+    return { ok: true }
+  }
+  const no = mayNot()
+  if (no || a.kind === 'external') return { ok: false, why: 'blocked', text: no }
+  let answers: Record<string, string> | undefined
+  if (a.kind === 'question') {
+    const card = askCards.get(a.requestId)
+    if (!card) return { ok: false, why: 'gone' }
+    const checked = checkAnswers(card, a.answers)
+    if (typeof checked === 'string') return { ok: false, why: 'bad', text: checked }
+    answers = checked
+  }
+  p.taken = 'phone' // before anything is waited for: a second answer finds the card gone
+  if (p.direct && !p.direct() && run.extOff && !run.extScanned && isOtherServer(p.request.toolName)) {
+    await scanServers(run)
+    if (!open()) return { ok: false, why: 'gone' }
+    const now = mayNot()
+    if (now) {
+      p.taken = undefined
+      return { ok: false, why: 'blocked', text: now }
+    }
+  }
+  if (!alive()) {
+    p.taken = undefined
+    return { ok: false, why: 'login' }
+  }
+  if (p.direct?.()) {
+    refuseByGate(run, a.requestId)
+    return { ok: false, why: 'blocked' }
+  }
+  resolvePending(run, a.requestId, 'allow', undefined, answers)
   return { ok: true }
 }
 

@@ -26,6 +26,7 @@ import {
   flushDelta,
   logAdd,
   logEnd,
+  startRefused,
   persist,
   pushDelta,
   send,
@@ -515,6 +516,7 @@ export async function driveCodex(
       ? ''
       : [codexUnityLead(room), codexWinHint(threadOpts.sandboxMode), collab?.lead ?? '', ext?.lead ?? closed ?? '', run.quotaNote ?? ''].filter(Boolean).join('\n\n')
     const input = codexInput(withLead(text, lead), att)
+    if (startRefused(run)) throw new Error('중지했어요.')
     run.cliRan = true
     run.cliStartedAt = Date.now()
     const { events } = await thread.runStreamed(input, { signal: run.abort.signal })

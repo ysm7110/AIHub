@@ -25,7 +25,7 @@ import { getDb } from '../storage/db'
 import { attachText, dropPrepared, promptText, type PreparedAttachments } from './attachments'
 import * as rooms from './rooms'
 import { runs, send } from './runCore'
-import { bgTakes, bgWaiting, startRun, steerRun, stopRun, videoRefusal } from './runner'
+import { bgTakes, bgWaiting, refuseForNext, startRun, steerRun, stopRun, videoRefusal } from './runner'
 
 /** waiting messages per room (more is refused) */
 export const CC_QUEUE_MAX = 20
@@ -231,6 +231,7 @@ export async function sendMessage(
   if (m === 'steer' && !CC_STEER_ENGINES.includes(room.engine)) m = 'queue'
   if (att?.video && m === 'steer') m = 'queue'
   const live = runs.get(roomId)
+  const answersCard = m === 'steer' && !!live?.phone
   if (m === 'steer' && live && !bgTakes(live)) m = 'queue'
   if (m === 'steer' && !restartWith.has(roomId)) {
     const r = steerRun(roomId, text, att)
@@ -252,7 +253,24 @@ export async function sendMessage(
   queues.set(roomId, list)
   emitQueue(roomId)
   if (!reviewFix) giveWaiting(roomId)
+  if (answersCard) refuseForNext(roomId)
   return { ok: true, how: 'queued' }
+}
+
+/** Something runs here, is being stopped to start anew, or waits. */
+export const roomBusy = (roomId: string): boolean => runs.has(roomId) || restartWith.has(roomId) || !!queues.get(roomId)?.length
+
+/**
+ * A message from a phone (./phoneRooms.ts): only ever starts a run of its own in a room at rest. It never waits and never goes
+ * into a running CLI: nothing is awaited between the look here and startRun taking the room, and one that cannot start is
+ * given back, not kept. Answered once the AI is really started. alive = the login still holds (refused = it did not).
+ */
+export async function sendFromPhone(roomId: string, text: string, alive: () => boolean): Promise<{ ok: boolean; busy?: boolean; refused?: boolean; error?: string }> {
+  if (roomBusy(roomId)) return { ok: false, busy: true }
+  const r = await startRun(roomId, text, null, { phone: { alive } })
+  // like sendMessage: what came in on the PC while it was getting ready would wait forever (runId = there was a run, and its end)
+  if (!r.ok && !r.runId && (restartWith.has(roomId) || !holds.has(roomId))) void onRunEnd(roomId, false, false).catch(() => undefined)
+  return { ok: r.ok, refused: r.refused, error: r.error }
 }
 
 /** The room's run has answered and only waits for background work: the first waiting message goes into it now. */

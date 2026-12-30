@@ -1,0 +1,172 @@
+// [phone] One card: what is asked, readable to the last letter, and the answer.
+//  - [이번만 허락] / [계획 진행] wake up only after everything was on the screen (at once when it all fits).
+//  - Long lines wrap: nothing may hide to the right of the screen. Invisible characters are written out.
+//  - The parent gives this component a key made of the whole card, so another card is a new component. Its buttons
+//    sleep for a moment, so a tap meant for the card before does not land on it.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CcQuestion } from '../../shared/ipc/cc'
+import type { PhoneAnswerReq, PhoneCard } from '../../shared/phoneApi'
+import { fill, showHidden } from './core'
+import { picksOf, setPicks, type Pick } from './memory'
+import text from './text.json'
+
+const t = text.card
+const SLEEP_MS = 800
+const ANSWER_MAX = 2000
+const NO_PICK: Pick = { labels: [], own: false, text: '' }
+
+/** Same shape as the PC's card: one label, several joined with ", ", or the person's own words */
+function answerOf(q: CcQuestion, p: Pick): string {
+  const own = p.own ? p.text.trim() : ''
+  if (p.own && !own) return '' // 직접 쓰기 is on and still empty: not an answer yet
+  if (!q.multiSelect) return own || p.labels[0] || ''
+  return [...p.labels, own].filter(Boolean).join(', ')
+}
+
+interface Props {
+  id: string
+  card: PhoneCard
+  count: number
+  /** an answer is on its way or unresolved */
+  busy: boolean
+  onAnswer: (a: { decision: PhoneAnswerReq['decision']; answers?: PhoneAnswerReq['answers'] }, done: string) => void
+}
+
+export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Element {
+  const body = useRef<HTMLDivElement>(null)
+  const inner = useRef<HTMLDivElement>(null)
+  const [seen, setSeen] = useState(false)
+  const [awake, setAwake] = useState(false)
+  const look = (): void => {
+    const b = body.current
+    if (b && b.clientHeight > 0 && b.scrollTop + b.clientHeight >= b.scrollHeight - 4) setSeen(true)
+  }
+  useLayoutEffect(() => {
+    look()
+    const o = new ResizeObserver(look)
+    o.observe(body.current!)
+    o.observe(inner.current!)
+    return () => o.disconnect()
+  }, [])
+  useEffect(() => {
+    const timer = setTimeout(() => setAwake(true), SLEEP_MS)
+    return () => clearTimeout(timer)
+  }, [])
+
+  const question = card.kind === 'question'
+  const may = card.canAllow && card.whole
+  const questions = card.questions ?? []
+  const saved = picksOf(id)
+  // only choices that are really on this card
+  const picks = questions.map((q, i) => {
+    const p = saved[i] ?? NO_PICK
+    return { ...p, labels: p.labels.filter((l) => q.options.some((o) => o.label === l)) }
+  })
+  const answers = questions.map((q, i) => answerOf(q, picks[i]))
+  const answered = questions.length > 0 && answers.every(Boolean)
+  const change = (i: number, p: Pick): void => setPicks(id, picks.map((x, k) => (k === i ? p : x)))
+  const choose = (i: number, q: CcQuestion, label: string): void => {
+    const p = picks[i]
+    if (!q.multiSelect) change(i, { ...p, labels: [label], own: false })
+    else change(i, { ...p, labels: p.labels.includes(label) ? p.labels.filter((l) => l !== label) : [...p.labels, label] })
+  }
+
+  const still = busy || !awake
+  const allow = (): void =>
+    question
+      ? onAnswer({ decision: 'allow', answers: Object.fromEntries(questions.map((q, i) => [q.question, answers[i]])) }, text.op.done.answer)
+      : onAnswer({ decision: 'allow' }, text.op.done.allow)
+
+  return (
+    <section className="card" aria-label={t[card.kind]}>
+      <header>
+        <b>{t[card.kind]}</b>
+        {count > 1 && <small>{fill(t.count, count)}</small>}
+      </header>
+      <div className="card-body" ref={body} onScroll={look} tabIndex={0}>
+        <div ref={inner}>
+          {card.title && <p className="card-title">{showHidden(card.title)}</p>}
+          {card.cautions.map((c, i) => (
+            <p key={i} className="caution">
+              {showHidden(c)}
+            </p>
+          ))}
+          {card.detail && <pre className="code wrap">{showHidden(card.detail)}</pre>}
+          {card.diff && (
+            <div className="diff">
+              <p>
+                {card.diff.created && <span className="mark">{t.created}</span>} {showHidden(card.diff.path)}
+              </p>
+              {card.diff.hunks.map((h, i) => (
+                <pre key={i} className="code wrap">
+                  {h.map((line, k) => (
+                    <span key={k} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : ''}>
+                      {showHidden(line) || ' '}
+                    </span>
+                  ))}
+                </pre>
+              ))}
+            </div>
+          )}
+          {card.plan && <div className="plan">{showHidden(card.plan)}</div>}
+          {questions.map((q, i) => {
+            const p = picks[i]
+            const role = q.multiSelect ? 'checkbox' : 'radio'
+            return (
+              <div key={i} className="question" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.question}>
+                <p>
+                  {q.header && <span className="mark">{q.header}</span>} {showHidden(q.question)}
+                  {q.multiSelect && <small> ({t.multi})</small>}
+                </p>
+                {q.options.map((o) => {
+                  const on = p.labels.includes(o.label) && (q.multiSelect || !p.own)
+                  return (
+                    <button key={o.label} className={`option ${role}`} role={role} aria-checked={on} disabled={still || !may} onClick={() => choose(i, q, o.label)}>
+                      <span>
+                        <b>{showHidden(o.label)}</b>
+                        {o.description && <small>{showHidden(o.description)}</small>}
+                      </span>
+                    </button>
+                  )
+                })}
+                <button className={`option ${role}`} role={role} aria-checked={p.own} disabled={still || !may} onClick={() => change(i, { ...p, own: q.multiSelect ? !p.own : true, labels: q.multiSelect ? p.labels : [] })}>
+                  <b>{t.own}</b>
+                </button>
+                {p.own && (
+                  <textarea
+                    className="field"
+                    rows={2}
+                    maxLength={ANSWER_MAX}
+                    value={p.text}
+                    readOnly={busy}
+                    placeholder={t.ownPlaceholder}
+                    aria-label={t.own}
+                    onChange={(e) => change(i, { ...p, text: e.target.value })}
+                  />
+                )}
+              </div>
+            )
+          })}
+          {!card.whole && <p className="caution">{t.cut}</p>}
+        </div>
+      </div>
+      <footer>
+        {!may ? (
+          <p className="dim">{card.why || t.noAllow}</p>
+        ) : (
+          !question && !seen && <p className="dim">{t.scroll}</p>
+        )}
+        <div className="row">
+          <button className="btn" disabled={still} onClick={() => onAnswer({ decision: 'deny' }, text.op.done.deny)}>
+            {question ? t.skip : card.kind === 'plan' ? t.noProceed : t.deny}
+          </button>
+          {may && (
+            <button className="btn primary" disabled={still || (question ? !answered : !seen)} onClick={allow}>
+              {question ? t.answer : card.kind === 'plan' ? t.proceed : t.allow}
+            </button>
+          )}
+        </div>
+      </footer>
+    </section>
+  )
+}

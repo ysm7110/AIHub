@@ -11,6 +11,8 @@ export interface PhoneDevice {
 }
 
 export interface PhoneLinkStatus {
+  /** false = this build does not have it (team installer): the settings show nothing */
+  available: boolean
   /** off = the default. opening = being connected. failed = wanted, but not open (why) */
   state: 'off' | 'opening' | 'open' | 'failed'
   /** one line for the user */
@@ -20,6 +22,8 @@ export interface PhoneLinkStatus {
   devices: PhoneDevice[]
   /** "허락 없이 바꾸는 방도 폰에서 쓰기" */
   unasked: boolean
+  /** the living register number ends then; 0 = there is none (used, given up after wrong tries, or over) */
+  codeUntil: number
 }
 
 /** What [연결하기] would do; shown before the user agrees. */
