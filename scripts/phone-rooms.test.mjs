@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
@@ -226,9 +226,9 @@ await test('대화는 글자와 개수만', () => {
   assert.equal(msg({}), null)
 })
 await test('CLAUDE.md: 가까운 것이 뒤에, 크기 한도, @ 는 풀지 않음', () => {
-  const paths = core.instructionPaths('C:\\p\\sub', 'C:\\Users\\u\\.claude').map((f) => f.path)
-  assert.equal(paths[1], 'C:\\p\\sub\\CLAUDE.md')
-  assert.ok(paths.includes('C:\\p\\CLAUDE.md') && paths.includes('C:\\CLAUDE.md') && paths.includes('C:\\Users\\u\\.claude\\CLAUDE.md'))
+  const paths = core.instructionPaths(join(tmpdir(), 'p', 'sub'), join(tmpdir(), 'u', '.claude')).map((f) => f.path)
+  assert.equal(paths[1], join(tmpdir(), 'p', 'sub', 'CLAUDE.md'))
+  assert.ok(paths.includes(join(tmpdir(), 'p', 'CLAUDE.md')) && paths.includes(join(parse(tmpdir()).root, 'CLAUDE.md')) && paths.includes(join(tmpdir(), 'u', '.claude', 'CLAUDE.md')))
   assert.equal(new Set(paths).size, paths.length)
   const lead = core.phoneLead([{ path: '가까움@b', text: '@docs/x.md' }, { path: '@멂', text: 'z'.repeat(99999) }])
   assert.ok(lead.indexOf('멂') < lead.indexOf('가까움') && lead.includes('@ docs/x.md') && !/@\S/.test(lead) && lead.length < 41000)
