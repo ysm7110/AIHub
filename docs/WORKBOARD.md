@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-30 | Unity 테스트 실행 방 | Unity 연결 패키지 1.2.0 에 맞추기 | src/main/extTools/servers/{toolCore,unityCore,unityTests}.ts, scripts/ext-tools-*.test.mjs, 안내 문구 |
