@@ -366,7 +366,9 @@ try {
     await assert.rejects(raw(w.port, 'GET', '/', HEAD))
   })
 
-  await test('앱을 강제로 끝내면 tailscale 자식도 끝나고 연결이 사라짐', async () => {
+  // Windows only: there the system ends the children of a killed node/Electron; Linux (GitHub's check) leaves them running. The app is Windows only.
+  if (process.platform !== 'win32') console.log('skip 앱을 강제로 끝내면 … (Windows 에서만)')
+  else await test('앱을 강제로 끝내면 tailscale 자식도 끝나고 연결이 사라짐', async () => {
     const w = await make()
     const app = spawn(process.execPath, [fileURLToPath(import.meta.url), '--hold', fake, w.tsFile, '6001'], { stdio: ['ignore', 'pipe', 'inherit'] })
     const line = await new Promise((r) => app.stdout.once('data', (d) => r(String(d).trim())))
