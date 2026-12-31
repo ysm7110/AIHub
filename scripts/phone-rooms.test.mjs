@@ -117,9 +117,13 @@ const card = (tool, input, current = null) => {
   return core.toolFacts(tool, input, { detail: summarize.summarizeToolInput(tool, input).detail, diff })
 }
 const whole = (...a) => card(...a).whole
-await test('카드: 명령 2,000자', () => {
+/** 줄 번호 말고 다른 알림 */
+const besides = (c) => ({ ...c, notes: c.notes.filter((x) => !/번째 줄부터/.test(x)) })
+await test('카드: 긴 명령도 전부 보임, 20만 자까지', () => {
   assert.equal(whole('Bash', { command: 'a'.repeat(2000) }), true)
-  assert.equal(whole('Bash', { command: 'a'.repeat(2001) }), false)
+  assert.equal(card('Bash', { command: 'a'.repeat(200000) }).detail.length, 200000)
+  assert.equal(whole('Bash', { command: 'a'.repeat(200000) }), true)
+  assert.equal(whole('Bash', { command: 'a'.repeat(200001) }), false)
   assert.equal(whole('Bash', { command: '' }), false)
   assert.equal(whole('Bash', { command: 'ls', dangerouslyDisableSandbox: true }), false)
   assert.equal(whole('Bash', { command: 'ls', dangerouslyDisableSandbox: false, timeout: 5 }), true)
@@ -127,24 +131,28 @@ await test('카드: 명령 2,000자', () => {
   assert.equal(whole('Bash', { command: 'ls \u202egnp' }), false)
   assert.equal(whole('Bash', { command: 'ls\rrm x' }), false)
 })
-await test('카드: 새 파일 800자, 80줄, 한 줄 400자', () => {
+await test('카드: 새 파일과 덮어쓰기, PC 카드가 자른 것도 전부', () => {
   const w = (content, current) => whole('Write', { file_path: 'C:\\a.txt', content }, current)
   const long = (k) => 'a'.repeat(k)
   assert.equal(w(long(400)), true)
-  assert.equal(w(long(401)), true) // 카드 글(800자)에 다 있음
-  assert.equal(w(long(800)), true)
-  assert.equal(w(long(801)), false)
+  assert.equal(w(long(401)), true)
+  assert.equal(w(long(199998)), true)
+  assert.equal(w(long(200000)), false) // 너무 김
+  assert.deepEqual(card('Write', { file_path: 'a', content: `${'줄\n'.repeat(300)}끝` }).diff.hunks, [[...Array(300).fill('+줄'), '+끝']])
+  assert.equal(card('Write', { file_path: 'a', content: '줄' }).diff, undefined) // PC 카드에 다 있으면 그대로
   assert.equal(w('줄\n'.repeat(80)), true)
-  assert.equal(w(`${long(20)}\n`.repeat(80)), true) // 800자는 넘어도 80줄은 다 보임
-  assert.equal(w(`${long(20)}\n`.repeat(81)), false)
+  assert.equal(w(`${long(20)}\n`.repeat(80)), true)
+  assert.equal(w(`${long(20)}\n`.repeat(81)), true)
   assert.equal(w('새 글', '옛 글'), true)
   assert.equal(w('새 글', UNREAD), false) // 지금 파일을 읽지 못함
-  assert.equal(w('새 글', long(401)), false) // 지워지는 줄이 잘림
-  assert.equal(card('Write', { file_path: 'a', content: 'b\nd\n' }, 'b\r\nc\r\n').notes.length, 1)
+  assert.equal(w('새 글', long(401)), true)
+  assert.deepEqual(card('Write', { file_path: 'a', content: '새 글' }, long(401)).diff.hunks, [[`-${long(401)}`, '+새 글']])
+  assert.equal(w(long(900), UNREAD), false)
+  assert.equal(besides(card('Write', { file_path: 'a', content: 'b\nd\n' }, 'b\r\nc\r\n')).notes.length, 1)
   assert.equal(w('b\n', 'b\r\n'), false) // 줄바꿈만 바뀌어 보이는 것이 없음
 })
 await test('카드: 줄바꿈 방식이 바뀌면 알림, 섞인 글은 거절만', () => {
-  const w = (before, after) => card('Write', { file_path: 'a', content: after }, before)
+  const w = (before, after) => besides(card('Write', { file_path: 'a', content: after }, before))
   const told = (before, after) => { const c = w(before, after); return !c.whole || c.notes.length > 0 }
   assert.ok(told('a\r\nb\nc\r\n', 'a\r\nb\r\nC\r\n')) // 안 보이는 줄의 줄바꿈이 바뀜
   assert.ok(told('a\nb\r\nc\r\n', 'A\r\nb\r\nc\r\n'))
@@ -159,22 +167,77 @@ await test('카드: 수정, 여러 수정, 노트북', () => {
   const e = (o) => whole('Edit', { file_path: 'a', old_string: 'x', new_string: 'y', ...o })
   assert.equal(e({}), true)
   assert.equal(e({ new_string: 'y'.repeat(400) }), true)
-  assert.equal(e({ new_string: 'y'.repeat(401) }), false)
+  assert.equal(e({ new_string: 'y'.repeat(401) }), true)
+  assert.equal(e({ new_string: `${'y'.repeat(401)}\u202e` }), false)
+  assert.equal(e({ new_string: 'y'.repeat(401), 몰래: 1 }), false)
   assert.equal(e({ new_string: 'x' }), false)
   assert.equal(e({ 몰래: 1 }), false)
   assert.equal(card('Edit', { file_path: 'a', old_string: 'x', new_string: 'y', replace_all: true }).notes.length, 1)
   assert.equal(whole('Edit', { file_path: 'a' }), false)
   const m = (k, o = {}) => whole('MultiEdit', { file_path: 'a', edits: Array.from({ length: k }, () => ({ old_string: 'x', new_string: 'y', ...o })) })
   assert.equal(m(20), true)
-  assert.equal(m(21), false)
+  assert.equal(m(21), true)
+  assert.equal(m(21, { new_string: 'x' }), false)
+  assert.equal(m(21, { 몰래: 1 }), false)
+  assert.equal(m(0), false)
   assert.equal(m(1, { 몰래: 1 }), false)
   assert.equal(whole('NotebookEdit', { notebook_path: 'a', new_source: 'x' }), false)
   assert.equal(whole('WebFetch', { url: 'https://a.b', prompt: 'x' }), true)
-  assert.equal(whole('Agent', { prompt: 'x'.repeat(5000) }), false)
+  assert.equal(whole('Agent', { prompt: 'x'.repeat(5000) }), true)
+  assert.equal(whole('Agent', { prompt: 'x'.repeat(200000) }), false)
 })
 await test('PC 카드의 − / + 보기 모양은 그대로', () => {
   assert.deepEqual(explain.editDiff('Edit', { file_path: 'a', old_string: 'x', new_string: 'y' }), { path: 'a', hunks: [['-x', '+y']] })
   assert.deepEqual(explain.editDiff('Write', { file_path: 'a', content: 'x'.repeat(401) }, null), { path: 'a', created: true, hunks: [[`+${'x'.repeat(400)}…`]] })
+})
+await test('긴 카드: 앞부분만 자주 보내고 전체는 따로 한 번', () => {
+  const both = (tool, input, current) => {
+    const diff = explain.editDiff(tool, input, current ?? null)
+    const request = { requestId: 'q', toolName: tool, summary: 's', detail: summarize.summarizeToolInput(tool, input).detail, diff }
+    const facts = core.toolFacts(tool, input, request)
+    return [false, true].map((all) => core.phoneCard(request, facts, { closed: false, mine: true }, all))
+  }
+  const content = Array.from({ length: 900 }, (_, i) => `줄 ${i} 입니다`).join('\n')
+  const [short, all] = both('Write', { file_path: 'a', content })
+  assert.deepEqual([short.long, short.whole, short.canAllow, all.long, all.canAllow], [true, true, true, undefined, true])
+  assert.ok(JSON.stringify(short).length < 4000)
+  assert.equal(all.diff.hunks[0].map((l) => l.slice(1)).join('\n'), content)
+  const command = 'echo 가나다; '.repeat(900)
+  const [c, whole] = both('Bash', { command })
+  assert.deepEqual([c.long, c.detail, whole.long, whole.detail], [true, command.slice(0, 1500), undefined, command])
+  const [one, same] = both('Bash', { command: 'ls' })
+  assert.deepEqual(one, same)
+  assert.equal(one.long, undefined)
+})
+await test('카드: 어디를 어떻게 바꾸는지 갈리면 카드도 다름', () => {
+  const same = (tool, x, y, current) => assert.notDeepEqual(card(tool, { file_path: 'a', ...x }, current), card(tool, { file_path: 'a', ...y }, current))
+  const big = 'y'.repeat(7000)
+  for (const z of ['y', big]) same('Edit', { old_string: 'test\na\nb\nx', new_string: `test\na\nb\n${z}` }, { old_string: 'prod\na\nb\nx', new_string: `prod\na\nb\n${z}` })
+  const e = (one, two) => ({ edits: [{ old_string: 'a', new_string: 'c', replace_all: one }, { old_string: 'b', new_string: 'd', replace_all: two }] })
+  same('MultiEdit', e(true, false), e(false, true))
+  same('Write', { content: 'a'.repeat(6010) }, { content: `${'a'.repeat(6010)}\n` })
+  same('Write', { content: 'a\nb\n' }, { content: 'a\r\nb\r\n' })
+  const ed = (old_string, new_string) => ({ old_string, new_string })
+  same('Edit', ed('x', 'y\n'), ed('x\n', 'y'))
+  same('Edit', ed('x', 'y'), ed('x\n', 'y\n'))
+  same('MultiEdit', { edits: [ed('a', 'b\n'), ed('c', 'd')] }, { edits: [ed('a', 'b'), ed('c', 'd\n')] })
+  same('Write', { content: 'a\nB' }, { content: 'a\r\nB\r\n' }, 'a\nb\n')
+  assert.ok(card('Write', { file_path: 'a', content: 'a\r\nB\r\n' }, 'a\nb\n').notes.includes('2번째 줄부터 글이 바뀌어요.'))
+  same('Edit', ed('a\nb', 'a\nB'), ed('a\r\nb', 'a\r\nB'))
+  for (const c of ['\u200d[U+200D]', '[U+200D]\u200d']) assert.equal(whole('Write', { file_path: 'a', content: c }), false)
+  const all = 'a\nb\nx\nc\nd\na\nb\nx\nc\nd\n'
+  const win = (s) => ({ content: s.replace(/\n/g, '\r\n') })
+  same('Write', win(all.replace('x', 'X')), win(all.replace(/x(?!.*x)/s, 'X')), all)
+  same('Write', { content: 'a\u200db\n' }, { content: 'a[U+200D]b\n' })
+  for (const c of ['\u200d', '\u3164', '\ufe0f', '\u00a0']) assert.equal(whole('Bash', { command: `echo a${c}b` }), false)
+  assert.notDeepEqual(card('Bash', { command: 'a', timeout: 1000 }), card('Bash', { command: 'a', timeout: 120000 }))
+  const titled = (toolName) => core.phoneCard({ requestId: 'q', toolName, summary: 'ls' }, null, { closed: false, mine: true }).title
+  assert.notEqual(titled('Bash'), titled('PowerShell'))
+  const file = 'x\na\nb\nc\nd\nx\na\nb\nc\nd\n'
+  same('Write', { content: file.replace(/b/, 'B') }, { content: file.replace(/b(?!.*b)/s, 'B') }, file)
+  for (const c of ['\u200c', '\u200d', '\u034f', '\u3164', '\u00a0', '\n']) assert.equal(whole('Write', { file_path: `a${c}.txt`, content: 'x\n' }), false, JSON.stringify(c))
+  assert.equal(whole('Write', { file_path: 'C:\\내 폴더\\a b.txt', content: 'x\n' }), true)
+  assert.equal(whole('Write', { file_path: 'a', content: '가\n' }, '\ufffd\ufffd\n'), false) // UTF-8 이 아닌 파일
 })
 await test('카드: 질문과 계획', () => {
   const q = (o = {}, opt = {}) => {
@@ -517,8 +580,33 @@ await test('답하기: 번호·종류가 맞아야 하고 첫 답만', async () 
   assert.equal((await answer(b.card)).error, 'gone')
   assert.equal((await b.done).behavior, 'deny')
 })
+await test('긴 카드: 전체를 받아 간 화면만 허락할 수 있음', async () => {
+  await start(() => send('일'))
+  const command = 'echo 가나다; '.repeat(900)
+  const a = await openCard('Bash', { command })
+  assert.deepEqual([a.card.long, a.card.canAllow, a.card.seal], [true, true, undefined])
+  for (const seal of [undefined, 'x'.repeat(36)]) {
+    const no = await answer(a.card, { seal })
+    assert.deepEqual([no.error, no.message], ['blocked', core.PHONE_SAYS.rest])
+  }
+  assert.equal(runs.get('r').pending.size, 1)
+  const { runId } = runs.get('r')
+  assert.equal(phoneRooms.card('r', 'x', a.card.requestId, false), null)
+  assert.equal(phoneRooms.card('r', runId, 'x', false), null)
+  assert.equal(phoneRooms.card('없음', runId, a.card.requestId, false), null)
+  const all = phoneRooms.card('r', runId, a.card.requestId, false)
+  assert.equal(all.detail, command)
+  assert.equal((await answer(a.card, { seal: all.seal })).ok, true)
+  assert.equal((await a.done).behavior, 'allow')
+  assert.equal(phoneRooms.card('r', runId, a.card.requestId, false), null)
+  const b = await openCard('Bash', { command })
+  assert.equal((await answer(b.card, { seal: all.seal })).error, 'blocked') // 다른 카드의 확인값
+  assert.equal((await answer(b.card, { decision: 'deny' })).ok, true)
+  const c = await openCard()
+  assert.equal((await answer(c.card)).ok, true)
+})
 await test('잘린 카드와 PC 에서 시작한 실행: 거절만, 스위치가 켜지면 PC 실행도(잘린 것은 그대로)', async () => {
-  const long = { command: 'a'.repeat(2001) }
+  const long = { command: 'a'.repeat(200001) }
   await start(() => send('일'))
   const a = await openCard('Bash', long)
   assert.equal(a.card.canAllow, false)

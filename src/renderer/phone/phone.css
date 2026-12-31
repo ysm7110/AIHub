@@ -1,5 +1,5 @@
 /* [phone] The phone page. Colors are the app's own (src/renderer/styles.css :root, light: Settings/theme.ts);
-   here they follow the phone's dark / light setting. */
+   here they follow the phone's dark / light setting. Look: docs/plans/2026-12-31-phone-look.md */
 :root {
   color-scheme: dark;
   --bg: #111218;
@@ -34,10 +34,10 @@
     --text-dim: #5e6378;
     --accent: #6353e8;
     --accent-weak: rgba(99, 83, 232, 0.12);
-    --danger: #cf2a35;
+    --danger: #c02531;
     --ok: #18774d;
-    --st-work: #15803d;
-    --st-wait: #8a5a00;
+    --st-work: #116530;
+    --st-wait: #7a4f00;
   }
 }
 
@@ -55,12 +55,16 @@ body {
   font: 16px/1.55 var(--font);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 h1,
 h2,
+h3,
+h4,
 p,
 pre,
-ul {
+ul,
+blockquote {
   margin: 0;
   padding: 0;
 }
@@ -90,6 +94,15 @@ p.dim {
 .cut {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* read aloud, not shown */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
@@ -133,14 +146,14 @@ main.center {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 56px;
+  min-height: 60px;
   padding: 6px var(--side);
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
 }
 .head h1 {
   flex: 1;
-  font-size: 18px;
+  font-size: 20px;
   line-height: 1.35;
 }
 .head-name {
@@ -161,11 +174,12 @@ main.center {
   min-width: var(--tap);
   padding: 8px 14px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-elev);
   font-weight: 600;
   font-size: 15px;
   line-height: 1.3;
+  word-break: keep-all;
   touch-action: manipulation;
 }
 .btn:active:not(:disabled),
@@ -186,9 +200,10 @@ main.center {
   border-color: transparent;
   color: var(--text-dim);
 }
-.btn.stop {
+.btn.stop,
+.btn.deny {
   color: var(--danger);
-  border-color: currentColor;
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
 }
 .btn:disabled {
   opacity: 0.45;
@@ -196,6 +211,7 @@ main.center {
 .btn.wide {
   width: 100%;
   min-height: 52px;
+  font-size: 16px;
 }
 .back {
   margin-left: calc(var(--side) * -1);
@@ -215,7 +231,7 @@ main.center {
   min-height: var(--tap);
   padding: 9px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg);
   font-size: 16px;
   line-height: 1.5;
@@ -247,13 +263,39 @@ main.center {
   width: 100%;
   max-width: 360px;
 }
+.login-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.login-mark path {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2;
+}
+.login-mark circle {
+  fill: var(--accent);
+}
+.login-step {
+  margin-bottom: -10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
 .login h1 {
   font-size: 22px;
+  line-height: 1.35;
 }
 .login form {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 18px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elev);
   text-align: left;
 }
 .login form .btn {
@@ -263,48 +305,31 @@ main.center {
   font-weight: 600;
 }
 .code-field {
+  min-height: 54px;
   font-size: 24px;
   letter-spacing: 0.15em;
+  text-align: center;
 }
 
-/* ---- 방 목록 */
-.rooms {
-  list-style: none;
-}
-.room {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-  padding: 12px var(--side);
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  text-align: left;
-}
-.room-top,
-.room-sub {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-.room-top b {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.room-sub {
-  font-size: 13px;
-  color: var(--text-dim);
-}
-.room-sub span:last-child {
-  flex: none;
-}
+/* ---- 상태: a shape and a word, not only a color */
 .state {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
-  line-height: 1.8;
+  line-height: 1.7;
   font-weight: 600;
+  white-space: nowrap;
   color: var(--st-ready);
+}
+.state::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
 }
 .state.working {
   color: var(--st-work);
@@ -312,8 +337,75 @@ main.center {
 .state.waiting {
   color: var(--st-wait);
 }
+.state.working::before,
+.state.waiting::before,
+.state.stopping::before {
+  background: currentColor;
+}
+.state.waiting::before {
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+.state.stopping::before {
+  border-radius: 1px;
+}
+.head-name .state {
+  margin-right: 4px;
+}
+
+/* ---- 방 목록 */
+.rooms {
+  list-style: none;
+  padding: 12px var(--side) 20px;
+}
+.rooms li + li {
+  margin-top: 10px;
+}
+.room {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elev);
+  text-align: left;
+  touch-action: manipulation;
+}
+.room-top,
+.room-sub {
+  display: flex;
+  gap: 10px;
+}
+.room-top b {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.room-sub {
+  align-items: center;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.room-sub .cut {
+  flex: 1;
+  min-width: 0;
+}
+.engine {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-weight: 600;
+  color: var(--text);
+}
+.room-sub span:last-child {
+  flex: none;
+}
 .room.waiting {
-  background: color-mix(in srgb, var(--st-wait) 9%, transparent);
+  border-color: color-mix(in srgb, var(--st-wait) 55%, var(--border));
+  background: color-mix(in srgb, var(--st-wait) 9%, var(--bg-elev));
 }
 .marks {
   display: flex;
@@ -323,10 +415,14 @@ main.center {
 .mark {
   padding: 1px 7px;
   border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-dim);
+}
+.mark.warn {
+  border-color: color-mix(in srgb, var(--st-wait) 50%, var(--border));
+  color: var(--st-wait);
 }
 
 /* ---- 대화 */
@@ -345,36 +441,48 @@ main.center {
   height: 100%;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding: 12px var(--side);
+  padding: 14px var(--side);
 }
 .msg {
-  margin-bottom: 18px;
+  position: relative;
+  margin-bottom: 22px;
 }
 .msg h2 {
+  margin-bottom: 4px;
   font-size: 13px;
   color: var(--text-dim);
 }
+.msg h2 .state {
+  margin-left: 6px;
+}
 .msg.me {
-  margin-left: 28px;
-  padding: 8px 12px;
-  border-radius: 8px;
+  width: fit-content;
+  max-width: 86%;
+  margin-left: auto;
+  padding: 9px 13px;
+  border-radius: 16px 16px 4px 16px;
   background: var(--accent-weak);
+}
+.plain,
+.table {
+  overflow-wrap: anywhere;
 }
 .plain {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .plain + *,
 .code + * {
   margin-top: 8px;
 }
-.plain code {
+.plain code,
+.table code {
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--bg-hover);
   font: 0.9em var(--font-mono);
 }
-.plain a {
+.plain a,
+.table a {
   color: inherit;
   text-decoration-color: var(--accent);
   text-underline-offset: 3px;
@@ -384,7 +492,7 @@ main.center {
   overflow-x: auto;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-elev);
   font: 14px/1.5 var(--font-mono);
   tab-size: 2;
@@ -393,8 +501,104 @@ main.center {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* an AI answer: ./markdown.ts */
+.md > * {
+  margin: 0;
+}
+.md > * + * {
+  margin-top: 10px;
+}
+.md h3,
+.md h4 {
+  line-height: 1.4;
+}
+.md h3 {
+  font-size: 18px;
+}
+.md h3.top {
+  font-size: 21px;
+}
+.md h4 {
+  font-size: 16px;
+}
+.md > * + h3,
+.md > * + h4 {
+  margin-top: 18px;
+}
+.md hr {
+  height: 1px;
+  border: 0;
+  background: var(--border-strong);
+}
+.md > hr,
+.md > hr + * {
+  margin-top: 16px;
+}
+.md blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-dim);
+}
+.list {
+  list-style: none;
+}
+.list li {
+  display: flex;
+  gap: 8px;
+}
+.list li + li {
+  margin-top: 6px;
+}
+.list .bullet {
+  flex: none;
+  min-width: 12px;
+  color: var(--text-dim);
+}
+.list .plain {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.list .d1 {
+  margin-left: 18px;
+}
+.list .d2 {
+  margin-left: 34px;
+}
+.list .d3 {
+  margin-left: 48px;
+}
+.table {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.table table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.table th,
+.table td {
+  min-width: 84px;
+  max-width: 240px;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.table th {
+  background: var(--bg-elev);
+}
+.table td {
+  border-top: 1px solid var(--border);
+}
 .note {
-  margin: 4px 0 16px;
+  margin: 4px 0 18px;
   font-size: 13px;
   text-align: center;
   color: var(--text-dim);
@@ -403,6 +607,7 @@ main.center {
   position: absolute;
   right: var(--side);
   bottom: 10px;
+  border-radius: 22px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
 }
 
@@ -444,8 +649,12 @@ div.bar {
 .composer .row {
   align-items: flex-end;
 }
+.composer .field {
+  border-radius: 14px;
+}
 .composer .btn {
   flex: none;
+  border-radius: 14px;
 }
 
 /* ---- 카드 */
@@ -455,7 +664,8 @@ div.bar {
   max-height: 80%;
   display: flex;
   flex-direction: column;
-  border-top: 2px solid var(--st-wait);
+  border-top: 3px solid var(--st-wait);
+  border-radius: 16px 16px 0 0;
   background: var(--bg-elev);
 }
 [data-short] .card {
@@ -466,7 +676,10 @@ div.bar {
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
-  padding: 10px var(--side) 6px;
+  padding: 12px var(--side) 8px;
+}
+.card > header b {
+  font-size: 17px;
 }
 .card small {
   color: var(--text-dim);
@@ -476,7 +689,7 @@ div.bar {
   min-height: 0;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding: 0 var(--side) 10px;
+  padding: 0 var(--side) 12px;
 }
 .card-body > div {
   display: flex;
@@ -495,8 +708,9 @@ div.bar {
   overflow-wrap: anywhere;
 }
 .caution {
-  padding-left: 10px;
+  padding: 6px 10px;
   border-left: 3px solid var(--st-wait);
+  background: color-mix(in srgb, var(--st-wait) 8%, transparent);
   font-size: 15px;
 }
 .diff {
@@ -508,7 +722,7 @@ div.bar {
 .diff pre {
   padding: 6px 0;
 }
-.diff pre span {
+.diff pre > span {
   display: block;
   padding: 0 10px;
 }
@@ -517,6 +731,10 @@ div.bar {
 }
 .diff .del {
   background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+/* tabs, and spaces at the end of a line */
+.gap {
+  background: color-mix(in srgb, var(--st-wait) 28%, transparent);
 }
 .question {
   display: flex;
@@ -530,7 +748,7 @@ div.bar {
   min-height: 48px;
   padding: 8px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg);
   text-align: left;
   overflow-wrap: anywhere;
@@ -565,6 +783,21 @@ div.bar {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px var(--side);
+  padding: 10px var(--side) 12px;
   border-top: 1px solid var(--border);
+}
+/* far apart and of different size: a thumb must not hit the wrong one */
+.card footer .row {
+  gap: 14px;
+}
+.card footer .btn {
+  min-height: 50px;
+}
+.card footer .btn.primary {
+  flex: 1.5;
+}
+.hint {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--st-wait);
 }

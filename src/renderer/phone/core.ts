@@ -20,8 +20,8 @@ export function mergeMessages(old: PhoneMessage[], view: PhoneRoomView): PhoneMe
 export const showHidden = (text: string): string =>
   text.replace(
     // eslint-disable-next-line no-control-regex
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
-    (c) => `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2800\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu,
+    (c) => `[U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`
   )
 
 export type Block = { code: boolean; text: string }
@@ -31,7 +31,7 @@ export function blocks(text: string): Block[] {
   let lines: string[] = []
   let fence = ''
   const flush = (code: boolean): void => {
-    const t = code ? lines.join('\n') : lines.join('\n').replace(/^\n+|\s+$/g, '')
+    const t = code ? lines.join('\n') : lines.join('\n').replace(/^\n+/, '').trimEnd()
     if (t) out.push({ code, text: t })
     lines = []
   }

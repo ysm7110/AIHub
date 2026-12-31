@@ -132,7 +132,7 @@ export class PhoneServer {
         if (f) return this.send(q, r, 200, f.type, f.body, path === '/' ? {} : { 'Cache-Control': 'private, max-age=86400, immutable' })
       }
       const route = routeOf(q.method, path)
-      if (!route || (cut >= 0 && route !== 'GET /api/room')) throw new Refuse(404, 'bad', T.notFound)
+      if (!route || (cut >= 0 && route !== 'GET /api/room' && route !== 'GET /api/card')) throw new Refuse(404, 'bad', T.notFound)
       const site = q.headers['sec-fetch-site']
       if (site !== undefined && site !== 'same-origin') throw new Refuse(403, 'blocked', T.refused)
       if (this.working >= AT_ONCE) throw new Refuse(429, 'busy', T.busy)
@@ -220,6 +220,13 @@ export class PhoneServer {
         const view = rooms.view(p[0][1], unasked)
         if (!view) throw new Refuse(404, 'gone', T.gone)
         return { body: view }
+      }
+      case 'GET /api/card': {
+        const p = [...new URLSearchParams(query)]
+        if (p.length !== 3 || ['id', 'run', 'request'].some((k, i) => p[i][0] !== k || !isId(p[i][1]))) throw new Refuse(400, 'bad', T.badRequest)
+        const card = rooms.card(p[0][1], p[1][1], p[2][1], unasked)
+        if (!card) throw new Refuse(404, 'gone', T.gone)
+        return { body: card }
       }
       case 'POST /api/logout': {
         this.note(login, auth.device(login)?.name ?? '', 'logout', true)

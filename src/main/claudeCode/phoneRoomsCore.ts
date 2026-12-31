@@ -2,7 +2,7 @@
 // ./runner.ts). Plan: docs/plans/2026-12-30-phone-rooms.md §2, §6. When in doubt: the stricter answer.
 import { dirname, isAbsolute, join, parse } from 'node:path'
 import { parse as parseToml } from 'smol-toml'
-import type { CcEngine, CcMessage, CcPermissionRequest, CcRoom } from '../../shared/ipc'
+import type { CcEngine, CcMessage, CcPermissionDiff, CcPermissionRequest, CcRoom } from '../../shared/ipc'
 import { PHONE_TEXT_MAX, type PhoneCard, type PhoneMessage } from '../../shared/phoneApi'
 import { planText, planWhole, questionsWhole, type AskCard } from './ask'
 import { diffFactsOf } from './explain'
@@ -21,6 +21,7 @@ export const PHONE_SAYS = {
   failed: '처리하지 못했어요. PC 에서 확인해 주세요.',
   external: '외부 도구 카드는 PC 에서만 허락할 수 있어요.',
   pcRun: 'PC 에서 시작한 작업이라 폰에서는 거절만 돼요.',
+  rest: '긴 내용을 다 불러오지 않아 허락하지 않았어요. 폰 화면을 새로 고친 뒤 끝까지 읽어 주세요.',
   cut: '카드에 다 담기지 않은 내용이 있어 폰에서는 거절만 돼요.',
   changed: '작업을 시작한 뒤 방의 폴더나 권한, 도우미 같은 설정이 바뀌어 폰에서는 거절만 돼요.',
   gate: '승인 카드를 거치지 않는 연결이라 거절했어요.',
@@ -170,16 +171,33 @@ export interface CardFacts {
   whole: boolean
   /** what the call asks for beside that, in words */
   notes: string[]
-  /** absent = the card's − / + view says it */
+  /** absent = the − / + view says it */
   detail?: string
+  /** the view with nothing left out, when the PC's card had to cut it */
+  diff?: CcPermissionDiff
 }
 
-const DETAIL_MAX = 4000
+/** letters a phone can be shown of one call. A longer one is refused only: nobody reads that on a phone */
+export const FULL_MAX = 200_000
+/** a card with more than this is not sent along every few seconds: its beginning, and the rest once (PhoneCard.long) */
+const INLINE_MAX = 6000
+const START_MAX = 1500
+const hunksSize = (hunks: string[][]): number => hunks.reduce((n, h) => h.reduce((m, l) => m + l.length + 1, n), 0)
 /** Characters that draw nothing or turn the reading direction: what is read could be something else than what runs. */
 // eslint-disable-next-line no-control-regex
 const ODD_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]|\r(?!\n)/u
 const odd = (v: unknown): boolean =>
   typeof v === 'string' ? ODD_RE.test(v) : !!v && typeof v === 'object' && Object.entries(v).some(([k, x]) => ODD_RE.test(k) || odd(x))
+
+/** Everything else that draws nothing, or only looks like a space. In a text the page writes such a letter out as [U+200D] and a note counts them
+ *  (the same could be typed as letters); a command or another call with one is refused only */
+const UNSEEN_RE = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u2800\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu
+const unseen = (v: unknown): number =>
+  typeof v === 'string' ? (v.match(UNSEEN_RE)?.length ?? 0) : v && typeof v === 'object' ? Object.values(v).reduce((n: number, x) => n + unseen(x), 0) : 0
+/** a real one next to the same thing typed as letters: which is which could not be told */
+const mixedUp = (v: unknown): boolean => unseen(v) > 0 && JSON.stringify(v).includes('[U+')
+/** In a path nothing may hide at all: two names that look the same are two files */
+const ODD_PATH_RE = /[\p{Default_Ignorable_Code_Point}\p{C}\p{Zl}\p{Zp}\u2800]|[^\S ]/u
 
 /** what the phone's card says of each tool; a call with anything else in it is not whole */
 const FIELDS: Record<string, readonly string[]> = {
@@ -199,45 +217,72 @@ export function toolFacts(tool: string, input: Record<string, unknown>, request:
   if (!fields) {
     const all = JSON.stringify(input, null, 2)
     // (a notebook's cell: what it replaces or deletes is not in the call)
-    return { whole: tool !== 'NotebookEdit' && all.length <= DETAIL_MAX && !odd(input), notes, detail: all.slice(0, DETAIL_MAX) }
+    return { whole: tool !== 'NotebookEdit' && all.length <= FULL_MAX && !odd(input) && !unseen(input), notes, detail: all.slice(0, FULL_MAX) }
   }
-  const clean = onlyThese(input, fields) && !odd(input)
+  const clean = onlyThese(input, fields) && !odd(input) && !mixedUp(input)
+  const hidden = unseen(input)
   if (tool === 'Bash' || tool === 'PowerShell') {
     if (input.run_in_background === true) notes.push('답변이 끝난 뒤에도 뒤에서 계속 도는 명령이에요.')
+    if (typeof input.timeout === 'number') notes.push(`${input.timeout / 1000}초 안에 끝나지 않으면 멈춰요.`)
     const { command } = input
-    return { whole: clean && typeof command === 'string' && !!command.trim() && request.detail === command, notes, detail: request.detail }
+    const fits = typeof command === 'string' && command.length <= FULL_MAX
+    return { whole: clean && !hidden && fits && !!command.trim(), notes, detail: fits ? command : request.detail }
   }
   const edits = tool === 'MultiEdit' ? (Array.isArray(input.edits) ? (input.edits as unknown[]) : []) : [input]
-  if (edits.some((e) => !!e && (e as { replace_all?: unknown }).replace_all === true)) notes.push('같은 글이 있는 곳을 모두 바꿔요.')
+  const nth = (i: number): string => (edits.length > 1 ? `${i + 1}번째 수정: ` : '')
+  edits.forEach((e, i) => {
+    if (e && (e as { replace_all?: unknown }).replace_all === true) notes.push(`${nth(i)}같은 글이 있는 곳을 모두 바꿔요.`)
+  })
   const known = tool !== 'MultiEdit' || edits.every((e) => !!e && typeof e === 'object' && onlyThese(e, EDIT_FIELDS))
   const facts = request.diff ? diffFactsOf(request.diff) : null
-  if (facts?.endings) notes.push('줄바꿈 방식이나 파일 끝의 줄바꿈도 바뀌어요.')
-  if (facts?.mixed) return { whole: false, notes }
+  facts?.endings.forEach((e, i) => e && notes.push(`${nth(i)}줄바꿈: ${e}`))
+  if (hidden) notes.push(`눈에 안 보이는 글자가 ${hidden}개 있어요. [U+…] 로 보여 드려요.`)
+  if (facts?.noLastNewline) notes.push('파일 끝에 줄바꿈이 없어요.')
+  if (facts?.crlf) notes.push('줄바꿈이 Windows 방식(CRLF)이에요.')
+  if (facts?.from) notes.push(`${facts.from}번째 줄부터 글이 바뀌어요.`)
+  if (facts?.mixed || typeof input.file_path !== 'string' || ODD_PATH_RE.test(input.file_path)) return { whole: false, notes }
   if (facts?.whole) return { whole: clean && known, notes }
-  // a new file of a few long lines: the text of the card has all of it
-  const fits = tool === 'Write' && request.diff?.created === true && typeof input.content === 'string' && request.detail === `${input.file_path}\n\n${input.content}`
-  return { whole: clean && fits, notes, ...(fits || !request.diff ? { detail: request.detail } : {}) }
+  // cut on the PC's card (it has the file one click away): the phone gets every line
+  if (request.diff && facts?.full && hunksSize(facts.full) <= FULL_MAX) {
+    const { path, created } = request.diff
+    return { whole: clean && known, notes, diff: { path, ...(created ? { created } : {}), hunks: facts.full } }
+  }
+  return { whole: false, notes, ...(request.diff ? {} : { detail: request.detail }) }
 }
 
-export const questionFacts = (raw: unknown, card: AskCard): CardFacts => ({ whole: questionsWhole(raw, card) && !odd(raw), notes: [] })
+export const questionFacts = (raw: unknown, card: AskCard): CardFacts => ({ whole: questionsWhole(raw, card) && !odd(raw) && !mixedUp(raw), notes: [] })
 
 export function planFacts(input: Record<string, unknown>): CardFacts {
   // older programs: commands the plan wants to be allowed with it
   const asks = Array.isArray(input.allowedPrompts) ? input.allowedPrompts : []
   return {
-    whole: planWhole(input) && !odd(planText(input)) && !odd(asks),
+    whole: planWhole(input) && !odd(planText(input)) && !odd(asks) && !mixedUp([planText(input), asks]),
     notes: asks.length ? [`계획이 함께 부탁한 것: ${JSON.stringify(asks)}`] : []
   }
 }
 
-const TOOL_KO: Record<string, string> = { Bash: '명령 실행', PowerShell: '명령 실행', Write: '파일 쓰기', Edit: '파일 수정', MultiEdit: '파일 수정', NotebookEdit: '노트북 수정', WebFetch: '웹 페이지 읽기', WebSearch: '웹 검색', Task: '하위 작업', Agent: '하위 작업' }
+/** the first lines, about START_MAX letters */
+function startOf(hunks: string[][]): string[][] {
+  const out: string[] = []
+  let left = START_MAX
+  for (const l of hunks[0] ?? []) {
+    if (left <= 0) break
+    out.push(l.slice(0, left))
+    left -= l.length + 1
+  }
+  return [out]
+}
+
+const TOOL_KO: Record<string, string> = { Bash: '명령 실행(Bash)', PowerShell: '명령 실행(PowerShell)', Write: '파일 쓰기', Edit: '파일 수정', MultiEdit: '파일 수정', NotebookEdit: '노트북 수정', WebFetch: '웹 페이지 읽기', WebSearch: '웹 검색', Task: '하위 작업', Agent: '하위 작업' }
 
 /** closed = the room changes things without asking and the PC's switch is off · mine = the run may be answered from a phone ·
- *  changed = the room's folder, permission or helpers are not the run's any more · outside = a command of an outside program that is always asked */
+ *  changed = the room's folder, permission or helpers are not the run's any more · outside = a command of an outside program that is always asked ·
+ *  all = also the rest of a long one */
 export function phoneCard(
   request: CcPermissionRequest,
   facts: CardFacts | null,
-  may: { closed: boolean; mine: boolean; changed?: boolean; outside?: boolean }
+  may: { closed: boolean; mine: boolean; changed?: boolean; outside?: boolean },
+  all = false
 ): PhoneCard {
   const kind = request.kind ?? 'tool'
   const external = kind === 'external' || !!may.outside || request.toolName.startsWith('mcp__')
@@ -245,12 +290,16 @@ export function phoneCard(
   const why = external ? PHONE_SAYS.external : may.closed ? PHONE_SAYS.closed : !may.mine ? PHONE_SAYS.pcRun : may.changed ? PHONE_SAYS.changed : !whole ? PHONE_SAYS.cut : ''
   const tool = TOOL_KO[request.toolName] ?? request.toolName
   const title = kind === 'tool' ? [tool, request.summary].filter(Boolean).join(' · ') : request.summary
+  const { detail } = facts ?? {}
+  const diff = facts?.diff ?? request.diff
+  const long = kind === 'tool' && !all && (detail !== undefined ? detail.length : diff ? hunksSize(diff.hunks) : 0) > INLINE_MAX
   return {
     requestId: request.requestId,
     kind,
     title,
-    ...(kind === 'tool' && facts?.detail !== undefined ? { detail: facts.detail } : {}),
-    ...(kind === 'tool' && request.diff && facts?.detail === undefined ? { diff: request.diff } : {}),
+    ...(kind === 'tool' && detail !== undefined ? { detail: long ? detail.slice(0, START_MAX) : detail } : {}),
+    ...(kind === 'tool' && diff && detail === undefined ? { diff: long ? { ...diff, hunks: startOf(diff.hunks) } : diff } : {}),
+    ...(long ? { long } : {}),
     ...(request.plan !== undefined ? { plan: request.plan } : {}),
     ...(request.questions ? { questions: request.questions } : {}),
     cautions: [...(request.explain ?? []).filter((n) => n.caution).map((n) => n.text), ...(facts?.notes ?? [])],

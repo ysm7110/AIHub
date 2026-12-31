@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import type { PhoneAuthStart, PhoneState } from '../../shared/phoneApi'
 import { canConfirm, codeOf, confirmMe, finishRegister, makeKey, messageOf, startRegister } from './api'
+import { fill } from './core'
 import text from './text.json'
 
 const t = text.login
@@ -101,6 +102,16 @@ export function Login({ ended, hasDevices, onIn }: Props): React.JSX.Element {
 
   return (
     <main className="screen center login">
+      <p className="login-mark">
+        <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+          <path d="M12 6 6 17M12 6l6 11M6 17h12" />
+          <circle cx="12" cy="6" r="3.5" />
+          <circle cx="6" cy="17" r="3.5" />
+          <circle cx="18" cy="17" r="3.5" />
+        </svg>
+        {text.app}
+      </p>
+      {step !== 'enter' && <p className="login-step">{fill(t.step, step === 'code' ? 1 : 2)}</p>}
       <h1>{step === 'enter' ? t.title : t.codeTitle}</h1>
       {step === 'enter' && (
         <>

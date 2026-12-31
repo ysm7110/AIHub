@@ -16,6 +16,8 @@ export const PHONE_ROUTES = {
   'GET /api/rooms': { login: true, fresh: false },
   /** ?id=<roomId> */
   'GET /api/room': { login: true, fresh: false },
+  /** ?id=<roomId>&run=<runId>&request=<requestId>: one card with all of its text (PhoneCard.long) */
+  'GET /api/card': { login: true, fresh: false },
   'POST /api/send': { login: true, fresh: true },
   /** 'deny' needs no fresh login, everything else does (checked by the entrance from the body) */
   'POST /api/answer': { login: true, fresh: false },
@@ -100,10 +102,15 @@ export interface PhoneCard {
   /** the whole command / text. When something is missing, whole = false */
   detail?: string
   diff?: CcPermissionDiff
+  /** detail / diff hold only the beginning here. The page gets all of it once from GET /api/card, and [이번만 허락] stays asleep
+   *  until that was read to its end */
+  long?: boolean
+  /** only from GET /api/card: shows that all of it was sent; goes back with the answer (PhoneAnswerReq.seal) */
+  seal?: string
   plan?: string
   questions?: CcQuestion[]
   cautions: string[]
-  /** true = everything the answer is about is in this card (compared with the original in main) */
+  /** true = everything the answer is about is in this card, with GET /api/card for a long one (compared with the original in main) */
   whole: boolean
   /** false = only refusing is possible; why = one line for the user */
   canAllow: boolean
@@ -138,6 +145,8 @@ export interface PhoneAnswerReq {
   /** question: 'allow' together with answers */
   decision: 'allow' | 'deny'
   answers?: Record<string, string>
+  /** needed to allow a long card */
+  seal?: string
 }
 export interface PhoneStopReq {
   onceId: string
@@ -153,6 +162,8 @@ export type PhoneResult = { ok: true } | ({ ok: false } & PhoneError)
 export interface PhoneRoomsPort {
   list(unasked: boolean): PhoneRoom[]
   view(roomId: string, unasked: boolean): PhoneRoomView | null
+  /** the whole card; null = it is not open any more */
+  card(roomId: string, runId: string, requestId: string, unasked: boolean): PhoneCard | null
   send(req: PhoneSendReq, unasked: boolean, alive: () => boolean): Promise<PhoneResult>
   answer(req: PhoneAnswerReq, unasked: boolean, alive: () => boolean): Promise<PhoneResult>
   stop(req: PhoneStopReq): Promise<PhoneResult>

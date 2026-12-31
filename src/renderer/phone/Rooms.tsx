@@ -81,14 +81,13 @@ export function Rooms({ reread, onSignedOut, onLogout, onOpen }: Props): React.J
                   <StateLabel state={r.state} />
                 </span>
                 <span className="room-sub">
-                  <span className="cut">
-                    {text.engine[r.engine]} · {r.folder}
-                  </span>
+                  <span className="engine">{text.engine[r.engine]}</span>
+                  <span className="cut">{r.folder}</span>
                   <span>{ago(r.updatedAt)}</span>
                 </span>
                 {(r.unasked || !r.open) && (
                   <span className="marks">
-                    {r.unasked && <span className="mark">{t.unasked}</span>}
+                    {r.unasked && <span className="mark warn">{t.unasked}</span>}
                     {!r.open && <span className="mark">{t.closed}</span>}
                   </span>
                 )}

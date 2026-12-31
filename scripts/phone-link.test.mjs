@@ -97,6 +97,7 @@ async function make(more = {}) {
     hold: null,
     list: (unasked) => [{ id: 'r1', name: '방 하나', engine: 'claude', folder: 'x', state: 'idle', updatedAt: 1, open: true, unasked }],
     view: (id) => (id === 'r1' ? { room: { id }, messages: [], more: false, live: '', runId: null, cards: [], canSend: true } : null),
+    card: (id, run, request) => (id === 'r1' && run === 'run1' && request === 'q1' ? { requestId: 'q1', detail: '전부' } : null),
     act: async (what, req, unasked, alive) => {
       calls.push([what, req, unasked])
       rooms.alive = alive
@@ -426,7 +427,7 @@ try {
     const w = keep(await opened())
     const s = await w.phone.state()
     assert.deepEqual({ ...s, token: '' }, { loggedIn: false, leftMs: 0, freshMs: 0, hasDevices: false, token: '', session: '' })
-    for (const p of ['/api/rooms', '/api/room?id=r1']) no(await w.phone.get(p), 401, 'login')
+    for (const p of ['/api/rooms', '/api/room?id=r1', '/api/card?id=r1&run=run1&request=q1']) no(await w.phone.get(p), 401, 'login')
     for (const p of ['send', 'answer', 'stop', 'logout']) no(await w.phone.post(`/api/${p}`, send()), 401, 'login')
     no(await w.phone.get('/api/rooms', { cookie: `__Host-aihub=${'a'.repeat(43)}` }), 401, 'login')
     no(await w.phone.post('/api/login/start'), 403, 'blocked')
@@ -455,6 +456,9 @@ try {
     for (const more of [{ kind: 'x' }, { decision: 'always' }, { runId: '' }, { answers: { a: 1 } }, { answers: { a: 'b' } }, { kind: 'question', answers: [] }]) no(await w.phone.post('/api/answer', answer(more)), 400, 'bad')
     for (const q of ['', '?id=', '?id=r1&id=r2', '?id=r1&x=1', '?x=r1', '?id=..%2f']) no(await w.phone.get(`/api/room${q}`), 400, 'bad')
     no(await w.phone.get('/api/room?id=nope'), 404, 'gone')
+    for (const q of ['', '?id=r1', '?id=r1&run=run1&request=q1&x=1', '?run=run1&id=r1&request=q1', '?id=r1&run=run1&request=..%2f', '?id=r1&run=&request=q1']) no(await w.phone.get(`/api/card${q}`), 400, 'bad')
+    no(await w.phone.get('/api/card?id=r1&run=run2&request=q1'), 404, 'gone')
+    assert.equal((await w.phone.get('/api/card?id=r1&run=run1&request=q1')).json.detail, '전부')
     assert.equal(w.calls.length, 0)
   })
 

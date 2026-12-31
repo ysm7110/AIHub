@@ -5,7 +5,7 @@ import { barOf, call, codeOf, messageOf } from './api'
 import { Card } from './Card'
 import { fill, mergeMessages } from './core'
 import { again, confirmAndGo, draftOf, giveUp, noticeOf, opOf, setDraft, setNotice, start, useMemory, type Op } from './memory'
-import { Plain } from './Plain'
+import { Plain, Rich } from './Plain'
 import { StateLabel } from './Rooms'
 import text from './text.json'
 import { usePoll } from './usePoll'
@@ -62,7 +62,7 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
   const cards = view?.cards ?? []
   const reading = useRef({ request: '', key: '' })
   const card = cards.find((c) => c.requestId === reading.current.request) ?? cards[0]
-  const cardKey = card ? JSON.stringify([runId, card.requestId, card.kind, card.title, card.detail, card.diff, card.plan, card.questions, card.cautions, card.whole, card.canAllow, card.why]) : ''
+  const cardKey = card ? JSON.stringify([runId, card.requestId, card.kind, card.title, card.detail, card.diff, card.plan, card.questions, card.cautions, card.long, card.whole, card.canAllow, card.why]) : ''
   const [swapped, setSwapped] = useState({ key: '', text: '' })
   const answeredHere = useRef('')
   useEffect(() => {
@@ -137,7 +137,7 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
       <div className="head-name">
         <h1 className="cut">{room.name}</h1>
         <p className="cut">
-          <StateLabel state={room.state} /> · {text.engine[room.engine]} · {room.folder}
+          <StateLabel state={room.state} /> {text.engine[room.engine]} · {room.folder}
         </p>
       </div>
       {view?.runId && (
@@ -190,14 +190,14 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
                 <h2>
                   {text.engine[room.engine]} <span className="state working">{t.live}</span>
                 </h2>
-                <Plain value={live} />
+                <Rich value={live} />
               </article>
             )}
           </div>
         </div>
         {away && (
           <button
-            className="btn down"
+            className={`btn down${fresh ? ' primary' : ''}`}
             onClick={() => {
               atEnd.current = true
               toEnd()
@@ -230,6 +230,7 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
             key={cardKey}
             id={`${runId} ${card.requestId}`}
             card={card}
+            query={`?${new URLSearchParams({ id, run: runId, request: card.requestId })}`}
             count={cards.length}
             busy={!!op}
             onAnswer={(a, done) => {
@@ -277,8 +278,8 @@ function Message({ m, who }: { m: PhoneMessage; who: string }): React.JSX.Elemen
     )
   return (
     <article className={`msg ${m.kind}`}>
-      <h2>{m.kind === 'me' ? t.me : who}</h2>
-      <Plain value={m.text} />
+      <h2 className={m.kind === 'me' ? 'unseen' : ''}>{m.kind === 'me' ? t.me : who}</h2>
+      {m.kind === 'me' ? <Plain value={m.text} /> : <Rich value={m.text} />}
       {hidden}
     </article>
   )

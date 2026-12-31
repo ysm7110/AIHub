@@ -115,6 +115,7 @@ export function answerReq(b: Obj): PhoneAnswerReq {
     kind,
     decision: b.decision
   }
+  if (b.seal !== undefined) out.seal = id(b.seal)
   if (b.answers !== undefined) {
     if (!isObj(b.answers) || kind !== 'question') throw bad()
     const list = Object.entries(b.answers)

@@ -3,6 +3,7 @@
 //  - AI 회의 rooms and rooms in the trash do not exist for a phone
 //  - a room that changes things without asking: look, stop, refuse. More only while the PC's switch (unasked) is on
 //  - sending only starts a run in a room at rest (./midrun.ts sendFromPhone); it never waits and never joins a running one
+import { randomUUID } from 'node:crypto'
 import { AGY_OFF_MSG, type CcPermissionRequest, type CcRoom } from '../../shared/ipc'
 import {
   PHONE_MESSAGES_MAX,
@@ -71,16 +72,25 @@ function factsOf(p: Pending): CardFacts | null {
   return f
 }
 
+/** given out only with all of a long card (GET /api/card), and needed to allow it: a page that has just the beginning, or was
+ *  loaded before there were long cards, cannot */
+const seals = new WeakMap<CcPermissionRequest, string>()
+function sealOf(p: Pending): string {
+  let s = seals.get(p.request)
+  if (!s) seals.set(p.request, (s = randomUUID()))
+  return s
+}
+
 /** What a phone may do with this card right now. A run started on the PC has none of the phone run's protection. The run goes on
  *  as the room was when it started (an allowed plan too), so the room is judged as it was then and as it is now. */
-function cardOf(run: Run, p: Pending, room: CcRoom, unasked: boolean): PhoneCard {
+function cardOf(run: Run, p: Pending, room: CcRoom, unasked: boolean, all = false): PhoneCard {
   const then = run.startedAs
   return phoneCard(p.request, factsOf(p), {
     closed: !unasked && (!then || changesUnasked(room) || changesUnasked(then)),
     mine: !!run.phone || unasked,
     changed: run.grants !== grantsOf(room),
     outside: p.outside
-  })
+  }, all)
 }
 
 const whyNot = (room: CcRoom, open: boolean): string =>
@@ -123,6 +133,13 @@ export const phoneRooms: PhoneRoomsPort = {
     }
   },
 
+  card(roomId, runId, requestId, unasked) {
+    const room = roomOf(roomId)
+    const run = room && runs.get(room.id)
+    const p = run && run.runId === runId && !run.stopping ? run.pending.get(requestId) : undefined
+    return room && run && p ? { ...cardOf(run, p, room, unasked === true, true), seal: sealOf(p) } : null
+  },
+
   async send(req, unasked, alive) {
     const room = roomOf(req?.roomId)
     if (!room) return no('blocked', PHONE_SAYS.notHere)
@@ -144,7 +161,9 @@ export const phoneRooms: PhoneRoomsPort = {
       const now = roomOf(room.id)
       const run = runs.get(room.id)
       const p = run?.pending.get(requestId)
-      return now && run && p ? (cardOf(run, p, now, unasked === true).why ?? '') : PHONE_SAYS.gone
+      if (!now || !run || !p) return PHONE_SAYS.gone
+      const card = cardOf(run, p, now, unasked === true)
+      return card.why ?? (card.long && req.seal !== sealOf(p) ? PHONE_SAYS.rest : '')
     }, sure(alive))
     return r.ok ? { ok: true } : r.why === 'login' ? no('login', PHONE_SAYS.login) : no(r.why, r.why === 'gone' ? PHONE_SAYS.gone : r.text || PHONE_SAYS.gate)
   },

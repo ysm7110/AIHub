@@ -1,11 +1,13 @@
 // [phone] One card: what is asked, readable to the last letter, and the answer.
 //  - [이번만 허락] / [계획 진행] wake up only after everything was on the screen (at once when it all fits).
+//  - A long card arrives with its beginning only; the rest is fetched once, and nothing can be allowed before it is here.
 //  - Long lines wrap: nothing may hide to the right of the screen. Invisible characters are written out.
 //  - The parent gives this component a key made of the whole card, so another card is a new component. Its buttons
 //    sleep for a moment, so a tap meant for the card before does not land on it.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CcQuestion } from '../../shared/ipc/cc'
 import type { PhoneAnswerReq, PhoneCard } from '../../shared/phoneApi'
+import { call } from './api'
 import { fill, showHidden } from './core'
 import { picksOf, setPicks, type Pick } from './memory'
 import text from './text.json'
@@ -14,6 +16,17 @@ const t = text.card
 const SLEEP_MS = 800
 const ANSWER_MAX = 2000
 const NO_PICK: Pick = { labels: [], own: false, text: '' }
+
+/** The very letters, with tabs and spaces at the end of a line made visible */
+function Exact({ value }: { value: string }): React.JSX.Element {
+  return (
+    <>
+      {showHidden(value)
+        .split(/(\t+|(?<! ) +(?=\r?\n|$))/)
+        .map((s, i) => (i % 2 ? <span key={i} className="gap">{s}</span> : s))}
+    </>
+  )
+}
 
 /** Same shape as the PC's card: one label, several joined with ", ", or the person's own words */
 function answerOf(q: CcQuestion, p: Pick): string {
@@ -26,20 +39,40 @@ function answerOf(q: CcQuestion, p: Pick): string {
 interface Props {
   id: string
   card: PhoneCard
+  /** where all of a long card is: ?id=…&run=…&request=… */
+  query: string
   count: number
   /** an answer is on its way or unresolved */
   busy: boolean
-  onAnswer: (a: { decision: PhoneAnswerReq['decision']; answers?: PhoneAnswerReq['answers'] }, done: string) => void
+  onAnswer: (a: { decision: PhoneAnswerReq['decision']; answers?: PhoneAnswerReq['answers']; seal?: string }, done: string) => void
 }
 
-export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Element {
+export function Card({ id, card, query, count, busy, onAnswer }: Props): React.JSX.Element {
   const body = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const [seen, setSeen] = useState(false)
   const [awake, setAwake] = useState(false)
+  const [all, setAll] = useState<PhoneCard | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [tries, setTries] = useState(0)
+  const { long } = card
+  const ready = !long || !!all
+  const isReady = useRef(ready)
+  isReady.current = ready
+  useEffect(() => {
+    if (!long) return
+    const stop = new AbortController()
+    setFailed(false)
+    call<PhoneCard>('GET /api/card', { query, signal: stop.signal }).then(
+      (c) => !stop.signal.aborted && setAll(c),
+      () => !stop.signal.aborted && setFailed(true)
+    )
+    return () => stop.abort()
+  }, [long, query, tries])
+  const { detail, diff } = all ?? card
   const look = (): void => {
     const b = body.current
-    if (b && b.clientHeight > 0 && b.scrollTop + b.clientHeight >= b.scrollHeight - 4) setSeen(true)
+    if (b && isReady.current && b.clientHeight > 0 && b.scrollTop + b.clientHeight >= b.scrollHeight - 4) setSeen(true)
   }
   useLayoutEffect(() => {
     look()
@@ -47,7 +80,7 @@ export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Elem
     o.observe(body.current!)
     o.observe(inner.current!)
     return () => o.disconnect()
-  }, [])
+  }, [ready])
   useEffect(() => {
     const timer = setTimeout(() => setAwake(true), SLEEP_MS)
     return () => clearTimeout(timer)
@@ -75,7 +108,7 @@ export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Elem
   const allow = (): void =>
     question
       ? onAnswer({ decision: 'allow', answers: Object.fromEntries(questions.map((q, i) => [q.question, answers[i]])) }, text.op.done.answer)
-      : onAnswer({ decision: 'allow' }, text.op.done.allow)
+      : onAnswer({ decision: 'allow', ...(all?.seal ? { seal: all.seal } : {}) }, text.op.done.allow)
 
   return (
     <section className="card" aria-label={t[card.kind]}>
@@ -85,26 +118,30 @@ export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Elem
       </header>
       <div className="card-body" ref={body} onScroll={look} tabIndex={0}>
         <div ref={inner}>
-          {card.title && <p className="card-title">{showHidden(card.title)}</p>}
+          {/* a question and a plan say it themselves below */}
+          {card.title && !question && card.kind !== 'plan' && <p className="card-title">{showHidden(card.title)}</p>}
           {card.cautions.map((c, i) => (
             <p key={i} className="caution">
               {showHidden(c)}
             </p>
           ))}
-          {card.detail && <pre className="code wrap">{showHidden(card.detail)}</pre>}
-          {card.diff && (
+          {detail && <pre className="code wrap"><Exact value={detail} /></pre>}
+          {diff && (
             <div className="diff">
               <p>
-                {card.diff.created && <span className="mark">{t.created}</span>} {showHidden(card.diff.path)}
+                {diff.created && <span className="mark">{t.created}</span>} {showHidden(diff.path)}
               </p>
-              {card.diff.hunks.map((h, i) => (
-                <pre key={i} className="code wrap">
-                  {h.map((line, k) => (
-                    <span key={k} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : ''}>
-                      {showHidden(line) || ' '}
-                    </span>
-                  ))}
-                </pre>
+              {diff.hunks.map((h, i) => (
+                <Fragment key={i}>
+                  {diff.hunks.length > 1 && <p className="dim">{fill(t.nth, i + 1)}</p>}
+                  <pre className="code wrap">
+                    {h.map((line, k) => (
+                      <span key={k} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : ''}>
+                        {line[0] ?? ' '}<Exact value={line.slice(1)} />
+                      </span>
+                    ))}
+                  </pre>
+                </Fragment>
               ))}
             </div>
           )}
@@ -147,6 +184,16 @@ export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Elem
               </div>
             )
           })}
+          {!ready && (
+            <p className={failed ? 'bad' : 'dim'} role="status">
+              {failed ? t.loadFailed : t.loading}
+            </p>
+          )}
+          {!ready && failed && (
+            <button className="btn" onClick={() => setTries(tries + 1)}>
+              {text.retry}
+            </button>
+          )}
           {!card.whole && <p className="caution">{t.cut}</p>}
         </div>
       </div>
@@ -154,10 +201,10 @@ export function Card({ id, card, count, busy, onAnswer }: Props): React.JSX.Elem
         {!may ? (
           <p className="dim">{card.why || t.noAllow}</p>
         ) : (
-          !question && !seen && <p className="dim">{t.scroll}</p>
+          !question && ready && !seen && <p className="hint">{t.scroll}</p>
         )}
         <div className="row">
-          <button className="btn" disabled={still} onClick={() => onAnswer({ decision: 'deny' }, text.op.done.deny)}>
+          <button className={`btn${question ? '' : ' deny'}`} disabled={still} onClick={() => onAnswer({ decision: 'deny' }, text.op.done.deny)}>
             {question ? t.skip : card.kind === 'plan' ? t.noProceed : t.deny}
           </button>
           {may && (
