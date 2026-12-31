@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-31 | 총괄 방 | 폰에서 사진·파일 올리기 | src/renderer/phone, src/main/phoneLink, src/main/claudeCode/phone*·attachments.ts, src/shared/phoneApi.ts |
