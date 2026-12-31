@@ -5,3 +5,4 @@
 
 | 시작한 날 | 어느 방·PC | 하는 일 | 고치는 영역(폴더·파일) |
 |-----------|------------|---------|------------------------|
+| 2026-12-31 | 총괄 방 | 폰 화면 다시 꾸미기, 긴 카드도 폰에서 허락 (docs/plans/2026-12-31-phone-look.md) | src/renderer/phone, src/main/phoneLink, src/shared/phoneApi.ts, claudeCode/explain.ts·phoneRooms.ts·phoneRoomsCore.ts |
