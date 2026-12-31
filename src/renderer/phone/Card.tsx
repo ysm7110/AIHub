@@ -113,7 +113,10 @@ export function Card({ id, card, query, count, busy, onAnswer }: Props): React.J
   return (
     <section className="card" aria-label={t[card.kind]}>
       <header>
-        <b>{t[card.kind]}</b>
+        <span className="card-head">
+          <CardIcon kind={card.kind} />
+          <b>{t[card.kind]}</b>
+        </span>
         {count > 1 && <small>{fill(t.count, count)}</small>}
       </header>
       <div className="card-body" ref={body} onScroll={look} tabIndex={0}>
@@ -204,7 +207,7 @@ export function Card({ id, card, query, count, busy, onAnswer }: Props): React.J
           !question && ready && !seen && <p className="hint">{t.scroll}</p>
         )}
         <div className="row">
-          <button className={`btn${question ? '' : ' deny'}`} disabled={still} onClick={() => onAnswer({ decision: 'deny' }, text.op.done.deny)}>
+          <button className="btn deny" disabled={still} onClick={() => onAnswer({ decision: 'deny' }, text.op.done.deny)}>
             {question ? t.skip : card.kind === 'plan' ? t.noProceed : t.deny}
           </button>
           {may && (
@@ -215,5 +218,32 @@ export function Card({ id, card, query, count, busy, onAnswer }: Props): React.J
         </div>
       </footer>
     </section>
+  )
+}
+
+/** What kind of card this is, before its title. */
+function CardIcon({ kind }: { kind: PhoneCard['kind'] }): React.JSX.Element {
+  return (
+    <svg className="card-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {kind === 'tool' && (
+        <>
+          <rect x="2" y="2.5" width="12" height="11" rx="2" />
+          <path d="m5 6.5 2 1.75L5 10M8.5 10H11" />
+        </>
+      )}
+      {kind === 'question' && (
+        <>
+          <circle cx="8" cy="8" r="6" />
+          <path d="M6.2 6.2a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3M8 11.5h.01" />
+        </>
+      )}
+      {kind === 'plan' && (
+        <>
+          <rect x="3" y="2" width="10" height="12" rx="1.8" />
+          <path d="M5.5 5.5h5M5.5 8.5h5M5.5 11.5h3" />
+        </>
+      )}
+      {kind === 'external' && <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9v3a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 12V6a1.5 1.5 0 0 1 1.5-1.5H7" />}
+    </svg>
   )
 }

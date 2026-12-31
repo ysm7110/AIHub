@@ -136,8 +136,11 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
       </button>
       <div className="head-name">
         <h1 className="cut">{room.name}</h1>
-        <p className="cut">
-          <StateLabel state={room.state} /> {text.engine[room.engine]} · {room.folder}
+        <p>
+          <StateLabel state={room.state} />
+          <span className="cut">
+            {text.engine[room.engine]} · {room.folder}
+          </span>
         </p>
       </div>
       {view?.runId && (
@@ -203,6 +206,9 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
               toEnd()
             }}
           >
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 3.5v9M4.5 9 8 12.5 11.5 9" />
+            </svg>
             {fresh ? t.downNew : t.down}
           </button>
         )}
@@ -243,7 +249,7 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
         <div className="composer">
           {!view.canSend && !op && <p className="dim">{view.whyNot || t.cantSend}</p>}
           {left < LEFT_SHOWN && <p className="dim">{fill(t.left, Math.max(0, left))}</p>}
-          <div className="row">
+          <div className="composer-box">
             <textarea
               ref={input}
               className="field"

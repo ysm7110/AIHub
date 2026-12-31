@@ -111,58 +111,60 @@ export function Login({ ended, hasDevices, onIn }: Props): React.JSX.Element {
         </svg>
         {text.app}
       </p>
-      {step !== 'enter' && <p className="login-step">{fill(t.step, step === 'code' ? 1 : 2)}</p>}
-      <h1>{step === 'enter' ? t.title : t.codeTitle}</h1>
-      {step === 'enter' && (
-        <>
-          <p className="dim">{ended ? t.ended : t.enterHint}</p>
-          <button className="btn primary wide" disabled={wait} onClick={() => void enter()}>
-            {busy ? t.busy : t.enter}
-          </button>
-        </>
-      )}
-      {step === 'code' && (
-        <form onSubmit={submit(next)}>
-          <label htmlFor="code">{t.code}</label>
-          <input
-            id="code"
-            className="field code-field"
-            value={code}
-            inputMode="numeric"
-            autoComplete="off"
-            maxLength={20}
-            aria-describedby="code-hint"
-            onChange={(e) => setCode(e.target.value)}
-          />
-          <p id="code-hint" className="dim">
-            {t.codeHint}
-          </p>
-          <button className="btn primary wide" disabled={wait || !code.trim()}>
-            {busy ? t.busy : t.next}
-          </button>
-        </form>
-      )}
-      {step === 'name' && (
-        <form onSubmit={submit(register)}>
-          <label htmlFor="name">{t.name}</label>
-          <input
-            id="name"
-            className="field"
-            value={name}
-            maxLength={NAME_MAX}
-            autoComplete="off"
-            aria-describedby="name-hint"
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={noIme}
-          />
-          <p id="name-hint" className="dim">
-            {t.nameHint}
-          </p>
-          <button className="btn primary wide" disabled={wait || !name.trim()}>
-            {busy ? t.busy : t.register}
-          </button>
-        </form>
-      )}
+      <div className="login-card">
+        {step !== 'enter' && <p className="login-step">{fill(t.step, step === 'code' ? 1 : 2)}</p>}
+        <h1>{step === 'enter' ? t.title : t.codeTitle}</h1>
+        {step === 'enter' && (
+          <>
+            <p className="dim">{ended ? t.ended : t.enterHint}</p>
+            <button className="btn primary wide" disabled={wait} onClick={() => void enter()}>
+              {busy ? t.busy : t.enter}
+            </button>
+          </>
+        )}
+        {step === 'code' && (
+          <form onSubmit={submit(next)}>
+            <label htmlFor="code">{t.code}</label>
+            <input
+              id="code"
+              className="field code-field"
+              value={code}
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={20}
+              aria-describedby="code-hint"
+              onChange={(e) => setCode(e.target.value)}
+            />
+            <p id="code-hint" className="dim">
+              {t.codeHint}
+            </p>
+            <button className="btn primary wide" disabled={wait || !code.trim()}>
+              {busy ? t.busy : t.next}
+            </button>
+          </form>
+        )}
+        {step === 'name' && (
+          <form onSubmit={submit(register)}>
+            <label htmlFor="name">{t.name}</label>
+            <input
+              id="name"
+              className="field"
+              value={name}
+              maxLength={NAME_MAX}
+              autoComplete="off"
+              aria-describedby="name-hint"
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={noIme}
+            />
+            <p id="name-hint" className="dim">
+              {t.nameHint}
+            </p>
+            <button className="btn primary wide" disabled={wait || !name.trim()}>
+              {busy ? t.busy : t.register}
+            </button>
+          </form>
+        )}
+      </div>
       {note && <p role="status">{note}</p>}
       {bad && (
         <p className="bad" role="alert">
