@@ -150,7 +150,7 @@ function readHead(path: string, n: number): Buffer {
 const looksText = (b: Buffer): boolean => !b.includes(0)
 
 /** Small JPEG data: URL of a sent image, stored with the message ('' = cannot decode and too big to keep raw). */
-function sentThumb(data: Buffer, mime: ImageMime): string {
+export function sentThumb(data: Buffer, mime: ImageMime): string {
   try {
     let img = nativeImage.createFromBuffer(data)
     if (!img.isEmpty()) {

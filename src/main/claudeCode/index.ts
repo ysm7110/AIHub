@@ -28,6 +28,7 @@ import { getCodexStatus, setCodexExePath } from '../codex/exe'
 import { getStatus, setConfiguredExePath } from './exe'
 import { safeStatus } from './proc'
 import * as attachments from './attachments'
+import { clearPhoneFiles } from './phoneFiles'
 import * as changes from './changes'
 import { listCommands, listRoomCommands } from './commands'
 import { catalogAfterCliChange, catalogFor, onCatalogChange } from './models'
@@ -641,6 +642,7 @@ export function registerClaudeCodeIpc(): void {
 export function initClaudeCode(): void {
   // runs are created on cc:send; only leftover pasted images and videos from a previous session are removed
   attachments.clearPasteDir()
+  clearPhoneFiles()
   // 긴 명령 결과 줄이기: logs from earlier days (%TEMP%\aihub-logs)
   cleanOldLogs()
   startExtTools() // 외부 도구: records older than 30 days
@@ -671,4 +673,5 @@ export function disposeClaudeCode(): void {
   killAllRuns()
   disposeExtTools()
   attachments.clearPasteDir()
+  clearPhoneFiles()
 }

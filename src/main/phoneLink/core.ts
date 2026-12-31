@@ -1,10 +1,13 @@
 // [phoneLink] Pure checks of the entrance: request heads, bodies, one-time ids. No electron, no network (scripts/phone-link.test.mjs).
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
+  PHONE_FILES_MAX,
+  PHONE_FILE_BYTES,
   PHONE_ROUTES,
   PHONE_TEXT_MAX,
   type PhoneAnswerReq,
   type PhoneAuthFinishReq,
+  type PhoneFileReq,
   type PhoneResult,
   type PhoneRoute,
   type PhoneSendReq,
@@ -16,6 +19,8 @@ import { Refuse, T } from './text'
 export const PHONE_PORT = 5391
 export const COOKIE = '__Host-aihub'
 export const BODY_MAX = 64 * 1024
+/** POST /api/file: one file as base64, and its few other fields */
+export const FILE_BODY_MAX = Math.ceil(PHONE_FILE_BYTES / 3) * 4 + 4096
 
 /** The installed app always uses PHONE_PORT; every other run opens only with a port of its own (AIHUB_PHONE_PORT). null = never open */
 export function pickPort(packaged: boolean, env: string | undefined): number | null {
@@ -97,9 +102,22 @@ function id(v: unknown, re = ID): string {
 }
 
 export function sendReq(b: Obj): PhoneSendReq {
-  if (typeof b.text !== 'string' || !b.text.trim()) throw bad()
+  const files = b.files === undefined ? [] : b.files
+  if (!Array.isArray(files) || files.length > PHONE_FILES_MAX || new Set(files).size !== files.length) throw bad()
+  if (typeof b.text !== 'string' || (!b.text.trim() && !files.length)) throw bad()
   if (b.text.length > PHONE_TEXT_MAX) throw new Refuse(413, 'bad', T.tooBig)
-  return { onceId: id(b.onceId, ONCE), roomId: id(b.roomId), text: b.text }
+  return { onceId: id(b.onceId, ONCE), roomId: id(b.roomId), text: b.text, ...(files.length ? { files: files.map((f) => id(f)) } : {}) }
+}
+
+export function fileReq(b: Obj): PhoneFileReq {
+  const { name, kind, data } = b
+  if ((kind !== 'image' && kind !== 'text') || typeof name !== 'string' || name.length > 1000) throw bad()
+  if (typeof data !== 'string' || !data || data.length % 4 || /[^A-Za-z0-9+/=]/.test(data)) throw bad()
+  const bytes = Buffer.from(data, 'base64')
+  // a '=' in the middle ends the decoding early
+  if (bytes.length !== (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)) throw bad()
+  if (bytes.length > PHONE_FILE_BYTES) throw new Refuse(413, 'bad', T.fileBig)
+  return { roomId: id(b.roomId), fileId: id(b.fileId), name, kind, data: bytes }
 }
 
 const KINDS = ['tool', 'question', 'plan', 'external'] as const

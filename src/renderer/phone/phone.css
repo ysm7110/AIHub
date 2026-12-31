@@ -322,19 +322,106 @@ div.bar { display: flex; align-items: center; justify-content: space-between; ga
   border-top: 1px solid var(--border);
   background: var(--bg-elev);
 }
-.composer-box {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  padding: 4px 4px 4px 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  background: var(--bg);
-}
+.composer-box { display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--bg); overflow: hidden; }
 .composer-box:focus-within { border-color: var(--accent); }
-.composer-box .field { flex: 1; min-width: 0; border: 0; border-radius: 12px; background: transparent; padding: 8px 6px 8px 10px; }
-.composer-box .field:focus-visible { outline: none; }
-.composer-box .btn { flex: none; min-height: var(--tap); border-radius: 12px; padding: 8px 14px; }
+.composer-row { display: flex; align-items: flex-end; gap: 4px; padding: 4px; }
+.composer-row .field { flex: 1; min-width: 0; border: 0; border-radius: 12px; background: transparent; padding: 8px 6px; }
+.composer-row .field:focus-visible { outline: none; }
+.composer-row .btn { flex: none; min-height: var(--tap); border-radius: 12px; padding: 8px 14px; }
+.composer-row .attach { width: var(--tap); padding: 0; color: var(--text-dim); }
+.composer-row .attach:active:not(:disabled) { color: var(--text); }
+
+/* ---- 붙인 사진·파일 */
+@keyframes spin { to { transform: rotate(360deg); } }
+.composer-files {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  list-style: none;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.composer-files::-webkit-scrollbar { display: none; }
+.fchip {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  max-width: 264px;
+  padding: 4px 0 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elev);
+}
+.fchip.img { gap: 6px; padding-left: 4px; }
+.fchip.err { border-color: color-mix(in srgb, var(--danger) 62%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, var(--bg-elev)); }
+.fchip-thumb { position: relative; flex: none; width: 48px; height: 48px; border-radius: 8px; overflow: hidden; background: var(--bg-hover); }
+.fchip-thumb canvas { display: block; width: 100%; height: 100%; }
+.fchip.up .fchip-thumb canvas { opacity: 0.4; }
+.fchip-ico { flex: none; color: var(--text-dim); }
+.fchip-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fchip-name { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.fchip-sub { font-size: 12px; line-height: 1.3; color: var(--text-dim); word-break: keep-all; }
+.fchip.err .fchip-sub { color: var(--danger); }
+.fchip-spin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, var(--text) 25%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.fchip-thumb .fchip-spin { position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; }
+/* as wide as a finger; only the sign in it is small */
+.fchip-act {
+  flex: none;
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap);
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  touch-action: manipulation;
+}
+.fchip-act + .fchip-act { margin-left: -8px; }
+.fchip-act:active { background: var(--bg-hover); color: var(--text); }
+.fchip-act.retry { color: var(--link); }
+.fchip-act:disabled { opacity: 0.45; }
+.mfiles { display: flex; flex-wrap: wrap; gap: 6px; }
+.mfiles + .plain { margin-top: 8px; }
+.mchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 58%, transparent);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.mchip .cut { min-width: 0; }
+.mchip-kind { flex: none; font-size: 11px; font-weight: 600; color: var(--link); }
+[data-short] .composer { padding: 6px var(--side); gap: 4px; }
+[data-short] .composer-row .field { max-height: 70px; }
+[data-short] .composer-files { padding: 4px 6px; gap: 6px; }
+[data-short] .fchip { min-height: var(--tap); padding-top: 0; padding-bottom: 0; }
+[data-short] .fchip-thumb { width: 36px; height: 36px; }
+@media (prefers-reduced-motion: reduce) {
+  .fchip-spin { animation: none; }
+}
 
 /* ---- 카드 시트 */
 .card {

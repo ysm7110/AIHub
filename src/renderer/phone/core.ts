@@ -1,7 +1,7 @@
 // [phone] Pure parts of the phone page (no DOM, no React): texts, plain-text reading of an answer, order of the rooms.
 import type { PhoneMessage, PhoneRoom, PhoneRoomView } from '../../shared/phoneApi'
 
-export const fill = (text: string, n: number): string => text.replace('{n}', String(n))
+export const fill = (text: string, n: number | string): string => text.replace('{n}', () => String(n))
 
 /** 답을 기다리는 방이 위. The rest keeps the order it came in. */
 export const sortRooms = (rooms: PhoneRoom[]): PhoneRoom[] => [

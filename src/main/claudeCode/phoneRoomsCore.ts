@@ -340,7 +340,9 @@ export function phoneMessage(m: CcMessage): PhoneMessage | null {
     return { id: m.id, kind: 'note', text, at: m.createdAt }
   }
   const { text, hidden } = plainText(m.text)
-  const all = hidden + (m.attachments?.length ?? 0) + (m.images?.length ?? 0)
-  if (!text && !all) return null
-  return { id: m.id, kind: m.role === 'user' ? 'me' : 'ai', text, at: m.createdAt, ...(all ? { hidden: all } : {}) }
+  const mine = m.role === 'user' ? (m.attachments ?? []) : []
+  const files = mine.map((a) => ({ name: a.name.replace(/[\p{Cc}\p{Cf}]+/gu, '').slice(0, 100), kind: a.kind }))
+  const all = hidden + (m.attachments?.length ?? 0) - files.length + (m.images?.length ?? 0)
+  if (!text && !all && !files.length) return null
+  return { id: m.id, kind: m.role === 'user' ? 'me' : 'ai', text, at: m.createdAt, ...(files.length ? { files } : {}), ...(all ? { hidden: all } : {}) }
 }

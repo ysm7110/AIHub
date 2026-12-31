@@ -16,6 +16,8 @@ import {
 import { agyAllowed } from '../antigravity/exe'
 import { codexConfigTexts } from '../codex/winSandbox'
 import { roomBusy, sendFromPhone } from './midrun'
+import { addPhoneFile, takePhoneFiles } from './phoneFiles'
+import { FILE_SAYS } from './phoneFilesCore'
 import { PHONE_SAYS, asksFirst, codexHasServers, folderName, phoneCard, phoneMessage, plainText, textProblem, type CardFacts } from './phoneRoomsCore'
 import * as rooms from './rooms'
 import { runs, type Pending, type Run } from './runCore'
@@ -140,15 +142,31 @@ export const phoneRooms: PhoneRoomsPort = {
     return room && run && p ? { ...cardOf(run, p, room, unasked === true, true), seal: sealOf(p) } : null
   },
 
+  addFile(req, unasked, alive) {
+    const room = roomOf(req?.roomId)
+    if (!room) return no('blocked', PHONE_SAYS.notHere)
+    if (changesUnasked(room) && unasked !== true) return no('blocked', PHONE_SAYS.closed)
+    if (!sure(alive)()) return no('login', PHONE_SAYS.login)
+    const problem = addPhoneFile(req)
+    return problem ? no('bad', problem) : { ok: true }
+  },
+
   async send(req, unasked, alive) {
     const room = roomOf(req?.roomId)
     if (!room) return no('blocked', PHONE_SAYS.notHere)
     if (typeof req.text !== 'string') return no('bad', PHONE_SAYS.bad)
-    const problem = textProblem(req.text)
+    const files = req.files ?? []
+    const problem = files.length && !req.text.trim() ? '' : textProblem(req.text)
     if (problem) return no('bad', problem)
     if (changesUnasked(room) && unasked !== true) return no('blocked', PHONE_SAYS.closed)
     // nothing is awaited from the first line up to the room being taken (./midrun.ts, ./runner.ts startRun)
-    const r = await sendFromPhone(room.id, req.text.trim(), sure(alive))
+    if (roomBusy(room.id)) return no('busy', PHONE_SAYS.busy)
+    const took = takePhoneFiles(room.id, files)
+    if (typeof took === 'string') return no(took === FILE_SAYS.gone ? 'gone' : 'bad', took)
+    let sent = false
+    const r = await sendFromPhone(room.id, req.text.trim(), took.att, sure(alive))
+      .then((x) => ((sent = x.ok), x))
+      .finally(() => took.done(sent))
     return r.ok ? { ok: true } : r.refused ? no('login', PHONE_SAYS.login) : r.busy ? no('busy', PHONE_SAYS.busy) : no('failed', said(room, r.error))
   },
 

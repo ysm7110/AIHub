@@ -2,6 +2,7 @@
 // Order of every request: Host + account -> known address -> origin, JSON -> login -> token -> body -> login again -> fresh -> rooms -> login again.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import {
+  PHONE_FILE_MS,
   PHONE_LOGIN_MS,
   PHONE_ONCE_HEADER,
   PHONE_ROUTES,
@@ -12,13 +13,17 @@ import {
   type PhoneRoute
 } from '../../shared/phoneApi'
 import type { Login, PhoneAuth } from './auth'
-import { answerReq, BODY_MAX, COOKIE, cookieOf, finishReq, headOk, isId, isJson, isOnce, parseBody, routeOf, sendReq, stopReq } from './core'
+import { answerReq, BODY_MAX, COOKIE, cookieOf, FILE_BODY_MAX, fileReq, finishReq, headOk, isId, isJson, isOnce, Limit, parseBody, routeOf, sendReq, stopReq } from './core'
 import type { PhoneDeed, PhoneLog } from './log'
 import type { PageFile } from './page'
 import { Refuse, T } from './text'
 
 const AT_ONCE = 16
 const BODY_MS = 10_000
+/** files on their way at the same time, and in ten minutes */
+const FILES_AT_ONCE = 2
+const FILES_MAX = 60
+const FILES_MS = 10 * 60_000
 /** the phone is told "still working"; the same onceId gets the result later */
 const WAIT_MS = 45_000
 
@@ -63,13 +68,16 @@ export class PhoneServer {
   private d: ServerDeps
   private server: Server
   private working = 0
+  private filesNow = 0
+  private filesLately = new Limit(FILES_MAX, FILES_MS)
   /** the port is ours, but nobody is answered: before every check of the opening is done, and while closing */
   private state: 'waiting' | 'open' | 'closed' = 'waiting'
 
   constructor(d: ServerDeps) {
     this.d = d
     this.server = createServer(
-      { maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 15_000, connectionsCheckingInterval: 5000, keepAliveTimeout: 120_000 },
+      // requestTimeout is for the slowest one, a file. Every other body has BODY_MS (readBody), one nobody reads too (send)
+      { maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: PHONE_FILE_MS + 10_000, connectionsCheckingInterval: 5000, keepAliveTimeout: 120_000 },
       (q, r) => void this.handle(q, r)
     )
     this.server.maxConnections = 64
@@ -110,6 +118,8 @@ export class PhoneServer {
     if (!q.complete) {
       r.shouldKeepAlive = false // refused before the body was read: nothing more is taken from this connection
       q.resume()
+      const cut = setTimeout(() => !q.complete && q.socket.destroy(), BODY_MS)
+      q.once('close', () => clearTimeout(cut))
     }
     r.writeHead(status, { ...HEADERS, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...more })
     r.end(body)
@@ -160,6 +170,19 @@ export class PhoneServer {
     const login = auth.find(cookieOf(q.headers.cookie))
     if (PHONE_ROUTES[route].login && !login) throw new Refuse(401, 'login', T.login)
     if (post && !auth.tokenOk(login, q.headers[PHONE_TOKEN_HEADER])) throw new Refuse(403, 'login', T.login)
+    if (login && route === 'POST /api/file') {
+      // before any of it is read
+      if (this.filesNow >= FILES_AT_ONCE) throw new Refuse(429, 'busy', T.fileBusy)
+      if (this.filesLately.full(this.d.now())) throw new Refuse(429, 'busy', T.fileMany)
+      this.filesLately.hit(this.d.now())
+      this.filesNow++
+      const no = this.d.unaskedNo()
+      try {
+        return await this.go(q, route, query, login, undefined, no)
+      } finally {
+        this.filesNow--
+      }
+    }
     if (!login || (route !== 'POST /api/send' && route !== 'POST /api/answer' && route !== 'POST /api/stop')) return this.go(q, route, query, login)
     const onceId = q.headers[PHONE_ONCE_HEADER]
     if (!isOnce(onceId)) throw new Refuse(400, 'bad', T.badRequest)
@@ -171,13 +194,16 @@ export class PhoneServer {
     }
   }
 
-  private async go(q: IncomingMessage, route: PhoneRoute, query: string, login: Login | null, place?: Place): Promise<Reply> {
+  private async go(q: IncomingMessage, route: PhoneRoute, query: string, login: Login | null, place?: Place, began?: number): Promise<Reply> {
     const { auth } = this.d
-    const body = q.method === 'POST' ? parseBody(await readBody(q)) : {}
+    const body = q.method === 'POST' ? parseBody(await (route === 'POST /api/file' ? readBody(q, FILE_BODY_MAX, PHONE_FILE_MS, T.fileBig) : readBody(q))) : {}
     if (place && body.onceId !== place.onceId) throw new Refuse(400, 'bad', T.badRequest)
     // the body may have taken its time
     if (login && !auth.alive(login)) throw new Refuse(401, 'login', T.login)
     if (PHONE_ROUTES[route].fresh && !(login && auth.fresh(login))) throw new Refuse(401, 'fresh', T.fresh)
+
+    // like underSwitch: turned while the file was on its way
+    if (began !== undefined && this.d.unaskedNo() !== began) throw new Refuse(409, 'blocked', T.switched)
 
     if (!login || !PHONE_ROUTES[route].login) return this.enter(route, body, login)
     const reply = await this.inside(route, body, query, login, place)
@@ -233,6 +259,8 @@ export class PhoneServer {
         auth.drop(login)
         return { body: auth.state(null), cookie: cookieLine('', 0) }
       }
+      case 'POST /api/file':
+        return { body: rooms.addFile(fileReq(body), unasked, this.holds(login, no, false)) }
       case 'POST /api/send': {
         const req = sendReq(body)
         place?.keep()
@@ -309,9 +337,9 @@ export class PhoneServer {
 const cookieLine = (value: string, seconds: number): string =>
   `${COOKIE}=${value}; Max-Age=${seconds}; Path=/; Secure; HttpOnly; SameSite=Strict`
 
-function readBody(q: IncomingMessage): Promise<Buffer> {
+function readBody(q: IncomingMessage, most = BODY_MAX, ms = BODY_MS, tooBig: string = T.tooBig): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    if (Number(q.headers['content-length'] ?? 0) > BODY_MAX) return reject(new Refuse(413, 'bad', T.tooBig))
+    if (Number(q.headers['content-length'] ?? 0) > most) return reject(new Refuse(413, 'bad', tooBig))
     const parts: Buffer[] = []
     let size = 0
     const end = (e?: Refuse): void => {
@@ -322,10 +350,10 @@ function readBody(q: IncomingMessage): Promise<Buffer> {
     }
     const take = (b: Buffer): void => {
       size += b.length
-      if (size > BODY_MAX) return end(new Refuse(413, 'bad', T.tooBig))
+      if (size > most) return end(new Refuse(413, 'bad', tooBig))
       parts.push(b)
     }
-    const timer = setTimeout(() => end(new Refuse(408, 'bad', T.badRequest)), BODY_MS)
+    const timer = setTimeout(() => end(new Refuse(408, 'bad', T.badRequest)), ms)
     q.on('data', take)
     q.once('end', () => end())
     q.once('error', () => end(new Refuse(400, 'bad', T.badRequest)))

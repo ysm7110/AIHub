@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react'
 import type { PhoneAnswerReq, PhoneSendReq, PhoneStopReq } from '../../shared/phoneApi'
 import { ApiError, call, codeOf, confirmMe, getState, messageOf, onState, sessionNow } from './api'
+import { clearFiles, filesLost, onFiles, removeFiles } from './files'
 import text from './text.json'
 
 type Job =
@@ -73,6 +74,16 @@ const slot = (roomId: string, stop: boolean): string => `${roomId} ${stop ? 'sto
 const slotOf = (op: Job): string => slot(op.req.roomId, op.kind === 'stop')
 export const opOf = (roomId: string, stop = false): Op | undefined => ops.get(slot(roomId, stop))
 
+/** the line about files that is shown now: goes by itself once they are in order ('' from ./files.ts) */
+const fileNotices = new Map<string, string>()
+const sayFiles = (roomId: string, message: string): void => {
+  if (message) {
+    fileNotices.set(roomId, message)
+    setNotice(roomId, { text: message, bad: true })
+  } else if (fileNotices.get(roomId) === notices.get(roomId)?.text) setNotice(roomId)
+}
+onFiles(changed, sayFiles)
+
 /** Given up for good: what was written goes back to the input, and the person decides after a look at the room. */
 function drop(key: string, op: Op): void {
   const roomId = op.req.roomId
@@ -93,6 +104,7 @@ onState(() => {
 })
 
 export function clearAll(): void {
+  clearFiles()
   for (const m of [drafts, picks, notices, ops]) m.clear()
   changed()
 }
@@ -137,6 +149,7 @@ async function go(job: Job & { session: string; maybe?: boolean }): Promise<void
     if (!mine()) return
     ops.delete(key)
     if (op.kind === 'send' && draftOf(roomId).trim() === op.req.text) drafts.delete(roomId)
+    if (op.kind === 'send' && op.req.files) removeFiles(roomId, op.req.files)
     setNotice(roomId, { text: op.kind === 'answer' ? op.done : text.op.done[op.kind], bad: false })
   } catch (e) {
     if (!mine()) return
@@ -152,7 +165,10 @@ async function go(job: Job & { session: string; maybe?: boolean }): Promise<void
       ops.set(key, { ...op, phase: 'unknown', problem: messageOf(e) })
     } else {
       ops.delete(key)
-      setNotice(roomId, { text: messageOf(e), bad: true })
+      if (code === 'gone' && op.kind === 'send' && op.req.files) {
+        filesLost(roomId, op.req.files)
+        sayFiles(roomId, messageOf(e))
+      } else setNotice(roomId, { text: messageOf(e), bad: true })
       // the token may have changed (the PC app was restarted): the next try must not fail for that
       void getState().catch(() => {})
     }

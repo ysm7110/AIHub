@@ -1,9 +1,11 @@
 // [phone] 방 하나: recent messages, the answer being written, the open card, the input, [중지].
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { PHONE_TEXT_MAX, type PhoneMessage, type PhoneRoom, type PhoneRoomView } from '../../shared/phoneApi'
+import { PHONE_FILES_MAX, PHONE_TEXT_MAX, type PhoneMessage, type PhoneRoom, type PhoneRoomView } from '../../shared/phoneApi'
 import { barOf, call, codeOf, messageOf } from './api'
 import { Card } from './Card'
 import { fill, mergeMessages } from './core'
+import { FileChips, SentFiles } from './FileChips'
+import { filesOf, pickFiles } from './files'
 import { again, confirmAndGo, draftOf, giveUp, noticeOf, opOf, setDraft, setNotice, start, useMemory, type Op } from './memory'
 import { Plain, Rich } from './Plain'
 import { StateLabel } from './Rooms'
@@ -115,6 +117,9 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
 
   // ---- input
   const draft = draftOf(id)
+  const files = filesOf(id)
+  // one that is on its way or failed is never left out silently
+  const filesOk = files.every((f) => f.state === 'ready')
   const input = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const el = input.current
@@ -124,9 +129,9 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
   }, [draft, loaded, card])
   const send = (): void => {
     const body = draft.trim()
-    if (!body || op || !view?.canSend) return
+    if ((!body && !files.length) || !filesOk || op || !view?.canSend) return
     atEnd.current = true
-    start({ kind: 'send', req: { onceId: newOnceId(), roomId: id, text: body } })
+    start({ kind: 'send', req: { onceId: newOnceId(), roomId: id, text: body, ...(files.length ? { files: files.map((f) => f.id) } : {}) } })
   }
 
   const head = (
@@ -250,20 +255,28 @@ export function Room({ first, reread, onSignedOut }: Props): React.JSX.Element {
           {!view.canSend && !op && <p className="dim">{view.whyNot || t.cantSend}</p>}
           {left < LEFT_SHOWN && <p className="dim">{fill(t.left, Math.max(0, left))}</p>}
           <div className="composer-box">
-            <textarea
-              ref={input}
-              className="field"
-              rows={1}
-              value={draft}
-              maxLength={PHONE_TEXT_MAX}
-              readOnly={!!op}
-              placeholder={t.input}
-              aria-label={t.input}
-              onChange={(e) => setDraft(id, e.target.value)}
-            />
-            <button className="btn primary" disabled={!draft.trim() || !!op || !view.canSend} onClick={send}>
-              {t.send}
-            </button>
+            {files.length > 0 && <FileChips files={files} still={!!op} />}
+            <div className="composer-row">
+              <button type="button" className="btn quiet attach" aria-label={text.files.attach} disabled={!!op || files.length >= PHONE_FILES_MAX} onClick={() => pickFiles(id)}>
+                <svg viewBox="0 0 22 22" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M15.8 7.6 8.9 14.5a2.1 2.1 0 0 1-3-3l7.7-7.7a3.6 3.6 0 1 1 5.1 5.1l-8.1 8.1a5.1 5.1 0 0 1-7.2-7.2l7.2-7.2" />
+                </svg>
+              </button>
+              <textarea
+                ref={input}
+                className="field"
+                rows={1}
+                value={draft}
+                maxLength={PHONE_TEXT_MAX}
+                readOnly={!!op}
+                placeholder={t.input}
+                aria-label={t.input}
+                onChange={(e) => setDraft(id, e.target.value)}
+              />
+              <button className="btn primary" disabled={(!draft.trim() && !files.length) || !filesOk || !!op || !view.canSend} onClick={send}>
+                {t.send}
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -285,7 +298,8 @@ function Message({ m, who }: { m: PhoneMessage; who: string }): React.JSX.Elemen
   return (
     <article className={`msg ${m.kind}`}>
       <h2 className={m.kind === 'me' ? 'unseen' : ''}>{m.kind === 'me' ? t.me : who}</h2>
-      {m.kind === 'me' ? <Plain value={m.text} /> : <Rich value={m.text} />}
+      {m.files && <SentFiles files={m.files} />}
+      {m.text && (m.kind === 'me' ? <Plain value={m.text} /> : <Rich value={m.text} />)}
       {hidden}
     </article>
   )

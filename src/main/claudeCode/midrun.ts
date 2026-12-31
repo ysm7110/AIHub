@@ -265,9 +265,9 @@ export const roomBusy = (roomId: string): boolean => runs.has(roomId) || restart
  * into a running CLI: nothing is awaited between the look here and startRun taking the room, and one that cannot start is
  * given back, not kept. Answered once the AI is really started. alive = the login still holds (refused = it did not).
  */
-export async function sendFromPhone(roomId: string, text: string, alive: () => boolean): Promise<{ ok: boolean; busy?: boolean; refused?: boolean; error?: string }> {
+export async function sendFromPhone(roomId: string, text: string, att: PreparedAttachments | null, alive: () => boolean): Promise<{ ok: boolean; busy?: boolean; refused?: boolean; error?: string }> {
   if (roomBusy(roomId)) return { ok: false, busy: true }
-  const r = await startRun(roomId, text, null, { phone: { alive } })
+  const r = await startRun(roomId, text, att, { phone: { alive } })
   // like sendMessage: what came in on the PC while it was getting ready would wait forever (runId = there was a run, and its end)
   if (!r.ok && !r.runId && (restartWith.has(roomId) || !holds.has(roomId))) void onRunEnd(roomId, false, false).catch(() => undefined)
   return { ok: r.ok, refused: r.refused, error: r.error }

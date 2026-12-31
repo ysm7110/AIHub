@@ -1,5 +1,6 @@
 // [phone] Talking to the entrance (src/main/phoneLink), and 본인 확인 with the browser's own passkey functions.
 import {
+  PHONE_FILE_MS,
   PHONE_ONCE_HEADER,
   PHONE_ROUTES,
   PHONE_TOKEN_HEADER,
@@ -15,6 +16,7 @@ import text from './text.json'
 /** Must stay below the entrance's own wait (45 s, then it says 'slow'): a slow action then ends here as "unknown" and is
  *  asked again with the same onceId. */
 const WAIT_MS = 15_000
+const FILE_WAIT_MS = PHONE_FILE_MS + 5000
 
 /** offline = no usable answer came back: whether the PC did it is unknown */
 export class ApiError extends Error {
@@ -53,7 +55,7 @@ export async function call<T>(route: PhoneRoute, opts: { body?: unknown; query?:
   const asked = Date.now()
   // also as a header: the PC must know it before the body has arrived
   const { onceId } = (opts.body ?? {}) as { onceId?: string }
-  const limit = AbortSignal.timeout(WAIT_MS)
+  const limit = AbortSignal.timeout(route === 'POST /api/file' ? FILE_WAIT_MS : WAIT_MS)
   let res: Response | undefined
   let data: unknown
   try {

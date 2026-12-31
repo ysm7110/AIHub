@@ -18,6 +18,8 @@ export const PHONE_ROUTES = {
   'GET /api/room': { login: true, fresh: false },
   /** ?id=<roomId>&run=<runId>&request=<requestId>: one card with all of its text (PhoneCard.long) */
   'GET /api/card': { login: true, fresh: false },
+  /** one picture or text file, kept on the PC until a send names it (PhoneSendReq.files). Reaches no AI by itself: no fresh login */
+  'POST /api/file': { login: true, fresh: false },
   'POST /api/send': { login: true, fresh: true },
   /** 'deny' needs no fresh login, everything else does (checked by the entrance from the body) */
   'POST /api/answer': { login: true, fresh: false },
@@ -35,6 +37,14 @@ export const PHONE_FRESH_MS = 10 * 60_000
 export const PHONE_POLL_MS = 3000
 export const PHONE_TEXT_MAX = 8000
 export const PHONE_MESSAGES_MAX = 60
+/** files with one message */
+export const PHONE_FILES_MAX = 5
+/** bytes of one file (the phone makes its pictures smaller before) */
+export const PHONE_FILE_BYTES = 4 * 1024 * 1024
+/** letters of one text file */
+export const PHONE_FILE_CHARS = 60_000
+/** how long one file may take on its way; the phone waits a little longer */
+export const PHONE_FILE_MS = 60_000
 
 /** message = ready to show (Korean). login = sign in again, fresh = confirm again and repeat the same request (same onceId).
  *  slow = still being done: ask again with the same onceId */
@@ -91,6 +101,8 @@ export interface PhoneMessage {
   kind: 'me' | 'ai' | 'note'
   text: string
   at: number
+  /** of the person's own message: names only, the files stay on the PC */
+  files?: { name: string; kind: 'image' | 'text' | 'video' }[]
   /** files / pictures of this message that the phone does not show */
   hidden?: number
 }
@@ -134,7 +146,21 @@ export interface PhoneRoomView {
 export interface PhoneSendReq {
   onceId: string
   roomId: string
+  /** may be empty when there are files */
   text: string
+  /** fileId of each file, all taken by this room before */
+  files?: string[]
+}
+export type PhoneFileKind = 'image' | 'text'
+/** What the entrance passes on. The phone sends the same as JSON with data = base64. */
+export interface PhoneFileReq {
+  roomId: string
+  /** made by the phone; the same one again changes nothing */
+  fileId: string
+  /** to be shown only */
+  name: string
+  kind: PhoneFileKind
+  data: Buffer
 }
 export interface PhoneAnswerReq {
   onceId: string
@@ -164,6 +190,7 @@ export interface PhoneRoomsPort {
   view(roomId: string, unasked: boolean): PhoneRoomView | null
   /** the whole card; null = it is not open any more */
   card(roomId: string, runId: string, requestId: string, unasked: boolean): PhoneCard | null
+  addFile(req: PhoneFileReq, unasked: boolean, alive: () => boolean): PhoneResult
   send(req: PhoneSendReq, unasked: boolean, alive: () => boolean): Promise<PhoneResult>
   answer(req: PhoneAnswerReq, unasked: boolean, alive: () => boolean): Promise<PhoneResult>
   stop(req: PhoneStopReq): Promise<PhoneResult>

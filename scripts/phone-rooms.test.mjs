@@ -1,7 +1,7 @@
 // 폰에서 방 쓰기의 방 쪽, 앱·AI 없이(가짜 SDK, 진짜 실행기·대기줄·판정): node scripts/phone-rooms.test.mjs
 // 방 판정, 바쁠 때 거절과 그 틈, 카드 온전함 경계값, 오래된·겹친 답, 중지 번호, @·/ 글, 폰 실행의 설정 떼어 놓기
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, parse } from 'node:path'
@@ -21,8 +21,8 @@ const hooks = registerHooks({
 const real = async (p) => ({ ...(await import(`../src/main/${p}.ts`)) })
 const ipc = { ...(await import('../src/shared/ipc/cc.ts')) }
 const phoneApi = { ...(await import('../src/shared/phoneApi.ts')) }
-const [core, ask, explain, summarize, rules, bgWaitCore, board, collabCore, serverCore, winSandboxCore, reviewCore, runAuthCore, flagsCore] = await Promise.all(
-  ['claudeCode/phoneRoomsCore', 'claudeCode/ask', 'claudeCode/explain', 'claudeCode/summarize', 'claudeCode/rules', 'claudeCode/bgWaitCore', 'claudeCode/board', 'codex/collabCore', 'extTools/serverCore', 'codex/winSandboxCore', 'claudeCode/reviewCore', 'claudeCode/runAuthCore', 'antigravity/flagsCore'].map(real)
+const [core, ask, explain, summarize, rules, bgWaitCore, board, collabCore, serverCore, winSandboxCore, reviewCore, runAuthCore, flagsCore, phoneFilesCore] = await Promise.all(
+  ['claudeCode/phoneRoomsCore', 'claudeCode/ask', 'claudeCode/explain', 'claudeCode/summarize', 'claudeCode/rules', 'claudeCode/bgWaitCore', 'claudeCode/board', 'codex/collabCore', 'extTools/serverCore', 'codex/winSandboxCore', 'claudeCode/reviewCore', 'claudeCode/runAuthCore', 'antigravity/flagsCore', 'claudeCode/phoneFilesCore'].map(real)
 )
 hooks.deregister()
 
@@ -275,7 +275,7 @@ await test('대화는 글자와 개수만', () => {
   assert.deepEqual(msg({ text: '앞\n```mermaid\na-->b\n```\n뒤 ![그림](C:/x.png)' }), { id: 1, kind: 'ai', text: '앞\n\n뒤', at: 5, hidden: 2 })
   assert.equal(msg({ text: '```js\n<b>x</b>\n```' }).text, '```js\n<b>x</b>\n```')
   assert.equal(msg({ text: '앞\n```mermaid\na-->' }).text, '앞')
-  assert.deepEqual(msg({ role: 'user', text: '봐줘', attachments: [{ name: '비밀.png', preview: 'data:x' }] }), { id: 1, kind: 'me', text: '봐줘', at: 5, hidden: 1 })
+  assert.deepEqual(msg({ role: 'user', text: '봐줘', attachments: [{ name: '캡처\u202e.png', kind: 'image', size: 3, preview: 'data:x' }] }), { id: 1, kind: 'me', text: '봐줘', at: 5, files: [{ name: '캡처.png', kind: 'image' }] })
   // 앱의 안내와 오류는 정해진 글만
   for (const role of ['error', 'system']) {
     const t = msg({ role, text: 'Claude Code 실행 오류: C:\\Users\\나\\일\nspawn 실패 비밀=1' })
@@ -374,6 +374,7 @@ let codexRuns = 0
 const m = {
   ipc, phoneApi, ask, explain, summarize, rules, board, collabCore, serverCore, bgWaitCore, winSandboxCore,
   phoneRoomsCore: core,
+  phoneFilesCore,
   events: { hubEvents },
   rooms: {
     getRoom: (id) => (id === 'r' && !trashed ? room : null),
@@ -387,11 +388,11 @@ const m = {
   exe: { exePath: () => exe(), agyAllowed: () => true, codexPathDirs: () => [], codexExePath: async () => (reviewed++, codexExe), agySpawn: async () => ({ command: join(tmp, '없는.exe'), prefix: [] }) },
   'codex-sdk': { Codex: class { startThread = () => ({ runStreamed: async () => (codexRuns++, { events: (async function* () {})() }) }) } },
   explainRules: { explainFor: () => [], diffFor: async (t, i) => explain.editDiff(t, i, null), reasonFor: (x) => x },
-  attachments: { promptText: (t) => t, pathPrompt: (t) => t },
+  attachments: { sentThumb: () => 'data:작은그림', promptText: (t, p) => (p ? [t || '첨부한 파일을 확인해 주세요.', p.imageNote, p.textBlock].filter(Boolean).join('\n\n') : t), pathPrompt: (t) => t },
   changes: { beginChanges: () => snapshot(), runExtras: () => ({ ignoredWrites: ['x'], pulled: 0 }) },
   roomHelpers: { prepareHelpers: () => helpers(), writeLive: noop },
   runAuthCore, reviewCore, flagsCore,
-  electron: { app: { getPath: () => tmp } },
+  electron: { app: { getPath: () => tmp }, nativeImage: { createFromBuffer: (b) => ({ isEmpty: () => b.at(-1) === 7 }) } },
   settings: { settings: () => ({ get: () => ({}) }) },
   trimOutput: { compilePatterns: () => ['npm'], matchesTrim: (c) => c.startsWith('npm'), logPathFor: () => 'C:/log', wrapCommand: (c) => `wrap ${c}` },
   tokenSaver: { tokenSaverConfig: () => ({ trimPatterns: ['npm'], conciseHint: '' }) },
@@ -408,6 +409,7 @@ m.runCore = load('claudeCode/runCore', m)
 for (const k of ['codex', 'antigravity']) m[`${k}/runner`] = load(`${k}/runner`, m)
 m.runner = load('claudeCode/runner', m)
 m.midrun = load('claudeCode/midrun', m)
+m.phoneFiles = load('claudeCode/phoneFiles', m)
 const { phoneRooms } = load('claudeCode/phoneRooms', m)
 const { runs } = m.runCore
 const until = async (f, what) => {
@@ -442,6 +444,78 @@ const openCard = async (tool = 'Bash', input = { command: 'npm test' }) => {
 }
 const answer = (c, o = {}, unasked = false, alive = yes) =>
   phoneRooms.answer({ onceId: `${++once}`, roomId: 'r', runId: runs.get('r')?.runId, requestId: c.requestId, kind: c.kind, decision: 'allow', ...o }, unasked, alive)
+
+const png = (last = 0) => {
+  const b = Buffer.alloc(40)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]).copy(b)
+  b.write('IHDR', 12)
+  b.writeUInt32BE(30, 16)
+  b.writeUInt32BE(20, 20)
+  b[39] = last
+  return b
+}
+const put = (fileId, kind, name, data, unasked = false, alive = yes) => phoneRooms.addFile({ roomId: 'r', fileId, name, kind, data: Buffer.from(data) }, unasked, alive)
+const sendFiles = (text, files, alive = yes) => phoneRooms.send({ onceId: `${++once}`, roomId: 'r', text, files }, false, alive)
+await test('사진·글 파일: 올리고 함께 보내기, 거절, 다시 쓰지 못함', async () => {
+  const box = join(tmp, 'cc-phone-files')
+  assert.deepEqual(put('f1', 'image', '../캡처@.png', png()), { ok: true })
+  assert.deepEqual(put('f1', 'image', '../캡처@.png', png()), { ok: true }) // 다시 와도 하나
+  assert.equal(readdirSync(box).length, 1)
+  assert.equal(put('f1', 'image', 'x', png(1)).ok, false) // 같은 번호, 다른 내용
+  assert.deepEqual(put('f2', 'text', '메모.txt', '할 일\n/clear\n@C:\\비밀.txt'), { ok: true })
+  assert.equal(put('f3', 'image', 'x.png', png(7)).ok, false) // 열리지 않는 사진
+  assert.equal(put('f3', 'text', 'x.pdf', '%PDF-1.7').ok, false)
+  assert.equal(put('f3', 'text', 'x.txt', '가', false, () => false).error, 'login')
+  assert.equal(readdirSync(box).length, 2)
+  assert.equal((await sendFiles('봐줘', ['f1', 'f9'])).error, 'gone')
+  assert.equal((await sendFiles('/clear', ['f1'])).error, 'bad')
+  assert.equal((await sendFiles('봐줘', ['f1'], () => false)).error, 'login')
+  await start(() => sendFiles('', ['f1', 'f2']))
+  const [picture, words] = cli.got[0]
+  assert.deepEqual([picture.type, picture.source.media_type, words.type], ['image', 'image/png', 'text'])
+  assert.match(words.text, /첨부한 파일을 확인해 주세요/)
+  assert.match(words.text, /\| \/clear\n\| @ C:/)
+  assert.doesNotMatch(words.text, /@\S/)
+  assert.equal(messages[0].text, '')
+  await end()
+  assert.equal((await sendFiles('또', ['f1'])).error, 'gone') // 이미 보낸 것
+  assert.equal(readdirSync(box).length, 2) // 그래도 파일은 남아 있음(AI 가 읽음)
+  // 보내는 중에 파일이 많이 올라와도 그 파일은 남고, 실패하면 다시 쓸 수 있음
+  put('h1', 'text', 'a.txt', 'a')
+  let go
+  snapshot = () => new Promise((r) => (go = r))
+  let ok = true
+  const on = sendFiles('봐줘', ['h1'], () => ok)
+  await until(() => go, '준비')
+  for (let i = 0; i < 25; i++) put(`x${i}`, 'text', 'a.txt', `${i}`)
+  assert.equal(put('h1', 'text', 'a.txt', 'a').ok, false) // 보내는 중인 번호는 다시 받지 않음
+  ok = false
+  go()
+  snapshot = async () => {}
+  assert.equal((await on).ok, false)
+  await until(() => !runs.size, '끝')
+  await start(() => sendFiles('봐줘', ['h1']))
+  assert.match(cli.got[0], /\| a/)
+  await end()
+  // PC 에서 파일만 사라졌으면 같은 번호로 다시 올릴 수 있음
+  put('h2', 'text', 'a.txt', 'a')
+  rmSync(box, { recursive: true })
+  assert.equal((await sendFiles('봐줘', ['h2'])).error, 'gone')
+  assert.equal(put('h2', 'text', 'a.txt', 'a').ok, true)
+  assert.equal(readdirSync(box).length, 1)
+  put('f4', 'text', 'a.txt', 'a')
+  m.phoneFiles.forgetPhoneFiles('r')
+  assert.equal(readdirSync(box).length, 0)
+  // 허락 없이 바꾸는 방
+  Object.assign(room, fresh, { permission: 'edit', engine: 'codex' })
+  if (!phoneRooms.view('r', false).room.open) assert.equal(put('f5', 'text', 'a.txt', 'a').error, 'blocked')
+  Object.assign(room, fresh)
+  // 글 파일 합계
+  for (const i of [1, 2, 3]) assert.equal(put(`g${i}`, 'text', 'a.txt', 'a'.repeat(60000)).ok, true)
+  assert.equal((await sendFiles('봐줘', ['g1', 'g2', 'g3'])).error, 'bad')
+  assert.equal(runs.size, 0)
+  m.phoneFiles.clearPhoneFiles()
+})
 
 await test('폰 실행: 사용자 설정·MCP 없이, 늘 묻고, 지침은 메시지 앞에, @ 는 풀지 않음', async () => {
   await start(() => send('@../비밀.txt 봐줘'))

@@ -106,6 +106,7 @@ async function make(more = {}) {
       if (rooms.boom) throw new Error('secret detail')
       return { ok: true }
     },
+    addFile: (req, unasked, alive) => (calls.push(['file', req, unasked]), alive() ? { ok: true } : { ok: false, error: 'login', message: '' }),
     send: (r, u, a) => rooms.act('send', r, u, a),
     answer: (r, u, a) => rooms.act('answer', r, u, a),
     stop: (r) => rooms.act('stop', r)
@@ -460,6 +461,66 @@ try {
     no(await w.phone.get('/api/card?id=r1&run=run2&request=q1'), 404, 'gone')
     assert.equal((await w.phone.get('/api/card?id=r1&run=run1&request=q1')).json.detail, '전부')
     assert.equal(w.calls.length, 0)
+  })
+
+  await test('사진·파일 올리기: 검사는 본문 전에, 크기·동시·횟수 한도, 다른 요청은 그대로 64KB', async () => {
+    const file = (more = {}) => ({ roomId: 'r1', fileId: 'f-1', name: 'a.png', kind: 'image', data: Buffer.from('사진').toString('base64'), ...more })
+    const out = keep(await opened())
+    await out.phone.state()
+    no(await out.phone.post('/api/file', file()), 401, 'login')
+    const w = keep(await inside())
+    no(await w.phone.post('/api/file', file(), { origin: 'https://evil.example' }), 403, 'blocked')
+    no(await w.phone.post('/api/file', file(), { 'x-aihub-token': 'x' }), 403, 'login')
+    assert.equal(w.calls.length, 0)
+    w.clock.add = 11 * 60_000 // 본인 확인이 지나도 올리기는 됨, 보내기는 안 됨
+    assert.deepEqual((await w.phone.post('/api/file', file())).json, { ok: true })
+    no(await w.phone.post('/api/send', { ...send(), files: ['f-1'] }), 401, 'fresh')
+    assert.deepEqual([w.calls[0][0], w.calls[0][1].data.toString(), w.calls.length], ['file', '사진', 1])
+    for (const more of [{ data: '' }, { data: 'a' }, { data: 'ab=c' }, { data: '====' }, { data: '한글한글' }, { kind: 'video' }, { name: 5 }, { fileId: '../x' }, { roomId: '' }]) no(await w.phone.post('/api/file', file(more)), 400, 'bad')
+    const most = 4 * 1024 * 1024
+    assert.equal((await w.phone.post('/api/file', file({ data: Buffer.alloc(most, 1).toString('base64') }))).status, 200)
+    no(await w.phone.post('/api/file', file({ data: Buffer.alloc(most + 1, 1).toString('base64') })), 413, 'bad')
+    no(await w.phone.post('/api/file', 'x'.repeat(core.FILE_BODY_MAX + 1), { 'transfer-encoding': 'chunked' }), 413, 'bad')
+    // 둘이 오는 중이면 셋째는 거절, 하나가 끊기면 다시 됨
+    const slow = () => {
+      const q = http.request({ host: '127.0.0.1', port: w.port, method: 'POST', path: '/api/file', agent: false, headers: { ...HEAD, origin: ORIGIN, 'content-type': 'application/json', 'x-aihub-token': w.phone.token, cookie: w.phone.cookie, 'content-length': 1000 } })
+      q.on('error', () => {})
+      q.write('{')
+      return q
+    }
+    // 받는 사이 스위치가 바뀌면 받지 않음
+    const before = w.calls.length
+    const late = new Promise((resolve) => {
+      const body = JSON.stringify(file())
+      const q = http.request({ host: '127.0.0.1', port: w.port, method: 'POST', path: '/api/file', agent: false, headers: { ...HEAD, origin: ORIGIN, 'content-type': 'application/json', 'x-aihub-token': w.phone.token, cookie: w.phone.cookie, 'content-length': Buffer.byteLength(body) } }, (r) => (r.resume(), resolve(r.statusCode)))
+      q.write(body.slice(0, 5))
+      setTimeout(() => { w.link.unasked(true); w.link.unasked(false); q.end(body.slice(5)) }, 200)
+    })
+    assert.equal(await late, 409)
+    assert.equal(w.calls.length, before)
+    const [a, b] = [slow(), slow()]
+    await sleep(200)
+    no(await w.phone.post('/api/file', file()), 429, 'busy')
+    a.destroy()
+    b.destroy()
+    await sleep(200)
+    assert.equal((await w.phone.post('/api/file', file())).status, 200)
+    let last
+    for (let i = 0; i < 60 && last?.status !== 429; i++) last = await w.phone.post('/api/file', file())
+    no(last, 429, 'busy')
+    w.clock.add += 10 * 60_000
+    assert.equal((await w.phone.post('/api/file', file())).status, 200)
+  })
+
+  await test('보내기에 파일 번호: 글 없이도, 잘못된 목록은 거절, 같은 onceId 에 다른 파일은 거절', async () => {
+    const w = keep(await inside())
+    for (const files of ['f1', [1], ['../x'], ['a', 'a'], ['a', 'b', 'c', 'd', 'e', 'f'], {}]) no(await w.phone.post('/api/send', { ...send(), files }), 400, 'bad')
+    no(await w.phone.post('/api/send', { ...send(), text: '', files: [] }), 400, 'bad')
+    assert.deepEqual((await w.phone.post('/api/send', { ...send(), text: '', files: ['a', 'b'] })).json, { ok: true })
+    assert.deepEqual(w.calls[0][1].files, ['a', 'b'])
+    assert.deepEqual((await w.phone.post('/api/send', { ...send(), text: '', files: ['a', 'b'] })).json, { ok: true })
+    no(await w.phone.post('/api/send', { ...send(), text: '', files: ['a'] }), 409, 'bad')
+    assert.equal(w.calls.length, 1)
   })
 
   await test('등록과 로그인(진짜 서명): 쿠키 모양, 기기 목록, 다시 확인하면 번호 교체', async () => {

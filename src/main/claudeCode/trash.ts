@@ -14,6 +14,7 @@ import { forgetComposedSoon } from '../codex/genImages'
 import { extProjectChanged } from '../extTools'
 import { handle } from '../ipc/handle'
 import * as attachments from './attachments'
+import { forgetPhoneFiles } from './phoneFiles'
 import { forgetCacheWarn } from './cacheWarn'
 import * as changes from './changes'
 import { clearInterrupted } from './interrupted'
@@ -68,6 +69,7 @@ export function moveToTrash(id: string): void {
     alone(() => forgetUnityCheck(id))
     alone(() => stopReview(id, 'deleted'))
     alone(() => clearInterrupted(id))
+    alone(() => forgetPhoneFiles(id))
     alone(() => attachments.forgetRoom(id)) // also stops a video being copied
     alone(() => schedules.forgetRoomRuns(id))
     alone(writeLive)
