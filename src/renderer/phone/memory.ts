@@ -1,9 +1,9 @@
 // [phone] What the person is doing right now, kept in memory only (never in the browser's storage) so that a new
 // 본인 확인, a lost connection or a look at another room does not lose it. Logging out empties it.
 import { useSyncExternalStore } from 'react'
-import type { PhoneAnswerReq, PhoneSendReq, PhoneStopReq } from '../../shared/phoneApi'
+import { PHONE_FILES_MAX, type PhoneAnswerReq, type PhoneSendReq, type PhoneStopReq } from '../../shared/phoneApi'
 import { ApiError, call, codeOf, confirmMe, getState, messageOf, onState, sessionNow } from './api'
-import { clearFiles, filesLost, onFiles, removeFiles } from './files'
+import { clearFiles, filesLost, filesOf, onFiles, removeFiles } from './files'
 import text from './text.json'
 
 type Job =
@@ -80,7 +80,12 @@ const sayFiles = (roomId: string, message: string): void => {
   if (message) {
     fileNotices.set(roomId, message)
     setNotice(roomId, { text: message, bad: true })
-  } else if (fileNotices.get(roomId) === notices.get(roomId)?.text) setNotice(roomId)
+    return
+  }
+  const said = fileNotices.get(roomId)
+  // "only five" holds as long as there are five
+  if (said === text.files.tooMany && filesOf(roomId).length >= PHONE_FILES_MAX) return
+  if (said && said === notices.get(roomId)?.text) setNotice(roomId)
 }
 onFiles(changed, sayFiles)
 
@@ -165,8 +170,8 @@ async function go(job: Job & { session: string; maybe?: boolean }): Promise<void
       ops.set(key, { ...op, phase: 'unknown', problem: messageOf(e) })
     } else {
       ops.delete(key)
-      if (code === 'gone' && op.kind === 'send' && op.req.files) {
-        filesLost(roomId, op.req.files)
+      if (op.kind === 'send' && op.req.files) {
+        if (code === 'gone') filesLost(roomId, op.req.files)
         sayFiles(roomId, messageOf(e))
       } else setNotice(roomId, { text: messageOf(e), bad: true })
       // the token may have changed (the PC app was restarted): the next try must not fail for that

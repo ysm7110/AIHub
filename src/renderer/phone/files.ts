@@ -54,7 +54,7 @@ function patch(x: Attached, more: Partial<Attached>): void {
 }
 /** nothing is wrong with them (any more): what was said about them is over */
 function settled(roomId: string): void {
-  if (filesOf(roomId).every((f) => f.state === 'ready') && filesOf(roomId).length < PHONE_FILES_MAX) warn(roomId, '')
+  if (filesOf(roomId).every((f) => f.state === 'ready')) warn(roomId, '')
 }
 
 export function removeFiles(roomId: string, ids: readonly string[]): void {
